@@ -109,7 +109,7 @@ static void Count(ModelStore t, Cmd cmd, in Context ctx, Pushes<Context> m)
         case TestCmd.Counter_IncrementBy(var amount): Counts(t).SetRow(root, new(n + amount)); break;
         case TestCmd.Counter_Set(var value): Counts(t).SetRow(root, new(value)); break;
         case TestCmd.Counter_Reset: m.Cmds.CounterSet(0); break;
-        case TestCmd.Counter_Peek or TestCmd.Counter_Point or TestCmd.Item_Mark or TestCmd.Item_Swap: break;
+        case TestCmd.Counter_Peek or TestCmd.Counter_Point or TestCmd.Item_Mark or TestCmd.Item_Swap or TestCmd.Shelf_Pick: break;
     }
 }
 
@@ -335,6 +335,39 @@ Run("Context: a command is offered only where the context holds what it declares
     using (model.ContextScope(model.GetCtx() with { Item = a }))
         Eq(true, model.Offers(mark), "an item: offered");
     Eq(true, model.Offers(TestCmdOps.Of(new TestCmd.Counter_Reset())), "one that reads nothing: offered anywhere");
+});
+
+Run("Context: a field holds any type, not only a node: a key, named by its type (ShelfKey: Shelf), its JSON on the wire", () =>
+{
+    var t = ShelfKinds.NewTree();
+    var seen = new List<int>();
+    var model = new Model<Context>((_, _, in ctx, _) => seen.Add(ctx.Shelf.Id), tree: t, context: Context.Ops);
+    var pick = TestCmdOps.Of(new TestCmd.Shelf_Pick());
+    Eq("shelf:ShelfKey", string.Join(",", pick.Context.Select(f => $"{f.Name}:{f.Type}")), "what it declares, by wire name and type");
+    Eq(false, model.Offers(pick), "no shelf (the zero key): not offered");
+    using (model.ContextScope(model.GetCtx() with { Shelf = new ShelfKey(3) }))
+    {
+        Eq(true, model.Offers(pick), "a shelf: offered");
+        model.Push(new TestCmd.Shelf_Pick());
+    }
+    model.Run();
+    Eq("3", string.Join(",", seen), "its apply reads the key from the context");
+
+    var buffer = new System.Buffers.ArrayBufferWriter<byte>();
+    using (var json = new Utf8JsonWriter(buffer))
+    {
+        json.WriteStartObject();
+        Context.Ops.Write(json, pick, new Context { Shelf = new ShelfKey(3) });
+        json.WriteEndObject();
+    }
+    var text = System.Text.Encoding.UTF8.GetString(buffer.WrittenSpan);
+    Eq("{\"shelf\":{\"Id\":3}}", text, "written as its JSON");
+    var read = new Context();
+    using var doc = JsonDocument.Parse(text);
+    Eq(null, Context.Ops.Read(pick, doc.RootElement, t, ref read), "read back");
+    Eq(new ShelfKey(3), read.Shelf, "the same key");
+    using var wrong = JsonDocument.Parse("{\"shelf\":\"three\"}");
+    Eq(true, Context.Ops.Read(pick, wrong.RootElement, t, ref read)?.StartsWith("shelf:") == true, "a value its JSON does not read: refused, by its name");
 });
 
 Run("Context: the log writes each command as a client sends it, its declared fields beside its arguments", () =>
@@ -597,7 +630,7 @@ Run("cmdgen: the table holds each command's wire name, label, description, contr
     Eq(reset, TestCmdOps.ByLabel("Reset"), "by label");
     Eq(reset, TestCmdOps.ByType(typeof(TestCmd.Counter_Reset)), "by type");
     Eq(null, TestCmdOps.ByWire("counter.nope"), "an unknown wire name");
-    Eq(8, TestCmdOps.All.Length, "every command");
+    Eq(9, TestCmdOps.All.Length, "every command");
 });
 
 Run("CmdJson: one JSON for Cmd, the app's commands and the library's by their $cmd names; an app's with a built-in's name refused at startup", () =>
@@ -1326,6 +1359,10 @@ public abstract partial record TestCmd
     [Description("Swaps two items: the context's from and to.")]
     [Context.DependsOn<ItemId>(Role.From), Context.DependsOn<ItemId>(Role.To)]
     public sealed record Item_Swap : TestCmd;
+
+    [Description("Picks the shelf the context is about: a key of a layer's, not a node.")]
+    [Context.DependsOn<ShelfKey>]
+    public sealed record Shelf_Pick : TestCmd;
 }
 
 [JsonSerializable(typeof(TestCmd))]

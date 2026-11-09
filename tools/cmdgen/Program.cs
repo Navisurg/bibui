@@ -229,16 +229,17 @@ foreach (var m in roots.SelectMany(r => r.DescendantNodes().OfType<MethodDeclara
 }
 foreach (var c in places.GroupBy(p => p.Class))   // one registration per class: its queries read one state
     if (c.Select(p => p.State).Distinct().Count() > 1) Fail(c.First().Query, $"{c.Key}'s Places read one state: their queries' first parameters differ.");
-//- the context: what each command reads from it, [Context.DependsOn<T>(Role)] on its record, a node id
-// type (NodeId, or a kind's: PanelId) in a role (This when none is said). Its field is the kind's in that
-// role, Panel, PanelFrom; on the wire, panel, panel_from. The Context is every field some command
-// declares, each once, in the order first declared.
-var contextFields = new List<(string Field, string Wire, string Type, string? Kind)>();
-var dependsOn = new Dictionary<RecordDeclarationSyntax, List<(string Field, string Wire, string Type, string? Kind)>>();
+//- the context: what each command reads from it, [Context.DependsOn<T>(Role)] on its record, any type in
+// a role (This when none is said). Its field is named by the type, its name with Id or Key cut from its
+// end (PanelId, CaseKey: Panel, Case), and the role (PanelFrom); on the wire, panel, panel_from. A node
+// (NodeId, or a kind's id) is its handle, "#7", checked against the tree; any other type is its own JSON.
+// The Context is every field some command declares, each once, in the order first declared.
+var contextFields = new List<(string Field, string Wire, string Type, string? Kind, bool Node)>();
+var dependsOn = new Dictionary<RecordDeclarationSyntax, List<(string Field, string Wire, string Type, string? Kind, bool Node)>>();
 foreach (var (set, _, commands) in sets)
     foreach (var c in commands)
     {
-        var fields = new List<(string Field, string Wire, string Type, string? Kind)>();
+        var fields = new List<(string Field, string Wire, string Type, string? Kind, bool Node)>();
         foreach (var a in c.AttributeLists.SelectMany(l => l.Attributes).Where(a => IsNamed(a, "DependsOn")))
         {
             var type = a.Name.DescendantNodesAndSelf().OfType<GenericNameSyntax>().FirstOrDefault()?.TypeArgumentList.Arguments.FirstOrDefault()?.ToString();
@@ -246,9 +247,13 @@ foreach (var (set, _, commands) in sets)
             if (type is null) { Fail(a, $"{set}.{c.Identifier.Text}: DependsOn says what it reads by a type argument: [Context.DependsOn<PanelId>]."); continue; }
             if (role is not ("This" or "From" or "To")) { Fail(a, $"{set}.{c.Identifier.Text}: {role} is no Role: This, From or To."); continue; }
             string? kind = KindIds.Of.TryGetValue(type, out var id) ? id.Kind : null;
-            if (kind is null && type != "NodeId") { Fail(a, $"{set}.{c.Identifier.Text} depends on a {type}: the context holds nodes, a NodeId or a kind's id (PanelId)."); continue; }
-            var field = (kind ?? "Node") + (role == "This" ? "" : role);
-            var f = (field, Snake(field), type, kind is null ? null : Quote(Snake(kind)));
+            bool node = kind is not null || type == "NodeId";
+            // The type's own name: without its namespace, its type arguments, ? or [], capitalised (string: String).
+            var named = LastName(type.Split('<', '[', '?')[0]);
+            named = char.ToUpperInvariant(named[0]) + named[1..];
+            var stem = kind ?? (named.EndsWith("Key") && named.Length > 3 ? named[..^3] : named.EndsWith("Id") && named.Length > 2 ? named[..^2] : named);
+            var field = stem + (role == "This" ? "" : role);
+            var f = (field, Snake(field), type, kind is null ? null : Quote(Snake(kind)), node);
             if (fields.Any(x => x.Field == field)) { Fail(a, $"{set}.{c.Identifier.Text} depends on {field} twice."); continue; }
             fields.Add(f);
             if (contextFields.FindIndex(x => x.Field == field) is var at and >= 0)
@@ -431,14 +436,15 @@ foreach (var (set, ns, commands) in sets)
 // The context: one struct for the app, beside its first set. Its fields are what the commands declare
 // they read, and View; DependsOn is nested in it, so a command says [Context.DependsOn<PanelId>]. Its
 // functions are switches over the fields by their wire names: the library knows a field only by name.
+const string Ti = "global::System.Text.Json.Serialization.Metadata.JsonTypeInfo";
 if (sets.Count > 0)
 {
     code.AppendLine();
     if (sets[0].Namespace is { } ctxNs) code.AppendLine($"namespace {ctxNs}\n{{");
     code.AppendLine("""
         /// <summary>
-        /// The environment a command runs in: which node, of each kind and role a command reads (its
-        /// [Context.DependsOn]), and the view. Code says where it is in a scope of the model
+        /// The environment a command runs in: what a command reads, of each type and role (its
+        /// [Context.DependsOn]: a node, a case's key), and the view. Code says where it is in a scope of the model
         /// (<c>model.ContextScope(model.GetCtx() with { Panel = p })</c>) and a command is queued with the top;
         /// its apply is given it. A field nobody set is none.
         /// </summary>
@@ -451,7 +457,7 @@ if (sets.Count > 0)
         code.AppendLine($"    public {f.Type} {f.Field} {{ get; init; }}");
     code.AppendLine("""
 
-            /// <summary>What a command reads from the context: the node of <typeparamref name="T"/>'s kind (a NodeId: any) in <paramref name="role"/>, its field Panel, PanelFrom.</summary>
+            /// <summary>What a command reads from the context: a <typeparamref name="T"/> in <paramref name="role"/>, its field named by the type (PanelId: Panel, PanelFrom; CaseKey: Case).</summary>
             [global::System.AttributeUsage(global::System.AttributeTargets.Class, AllowMultiple = true)]
             public sealed class DependsOnAttribute<T>(global::Bibui.Commands.Role role = global::Bibui.Commands.Role.This) : global::System.Attribute
             {
@@ -468,7 +474,8 @@ if (sets.Count > 0)
                     {
         """);
     foreach (var f in contextFields)
-        code.AppendLine($"                \"{f.Wire}\" => c.{f.Field}.IsNone,");
+        code.AppendLine(f.Node ? $"                \"{f.Wire}\" => c.{f.Field}.IsNone,"
+                               : $"                \"{f.Wire}\" => global::System.Collections.Generic.EqualityComparer<{f.Type}>.Default.Equals(c.{f.Field}, default!),");
     code.AppendLine("""
                         _ => false,
                     }) return f;
@@ -480,16 +487,29 @@ if (sets.Count > 0)
                 foreach (var f in op.Context)
                 {
                     if (!request.TryGetProperty(f.Name, out var v)) continue;   // left out: none
-                    if (v.ValueKind != global::System.Text.Json.JsonValueKind.String || !global::Bibui.Commands.NodeId.TryParse(v.GetString(), out var id))
-                        return $"{f.Name}: a node is named by its id, a string like \"#4\".";
                     switch (f.Name)
                     {
         """);
     foreach (var f in contextFields)
     {
-        var value = f.Kind is null ? "global::Bibui.Commands.Nodes.SlotOf(tree, id) != 0 ? id : default" : $"{f.Type}.From(tree, id)";
-        var what = f.Kind is null ? "no node" : $"no {f.Kind.Trim('"').Replace('_', ' ')}";
-        code.AppendLine($"                case \"{f.Wire}\": c = c with {{ {f.Field} = {value} }}; if (c.{f.Field}.IsNone) return $\"{f.Wire}: {{id}} names {what}.\"; break;");
+        code.AppendLine($"                case \"{f.Wire}\":");
+        if (f.Node)
+        {
+            var value = f.Kind is null ? "global::Bibui.Commands.Nodes.SlotOf(tree, id) != 0 ? id : default" : $"{f.Type}.From(tree, id)";
+            var what = f.Kind is null ? "no node" : $"no {f.Kind.Trim('"').Replace('_', ' ')}";
+            code.AppendLine($"                {{");
+            code.AppendLine($"                    if (!NodeIn(v, out var id)) return $\"{f.Wire}: a node is named by its id, a string like \\\"#4\\\".\";");
+            code.AppendLine($"                    c = c with {{ {f.Field} = {value} }};");
+            code.AppendLine($"                    if (c.{f.Field}.IsNone) return $\"{f.Wire}: {{id}} names {what}.\";");
+            code.AppendLine($"                    break;");
+            code.AppendLine($"                }}");
+        }
+        else
+        {
+            code.AppendLine($"                    try {{ c = c with {{ {f.Field} = global::System.Text.Json.JsonSerializer.Deserialize(v, ({Ti}<{f.Type}>)ContextFieldsJson.Default.GetTypeInfo(typeof({f.Type}))!)! }}; }}");
+            code.AppendLine($"                    catch (global::System.Text.Json.JsonException e) {{ return $\"{f.Wire}: {{e.Message}}\"; }}");
+            code.AppendLine($"                    break;");
+        }
     }
     code.AppendLine("""
                         default: break;
@@ -505,13 +525,31 @@ if (sets.Count > 0)
                     {
         """);
     foreach (var f in contextFields)
-        code.AppendLine($"                case \"{f.Wire}\": if (!c.{f.Field}.IsNone) json.WriteString(\"{f.Wire}\", c.{f.Field}{(f.Kind is null ? "" : ".Id")}.ToString()); break;");
+        code.AppendLine(f.Node
+            ? $"                case \"{f.Wire}\": if (!c.{f.Field}.IsNone) json.WriteString(\"{f.Wire}\", c.{f.Field}{(f.Kind is null ? "" : ".Id")}.ToString()); break;"
+            : $"                case \"{f.Wire}\": if (!global::System.Collections.Generic.EqualityComparer<{f.Type}>.Default.Equals(c.{f.Field}, default!)) {{ json.WritePropertyName(\"{f.Wire}\"); global::System.Text.Json.JsonSerializer.Serialize(json, c.{f.Field}, ({Ti}<{f.Type}>)ContextFieldsJson.Default.GetTypeInfo(typeof({f.Type}))!); }} break;");
     code.AppendLine("""
                         default: break;
                     }
             }
+
+            // A node's handle on the wire: "#7".
+            static bool NodeIn(global::System.Text.Json.JsonElement v, out global::Bibui.Commands.NodeId id)
+            {
+                id = default;
+                return v.ValueKind == global::System.Text.Json.JsonValueKind.String && global::Bibui.Commands.NodeId.TryParse(v.GetString(), out id);
+            }
         }
         """);
+    // Any field that is no node is its own JSON: its types' metadata, generated at compile time, so a
+    // context is read and written with nothing reflected.
+    var valueTypes = contextFields.Where(f => !f.Node).Select(f => f.Type).Distinct().ToList();
+    if (valueTypes.Count > 0)
+    {
+        code.AppendLine("[global::System.Text.Json.Serialization.JsonSourceGenerationOptions(IncludeFields = true)]");
+        foreach (var t in valueTypes) code.AppendLine($"[global::System.Text.Json.Serialization.JsonSerializable(typeof({t}))]");
+        code.AppendLine("internal sealed partial class ContextFieldsJson : global::System.Text.Json.Serialization.JsonSerializerContext;");
+    }
     if (sets[0].Namespace is not null) code.AppendLine("}");
 }
 

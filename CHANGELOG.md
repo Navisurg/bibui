@@ -17,8 +17,9 @@ All notable changes to bibui are recorded here. The format is based on
   Values are read through a small expression language (`Expr`) over the model and any
   `[Place]` the app registers, and seen through lenses and view rules. cmdgen, a build step
   the package brings, writes the typed ids, tables, wire names, push methods, an `OpInfo`
-  per command, and the app's `Context`: the environment a command runs in, a field per node a
-  command declares it reads (`[Context.DependsOn<PanelId>]`), kept on the model's stack and
+  per command, and the app's `Context`: the environment a command runs in, a field per value a
+  command declares it reads (`[Context.DependsOn<PanelId>]`: a node, or any type, such as a
+  layer's key), kept on the model's stack and
   queued with each command (`Model<Context>`). `ModelJson` and `TextView` read
   the model as JSON and as text. See `packaging/readme/Bibui.Commands.md`.
 

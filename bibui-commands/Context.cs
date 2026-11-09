@@ -3,7 +3,8 @@ using System.Text.Json;
 namespace Bibui.Commands;
 
 // The context: the environment a command runs in, which panel, which case, which node; its arguments are
-// what to do. It is the app's own type, cmdgen's Context, a field per thing some command depends on
+// what to do. A field holds any type: a node of the model, or a key of a layer's (a case's). It is the
+// app's own type, cmdgen's Context, a field per thing some command depends on
 // ([Context.DependsOn<PanelId>(Role.From)] on a command), and View. The model keeps a stack of them
 // (Model.ContextScope: the code inside a scope is in it) and queues each command with a copy of the top;
 // the apply is given it. The library never reads a field of one: it stores, copies and hands back, and
@@ -28,9 +29,10 @@ public enum Role : byte
 public delegate ArgInfo? MissingContext<TCtx>(in TCtx ctx, OpInfo op) where TCtx : struct;
 
 /// <summary>
-/// The fields <paramref name="op"/> declares, read from a request into <paramref name="ctx"/>: each a node id
-/// by its name, beside the command's arguments (<c>"panel": "#7"</c>); one left out stays as it was. Null,
-/// or why one does not read: not an id, or not a node of its kind in <paramref name="tree"/>.
+/// The fields <paramref name="op"/> declares, read from a request into <paramref name="ctx"/> by their names,
+/// beside the command's arguments: a node as its handle (<c>"panel": "#7"</c>), any other value as its JSON
+/// (<c>"case": {"Id": "case-123"}</c>); one left out stays as it was. Null, or why one does not read: not
+/// a handle, not a node of its kind in <paramref name="tree"/>, or a value its JSON does not read.
 /// </summary>
 public delegate string? ReadContext<TCtx>(OpInfo op, JsonElement request, ModelStore tree, ref TCtx ctx) where TCtx : struct;
 

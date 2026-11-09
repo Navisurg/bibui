@@ -57,11 +57,13 @@ using (model.ContextScope(model.GetCtx() with { Panel = panel }))
   model, log and wire (`CmdJson.For`).
 - **The context** is the environment a command runs in (which panel, which case); its
   arguments are what to do. A command declares what it reads, `[Context.DependsOn<PanelId>]`,
-  with a `Role` (`From`, `To`) for a second node of a kind; cmdgen makes the app's `Context`, a
-  field per kind and role some command declares (`Panel`, `PanelFrom`), and `View`. Code says
-  where it is in a scope (`model.ContextScope(model.GetCtx() with { … })`), and a command is
-  queued with the top; its apply is given it. On the wire a command carries the fields it
-  declares beside its arguments (`{"$cmd":"panel.close","panel":"#7"}`).
+  with a `Role` (`From`, `To`) for a second of a type. What it reads may be any type: a node of
+  the model (`PanelId`), or a key of a layer's (`CaseKey`). cmdgen makes the app's `Context`, a
+  field per type and role some command declares, named by the type (`Panel`, `PanelFrom`,
+  `Case`), and `View`. Code says where it is in a scope (`model.ContextScope(model.GetCtx() with
+  { … })`), and a command is queued with the top; its apply is given it. On the wire a command
+  carries the fields it declares beside its arguments: a node as its handle, any other value as
+  its JSON (`{"$cmd":"panel.close","panel":"#7"}`, `"case":{"Id":"case-123"}`).
 - **The `Model<Context>`** is the only writer of the tree. It queues what is pushed and applies
   it in `Run`, one command at a time, each in its context; commands pushed while one is applied
   run in the same `Run`, in its context unless given another. A command that changed the tree
