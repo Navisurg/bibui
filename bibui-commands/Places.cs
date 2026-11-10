@@ -54,6 +54,7 @@ public sealed class PlaceInfo
     public required KeyHash KeyHash;      // a key's hash (by index): for Addresses.Hash
     public required Func<long> Gen;       // its generation: moves when what it reads may have changed; always 0 for a Place that never changes
     public string Signature = "";         // how it is entered, as text: vessels(case: int, index: int) → vessels
+    public Delegate? Root;                // cmdgen's: its data at a key (by index), typed: a Func<int, D?>; what XFromAddress takes typed objects from
 }
 
 /// <summary>A Place, typed by its key, and the keys it was entered by this generation: what code that holds it builds starts with (Places.At).</summary>

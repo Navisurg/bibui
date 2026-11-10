@@ -863,6 +863,28 @@ Run("Addresses: a Place's start at a key (the layer's own, kept by the Place) an
     Eq("\"c\"", Exprs.ValueText(Run(s1.Get("items").At(0).Get("name"))), "its Places kept: stepped and read again");
 });
 
+Run("Places: XFromAddress gives back the object an address ends in, as it is; the zero value for one that ends in none", () =>
+{
+    var ctx = new EvalContext();
+    var corner = new Corner { Label = "east" };
+    var town = new Library { Name = "town", Books = [new("a", 10, 0.5), new("b", 20, 0.7)], Corner = corner };
+    town.Loans.Items[0] = new("c", 30, 1.0);
+    town.Loans.Count = 1;
+    LibraryLayerPlaces.Add(ctx, new Dictionary<int, Library> { [1] = town });
+    Eval.Select(ctx);
+    int At(Expr e) => Eval.Run(e, ctx).Address;
+    var lib = Exprs.Call(LibraryLayerPlaces.FindName, Exprs.Lit(1));
+
+    Eq(true, ReferenceEquals(town, ctx.LibraryFromAddress(At(lib))), "a keyed Place's root: the object its query gives");
+    Eq(new Book("b", 20, 0.7), ctx.BookFromAddress(At(lib.Get("books").At(1))), "a list's element: the struct, as it is");
+    Eq(new Book("c", 30, 1.0), ctx.BookFromAddress(At(lib.Get("loans").At(0))), "an element of a collection of the layer's own");
+    Eq(true, ReferenceEquals(corner, ctx.CornerFromAddress(At(lib.Get("corner")))), "a member: the object held");
+    Eq(true, ReferenceEquals(corner, ctx.CornerFromAddress(At(Exprs.Name(LibraryLayerPlaces.LobbyName)))), "a keyless Place's root");
+    Eq(default(Book), ctx.BookFromAddress(At(lib.Get("corner"))), "an address that ends in another type: the zero value");
+    Eq(null, ctx.LibraryFromAddress(At(Exprs.Call(LibraryLayerPlaces.FindName, Exprs.Lit(9)))), "a key with no data: none");
+    Eq(null, ctx.CornerFromAddress(0), "no address: none");
+});
+
 Run("Places from [Place<K, D>]: cmdgen writes the registration, each data's shape and reader, and its key's packer; entered by name, listed in places", () =>
 {
     var ctx = new EvalContext();

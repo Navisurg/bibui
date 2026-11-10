@@ -830,6 +830,7 @@ foreach (var (set, ns, kinds) in nodeSets)
 const string Ev = "global::Bibui.Commands";
 
 var fieldNamesWritten = new HashSet<string>();   // a type's field names are written once, however many roots reach it
+var dataRoots = new List<(string Name, string Type, bool Value, List<TypeDeclarationSyntax> Records)>();   // a Place's data's: what XFromAddress reads from
 
 //- the shapes: a Place's data (the vessel layer's vessels: a Vessels) and its key. cmdgen follows its
 // fields to every type reachable from it and writes, in a static class beside it (VesselsEval), each
@@ -983,6 +984,47 @@ foreach (var root in placeTypes)
         }
         code.AppendLine($"            default: return {Ev}.Value.None;\n        }}\n    }}");
     }
+    // A Place's data: the typed way back from an address, as rad's *_from_eval_space: for each type
+    // reachable here, {X}At, the object at a path (as it is: a struct copied, a class the one held), by the
+    // same steps the readers take; false for a path that does not end in one.
+    if (places.Any(p => LastName(p.Data) == rootName))
+    {
+        dataRoots.Add((rootName, Qualified(root), IsValueType(rootName, typesHere), records));
+        foreach (var target in records)
+        {
+            var x = target.Identifier.Text;
+            var xType = Qualified(target) + (IsValueType(x, typesHere) ? "" : "?");
+            code.AppendLine($"\n    /// <summary>The {x} at <paramref name=\"path\"/> in <paramref name=\"root\"/>; false for a path that ends in none.</summary>");
+            code.AppendLine($"    public static bool {x}At(in {Qualified(root)} root, global::System.ReadOnlySpan<{Ev}.Step> path, out {xType} x) => Find_{x}_In_{rootName}(root, path, out x);");
+            foreach (var rec in records)
+            {
+                var name = rec.Identifier.Text;
+                code.AppendLine($"\n    static bool Find_{x}_In_{name}(in {Qualified(rec)} v, global::System.ReadOnlySpan<{Ev}.Step> p, out {xType} x)\n    {{\n        x = default;");
+                code.AppendLine(name == x ? "        if (p.Length == 0) { x = v; return true; }" : "        if (p.Length == 0) return false;");
+                code.AppendLine($"        if (p[0].Kind != {Ev}.StepKind.Member) return false;\n        switch (p[0].At)\n        {{");
+                var fs = FieldsOf(rec).Where(f => IsRead(f.Type, typesHere) && !kindNames.Contains(LastName(f.Type))).ToList();
+                for (int m = 0; m < fs.Count; m++)
+                {
+                    var (field, type, _) = fs[m];
+                    var t = type.TrimEnd('?');
+                    bool nullable = type.EndsWith('?') || !IsValueType(t, typesHere);
+                    if (EvalLeaf(t) is not null) continue;   // a leaf holds no record
+                    if (CollectionOf(t, typesHere) is var (element, count))
+                    {
+                        if (EvalLeaf(element) is not null) continue;
+                        code.AppendLine($"            case {m}:\n            {{\n                var c = v.{field};");
+                        code.AppendLine($"                if ({(nullable ? "c is null || " : "")}p.Length < 2 || p[1].Kind != {Ev}.StepKind.Element || p[1].At >= c.{count}) return false;");
+                        code.AppendLine($"                return Find_{x}_In_{LastName(element)}(c[(int)p[1].At], p[2..], out x);\n            }}");
+                        continue;
+                    }
+                    code.AppendLine(nullable
+                        ? $"            case {m}: return v.{field} is {{ }} r{m} && Find_{x}_In_{LastName(t)}(r{m}, p[1..], out x);"
+                        : $"            case {m}: return Find_{x}_In_{LastName(t)}(v.{field}, p[1..], out x);");
+                }
+                code.AppendLine("            default: return false;\n        }\n    }");
+            }
+        }
+    }
     if (keyTypes.Contains(rootName))
     {
         // The key from a Place's arguments, evaluated, in its fields' order: a number for a number, a bool for
@@ -1043,11 +1085,40 @@ foreach (var c in places.GroupBy(p => p.Class))
         var data = LastName(p.Data);
         bool maybe = p.Query.ReturnType.ToString().EndsWith('?') || !IsValueType(p.Data, typesHere);
         var read = maybe ? $"{query} is {{ }} d ? {data}Eval.Read(d, path) : {Ev}.Value.None" : $"{data}Eval.Read({query}, path)";
-        code.AppendLine($"        {Ev}.Places.Add<{k}>(ctx, {p.Name}, {p.Description}, {data}Eval.Type,");
+        var placeVar = $"p{p.Query.Identifier.Text}";
+        code.AppendLine($"        var {placeVar} = {Ev}.Places.Add<{k}>(ctx, {p.Name}, {p.Description}, {data}Eval.Type,");
         code.AppendLine($"            (in {k} key, global::System.ReadOnlySpan<{Ev}.Step> path) => {read}{(keyless ? "" : $", {LastName(p.Key)}Eval.Type, {LastName(p.Key)}Eval.Pack")}{gen});");
+        // Its data at a key, typed: what XFromAddress takes objects from.
+        var rootQuery = $"{c.Key}.{p.Query.Identifier.Text}({string.Join(", ", new[] { first.State is null ? null : "state", keyless ? null : $"{placeVar}.Keys.All[k]" }.Where(x => x is not null))})";
+        code.AppendLine($"        ctx.Places[{placeVar}.Id - 1].Root = (global::System.Func<int, {p.Data}?>)(k => {rootQuery});");
     }
     code.AppendLine("    }\n}");
     if (ns is not null) code.AppendLine("}");
+}
+
+//- the typed way back, as rad's *_from_eval_space: per type in a Place's data, XFromAddress(ctx, address),
+// the object an address ends in, as it is: its start's Place's data at its key (the Place's Root, its
+// query), walked along its steps by the root's {X}At. Zero value (null, default) for an address that ends
+// in no X. NOTE(k): an address is good only in the generation it was made in, so it is converted in the
+// frame that evaluated it; what is kept is the object, or its key, never the address.
+if (dataRoots.Count > 0)
+{
+    code.AppendLine($"\n/// <summary>The objects addresses end in, by type: XFromAddress. cmdgen's, for every type in a Place's data.</summary>");
+    code.AppendLine("public static class PlaceObjects\n{");
+    var targets = dataRoots.SelectMany(r => r.Records).DistinctBy(t => t.Identifier.Text).ToList();
+    foreach (var target in targets)
+    {
+        var x = target.Identifier.Text;
+        var xType = Qualified(target) + (IsValueType(x, typesHere) ? "" : "?");
+        code.AppendLine($"\n    /// <summary>The {x} <paramref name=\"address\"/> ends in; {(IsValueType(x, typesHere) ? "default" : "null")} for none.</summary>");
+        code.AppendLine($"    public static {xType} {x}FromAddress(this {Ev}.EvalContext ctx, int address)\n    {{");
+        code.AppendLine($"        int start = {Ev}.Addresses.StartOf(ctx, address, out var path);\n        if (start == 0) return default;");
+        code.AppendLine($"        ref var s = ref ctx.Addresses.Entries[start];\n        var root = ctx.Places[s.Place - 1].Root;");
+        foreach (var r in dataRoots.Where(r => r.Records.Any(rec => rec.Identifier.Text == x)))
+            code.AppendLine($"        if (root is global::System.Func<int, {r.Type}?> from{r.Name}) return from{r.Name}(s.Key) is {{ }} d{r.Name} && {r.Name}Eval.{x}At(d{r.Name}, path, out var in{r.Name}) ? in{r.Name} : default;");
+        code.AppendLine("        return default;\n    }");
+    }
+    code.AppendLine("}");
 }
 
 //- the lenses: per lens of a [LensSet], a part of <Name>Lens, beside its hand-written drawers: its

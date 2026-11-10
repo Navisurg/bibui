@@ -126,6 +126,18 @@ public static class Addresses
     /// </summary>
     public static Value Read(EvalContext ctx, int address)
     {
+        int at = StartOf(ctx, address, out var path);
+        if (at == 0) return Value.None;
+        ref var start = ref ctx.Addresses.Entries[at];
+        return ctx.Places[start.Place - 1].Read(start.Key, path);
+    }
+
+    /// <summary>
+    /// The start <paramref name="address"/> is reached from (0 for no address), and the steps from it, in
+    /// order: in the table's own buffer, good until the next walk.
+    /// </summary>
+    public static int StartOf(EvalContext ctx, int address, out ReadOnlySpan<Step> path)
+    {
         var t = ctx.Addresses;
         int depth = 0;
         int at = address;
@@ -135,11 +147,10 @@ public static class Addresses
             t.Path[depth++] = t.Entries[at].Step;
             at = t.Entries[at].Parent;
         }
-        if (at == 0) return Value.None;
-        var path = t.Path.AsSpan(0, depth);
-        path.Reverse();
-        ref var start = ref t.Entries[at];
-        return ctx.Places[start.Place - 1].Read(start.Key, path);
+        var steps = t.Path.AsSpan(0, depth);
+        steps.Reverse();
+        path = steps;
+        return at;
     }
 
     /// <summary>
