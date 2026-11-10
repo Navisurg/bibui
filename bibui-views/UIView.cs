@@ -102,15 +102,16 @@ public sealed class UIView<TCtx> where TCtx : struct
 
     /// <summary>
     /// <paramref name="text"/> on one line in the box in scope, ending in "…" when the box is narrower
-    /// (the box must not be sized by its text). <paramref name="id"/> names it, and keeps its buffer.
+    /// (the box must not be sized by its text), in the font in scope: a view's text is the size its host draws
+    /// it at (<c>FontSize</c>), and a lens's line its own where it says so. <paramref name="id"/> names it, and
+    /// keeps its buffer.
     /// </summary>
     public static void Ellipsis(UIView<TCtx> view, string id, string text, TextColor color = TextColor.Primary)
     {
         if (!view.texts.TryGetValue(id, out var kept)) kept = (new BibuiStr(Math.Max(16, text.Length)), 0);
         if (!kept.Text.Str.SequenceEqual(text)) kept.Text.ReplaceRange((0, (int)kept.Text.Length), text);
         view.texts[id] = (kept.Text, view.Frame);
-        using (view.Ui.FontSize(ComponentSize.Sm))
-            view.Ui.EllipsisTextField($"{id}/text", kept.Text, NoEdit, events: 0, textColor: color);
+        view.Ui.EllipsisTextField($"{id}/text", kept.Text, NoEdit, events: 0, textColor: color);
     }
 
     /// <summary>

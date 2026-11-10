@@ -296,6 +296,7 @@ void BuildPanel(ModelStore t, PanelId p)
         using (runtime.Parent(title))
         {
             using (runtime.Parent(runtime.Box().Sized(SemanticSize.Pixels(4096, strictness: 0f), Size.Fit)))
+            using (runtime.FontSize(ComponentSize.Sm))   // a view's text is small
                 if (node.IsNone) UIView.Ellipsis(view, $"{p}/title", "(gone)");
                 else w.Window[UIView.DrawnBy(view, node).Name].Line(view, node, $"{p}/title");
             QueryPopover(t);
@@ -325,6 +326,7 @@ void BuildPanel(ModelStore t, PanelId p)
             return;
         }
         using (w.Model.ContextScope(w.Model.GetCtx() with { View = p }))   // its lens draws as the panel's view: its view state the panel's
+        using (runtime.FontSize(ComponentSize.Sm))                          // a view's text is small
             UIView.Draw(view, shown, $"{p}/shown", Size.Fill);
     }
 }
