@@ -2664,20 +2664,228 @@ Run("BeginFontFace: a scope left open is an error at the end of the build", () =
     Throws<InvalidOperationException>(() => runtime.Step());
 });
 
-Run("FontRegistry: IsRegistered is keyed per (family, weight), and invalid font bytes are rejected", () =>
+Run("FontRegistry: invalid bytes are refused, and a refused call registers nothing", () =>
 {
     FontRegistry.Clear();
     const string family = "Test Registry Family";
-    IsTrue(!FontRegistry.IsRegistered(family, 400), "should not be registered before Register() is called");
-    IsTrue(!FontRegistry.IsRegistered(family, 700), "a different weight for the same family should be independently unregistered");
+    IsTrue(!FontRegistry.IsRegistered(family), "not registered before Register() is called");
 
     bool threw = false;
-    try { FontRegistry.Register(family, 400, [0x00, 0x01, 0x02]); }
+    try { FontRegistry.Register(family, [0x00, 0x01, 0x02]); }
     catch (ArgumentException) { threw = true; }
-    IsTrue(threw, "Register with bytes Skia can't parse as a font should throw ArgumentException, not silently succeed");
-    IsTrue(!FontRegistry.IsRegistered(family, 400), "a failed Register() call should not leave a partial registration behind");
+    IsTrue(threw, "bytes that are not a font file throw ArgumentException, not silently succeed");
+    IsTrue(!FontRegistry.IsRegistered(family), "a refused call leaves no registration behind");
     FontRegistry.Clear();
 });
+
+Run("Italic: a runtime that sets nothing in italic opens no italic face", () =>
+{
+    var runtime = BibuiRuntime.Create();
+    runtime.SetBuild(() => runtime.Into(runtime.Column(), () => { runtime.Text("upright"); runtime.Text("bold", weight: FontWeight.Bold); }),
+        TestBuild.Window(300, 100));
+    runtime.Step();
+    runtime.Step();
+    var engine = runtime.Fonts.Engine;
+    var opened = typeof(Bibui.Text.FreeType.TextEngine).GetField("_defaultItalic", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+    var openedBold = typeof(Bibui.Text.FreeType.TextEngine).GetField("_defaultSemiBoldItalic", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+    IsTrue(opened.GetValue(engine) is null && openedBold.GetValue(engine) is null, "no italic opened");
+    var plain = BibuiStr.FromStrLit("# A heading\n\nSome **bold** text, `code` and a [link](https://x.dev).");
+    runtime.SetBuild(() => runtime.Into(runtime.Column(), () => runtime.Markdown("md", plain, width: 280f)), TestBuild.Window(300, 300));
+    runtime.Step();
+    runtime.Step();
+    IsTrue(opened.GetValue(engine) is null && openedBold.GetValue(engine) is null, "nor a Markdown document with no emphasis");
+    runtime.SetBuild(() => runtime.Into(runtime.Column(), () => runtime.Text("slanted", weight: FontWeight.Italic)), TestBuild.Window(300, 100));
+    runtime.Step();
+    IsTrue(opened.GetValue(engine) is not null, "the italic, once asked for");
+});
+
+Run("Italic: Italic and BoldItalic are the built-in italics, and a text is laid out and drawn in them", () =>
+{
+    const string words = "Sphinx of black quartz";
+    var runtime = BibuiRuntime.Create();
+    var engine = runtime.Fonts.Engine;
+    Text upright = null!, italic = null!;
+    Font slanted = default, boldSlanted = default;
+    runtime.SetBuild(() => runtime.Into(runtime.Column(), () =>
+    {
+        upright = runtime.Text(words);
+        italic = runtime.Text(words, weight: FontWeight.Italic);
+        using (runtime.FontFace(weight: FontWeight.Italic)) slanted = runtime.FontInScope();
+        using (runtime.FontFace(weight: FontWeight.BoldItalic)) boldSlanted = runtime.FontInScope();
+    }), TestBuild.Window(400, 200));
+    runtime.Step();
+    runtime.Step();
+    IsTrue(slanted.Face.FreeType == engine.DefaultItalic, "Italic is Inter Italic");
+    IsTrue(boldSlanted.Face.FreeType == engine.DefaultSemiBoldItalic, "BoldItalic is Inter SemiBold Italic");
+    IsTrue(MathF.Abs(upright.Extent.X - italic.Extent.X) > 0.5f, $"italic measures as itself: {italic.Extent.X} vs {upright.Extent.X}");
+    float measured = TextLayer.WidthFromChars(runtime.Fonts, words, TextLayer.StyleFromFont(runtime.Fonts, slanted, slanted.Scale), slanted.Scale);
+    IsTrue(MathF.Abs(italic.Extent.X - measured) < 0.01f, $"laid out at the italic face's width: {italic.Extent.X} vs {measured}");
+    var frame = runtime.LastFrame();
+    IsTrue(!Rows(frame, (int)upright.Rect.Y, (int)upright.Extent.Y).SequenceEqual(Rows(frame, (int)italic.Rect.Y, (int)italic.Extent.Y)), "and is drawn differently");
+
+    static byte[] Rows(Pixels frame, int top, int height) =>
+        frame.RawBgraBytes.AsSpan(top * frame.Width * 4, height * frame.Width * 4).ToArray();
+});
+
+Run("Italic: a family with no italic is set in its own upright, not Inter's italic", () =>
+{
+    FontRegistry.Clear();
+    try
+    {
+        FontRegistry.Register("Plain Brand", InterBytes("SemiBold"));
+        var provider = BibuiRuntime.Create().Fonts.Provider;
+        var face = provider.Resolve("Plain Brand", 400, italic: true);
+        IsTrue(face == provider.Resolve("Plain Brand", 400) && face == provider.Resolve("Plain Brand", 600),
+            "its upright, its only file, at Regular and Bold alike");
+        IsTrue(face.FontFile.SequenceEqual(InterBytes("SemiBold")), "from its own bytes");
+    }
+    finally
+    {
+        FontRegistry.Clear();
+    }
+});
+
+Run("FontRegistry: Register(family, files) reads each file's weight and slant from the file", () =>
+{
+    FontRegistry.Clear();
+    try
+    {
+        byte[] italic = InterBytes("Italic"), semiBold = InterBytes("SemiBold");
+        FontRegistry.Register("Files", italic, semiBold);
+        IsTrue(FontRegistry.IsRegistered("Files"), "registered");
+        IsTrue(FontRegistry.TryResolve("Files", 400, italic: true)!.SequenceEqual(italic), "Italic is (400, italic)");
+        IsTrue(FontRegistry.TryResolve("Files", 600, italic: false)!.SequenceEqual(semiBold), "SemiBold is (600, upright)");
+    }
+    finally
+    {
+        FontRegistry.Clear();
+    }
+});
+
+Run("FontRegistry: a family resolves to its file nearest the weight, in the slant asked for, else upright", () =>
+{
+    FontRegistry.Clear();
+    try
+    {
+        byte[] regular = InterBytes("Regular"), semiBold = InterBytes("SemiBold");
+        FontRegistry.Register("Near", regular, semiBold);
+        IsTrue(FontRegistry.TryResolve("Near", 500, false)!.SequenceEqual(semiBold), "500, between 400 and 600: a tie goes to the heavier");
+        IsTrue(FontRegistry.TryResolve("Near", 700, false)!.SequenceEqual(semiBold), "700: the heaviest, 600");
+        IsTrue(FontRegistry.TryResolve("Near", 300, false)!.SequenceEqual(regular), "300: the lightest, 400");
+        IsTrue(FontRegistry.TryResolve("Near", 400, true)!.SequenceEqual(regular), "no italic: the nearest upright");
+        IsTrue(FontRegistry.TryResolve("Unknown", 400, false) is null, "an unknown family is null");
+    }
+    finally
+    {
+        FontRegistry.Clear();
+    }
+});
+
+Run("FontRegistry: Register(family, files) refuses a file with no OS/2 table, and registers none of the call's", () =>
+{
+    FontRegistry.Clear();
+    byte[] noOs2 = [0x00, 0x01, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 0];
+    bool threw = false;
+    try { FontRegistry.Register("Bare", InterBytes("SemiBold"), noOs2); }
+    catch (ArgumentException) { threw = true; }
+    IsTrue(threw, "no OS/2 table: ArgumentException");
+    IsTrue(!FontRegistry.IsRegistered("Bare"), "nothing of the call registered");
+    FontRegistry.Clear();
+});
+
+Run("FontRegistry: RegisterFromEmbeddedResource registers each file at its own weight, and a missing resource throws", () =>
+{
+    FontRegistry.Clear();
+    try
+    {
+        var assembly = typeof(Bibui.Text.FreeType.FontData).Assembly;
+        FontRegistry.RegisterFromEmbeddedResource("Embedded", assembly,
+            "Bibui.Text.Assets.Fonts.Inter-Regular.ttf", "Bibui.Text.Assets.Fonts.Inter-SemiBoldItalic.ttf");
+        IsTrue(FontRegistry.IsRegistered("Embedded"), "registered");
+        IsTrue(FontRegistry.TryResolve("Embedded", 400, false)!.SequenceEqual(InterBytes("Regular")), "Regular is (400, upright)");
+        IsTrue(FontRegistry.TryResolve("Embedded", 600, true)!.SequenceEqual(InterBytes("SemiBoldItalic")), "SemiBold Italic is (600, italic)");
+
+        Throws<ArgumentException>(() => FontRegistry.RegisterFromEmbeddedResource("Missing", assembly,
+            "Bibui.Text.Assets.Fonts.Inter-Regular.ttf", "No.Such.Font.ttf"), "a missing resource throws ArgumentException");
+        IsTrue(!FontRegistry.IsRegistered("Missing"), "nothing of the call registered");
+    }
+    finally
+    {
+        FontRegistry.Clear();
+    }
+});
+
+Run("Slot faces: a second frame under the same theme keeps the italic the first resolved", () =>
+{
+    bool italic = true;
+    var runtime = BibuiRuntime.Create();
+    runtime.SetBuild(() => runtime.Into(runtime.Column(), () =>
+    {
+        runtime.Text("upright");
+        if (italic) runtime.Text("slanted", weight: FontWeight.Italic);
+    }), TestBuild.Window(300, 100));
+    runtime.Step();
+    var resolved = SlotFaces(runtime)[FontResolution.SlotFace(FontSlot.Body, FontWeight.Italic)];
+    IsTrue(resolved is not null, "frame 1 resolved the italic");
+    italic = false;
+    runtime.Step();
+    IsTrue(SlotFaces(runtime)[FontResolution.SlotFace(FontSlot.Body, FontWeight.Italic)] == resolved, "frame 2, with no italic text, did not refill the table");
+});
+
+Run("Slot faces: a theme whose typography changes is in effect from the next frame", () =>
+{
+    FontRegistry.Clear();
+    try
+    {
+        FontRegistry.Register("Swapped Body", InterBytes("SemiBold"));
+        var runtime = BibuiRuntime.Create();
+        runtime.SetBuild(() => runtime.Into(runtime.Column(), () => runtime.Text("slanted", weight: FontWeight.Italic)), TestBuild.Window(300, 100));
+        runtime.Step();
+        var before = SlotFaces(runtime)[FontResolution.SlotFace(FontSlot.Body, FontWeight.Regular)];
+        runtime.SetTheme(runtime.Theme with { Typography = new TypographyTokens { FontFamilyBody = "Swapped Body" } });
+        runtime.Step();
+        var after = SlotFaces(runtime)[FontResolution.SlotFace(FontSlot.Body, FontWeight.Regular)]!;
+        IsTrue(after != before && after.FontFile.SequenceEqual(InterBytes("SemiBold")), "the body is the new family's file");
+        IsTrue(SlotFaces(runtime)[FontResolution.SlotFace(FontSlot.Body, FontWeight.Italic)]!.FontFile.SequenceEqual(InterBytes("SemiBold")),
+            "and the italic, cleared by the refill, is resolved again in it");
+    }
+    finally
+    {
+        FontRegistry.Clear();
+    }
+});
+
+Run("Slot faces: a theme fade, colours only, never refills the table", () =>
+{
+    var runtime = BibuiRuntime.Create();
+    bool italic = true;
+    runtime.SetBuild(() => runtime.Into(runtime.Column(), () =>
+    {
+        if (italic) runtime.Text("slanted", weight: FontWeight.Italic);
+        else runtime.Text("upright");
+    }), TestBuild.Window(300, 100));
+    runtime.Step();
+    var resolved = SlotFaces(runtime)[FontResolution.SlotFace(FontSlot.Body, FontWeight.Italic)];
+    IsTrue(resolved is not null, "the italic resolved");
+    italic = false;
+    runtime.SetTheme(runtime.Theme with { Colors = new ColorTokens { Background = "#FFFFFF" } }, Transition.Timed(0.1f, Easing.Linear));
+    for (int i = 0; i < 10; i++)
+    {
+        runtime.Step();
+        IsTrue(SlotFaces(runtime)[FontResolution.SlotFace(FontSlot.Body, FontWeight.Italic)] == resolved, $"frame {i} of the fade kept the table");
+    }
+});
+
+static FontFace?[] SlotFaces(BibuiRuntime runtime) => (FontFace?[])typeof(BibuiRuntime)
+    .GetField("_slotFaces", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(runtime)!;
+
+static byte[] InterBytes(string face)
+{
+    using var stream = typeof(Bibui.Text.FreeType.FontData).Assembly.GetManifestResourceStream($"Bibui.Text.Assets.Fonts.Inter-{face}.ttf")!;
+    using var ms = new MemoryStream();
+    stream.CopyTo(ms);
+    return ms.ToArray();
+}
 
 // ── Renderers ─────────────────────────────────────────────────────────────
 
@@ -2893,8 +3101,10 @@ Run("DrawList: recording a frame after the first allocates nothing", () =>
     var caches = new Bibui.Core.Draw.RenderCaches();
     using var fonts = new Fonts();
     var theme = runtime.Theme;
-    var slotFaces = new FontFace[FontResolution.SlotFaceCount];
-    FontResolution.SlotFacesFill(slotFaces, fonts, theme);
+    var slotFaces = new FontFace?[FontResolution.SlotFaceCount];
+    FontResolution.SlotFacesFill(slotFaces, fonts, theme.Typography);
+    IsTrue(slotFaces.Length == 16 && slotFaces.Select((f, i) => (f is null) == ((i & 2) != 0)).All(x => x),
+        "16 entries: the uprights filled, the italics left for their first ask");
     var painter = new Bibui.Core.Draw.Painter(caches, fonts, slotFaces);
     var list = new Bibui.Core.Draw.DrawList();
     var surface = TestBuild.Window(400, 300);
@@ -3054,6 +3264,53 @@ Run("Texture lookups: a texture's raw channels pick a table's entries, on the ma
 {
     using var managed = new ManagedRenderer();
     LookupContract("managed", managed.Draw, managed.CreateTexture, managed.ReleaseTexture);
+});
+
+// Subpixel text: the text layer asks for it, and every renderer draws it for an
+// RGB-striped panel. The same text grayscale, subpixel and grayscale again, into
+// one buffer as a window's: its grayscale and subpixel glyphs differ only in what was
+// asked, so a renderer that kept them under one key would draw one as the other.
+void SubpixelContract(string name, Bibui.Core.Draw.DrawToPixels draw)
+{
+    var runtime = BibuiRuntime.Create();
+    runtime.SetBuild(() => runtime.Into(runtime.Column().Sized(Size.Fill, Size.Fill), () =>
+        runtime.TextFromId("text", "Thin stems: till it, il1 |")), TestBuild.Window(320, 60), "bibui-light");
+    var bgra = GC.AllocateArray<byte>(320 * 60 * 4, pinned: true);
+    var target = new Bibui.Core.Draw.RasterPixels(System.Runtime.InteropServices.Marshal.UnsafeAddrOfPinnedArrayElement(bgra, 0), 320, 60, 320 * 4);
+    byte[] FrameFor(TextAntialias asked)
+    {
+        runtime.Fonts.UseTextAntialias(asked);
+        runtime.Step();
+        draw(runtime.DrawList, target);
+        return bgra.ToArray();
+    }
+    // Pixels whose red and blue differ: colour fringes. The light theme's text
+    // is near neutral, so grayscale text has next to none.
+    static int Fringed(byte[] frame)
+    {
+        int n = 0;
+        for (int i = 0; i < frame.Length; i += 4) if (Math.Abs(frame[i] - frame[i + 2]) > 24) n++;
+        return n;
+    }
+
+    var grey = FrameFor(TextAntialias.Grayscale);
+    var extent = Nodes.FindById(runtime.Root, "text")!.Extent;
+    var subpixel = FrameFor(TextAntialias.Subpixel);
+    Eq(extent, Nodes.FindById(runtime.Root, "text")!.Extent, $"{name}: the text lays out the same either way");
+    IsTrue(Fringed(subpixel) > 20 && Fringed(subpixel) > 10 * Fringed(grey), $"{name}: subpixel text has coloured edges ({Fringed(subpixel)} fringed pixels, grayscale {Fringed(grey)})");
+    IsTrue(grey.AsSpan().SequenceEqual(FrameFor(TextAntialias.Grayscale)), $"{name}: back to grayscale, the grayscale frame again");
+}
+
+Run("Subpixel text: Skia draws the edges the text layer asks for", () =>
+{
+    using var skia = new SkiaCpuRenderer();
+    SubpixelContract("skia", skia.Draw);
+});
+
+Run("Subpixel text: the managed rasterizer draws the edges the text layer asks for", () =>
+{
+    using var managed = new ManagedRenderer();
+    SubpixelContract("managed", managed.Draw);
 });
 
 // Groups: a layer composited by a blend mode or through a colour matrix. The
@@ -6723,6 +6980,124 @@ Run("runtime.MultilineTextField: moving the caret past the last row scrolls its 
         $"the wheel moved it, and the caret did not pull it back: {view.TargetViewOffset.Y} after {scrolled}");
 });
 
+// A focused multi-line field of 50 lines ("line 01", ...), `rows` rows tall and
+// 300 px wide; and whether a Page key was left after it.
+(BibuiRuntime Runtime, Box View, BibuiStr Text, Func<bool> PageLeft) MountPages(TextEditState edit, int rows = 10)
+{
+    var text = BibuiStr.FromStrLit(string.Join("\n", Enumerable.Range(1, 50).Select(i => $"line {i:00}")));
+    var runtime = BibuiRuntime.Create();
+    Box view = null!;
+    bool pageLeft = false;
+    runtime.SetBuild(() =>
+    {
+        var parent = runtime.BoxFromId("parent");
+        parent.ChildLayoutAxis = LayoutAxis.Y;
+        parent.Sized(Size.Px(300f), Size.Px(600f));
+        using (runtime.Parent(parent))
+        using (runtime.Parent(FieldFrame(runtime, SemanticSize.ChildrenSum())))
+        using (runtime.SizeY(Bibui.Core.Runtime.TextField.Rows(runtime, rows)))
+        {
+            runtime.Focus("field");
+            view = (Box)runtime.MultilineTextField("field", text, edit).Node;
+        }
+        pageLeft |= runtime.UnconsumedEvents.Any(e => e.Key is Bibui.Core.Key.PageUp or Bibui.Core.Key.PageDown);
+        return parent;
+    }, TestBuild.Window(400, 700));
+    runtime.Step();
+    runtime.Step();
+    return (runtime, view, text, () => { bool left = pageLeft; pageLeft = false; return left; });
+}
+
+int LineOfOffset(BibuiStr text, int offset) => text.Str[..offset].Count('\n');
+
+Run("runtime.MultilineTextField: Page Down and Page Up move a page of lines at the caret's column, and the view with them", () =>
+{
+    var edit = new TextEditState { Cursor = 5, Mark = 5 };   // after "line "
+    var (runtime, view, text, _) = MountPages(edit);
+    float advance = runtime.Fonts.LineAdvance(runtime.FontInScope());
+
+    PressKey(runtime, Bibui.Core.Key.PageDown);
+    Eq(9, LineOfOffset(text, edit.Cursor), "ten rows shown: a page of nine, one kept");
+    Eq(9 * 8 + 5, edit.Cursor, "at the same column");
+    Eq(edit.Cursor, edit.Mark, "nothing selected");
+    IsTrue(MathF.Abs(view.TargetViewOffset.Y - 9 * advance) < 0.01f, $"the view a page down too: {view.TargetViewOffset.Y}");
+
+    PressKey(runtime, Bibui.Core.Key.PageDown, shift: true);
+    Eq(18, LineOfOffset(text, edit.Cursor), "a second page");
+    Eq(9, LineOfOffset(text, edit.Mark), "Shift keeps the mark");
+
+    PressKey(runtime, Bibui.Core.Key.PageUp);
+    PressKey(runtime, Bibui.Core.Key.PageUp);
+    Eq(5, edit.Cursor, "two pages up, on the first line at the column");
+    Eq(0f, view.TargetViewOffset.Y, "and the view at the top");
+    PressKey(runtime, Bibui.Core.Key.PageUp);
+    Eq(0, edit.Cursor, "on the first line, Page Up goes to the start");
+
+    var oneRow = new TextEditState();
+    var (single, _, singleText, _) = MountPages(oneRow, rows: 1);
+    PressKey(single, Bibui.Core.Key.PageDown);
+    Eq(1, LineOfOffset(singleText, oneRow.Cursor), "a field one row tall pages a line, not none");
+});
+
+Run("runtime.MultilineTextField: past the last page, Page Down stops on the last line, then goes to the end", () =>
+{
+    var edit = new TextEditState { Cursor = 45 * 8 + 5, Mark = 45 * 8 + 5 };   // line 46
+    var (runtime, view, text, _) = MountPages(edit);
+    var font = runtime.FontInScope();
+    float bottom = runtime.Fonts.LineHeight(font) + 49 * runtime.Fonts.LineAdvance(font) - view.Extent.Y;
+    PressKey(runtime, Bibui.Core.Key.PageDown);
+    Eq(49 * 8 + 5, edit.Cursor, "the last line, at the column");
+    IsTrue(MathF.Abs(view.TargetViewOffset.Y - bottom) < 0.01f, $"the view on its last page: {view.TargetViewOffset.Y}, not {bottom}");
+    PressKey(runtime, Bibui.Core.Key.PageDown);
+    Eq((int)text.Length, edit.Cursor, "then the end");
+});
+
+Run("runtime.MultilineTextField: two Page Downs in one frame go two pages, the view with them", () =>
+{
+    var edit = new TextEditState();
+    var (runtime, view, text, _) = MountPages(edit);
+    float advance = runtime.Fonts.LineAdvance(runtime.FontInScope());
+    runtime.ProcessEvent(BibUiEvent.FromKey(Bibui.Core.Key.PageDown, false, false));
+    runtime.ProcessEvent(BibUiEvent.FromKey(Bibui.Core.Key.PageDown, false, false));
+    runtime.Step();
+    Eq(18, LineOfOffset(text, edit.Cursor), "two pages");
+    IsTrue(MathF.Abs(view.TargetViewOffset.Y - 18 * advance) < 0.01f, $"the view moved by both: {view.TargetViewOffset.Y}");
+});
+
+Run("runtime.MultilineTextField: Alt+Page Down and Ctrl+Page Down, as the window sends them, are left to the app", () =>
+{
+    var edit = new TextEditState();
+    var (runtime, _, _, pageLeft) = MountPages(edit);
+    runtime.Step([WindowEvent.KeyPress(Bibui.Core.Key.PageDown, KeyModifiers.Alt)]);
+    Eq(0, edit.Cursor, "Alt: the caret stays");
+    IsTrue(pageLeft(), "Alt: the key is the app's");
+    runtime.Step([WindowEvent.KeyPress(Bibui.Core.Key.PageDown, KeyModifiers.Ctrl)]);
+    Eq(0, edit.Cursor, "Ctrl: the caret stays");
+    IsTrue(pageLeft(), "Ctrl: the key is the app's");
+    runtime.Step([WindowEvent.KeyPress(Bibui.Core.Key.PageDown)]);
+    Eq(9 * 8, edit.Cursor, "without either, the window's Page Down pages");
+});
+
+Run("runtime.TextField: a single line leaves Page Up and Page Down to the app", () =>
+{
+    var text = BibuiStr.FromStrLit("Hello, world");
+    var edit = new TextEditState { Cursor = 3, Mark = 3 };
+    var runtime = BibuiRuntime.Create();
+    bool pageLeft = false;
+    runtime.SetBuild(() =>
+    {
+        var parent = runtime.BoxFromId("parent");
+        parent.Sized(Size.Px(300f), Size.Px(100f));
+        runtime.Focus("line");
+        using (runtime.Parent(parent)) runtime.TextField("line", text, edit);
+        pageLeft |= runtime.UnconsumedEvents.Any(e => e.Key == Bibui.Core.Key.PageDown);
+        return parent;
+    }, TestBuild.Window(400, 200));
+    runtime.Step();
+    PressKey(runtime, Bibui.Core.Key.PageDown);
+    IsTrue(edit.Cursor == 3 && pageLeft, "the caret stays, and the key is left");
+});
+
 Run("runtime.TextField: typing edits the caller's buffer; Enter submits and gives focus up", () =>
 {
     var text = BibuiStr.FromStrLit("Hello");
@@ -6751,6 +7126,54 @@ Run("runtime.MultilineTextField: Enter ends the line, and Up goes back to it", (
     PressKey(runtime, Bibui.Core.Key.Up);
     Eq(3, edit.Cursor, "the end of line one, at about the same x");
 });
+
+// A field with "hello" selected, single-line or multi-line, focused or not:
+// the highlights drawn behind its text, and whether a caret is drawn.
+(List<UiColor> Highlights, bool Caret) SelectionDrawn(bool multiline, bool focus)
+{
+    var text = BibuiStr.FromStrLit("hello world");
+    var edit = new TextEditState { Cursor = 5, Mark = 0 };
+    var runtime = BibuiRuntime.Create();
+    runtime.SetBuild(() =>
+    {
+        var parent = runtime.BoxFromId("parent");
+        parent.ChildLayoutAxis = LayoutAxis.Y;
+        parent.Sized(Size.Px(300f), Size.Px(200f));
+        using (runtime.Parent(parent))
+        {
+            if (multiline)
+                using (runtime.SizeY(Bibui.Core.Runtime.TextField.Rows(runtime, 3)))
+                    runtime.MultilineTextField("field", text, edit);
+            else
+                runtime.TextField("field", text, edit);
+        }
+        return parent;
+    }, TestBuild.Window(400, 300));
+    if (focus) runtime.Focus("field");
+    runtime.Step();
+    runtime.Step();
+    Eq(focus, runtime.IsFocused("field"), "focused as asked");
+    var colors = Below(Nodes.FindById(runtime.Root, "field")!).OfType<Box>()
+        .Select(b => b.Style.BackgroundColor).OfType<UiColor>().ToList();
+    var highlight = Bibui.Core.Runtime.TextField.Highlight;
+    var dimmer = highlight.WithAlpha(55 / 255f);
+    return (colors.Where(c => c.Equals(highlight) || c.Equals(dimmer)).ToList(),
+        colors.Any(c => c.Equals(UiColor.TextPrimary)));
+}
+
+foreach (bool multiline in new[] { false, true })
+    Run($"runtime.{(multiline ? "MultilineTextField" : "TextField")}: without focus, the selection is drawn dimmer and no caret; with it, the usual highlight and a caret", () =>
+    {
+        var highlight = Bibui.Core.Runtime.TextField.Highlight;
+        var (unfocused, unfocusedCaret) = SelectionDrawn(multiline, focus: false);
+        Eq(1, unfocused.Count, "unfocused: the selection is drawn");
+        IsTrue(unfocused[0].Equals(highlight.WithAlpha(55 / 255f)), "in the dimmer blue");
+        IsTrue(!unfocusedCaret, "unfocused: no caret");
+        var (focused, focusedCaret) = SelectionDrawn(multiline, focus: true);
+        Eq(1, focused.Count, "focused: the selection is drawn");
+        IsTrue(focused[0].Equals(highlight), "in the usual blue");
+        IsTrue(focusedCaret, "focused: a caret");
+    });
 
 Run("TextField read-only: moves and copies, never edits", () =>
 {
@@ -7537,6 +7960,12 @@ Run("Tokens: MotionEasing.None closes every gap in one step", () =>
 Console.WriteLine();
 Console.WriteLine("Markdown");
 MarkdownTests.Register(Run);
+Console.WriteLine();
+Console.WriteLine("Style runs");
+StyleRunTests.Register(Run);
+Console.WriteLine();
+Console.WriteLine("Styled text field");
+StyledTextFieldTests.Register(Run);
 Console.WriteLine();
 Console.WriteLine("Icon names");
 IconNameTests.Register(Run);

@@ -83,6 +83,153 @@ All notable changes to bibui are recorded here. The format is based on
   (modifiers, `--repeat`), `drag`, `hover`, `scroll`, `click --right/--middle`,
   and `screenshot --id`. While a button is held the agent
   cursor follows the pointer at once, so a drag reads as one.
+
+- **Subpixel text:** `fonts.UseTextAntialias(TextAntialias.Subpixel)` draws
+  text with one coverage per colour stripe of an RGB-striped panel, which
+  keeps thin stems solid on a ~110–140 dpi screen; `Grayscale` stays the
+  default, and right for any other display. It is the text layer's, and every
+  renderer reads it from the frame's draw list (`DrawList.TextAntialias`).
+  Layout is unchanged, and grayscale pixels too. Skia draws it with subpixel
+  edging on surfaces made with an RGB geometry; the managed rasterizer from
+  subpixel masks (`GlyphMasks.PlacedFromGlyphs(..., TextAntialias.Subpixel)`)
+  blended per channel (`Canvas.DrawSubpixel`). Over pixels that are not opaque, both draw it
+  grayscale. It costs about twice as much to draw on the CPU renderers. The
+  gallery takes `--subpixel`.
+- **`Bibui.Glyphs`**, a package of its own: glyphs as coverage masks, for a
+  rasterizer that draws text itself. `GlyphMasks.PlacedFromGlyphs` renders
+  glyphs with FreeType on first use, keeps them in the caller's cache (a
+  dictionary by strike, then by glyph and quarter-pixel phase), and places a
+  run's glyphs in device pixels by Skia's rule; `MaskGamma` is the table to blend them with. The managed
+  rasterizer draws its text with it, from a cache of its own.
+- `Font.FtFace`, `FontStrike.Activate()` and the FreeType binding (`FT`,
+  `Bibui.Text.FreeType.Native`) are public: what a rasterizer loads a strike's
+  glyphs through.
+
+- Page Up and Page Down, without Ctrl or Alt, in a multi-line field: a page
+  of lines, the lines in sight less one, at the caret's column, the view
+  moving with it; Shift selects. `TextActionFlags.PageScan` marks the move as
+  a page.
+- **A text in more than one style, in the text layer:** `StyleRun` (a style
+  from a start on), and `TextLayer.LinesFromText`, `LineFromText` and
+  `WidthFromChars` over runs, beside the ones over one style. A word is
+  measured in the runs it lies in, a space in its run, and a cluster whole,
+  in the run it starts in; styled lines are kept with the others. Text in one
+  style is measured as before.
+
+- **`runtime.StyledTextField`:** a multi-line field with `TextStyleRange`s,
+  ranges of its text in a colour or a `FontWeight` of their own, for syntax
+  in an editor, sorted and not overlapping. Lines, the caret and the pointer
+  follow each range's face; the field's edits shift the caller's ranges in
+  place. `StyledTextState` is what it keeps between frames, the caller's.
+
+- **Markdown source spans:** `MarkdownBlock.SourceStart` and `SourceEnd`, the
+  lines of the source each block came from, markers included.
+
+- **Italics:** `FontWeight.Italic` and `FontWeight.BoldItalic`, beside
+  `Regular` and `Bold`, set a text in its family's italic:
+  `runtime.Text(text, weight: FontWeight.Italic)`, or
+  `runtime.BeginFontFace(weight: FontWeight.BoldItalic)`. Inter Italic and
+  Inter SemiBold Italic are embedded beside the upright faces, opened the
+  first time italic text is asked for. `FontRegistry.Register(family, files…)`
+  and `RegisterFromEmbeddedResource(family, assembly, names…)` register a
+  family's files in one call, each at the weight and slant it says it is (its
+  OS/2 table); `IsRegistered(family)` says whether any is. A family with no
+  italic is set upright in its own face. `Bibui.Text`, and so a Native AOT app
+  or a browser download, grows by about 840 KB.
+
+### Changed
+
+- **Breaking:** rendering glyphs into masks is no longer the text layer's.
+  `FontStrike.GetMask`, `PlaceGlyph` and `Place` are gone, and `GlyphMask`,
+  `PlacedGlyph` and `MaskGamma` moved from `Bibui.Text.FreeType` to
+  `Bibui.Glyphs`: use `GlyphMasks.PlacedFromGlyphs(cache, strike, ...)` with
+  a cache of your own. `TextColor` is gone; `MaskGamma.Table(r, g, b)`
+  takes the colour. Pixels are unchanged.
+
+- Page Up and Page Down without Ctrl or Alt are `Navigate` events with
+  `TextActionFlags.PageScan`, as Up and Down are `Navigate`; they were
+  `Press`. A handler that filters on `Kind == Press` no longer sees them,
+  focused field or not; filter on `IsKeyDown`, as the docs ask. A focused
+  multi-line field takes them; a single-line field leaves them to the app.
+
+- A text field without focus, single-line or multi-line, keeps its selection
+  in sight in a dimmer blue (half the alpha), with no caret; it hid it. A field
+  that keeps a selection after losing focus, to another field or on Enter or
+  Escape, now shows it.
+
+- The Markdown viewer sets emphasis in italic, and strong emphasis inside it
+  in the semibold italic; both were in the upright face. Italic is narrower
+  than upright, so a paragraph with emphasis can break into lines
+  differently.
+
+- A family registered with `FontRegistry` is set in its file nearest the
+  weight asked for, the heavier on a tie; a weight it has no file for was set
+  in Inter. A family whose only file is a 400 is now set in it where the theme
+  asks for 600, not in Inter SemiBold.
+
+- **Breaking:** `Bibui.Testing` is `Nodes`: `Nodes.FindById(root, id)` finds a
+  node under a root you hand it, and `Nodes.Centre(node)` is where a person
+  would click it. `BibuiPage` is gone: a test runs the app's loop itself —
+  `BeginBuild` with the window events a mouse and keyboard would send, the
+  build, `EndBuild` — and reads the tree the app built into. The package no
+  longer depends on `Bibui.Raster.Skia`.
+- **Breaking:** `BibuiRuntime.FindById` and `DispatchClick` are gone. Find a
+  node with `Nodes.FindById` under the app's own root; click it with a press
+  and a release at its centre, as a window would send them.
+- **Breaking:** `BIBUI_PROFILE` prints nothing: time the build, the renderer's
+  `Draw` and the window's `EndDraw` in the app's own loop.
+- `test.tree` has the runtime's root at the top, a box the window's size with
+  no id, also when the app built one node.
+- `runtime.FontOf(text)`: the font a text is set in, in the frame's theme,
+  so measuring its content in it is the width layout gave it.
+- The gallery's layout check measures a text in its own weight: a bold label
+  was measured as regular, and could be cut without being reported.
+
+### Removed
+
+- **Breaking:** a font file's weight given by hand: `FontRegistry.Register(family,
+  weight, bytes)`, `RegisterFromEmbeddedResource(family, weight, assembly,
+  resourceName)` and `IsRegistered(family, weight)`; and `TextEngine.Register`,
+  `Resolve` and `Strike(family, weight, sizePx)`, which nothing in bibui used.
+  Register a family's files with `Register(family, files…)` or
+  `RegisterFromEmbeddedResource(family, assembly, names…)`; each file's weight
+  and slant are read from the file. `IsRegistered(family)` takes the family
+  alone. A TrueType collection (`.ttc`) or a WOFF/WOFF2 file, which only the
+  numbered `Register` took, can no longer be registered. Removed without a
+  deprecated release first, so the next release is a major one
+  ([versioning](docs/versioning.md)).
+
+- **Breaking: the test server is gone; `TestPort` replaces it.** `BibuiTestServer`,
+  `BIBUI_TEST_SERVER` and `BIBUI_TEST_SERVER_OUT`, `WorkflowClient`,
+  `BibuiAppOptions.TestServer` and `TestServerPort`, and `BibuiApp.TestServer`.
+  A `BibuiApp` opens no port: an app that wants one references `Bibui.Automation`
+  and opens a `TestPort`. The samples open one with `BIBUI_TEST_PORT=1`, and the
+  gallery's page walk is `samples/component-gallery/test_all_pages.sh`.
+- **Breaking: the test server no longer records video.** `start_recording` and
+  `stop_recording` are gone from `BibuiTestServer`, and `StartRecording` and
+  `StopRecording` from `WorkflowClient`. Encoding video is not the test
+  server's job: an app that wants a recording takes screenshots, or captures
+  its window with a tool of its own.
+
+### Fixed
+
+- `ScrollList`: the wheel up at the top, or past it, no longer moves what is
+  shown down. The first row jumped down by each notch and eased back, a
+  flicker for as long as the wheel turned.
+
+## [1.1.0] - 2026-11-06
+
+The window separated from the runtime, text on a layer of its own, and focus
+kept by the runtime. A window opens, frames and presents without knowing the
+runtime, and the app's loop is `while (app.WaitForFrame()) Frame();`. Text is
+walked into runs once and wrapped from them, emoji included, in a package of
+its own (`Bibui.Text`). A text field takes focus on a press and gives it up on
+Enter or Escape, with no focus state in the app. Lists of rows build only
+those in sight (`RowScrollList`, `ScrollList`). This release changes and
+removes public API; each change below says what to use instead.
+
+### Added
+
 - **RowScrollList** (`runtime.BeginRowScrollList`, `EndRowScrollList`): the
   list of rows of one pitch, building only those in sight, by rows or by
   pixels (`ScrollBy`). It eases.
@@ -170,23 +317,6 @@ All notable changes to bibui are recorded here. The format is based on
   `TextWrap`, `TextMetrics`; and `Bibui.Core.FreeType` is `Bibui.Text.FreeType`.
   Code that names one adds `using Bibui.Text;`. `runtime.Text(...)`, the
   components and `runtime.Fonts` are where they were.
-- **Breaking:** `Bibui.Testing` is `Nodes`: `Nodes.FindById(root, id)` finds a
-  node under a root you hand it, and `Nodes.Centre(node)` is where a person
-  would click it. `BibuiPage` is gone: a test runs the app's loop itself —
-  `BeginBuild` with the window events a mouse and keyboard would send, the
-  build, `EndBuild` — and reads the tree the app built into. The package no
-  longer depends on `Bibui.Raster.Skia`.
-- **Breaking:** `BibuiRuntime.FindById` and `DispatchClick` are gone. Find a
-  node with `Nodes.FindById` under the app's own root; click it with a press
-  and a release at its centre, as a window would send them.
-- **Breaking:** `BIBUI_PROFILE` prints nothing: time the build, the renderer's
-  `Draw` and the window's `EndDraw` in the app's own loop.
-- `test.tree` has the runtime's root at the top, a box the window's size with
-  no id, also when the app built one node.
-- `runtime.FontOf(text)`: the font a text is set in, in the frame's theme,
-  so measuring its content in it is the width layout gave it.
-- The gallery's layout check measures a text in its own weight: a bold label
-  was measured as regular, and could be cut without being reported.
 
 - The gallery's ScrollList page shows both lists; the showcase's target queue
   is a RowScrollList.
@@ -262,17 +392,6 @@ All notable changes to bibui are recorded here. The format is based on
 - **Breaking:** `Fonts.Face(family, weight)`, and `DrawContext.LineBox` and
   `BlockHeight`, which took a family's name. Use `Fonts.LineHeight(font)` with
   a font from `runtime.FontInScope()`.
-- **Breaking: the test server is gone; `TestPort` replaces it.** `BibuiTestServer`,
-  `BIBUI_TEST_SERVER` and `BIBUI_TEST_SERVER_OUT`, `WorkflowClient`,
-  `BibuiAppOptions.TestServer` and `TestServerPort`, and `BibuiApp.TestServer`.
-  A `BibuiApp` opens no port: an app that wants one references `Bibui.Automation`
-  and opens a `TestPort`. The samples open one with `BIBUI_TEST_PORT=1`, and the
-  gallery's page walk is `samples/component-gallery/test_all_pages.sh`.
-- **Breaking: the test server no longer records video.** `start_recording` and
-  `stop_recording` are gone from `BibuiTestServer`, and `StartRecording` and
-  `StopRecording` from `WorkflowClient`. Encoding video is not the test
-  server's job: an app that wants a recording takes screenshots, or captures
-  its window with a tool of its own.
 - **Breaking:** `SurfaceOptions`, `runtime.Surface`, `runtime.ResizeSurface`
   and `runtime.BeginBuild(events)`: a frame is built on a `WindowFrame`
   (`runtime.BeginBuild(window, events)`). The rounding rule is
@@ -980,7 +1099,8 @@ before it was published.
   pipeline.
 - The `Bibui.Contracts` and `Bibui.Runtime` packages (merged into `Bibui`).
 
-[Unreleased]: https://github.com/Navisurg/bibui/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/Navisurg/bibui/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/Navisurg/bibui/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Navisurg/bibui/compare/v0.10.1...v1.0.0
 [0.10.1]: https://github.com/Navisurg/bibui/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/Navisurg/bibui/compare/v0.9.3...v0.10.0

@@ -3,13 +3,14 @@ using System.Runtime.InteropServices;
 namespace Bibui.Text.FreeType.Native;
 
 /// <summary>
-/// The slice of libfreetype.so.6 the engine needs. Struct fields are read by
+/// The slice of libfreetype.so.6 the engine needs, and a rasterizer that renders
+/// a strike's glyphs itself (Bibui.Glyphs). Struct fields are read by
 /// offset rather than mirrored as C# structs, because only a handful are touched.
 /// The offsets are LP64 (x86-64 and arm64 Linux), or ILP32 for wasm32, and were checked with offsetof
 /// against the freetype2 2.14.3 headers; FT_FaceRec, FT_GlyphSlotRec and
 /// FT_Bitmap are public structs whose layout FreeType 2.x keeps stable.
 /// </summary>
-internal static unsafe partial class FT
+public static unsafe partial class FT
 {
     private const string Lib = "libfreetype.so.6";
 
@@ -18,6 +19,7 @@ internal static unsafe partial class FT
     public const int LOAD_FORCE_AUTOHINT = 1 << 5;
     public const int LOAD_IGNORE_GLOBAL_ADVANCE_WIDTH = 1 << 9;
     public const int LOAD_TARGET_NORMAL = 0;
+    public const int LOAD_TARGET_LCD = 3 << 16;     // FT_LOAD_TARGET_(FT_RENDER_MODE_LCD)
 
     // FT_FaceRec.face_flags
     public const long FACE_FLAG_SCALABLE = 1 << 0;
@@ -25,6 +27,7 @@ internal static unsafe partial class FT
     public const long FACE_FLAG_COLOR = 1 << 14;
 
     public const int RENDER_MODE_NORMAL = 0;
+    public const int RENDER_MODE_LCD = 3;
 
     // Offsets for LP64 (x86-64, arm64) and ILP32 (wasm32, where FT_Long and
     // pointers are 4 bytes; checked with offsetof under Emscripten 3.1.56).

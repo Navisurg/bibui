@@ -43,6 +43,10 @@ public sealed class Fonts : IDisposable
     // compare one key and skip the dictionary.
     internal FontStyle? LastStyle;
 
+    // The edges asked for (UseTextAntialias): only handed down, the painter
+    // copying it into each frame's draw list. Measuring never reads it.
+    internal TextAntialias TextAntialias;
+
     // ── This frame's runs ────────────────────────────────────────────────────
 
     // A per-frame run cache, keyed by the Text itself rather than a hash of its
@@ -118,6 +122,13 @@ public sealed class Fonts : IDisposable
     /// </summary>
     public void UseClusterFont(Bibui.Text.FreeType.FontData font) => TextLayer.ClusterFaceFromData(this, font);
 
+    /// <summary>
+    /// Asks for text's edges to be drawn <paramref name="antialias"/> from the next
+    /// frame on: grayscale, the default, or subpixel, for an RGB-striped panel.
+    /// Layout is the same either way.
+    /// </summary>
+    public void UseTextAntialias(TextAntialias antialias) => TextAntialias = antialias;
+
     // ── Public: line metrics in a Font ───────────────────────────────────────
 
     /// <summary>
@@ -134,6 +145,16 @@ public sealed class Fonts : IDisposable
     /// </summary>
     public float LineAdvance(in Font font) => TextLayer.LineAdvanceFromSize(font.Size);
 
+}
+
+/// <summary>
+/// How text's glyph edges are asked to be drawn: one coverage a pixel, or one per
+/// colour stripe of the panel, which keeps thin stems solid at small sizes.
+/// </summary>
+public enum TextAntialias : byte
+{
+    Grayscale,
+    Subpixel,
 }
 
 /// <summary>
@@ -281,3 +302,14 @@ internal sealed class WrapNode
 /// line is the one that ends at the text's end; its Next is its End.
 /// </summary>
 public readonly record struct TextLine(int Start, int End, int Next);
+
+/// <summary>
+/// One run of a text set in more than one style: from <see cref="Start"/> until
+/// the next run's start, or the text's end, the text is set in <see cref="Style"/>.
+/// A styled text is given as its runs in order, the first starting at 0; a run
+/// may be empty (its start the next one's). Each run's piece is measured as a
+/// text of its own set beside the one before it. A cluster is never split: one
+/// that a run starts inside is measured whole in the run it starts in, and the
+/// run takes over after it.
+/// </summary>
+public readonly record struct StyleRun(int Start, FontStyle Style);

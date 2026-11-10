@@ -23,12 +23,14 @@ done
 # If no explicit version, build one from the csproj Version + worktree name
 if [[ -z "$VERSION" ]]; then
   BASE_VERSION="$(grep -oPm1 '(?<=<Version>)[^<]+' "$SCRIPT_DIR/Directory.Build.props")"
-  VERSION="${BASE_VERSION:-1.0.0}-${WORKTREE_NAME}"
+  VERSION="${BASE_VERSION:-1.1.0}-${WORKTREE_NAME}"
 fi
 
 PROJECTS=(
   # The text layer the core lays text out with: fonts, runs, line breaking.
   "bibui-text/bibui-text.csproj"
+  # Glyph masks rendered with FreeType: the managed raster backend's text.
+  "bibui-glyphs/bibui-glyphs.csproj"
   "bibui-core/bibui-core.csproj"
   "bibui-gl/bibui-gl.csproj"
   "bibui-raster-skia/bibui-raster-skia.csproj"

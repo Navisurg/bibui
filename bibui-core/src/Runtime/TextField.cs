@@ -19,6 +19,11 @@ namespace Bibui.Core.Runtime;
 public static class TextField
 {
     internal static readonly UiColor Highlight = UiColor.Rgba(59, 130, 246, 110);
+    // The selection of a field without focus: the same blue, dimmer.
+    internal static readonly UiColor UnfocusedHighlight = Highlight.WithAlpha(55 / 255f);
+    // A hundredth of a line of slack in counting the lines a view shows, so a
+    // view sized to n lines shows n.
+    private const float RowSlack = 0.01f;
     internal const float CaretWidth = 2f;
     internal const string Dots = "\u2026";
     internal const float DotsGap = 2f;   // between a cut line and its "…"
@@ -135,7 +140,7 @@ public static class TextField
     // [lo, hi) in the line's offsets — the selected one in a box with the
     // highlight behind it, so layout puts the highlight under its glyphs.
     internal static void DrawLine(BibuiRuntime runtime, ReadOnlySpan<char> line, int lo, int hi,
-        TextColor color)
+        TextColor color, UiColor highlight)
     {
         if (lo > 0) Part(runtime, line[..lo], color);
         if (hi > lo)
@@ -144,7 +149,7 @@ public static class TextField
             selection.ChildLayoutAxis = LayoutAxis.X;
             selection.SizeX = SemanticSize.ChildrenSum();
             selection.SizeY = SemanticSize.ParentPct(1f);
-            selection.Style.BackgroundColor = Highlight;
+            selection.Style.BackgroundColor = highlight;
             using (runtime.Parent(selection)) Part(runtime, line[lo..hi], color);
         }
         if (hi < line.Length) Part(runtime, line[hi..], color);
@@ -184,7 +189,19 @@ public static class TextField
         var style = TextLayer.StyleFromFont(runtime.Fonts, font, font.Scale);
         float before = TextLayer.WidthFromChars(runtime.Fonts, line[..lo], style, font.Scale);
         if (caret == hi && hi > lo) before += TextLayer.WidthFromChars(runtime.Fonts, line[lo..hi], style, font.Scale);
+        DrawCaretAt(runtime, view, before, top, height, edited);
+    }
 
+    // The lines a page moves in a view: those it showed, one line's height then
+    // an advance for each more, less one. At least one, so a field one row tall
+    // still pages (0 would leave the key to the app), and one before the first
+    // layout.
+    internal static int PageRows(float viewHeight, float lineHeight, float lineAdvance)
+        => Math.Max(1, (int)MathF.Floor((viewHeight - lineHeight) / lineAdvance + RowSlack));
+
+    // The same, at x from the line's start, measured by the caller.
+    internal static void DrawCaretAt(BibuiRuntime runtime, Box view, float before, float top, SemanticSize height, bool edited)
+    {
         // The caret follows the cursor: 60 halvings a second by default, half the way each frame at 60 Hz.
         float rate = edited ? 1f : runtime.Rates.Follow;
         float easedX = runtime.Animate(view.Id!, "caret-x", before, rate);
@@ -198,11 +215,15 @@ public static class TextField
     }
 
     // Applies and eats the frame's events of the given kinds, in order. A move
-    // between lines is the field's; the rest is TextOp's. Answers whether the
-    // text changed.
+    // between lines is the field's; the rest is TextOp's. A page is pageRows
+    // lines; with pageRows 0 (a single line) a page is left to the app, not
+    // eaten. pagedLines is how many lines the frame's pages moved the caret,
+    // down when positive, for the field to move its view as far. Answers
+    // whether the text changed.
     internal static bool ApplyEdits(BibuiRuntime runtime, BibuiStr text, TextEditState edit, uint kinds,
-        Font font, float wrapWidth, TextWrap wrap)
+        Font font, float wrapWidth, TextWrap wrap, int pageRows, out int pagedLines)
     {
+        pagedLines = 0;
         bool edited = false;
         Span<char> charBuf = stackalloc char[TextOp.MaxCharsPerCodePoint];
         foreach (var ev in runtime.UnconsumedEvents)
@@ -210,7 +231,8 @@ public static class TextField
             if ((kinds & 1u << (int)ev.Kind) == 0) continue;
             if (ev.Kind == BibUiEventKind.Navigate && ev.DeltaY != 0)
             {
-                MoveVertically(runtime, font, text, edit, wrapWidth, wrap, ev);
+                if ((ev.Flags & TextActionFlags.PageScan) != 0 && pageRows == 0) continue;
+                pagedLines += MoveVertically(runtime, font, text, edit, wrapWidth, wrap, ev, pageRows);
                 ev.Eat();
                 continue;
             }
@@ -240,18 +262,22 @@ public static class TextField
     }
 
     // Up or down a line, by the sign of ev.DeltaY, to the char nearest the
-    // caret's x on that line. With no line there — above the first, below the
-    // last, or anywhere in a single line — the start or end of the text.
-    // Shift keeps the mark.
-    internal static void MoveVertically(BibuiRuntime runtime, Font font, BibuiStr text, TextEditState edit,
-        float wrapWidth, TextWrap wrap, BibUiEvent ev)
+    // caret's x on that line; with PageScan, pageRows lines, or as many as
+    // there are. With no line there — the caret already on the first line, or
+    // the last, or anywhere in a single line — the start or end of the text.
+    // Shift keeps the mark. Answers how many lines a page moved the caret
+    // (0 for a line, or to the start or end), for the field to move its view
+    // as far, so the caret keeps its place on screen.
+    internal static int MoveVertically(BibuiRuntime runtime, Font font, BibuiStr text, TextEditState edit,
+        float wrapWidth, TextWrap wrap, BibUiEvent ev, int pageRows)
     {
         var fonts = runtime.Fonts;
         var style = TextLayer.StyleFromFont(fonts, font, font.Scale);
         var lines = TextLayer.LinesFromText(fonts, text.Str, style, font.Scale, wrapWidth, wrap);
+        bool page = (ev.Flags & TextActionFlags.PageScan) != 0;
         int on = LineOf(lines, edit.Cursor);
-        int to = on + Math.Sign(ev.DeltaY);
-        if (to < 0 || to >= lines.Length)
+        int to = Math.Clamp(on + Math.Sign(ev.DeltaY) * (page ? pageRows : 1), 0, lines.Length - 1);
+        if (to == on)
         {
             edit.Cursor = ev.DeltaY > 0 ? (int)text.Length : 0;
         }
@@ -261,6 +287,7 @@ public static class TextField
             edit.Cursor = lines[to].Start + CharAtX(fonts, font, text.Str[lines[to].Start..lines[to].End], caretX);
         }
         if ((ev.Flags & TextActionFlags.KeepMark) == 0) edit.Mark = edit.Cursor;
+        return page && to != on ? to - on : 0;
     }
 
     // The line an offset is on: the last that starts at or before it.
@@ -309,7 +336,7 @@ public static class TextFieldExtensions
             HandlePointer(runtime, font, interaction, text.Str, edit, pointerX, focused);
         }
 
-        bool edited = focused && ApplyEdits(runtime, text, edit, events, font, float.PositiveInfinity, TextWrap.Words);
+        bool edited = focused && ApplyEdits(runtime, text, edit, events, font, float.PositiveInfinity, TextWrap.Words, 0, out _);
         if (focused) EndingKeys(runtime, ref interaction, submits: (events & 1u << (int)BibUiEventKind.Text) != 0);
 
         // An empty buffer shows the placeholder, in a quieter colour, the same way.
@@ -317,10 +344,10 @@ public static class TextFieldExtensions
         ReadOnlySpan<char> shown = empty ? placeholder : text.Str;
         TextColor color = empty ? TextColor.Secondary : textColor;
 
-        // Not focused: no caret and nothing highlighted. Empty: the caret is
-        // before the placeholder, which is not text to select.
-        int caret = focused && !empty ? Math.Clamp(edit.Cursor, 0, shown.Length) : 0;
-        int mark = focused && !empty ? Math.Clamp(edit.Mark, 0, shown.Length) : 0;
+        // Not focused: no caret, and the selection drawn dimmer. Empty: the
+        // caret is before the placeholder, which is not text to select.
+        int caret = !empty ? Math.Clamp(edit.Cursor, 0, shown.Length) : 0;
+        int mark = !empty ? Math.Clamp(edit.Mark, 0, shown.Length) : 0;
         int lo = Math.Min(caret, mark), hi = Math.Max(caret, mark);
 
         // Edited, the caret is kept in sight; otherwise the line shows from its start.
@@ -335,7 +362,7 @@ public static class TextFieldExtensions
 
         using (runtime.Parent(view))
         {
-            DrawLine(runtime, shown, lo, hi, color);
+            DrawLine(runtime, shown, lo, hi, color, focused ? Highlight : UnfocusedHighlight);
             // Draw carret last so it appears over text
             if (focused) DrawCaret(runtime, view, font, shown, lo, hi, caret, top: 0f, SemanticSize.Pixels(lineHeight), edited);
         }
@@ -389,7 +416,14 @@ public static class TextFieldExtensions
             edit.Cursor += lineStart; edit.Mark += lineStart;
         }
 
-        bool edited = focused && ApplyEdits(runtime, text, edit, events, font, room, wrap);
+        // A page is the lines the view showed last frame less one, kept from the
+        // page before (PageRows). A field sized to its text shows all of it, so
+        // its page goes to its end. The view moves as far as the pages moved the
+        // caret; its clamp keeps it in range.
+        int pagedLines = 0;
+        bool edited = focused && ApplyEdits(runtime, text, edit, events, font, room, wrap, PageRows(view.Extent.Y, lineHeight, lineAdvance), out pagedLines);
+        if (pagedLines != 0)
+            view.TargetViewOffset = view.TargetViewOffset with { Y = view.TargetViewOffset.Y + pagedLines * lineAdvance };
         if (focused) EndingKeys(runtime, ref interaction, submits: false);
 
         // An empty buffer shows the placeholder, in a quieter colour, the same way.
@@ -398,10 +432,10 @@ public static class TextFieldExtensions
         TextColor color = empty ? TextColor.Secondary : textColor;
         var lines = TextLayer.LinesFromText(runtime.Fonts, shown, style, font.Scale, room, wrap);
 
-        // Not focused: no caret and nothing highlighted. Empty: the caret is
-        // before the placeholder, which is not text to select.
-        int caret = focused && !empty ? Math.Clamp(edit.Cursor, 0, shown.Length) : 0;
-        int mark = focused && !empty ? Math.Clamp(edit.Mark, 0, shown.Length) : 0;
+        // Not focused: no caret, and the selection drawn dimmer. Empty: the
+        // caret is before the placeholder, which is not text to select.
+        int caret = !empty ? Math.Clamp(edit.Cursor, 0, shown.Length) : 0;
+        int mark = !empty ? Math.Clamp(edit.Mark, 0, shown.Length) : 0;
         int lo = Math.Min(caret, mark), hi = Math.Max(caret, mark);
 
         using var inView = runtime.Parent(view);
@@ -423,7 +457,8 @@ public static class TextFieldExtensions
             int selectionStart = Math.Clamp(lo, line.Start, line.End) - line.Start;
             int selectionEnd = Math.Clamp(hi, line.Start, line.End) - line.Start;
             using (runtime.Parent(row))
-                DrawLine(runtime, shown[line.Start..line.End], selectionStart, selectionEnd, color);
+                DrawLine(runtime, shown[line.Start..line.End], selectionStart, selectionEnd, color,
+                    focused ? Highlight : UnfocusedHighlight);
         }
 
         // Draw carret last so it appears over text: on its line as on a single line, at that line's place.
