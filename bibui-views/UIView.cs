@@ -321,7 +321,7 @@ public sealed class UIView<TCtx> where TCtx : struct
     static bool Same(in Value value, in Value choice)
     {
         var c = Bare(choice);
-        if (ModelEval.IsNode(value) || ModelEval.IsNode(c)) return value.Id == c.Id && value.Id != 0;
+        if (ModelEval.IsNode(value) || ModelEval.IsNode(c)) return value.Id[0] == c.Id[0] && value.Id[0] != 0;
         return value.Kind == c.Kind && value.Kind switch
         {
             EvalKind.Text => value.AsText == c.AsText,

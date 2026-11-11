@@ -84,16 +84,36 @@ public enum Status : byte { Produced, Pending, UnknownName, NoMember, NoPart, No
 public enum EvalKind : byte { None, Int, Real, Bool, Text, Parts, Function, LensFunc, Address, Opaque }
 
 /// <summary>
+/// Where a value is, past <see cref="Value.At"/>: four numbers, each type's to encode as it likes (rad's space keys,
+/// u64s[3], are so): a model node's id in [0]; a layer's key and where in what it names (a node's key in [0] and [1],
+/// a byte offset in [2], how deep in [3]). Compared as its numbers, without boxing.
+/// </summary>
+[System.Runtime.CompilerServices.InlineArray(4)]
+public struct ValueId : IEquatable<ValueId>
+{
+    long _first;
+
+    public static ValueId Of(long first) { var id = default(ValueId); id[0] = first; return id; }
+
+    public readonly bool Equals(ValueId other) => this[0] == other[0] && this[1] == other[1] && this[2] == other[2] && this[3] == other[3];
+    public override readonly bool Equals(object? o) => o is ValueId other && Equals(other);
+    public override readonly int GetHashCode() => HashCode.Combine(this[0], this[1], this[2], this[3]);
+}
+
+/// <summary>
 /// A result: what it is (<see cref="Type"/>), and where it is or what it holds, read only by its
 /// type's hooks: a value is a location plus the type that knows how to read it, never the data itself. Read as "in <see cref="Holder"/>, at
 /// <see cref="At"/>, while it is still <see cref="Id"/>": a model node is its tree, its slot and its
-/// id; a struct record, the list holding it and its index there; a class record, the object itself.
-/// A number is in <see cref="At"/> (an int, a bool) or <see cref="Real"/>, a text in
-/// <see cref="Holder"/>. <c>default</c> is None: nothing there (a node gone, a key never written, a
-/// step its type has no hook for).
+/// id (Id[0]); a struct record, the list holding it and its index there; a class record, the object itself; a
+/// layer's value, what its type encodes in Id (four numbers, its own). A number is in <see cref="At"/> (an int, a
+/// bool) or <see cref="Real"/>, a text in <see cref="Holder"/>. <c>default</c> is None: nothing there (a node gone,
+/// a key never written, a step its type has no hook for).
 /// </summary>
-public readonly record struct Value(EvalType? Type, long At, long Id, double Real, object? Holder)
+public readonly record struct Value(EvalType? Type, long At, ValueId Id, double Real, object? Holder)
 {
+    /// <summary>A value whose Id is one number (a model node's id; 0 for none): the rest 0.</summary>
+    public Value(EvalType? type, long at, long id, double real, object? holder) : this(type, at, ValueId.Of(id), real, holder) { }
+
     public int Address { get; init; }    // where it is, when it is somewhere: an address in the evaluator's table (Addresses), in some Place; 0 for none
     public string? Text { get; init; }   // a text's: itself
     public Status Status { get; init; }  // whether it is what was asked for (Produced), or why not; Holder: what that is about
@@ -194,7 +214,7 @@ public static class EvalTypes
     public static readonly EvalType Text = new() { Name = "text", Kind = EvalKind.Text };
 
     /// <summary>A node, by its id (a field naming one, an address literal $15): read through, the node it names in the model being evaluated (ModelEval).</summary>
-    public static readonly EvalType Node = new() { Name = "node", Kind = EvalKind.Address, Text = (in Value v) => $"${v.Id}" };
+    public static readonly EvalType Node = new() { Name = "node", Kind = EvalKind.Address, Text = (in Value v) => $"${v.Id[0]}" };
     /// <summary>An expression held as a value (a panel's lens): printed as written, not evaluated.</summary>
     public static readonly EvalType Expression = new() { Name = "expr", Kind = EvalKind.Opaque, Text = (in Value v) => v.Holder is Expr e ? Exprs.Text(e) : "none" };
     /// <summary>An object held as a value (a list in a row, a text buffer): as it is.</summary>
@@ -321,7 +341,7 @@ public static class Eval
     public static Value View(in Value v, EvalContext ctx)
     {
         if (v.Type is not { } type || ctx.Viewing.Contains(type)) return v;
-        if (!(ctx.NodeViewRules.Count > 0 && ctx.NodeViewRules.TryGetValue((type, v.Id), out var view)) && !ctx.ViewRules.TryGetValue(type, out view)) return v;
+        if (!(ctx.NodeViewRules.Count > 0 && ctx.NodeViewRules.TryGetValue((type, v.Id[0]), out var view)) && !ctx.ViewRules.TryGetValue(type, out view)) return v;
         ctx.Viewing.Add(type);
         var outer = ctx.DynamicVar;
         ctx.DynamicVar = v;
@@ -485,7 +505,7 @@ public static class Eval
         if (l.Kind == EvalKind.Text && r.Kind == EvalKind.Text) return l.AsText == r.AsText;
         if (EvalTypes.Bare(l.Type) != EvalTypes.Bare(r.Type)) return false;
         if (l.IsNone) return true;
-        return l.At == r.At && l.Id == r.Id && (l.Kind == EvalKind.Parts ? true : Equals(l.Holder, r.Holder));
+        return l.At == r.At && l.Id.Equals(r.Id) && (l.Kind == EvalKind.Parts ? true : Equals(l.Holder, r.Holder));
     }
 
     // A call's arguments, evaluated, on the stack.

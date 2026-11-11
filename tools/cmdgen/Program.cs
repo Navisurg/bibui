@@ -1273,8 +1273,8 @@ static void RowModule(StringBuilder code, string row, string tid, RecordDeclarat
             "Bool" => ($"v.Kind == {C}.EvalKind.Bool", "v.AsBool"),
             "String" when Enums.ByName.ContainsKey(TypeName(p)) => ($"v.Kind == {C}.EvalKind.Text && global::System.Array.IndexOf({type}Names.All, v.AsText) >= 0", "v.AsText"),
             "String" => ($"v.Kind == {C}.EvalKind.Text", "v.AsText"),
-            "Id" => ($"v.Type == {C}.EvalTypes.Node && !{type}.From(t, new {C}.NodeId(v.Id)).IsNone", $"{type}.From(t, new {C}.NodeId(v.Id))"),
-            "Handle" => ($"v.Type == {C}.EvalTypes.Node", $"new {C}.NodeId(v.Id)"),
+            "Id" => ($"v.Type == {C}.EvalTypes.Node && !{type}.From(t, new {C}.NodeId(v.Id[0])).IsNone", $"{type}.From(t, new {C}.NodeId(v.Id[0]))"),
+            "Handle" => ($"v.Type == {C}.EvalTypes.Node", $"new {C}.NodeId(v.Id[0])"),
             "Expr" => ($"v.Type == {C}.EvalTypes.Expression", $"(v.Holder as {C}.Expr)"),
             _ => ($"v.Type == {C}.EvalTypes.Object", "v.Holder"),
         };

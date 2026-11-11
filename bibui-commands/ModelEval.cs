@@ -90,8 +90,8 @@ public static class ModelEval
                 PartName = i => PartName(schema, k, i),
                 Members = k.Shape?.Members,
                 Fields = k.Shape?.Fields ?? [],
-                Text = (in Value v) => $"{k.Name} {new NodeId(v.Id)}",
-                Label = (in Value v) => $"{k.Name} {new NodeId(v.Id)}",
+                Text = (in Value v) => $"{k.Name} {new NodeId(v.Id[0])}",
+                Label = (in Value v) => $"{k.Name} {new NodeId(v.Id[0])}",
             };
             types.Named[k.Name] = types.Kinds[k.Index]!;
         }
@@ -212,7 +212,7 @@ public static class ModelEval
             (in Value _, ReadOnlySpan<Value> args, Expr.Call _) =>
                 args.Length == 1 && EvalTypes.Bare(args[0].Type) is { } field && types.Fields.ContainsKey(field)
                     ? Node(types, tree(), Nodes.SlotOf(tree(), Places.KeyOf(ctx, place, args[0].Address))) : Value.None));
-        ctx.AddressLiterals[EvalTypes.Node] = at => tree() is var t && Node(types, t, Nodes.SlotOf(t, new NodeId(at.Id))) is { IsNone: false } node
+        ctx.AddressLiterals[EvalTypes.Node] = at => tree() is var t && Node(types, t, Nodes.SlotOf(t, new NodeId(at.Id[0]))) is { IsNone: false } node
             ? node : Value.None with { Status = Status.NodeGone };
     }
 
@@ -239,10 +239,10 @@ public static class ModelEval
     /// </summary>
     public static bool IsNode(in Value v) =>
         Eval.Current?.Model is { } model && model.Tree() is var t && EvalTypes.Bare(v.Type) is { } type
-        && Nodes.At(t, (int)v.At) is var n && n.Id.Value == v.Id && n.Kind < model.Types.Kinds.Length && model.Types.Kinds[n.Kind] == type;
+        && Nodes.At(t, (int)v.At) is var n && n.Id.Value == v.Id[0] && n.Kind < model.Types.Kinds.Length && model.Types.Kinds[n.Kind] == type;
 
     /// <summary>The id of a node found by an evaluation: what its row and its view state are kept by; none for anything else.</summary>
-    public static NodeId IdOf(in Value v) => Eval.Load(v) is var n && IsNode(n) ? new(n.Id) : default;
+    public static NodeId IdOf(in Value v) => Eval.Load(v) is var n && IsNode(n) ? new(n.Id[0]) : default;
 
     /// <summary>
     /// The node and key of a field found by an evaluation, to pass to a command that writes there: the node
@@ -254,7 +254,7 @@ public static class ModelEval
             ? (Places.KeyOf(ctx, model.Place, v.Address), key) : (default, null);
 
     // The node a value names in its tree, or 0 when it is gone (its slot released, maybe reused).
-    static int Slot(in Value of) => TreeNow() is { } t && Nodes.At(t, (int)of.At).Id.Value == of.Id ? (int)of.At : 0;
+    static int Slot(in Value of) => TreeNow() is { } t && Nodes.At(t, (int)of.At).Id.Value == of.Id[0] ? (int)of.At : 0;
 
     /// <summary>The tree and slot of the node <paramref name="v"/> is, in the tree its context reads: for code that works on the tree (a node's row, its context for a command); (an empty tree, 0) for anything else.</summary>
     public static (ModelStore Tree, int Slot) NodeOf(in Value v)
@@ -352,7 +352,7 @@ public static class ModelEval
     /// <summary>A handle field's read (its type's Read hook, cmdgen's): the node its id names, read through the model's Place; none once that is gone, or its own node is.</summary>
     public static Value ReadNode(in Value at) =>
         Eval.Current is { Model: { } model } ctx && Addresses.Read(ctx, at.Address) is { Type: var type } id && type == EvalTypes.Node
-            && model.Tree() is var t ? Node(model.Types, t, Nodes.SlotOf(t, new NodeId(id.Id))) : Value.None;
+            && model.Tree() is var t ? Node(model.Types, t, Nodes.SlotOf(t, new NodeId(id.Id[0]))) : Value.None;
 
     /// <summary>
     /// The context node.set evaluates its value in (<see cref="Set"/>): the model's symbols over
@@ -396,7 +396,7 @@ public static class ModelEval
             Addresses.Begin(ctx.Addresses, t.Clock.Gen);
             ctx.DynamicVar = Node(model.Types, t, slot);
             var got = Eval.Load(Eval.Run(value, ctx));
-            v = IsNode(got) ? Value.Of(new NodeId(got.Id)) : got;   // a node, as a handle field holds it: its id
+            v = IsNode(got) ? Value.Of(new NodeId(got.Id[0])) : got;   // a node, as a handle field holds it: its id
             (Eval.Current, ctx.DynamicVar) = (outer, outerIt);
             if (v.IsNone) return false;
         }

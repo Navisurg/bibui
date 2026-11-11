@@ -385,9 +385,9 @@ public static class ModelJson
         if (v.Type == EvalTypes.Node)
         {
             // Said to be a node once per object: a change's old and new share one "kind".
-            json.WriteString(name, new NodeId(v.Id).ToString());
+            json.WriteString(name, new NodeId(v.Id[0]).ToString());
             if (name == "value") json.WriteString("kind", "handle");
-            if (!Nodes.Holds(t, new NodeId(v.Id))) json.WriteBoolean(name == "value" ? "gone" : name + "Gone", true);
+            if (!Nodes.Holds(t, new NodeId(v.Id[0]))) json.WriteBoolean(name == "value" ? "gone" : name + "Gone", true);
             return;
         }
         switch (v.Kind)

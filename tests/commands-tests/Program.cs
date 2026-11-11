@@ -474,7 +474,7 @@ Run("Value: a row's field read by key is a Value, as the evaluator's: a number, 
     Eq(0.55, Value.Of(0.55).AsReal, "a real");
     Eq(true, Value.Of(true).AsBool, "a bool");
     Eq("#5E5E66", Value.Of("#5E5E66").AsText, "a text");
-    Eq(true, Value.Of(id) is { Type: var node, Id: 7 } && node == EvalTypes.Node, "a node, by its id");
+    Eq(true, Value.Of(id) is { Type: var node } v7 && v7.Id[0] == 7 && node == EvalTypes.Node, "a node, by its id");
     Eq("$7", Exprs.ValueText(Value.Of(id)), "printed as an address");
     Eq("", Value.Of(-7).AsText, "an int read as a text: none");
 });
@@ -1156,7 +1156,7 @@ static bool SameExpr(Expr a, Expr b) => (a, b) switch
     (Expr.Member x, Expr.Member y) => x.Key == y.Key && SameExpr(x.Of, y.Of),
     (Expr.Index x, Expr.Index y) => SameExpr(x.Of, y.Of) && SameExpr(x.At, y.At),
     (Expr.Call x, Expr.Call y) => SameExpr(x.Callee, y.Callee) && x.Args.Length == y.Args.Length && x.Args.Zip(y.Args).All(z => SameExpr(z.First, z.Second)),
-    (Expr.Lit x, Expr.Lit y) => x.Value.Type == y.Value.Type && x.Value.At == y.Value.At && x.Value.Id == y.Value.Id
+    (Expr.Lit x, Expr.Lit y) => x.Value.Type == y.Value.Type && x.Value.At == y.Value.At && x.Value.Id.Equals(y.Value.Id)
                                && (x.Value.Real == y.Value.Real || double.IsNaN(x.Value.Real) && double.IsNaN(y.Value.Real)) && Equals(x.Value.Holder, y.Value.Holder),
     (Expr.Not x, Expr.Not y) => SameExpr(x.Of, y.Of),
     (Expr.Binary x, Expr.Binary y) => x.Op == y.Op && SameExpr(x.Left, y.Left) && SameExpr(x.Right, y.Right),
