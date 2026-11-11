@@ -88,6 +88,11 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
   `MarkdownDocument.Parse`: every line break in a paragraph breaks the line,
   as in mail and chat, rather than only one after two spaces or a backslash.
   Off by default, as CommonMark has it.
+- `runtime.Markdown` and `runtime.MarkdownEditor` take a `drawBlock`
+  (`MarkdownBlockDraw`): the app draws a block its own way, such as an image or
+  a diagram from a fenced code block, spaced as the block it stands for, and
+  answers false for the viewer to draw it. In the editor a press on it edits
+  its source.
 
 ### Changed
 

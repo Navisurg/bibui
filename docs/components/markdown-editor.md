@@ -17,7 +17,8 @@ public static MarkdownEditorWidget MarkdownEditor(
     MarkdownEditState state,
     float? width = null,
     ComponentSize textSize = ComponentSize.Md,
-    bool keepLineBreaks = false)
+    bool keepLineBreaks = false,
+    MarkdownBlockDraw? drawBlock = null)
 
 public sealed class MarkdownEditState
 {
@@ -36,6 +37,7 @@ public readonly record struct MarkdownEditorWidget(Box Node, string? ClickedLink
 | `width` | The view's width. With null, it is as wide as its parent. It is as tall as its parent and scrolls. |
 | `textSize` | Body text size, and the field's. Headings use the steps above it. |
 | `keepLineBreaks` | Every line break in a paragraph breaks the line when rendered, as [Markdown](markdown.md)'s option does. |
+| `drawBlock` | Draws the blocks the app draws its own way, as for the viewer ([Blocks the app draws](markdown.md#blocks-the-app-draws)). A press on such a block edits its source, as on any other. |
 
 ## Behaviour
 
