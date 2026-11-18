@@ -232,6 +232,7 @@ Run("Arrays: a value in a space, its type nested arrays over a number; indexing 
     };
     var lenses = new LensTable();
     ctx.Add(Lenses.Text.Name, new Value(lenses.Callable, 0, 0, 0, Lenses.Text));
+    ctx.Add(Lenses.Rows.Name, new Value(lenses.Callable, 0, 0, 0, Lenses.Rows));
     var type = Arrays.Array(2, Arrays.Array(3, EvalTypes.U16));
     Eq(true, ReferenceEquals(type, Arrays.Array(2, Arrays.Array(3, EvalTypes.U16))), "interned: the same type");
     ctx.Add("a", Eval.InSpace(type, space, 0));
@@ -256,6 +257,7 @@ Run("Arrays: a value in a space, its type nested arrays over a number; indexing 
     Eq(true, Eval.RangeOf(seen, out var through) && through == new SpaceRange(space, 0, 12), "a lensed array's range: through its lens");
     Eq("text", Run("text(a)[1]").Type?.Lens?.Func.Name, "a lensed array's part: seen through the lens still");
     Eq(5L, Run("text(a)[1][2]").AsInt, "and its element, read");
+    Eq(true, Run("rows(1, a, a[1])[1]").Type?.Lens is null, "a lens over another set (rows) leaves its parts as they are, arrays too");
 
     ctx.ReadSpace = (in EvalSpace _, long _, Span<byte> _) => false;
     Eq(Status.Pending, Run("a[0][0]").Status, "bytes not there yet: pending");

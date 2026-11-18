@@ -200,10 +200,14 @@ public static class Lenses
         };
     }
 
-    // A lensed type's index with no hook of its lens's own: what it shows indexed; an array's part is seen through the
-    // lens still (range(a, 0, 1)[270], ranged, as a lensed array's parts are), anything else as it is.
-    static IndexHook? OverParts(Lens lens, IndexHook? inner) => inner is null ? null : (in Value v, in Value at) =>
-        inner(v with { Type = lens.Inner }, at) is var part && Arrays.IsArray(EvalTypes.Bare(part.Type)) ? Over(lens, part) : part;
+    // A lensed type's index with no hook of its lens's own: what it shows, indexed. A lens over an array stays on its
+    // parts (range(a, 0, 1)[270] is ranged still); over any other set (rows, a list), a part is as it is.
+    static IndexHook? OverParts(Lens lens, IndexHook? inner)
+    {
+        if (inner is null) return null;
+        if (!Arrays.IsArray(EvalTypes.Bare(lens.Inner))) return (in Value v, in Value at) => inner(v with { Type = lens.Inner }, at);
+        return (in Value v, in Value at) => Over(lens, inner(v with { Type = lens.Inner }, at));
+    }
 
     /// <summary><paramref name="part"/> seen through <paramref name="lens"/>: the lens applied again, to a part of what it showed (its type made once, in the lens's table).</summary>
     public static Value Over(Lens lens, in Value part) => Apply(lens.Table, lens.Func, part, lens.Call);
