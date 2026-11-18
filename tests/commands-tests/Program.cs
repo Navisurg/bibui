@@ -230,13 +230,14 @@ Run("Arrays: a value in a space, its type nested arrays over a number; indexing 
         ReadSpace = (in EvalSpace s, long offset, Span<byte> into) =>
             s == space && offset >= 0 && offset + into.Length <= bytes.Length && bytes.AsSpan((int)offset, into.Length).TryCopyTo(into),
     };
+    Eval.Select(ctx);
     var lenses = new LensTable();
     ctx.Add(Lenses.Text.Name, new Value(lenses.Callable, 0, 0, 0, Lenses.Text));
     ctx.Add(Lenses.Rows.Name, new Value(lenses.Callable, 0, 0, 0, Lenses.Rows));
     var type = Arrays.Array(2, Arrays.Array(3, EvalTypes.U16));
     Eq(true, ReferenceEquals(type, Arrays.Array(2, Arrays.Array(3, EvalTypes.U16))), "interned: the same type");
     ctx.Add("a", Eval.InSpace(type, space, 0));
-    Value Run(string text) => Eval.Run(ExpParser.Parse(text, out _)!, ctx);
+    Value Run(string text) => Eval.Run(ExpParser.Parse(text, out _)!);
 
     Eq(2L, Eval.Count(Run("a")), "its count");
     Eq("u16 2 × 3", Exprs.ValueText(Run("a")), "printed: its number type and its shape");
@@ -278,6 +279,7 @@ Run("Place generations: the model's is its generation, moved by a command that c
     // An apply that adds an item for Counter_IncrementBy, and changes nothing for Counter_Peek.
     var model = new Model<Context>((t, cmd, in _, _) => { if (cmd is TestCmd.Counter_IncrementBy) ItemId.New(t, ListsOrNew(t)); }, tree: ShelfKinds.NewTree());
     var ctx = new EvalContext();
+    Eval.Select(ctx);
     ModelEval.AddSymbols(ctx, ModelEval.MakeEvalTypes(ShelfKinds.Schema), () => model.Tree);
     Places.AddListing(ctx);
     PlaceInfo Named(string name) => ctx.Places.Find(p => p.Name == name)!;
@@ -287,10 +289,10 @@ Run("Place generations: the model's is its generation, moved by a command that c
     gen = Named("model").Gen();
     model.Do(new TestCmd.Counter_Peek());
     Eq(gen, Named("model").Gen(), "a command that changed nothing: not moved");
-    Eval.Run(Exprs.Name("root").Get("lists").Get("item").At(0).Get("name"), ctx);
+    Eval.Run(Exprs.Name("root").Get("lists").Get("item").At(0).Get("name"));
     Eq(gen, Named("model").Gen(), "read: not moved");
     Eq(0L, Named(Places.ListingName).Gen(), "places, given none: never");
-    Eq(gen, Addresses.Gen(ctx, Eval.Run(Exprs.Name("root"), ctx).Address), "an address's: its Place's");
+    Eq(gen, Addresses.Gen(ctx, Eval.Run(Exprs.Name("root")).Address), "an address's: its Place's");
 });
 
 Run("rows: a value as the expressions it is given, a part each, it the value, each seen through its own lens; stepped by name, the value's own", () =>
@@ -300,17 +302,18 @@ Run("rows: a value as the expressions it is given, a part each, it the value, ea
     SetName(t, Nodes.New(t, lists, ShelfKinds.Item), "a");
     var types = ModelEval.MakeEvalTypes(ShelfKinds.Schema);
     var ctx = new EvalContext();
+    Eval.Select(ctx);
     ModelEval.AddSymbols(ctx, types, () => t);
     var lenses = new LensTable();
     foreach (var lens in new[] { Lenses.Text, Lenses.Rows }) ctx.Add(lens.Name, new Value(lenses.Callable, 0, 0, 0, lens));
     var item = Exprs.Name("root").Get("lists").Get("item").At(0);
 
-    var seen = Eval.Run(Exprs.Call("rows", item, Exprs.It.Get("name"), Exprs.Call("text", Exprs.It.Get("weight"))), ctx);
+    var seen = Eval.Run(Exprs.Call("rows", item, Exprs.It.Get("name"), Exprs.Call("text", Exprs.It.Get("weight"))));
     Eq("rows", seen.Type?.Lens?.Func.Name, "seen through rows");
     Eq(2L, Eval.Count(seen), "a part per expression past it");
-    Eq("\"a\"", Exprs.ValueText(TextView.Bare(Eval.At(seen, 0, ctx))), "a part: its expression, it the value");
-    Eq("text", Eval.At(seen, 1, ctx).Type?.Lens?.Func.Name, "each seen through its own lens");
-    Eq("\"a\"", Exprs.ValueText(TextView.Bare(Eval.Member(seen, "name", ctx))), "by name: the value's own member");
+    Eq("\"a\"", Exprs.ValueText(TextView.Bare(Eval.At(seen, 0))), "a part: its expression, it the value");
+    Eq("text", Eval.At(seen, 1).Type?.Lens?.Func.Name, "each seen through its own lens");
+    Eq("\"a\"", Exprs.ValueText(TextView.Bare(Eval.Member(seen, "name"))), "by name: the value's own member");
 });
 
 Run("Own view rules: a node's own rule is a view_rule child of it; it wins over its kind's for that node only; built into the context each frame", () =>
@@ -320,6 +323,7 @@ Run("Own view rules: a node's own rule is a view_rule child of it; it wins over 
     var (a, b) = (ItemId.New(t, lists), ItemId.New(t, lists));
     var types = ModelEval.MakeEvalTypes(ShelfKinds.Schema);
     var ctx = new EvalContext();
+    Eval.Select(ctx);
     ModelEval.AddSymbols(ctx, types, () => t);
     var lenses = new LensTable();
     ctx.Add(Lenses.Text.Name, new Value(lenses.Callable, 0, 0, 0, Lenses.Text));
@@ -329,14 +333,14 @@ Run("Own view rules: a node's own rule is a view_rule child of it; it wins over 
     var rule = ModelEval.ViewRuleFromNode(t, a);
     Eq(true, !rule.IsNone && Nodes.At(t, Nodes.SlotOf(t, rule)).Parent == a.SlotIn(t), "a view_rule child of the node");
     ModelEval.FillViewRulesFromModel(ctx, types, t);
-    Eq("text", Eval.Run(items.At(0), ctx).Type?.Lens?.Func.Name, "the node: seen through its own rule");
-    Eq(null, Eval.Run(items.At(1), ctx).Type?.Lens, "another of its kind: not");
-    Eq(null, Eval.Run(items, ctx).Type?.Lens, "nor the set holding it");
+    Eq("text", Eval.Run(items.At(0)).Type?.Lens?.Func.Name, "the node: seen through its own rule");
+    Eq(null, Eval.Run(items.At(1)).Type?.Lens, "another of its kind: not");
+    Eq(null, Eval.Run(items).Type?.Lens, "nor the set holding it");
 
     ModelEval.SetViewRuleForNode(t, null, a, null);
     Eq(true, ModelEval.ViewRuleFromNode(t, a).IsNone, "released: none");
     ModelEval.FillViewRulesFromModel(ctx, types, t);
-    Eq(null, Eval.Run(items.At(0), ctx).Type?.Lens, "removed: its kind's again (none here)");
+    Eq(null, Eval.Run(items.At(0)).Type?.Lens, "removed: its kind's again (none here)");
 });
 
 Run("Typed ids by node: a node's children of a kind (First, Next; none past the last), a typed id where a NodeId is taken, a release by id total", () =>
@@ -780,8 +784,9 @@ Run("ModelValue: an expression field holds an Expr, said so by the schema and pr
     Eq(rule, new ShelfTables(t).Roots.FromId(RootId.At(t, Nodes.Root)).Rule, "read back: the same expression");
     Eq(EvalKind.Opaque, Schemas.Of(ShelfKinds.Schema, Kinds.Root)!.Shape!.Members!.First(m => m.Name == "rule").Type.Kind, "the schema's type for it: opaque, printed as written");
     var ctx = new EvalContext();
+    Eval.Select(ctx);
     ModelEval.AddSymbols(ctx, ModelEval.MakeEvalTypes(ShelfKinds.Schema), () => t);
-    Eq("root.lists.item[0]", Exprs.ValueText(Eval.Run(Exprs.Name("root").Get("rule"), ctx)), "the evaluator prints it, not evaluates it");
+    Eq("root.lists.item[0]", Exprs.ValueText(Eval.Run(Exprs.Name("root").Get("rule"))), "the evaluator prints it, not evaluates it");
     long changes = t.Clock.Changes;
     SetRule(t, rule);
     Eq(changes, t.Clock.Changes, "set to the same expression: no edit");
@@ -795,11 +800,12 @@ Run("Parts: a node, a list and a record are parts; a node is told from them by M
     SetRule(t, Exprs.Name("root"));
     var types = ModelEval.MakeEvalTypes(ShelfKinds.Schema);
     var ctx = new EvalContext();
+    Eval.Select(ctx);
     ModelEval.AddSymbols(ctx, types, () => t);
-    var list = Eval.Run(Exprs.Name("root").Get("lists").Get("item"), ctx);
-    var item = Eval.Run(Exprs.Name("root").Get("lists").Get("item").At(0), ctx);
-    var name = Eval.Run(Exprs.Name("root").Get("lists").Get("item").At(0).Get("name"), ctx);
-    var rule = Eval.Load(Eval.Run(Exprs.Name("root").Get("rule"), ctx));
+    var list = Eval.Run(Exprs.Name("root").Get("lists").Get("item"));
+    var item = Eval.Run(Exprs.Name("root").Get("lists").Get("item").At(0));
+    var name = Eval.Run(Exprs.Name("root").Get("lists").Get("item").At(0).Get("name"));
+    var rule = Eval.Load(Eval.Run(Exprs.Name("root").Get("rule")));
     Eq(EvalKind.Parts, list.Kind, "a list: parts");
     Eq(EvalKind.Parts, item.Kind, "a node: parts");
     Eq(EvalKind.Opaque, rule.Kind, "an expression: opaque");
@@ -820,6 +826,7 @@ Run("Lenses: called, the value seen through the lens; lenses stack; arguments sp
     SetName(t, Nodes.New(t, lists, ShelfKinds.Item), "b");
     var types = ModelEval.MakeEvalTypes(ShelfKinds.Schema);
     var ctx = new EvalContext();
+    Eval.Select(ctx);
     var lenses = new LensTable();
     Eval.AddBuiltinFunctionSymbols(ctx);
     ModelEval.AddSymbols(ctx, types, () => t);
@@ -832,7 +839,7 @@ Run("Lenses: called, the value seen through the lens; lenses stack; arguments sp
     var items = Exprs.Name("root").Get("lists").Get("item");
 
     // A lens: the same value, its type carrying the lens, its kind and steps what it shows'.
-    var table = Eval.Run(Exprs.Call("table", items, Exprs.It.Get("name")), ctx);
+    var table = Eval.Run(Exprs.Call("table", items, Exprs.It.Get("name")));
     Eq(EvalKind.Parts, table.Kind, "a table of parts is parts");
     Eq(2L, table.Type!.Count!(table), "its steps are what it shows'");
     Eq("table", table.Type.Lens!.Func.Name, "its lens");
@@ -840,46 +847,49 @@ Run("Lenses: called, the value seen through the lens; lenses stack; arguments sp
     Eq("table(root.lists.item, it.name)", Exprs.Text(table.Type.Lens.Call), "the call as written, kept");
     var call = Exprs.Call("table", items, Exprs.It.Get("name"));
     int made = lenses.LensedTypes.Count;
-    var once = Eval.Run(call, ctx);
-    Eq(true, ReferenceEquals(once.Type, Eval.Run(call, ctx).Type), "the same call again: the same type, from the lens table's cache");
+    var once = Eval.Run(call);
+    Eq(true, ReferenceEquals(once.Type, Eval.Run(call).Type), "the same call again: the same type, from the lens table's cache");
     Eq(made + 1, lenses.LensedTypes.Count, "made once, on the first miss");
 
     // Stacked: both kept, each with its own arguments.
-    var both = Eval.Run(Exprs.Call("crop", Exprs.Call("table", items, Exprs.It.Get("name")), Exprs.Lit(1)), ctx);
+    var both = Eval.Run(Exprs.Call("crop", Exprs.Call("table", items, Exprs.It.Get("name")), Exprs.Lit(1)));
     Eq(true, Lenses.Of(both, crop) is { Once.Length: 1 } && Lenses.Of(both, Lenses.Table) is { PerPart.Length: 1 }, "a lens over a lens keeps both");
     Eq(types.Sets[ShelfKinds.Item], EvalTypes.Bare(both.Type), "under both, the list");
-    Eq("1", Exprs.ValueText(Eval.Run(Lenses.Of(both, crop)!.Once[0], ctx)), "a once argument, kept as written, evaluated when asked");
+    Eq("1", Exprs.ValueText(Eval.Run(Lenses.Of(both, crop)!.Once[0])), "a once argument, kept as written, evaluated when asked");
 
     // A view rule: every value of the type seen through it, wherever it is read; raw(x) without it. Kept
     // in the evaluation context (EvalContext.ViewRules), not on the type.
     var name = types.ByField[("item", "name")];
     ctx.ViewRules.Add(name, Exprs.Call("text", Exprs.It));
-    var seen = Eval.Run(items.At(0).Get("name"), ctx);
+    var seen = Eval.Run(items.At(0).Get("name"));
     Eq("text", seen.Type?.Lens?.Func.Name, "a field read: seen through its view rule");
     Eq(EvalKind.Text, seen.Kind, "a leaf: read where it was stepped to, by the node's shape");
     Eq("\"a\"", Exprs.ValueText(seen with { Type = EvalTypes.Bare(seen.Type) }), "its value");
     Eq(true, seen.Address != 0 && ModelEval.AddressOf(types, seen) is ({ } on, "name") && on == Nodes.IdOf(t, Nodes.Child(t, ListsOrNew(t), ShelfKinds.Item)), "kept where it is: its node and key, from its address");
-    Eq(null, Eval.Run(Exprs.Call("raw", items.At(0).Get("name")), ctx).Type?.Lens, "raw: without its view");
-    Eq("text", Eval.At(Eval.Run(items.At(0), ctx), 0, ctx).Type?.Lens?.Func.Name, "a part, x[0] (Eval.At): seen through its view too");
-    var item = Eval.Run(items.At(0), ctx);
+    Eq(null, Eval.Run(Exprs.Call("raw", items.At(0).Get("name"))).Type?.Lens, "raw: without its view");
+    Eq("text", Eval.At(Eval.Run(items.At(0)), 0).Type?.Lens?.Func.Name, "a part, x[0] (Eval.At): seen through its view too");
+    var item = Eval.Run(items.At(0));
     var byHook = item.Type!.Member!(item, "name");   // a field read by its hook, as a settings row reads one
     Eq(null, byHook.Type?.Lens, "read by its hook: not yet seen through its view");
-    Eq("text", Eval.View(byHook, ctx).Type?.Lens?.Func.Name, "Eval.View: seen through it, as a drawer sees it");
+    Eq("text", Eval.View(byHook).Type?.Lens?.Func.Name, "Eval.View: seen through it, as a drawer sees it");
     var other = new EvalContext();
+    Eval.Select(other);
     ModelEval.AddSymbols(other, types, () => t);
-    Eq(null, Eval.Run(Exprs.Name("root").Get("lists").Get("item").At(0).Get("name"), other).Type?.Lens, "another context, the same types: not seen through this one's views");
+    Eq(null, Eval.Run(Exprs.Name("root").Get("lists").Get("item").At(0).Get("name")).Type?.Lens, "another context, the same types: not seen through this one's views");
+    Eval.Select(ctx);
     ctx.ViewRules.Remove(name);
 
     // A data lens: its steps in place of what it shows', for whoever reads it.
     var first = new LensFunc { Name = "first", Count = (in Value _) => 1 };
     lenses.ByName.Add(first.Name, first);
     ctx.Add(first.Name, new Value(lenses.Callable, 0, 0, 0, first));
-    Eq("1", Exprs.ValueText(Eval.Run(Exprs.Call("count", Exprs.Call("first", items)), ctx)), "count through a data lens: its own");
+    Eq("1", Exprs.ValueText(Eval.Run(Exprs.Call("count", Exprs.Call("first", items)))), "count through a data lens: its own");
 });
 
 Run("Addresses: a Place's start at a key (the layer's own, kept by the Place) and the steps from it, interned; the evaluator steps by a type's shape, reading only leaves, through the Place's reader; dropped on a new generation, the Places kept", () =>
 {
     var ctx = new EvalContext();
+    Eval.Select(ctx);
     var table = ctx.Addresses;
     // A hand-made layer: shelves of items, each shelf by its key. Its shape is data; its reader is its own.
     var itemType = new EvalType { Name = "shelf_item", Kind = EvalKind.Parts, Members = [("name", EvalTypes.Text), ("weight", EvalTypes.Real)] };
@@ -905,7 +915,7 @@ Run("Addresses: a Place's start at a key (the layer's own, kept by the Place) an
         return args.Length == 1;
     });
     Eval.AddBuiltinFunctionSymbols(ctx);
-    Value Run(Expr e) => Eval.Load(Eval.Run(e, ctx));
+    Value Run(Expr e) => Eval.Load(Eval.Run(e));
     var s0 = Exprs.Call("shelf", Exprs.Lit(0));
     var s1 = Exprs.Call("shelf", Exprs.Lit(1));
 
@@ -918,7 +928,7 @@ Run("Addresses: a Place's start at a key (the layer's own, kept by the Place) an
     Eq("\"b\"", Exprs.ValueText(Run(s0.Get("items").At(1).Get("name"))), "an element's member");
     Eq("1.5", Exprs.ValueText(Run(s0.Get("items").At(1).Get("weight"))), "and another");
     Eq(true, Run(s0.Get("items").At(2)).IsNone, "past its last: none");
-    Eq(true, Eval.At(items, 1, ctx).Address == Run(s0.Get("items").At(1)).Address, "the same steps, however reached: the same address");
+    Eq(true, Eval.At(items, 1).Address == Run(s0.Get("items").At(1)).Address, "the same steps, however reached: the same address");
     Eq(true, Run(s0).Address != Run(s1).Address, "another key: another address");
     Eq(new ShelfKey(1), Places.KeyOf(ctx, shelf, Run(s1.Get("items").At(0)).Address), "an address's key: the layer's own, from its start's Place");
 
@@ -946,13 +956,14 @@ Run("Addresses: a Place's start at a key (the layer's own, kept by the Place) an
 Run("Places: XFromAddress gives back the object an address ends in, as it is; the zero value for one that ends in none", () =>
 {
     var ctx = new EvalContext();
+    Eval.Select(ctx);
     var corner = new Corner { Label = "east" };
     var town = new Library { Name = "town", Books = [new("a", 10, 0.5), new("b", 20, 0.7)], Corner = corner };
     town.Loans.Items[0] = new("c", 30, 1.0);
     town.Loans.Count = 1;
     LibraryLayerPlaces.Add(ctx, new Dictionary<int, Library> { [1] = town });
     Eval.Select(ctx);
-    int At(Expr e) => Eval.Run(e, ctx).Address;
+    int At(Expr e) => Eval.Run(e).Address;
     var lib = Exprs.Call(LibraryLayerPlaces.FindName, Exprs.Lit(1));
 
     Eq(true, ReferenceEquals(town, ctx.LibraryFromAddress(At(lib))), "a keyed Place's root: the object its query gives");
@@ -968,13 +979,14 @@ Run("Places: XFromAddress gives back the object an address ends in, as it is; th
 Run("Places from [Place<K, D>]: cmdgen writes the registration, each data's shape and reader, and its key's packer; entered by name, listed in places", () =>
 {
     var ctx = new EvalContext();
+    Eval.Select(ctx);
     var town = new Library { Name = "town", Books = [new("a", 10, 0.5), new("b", 20, 0.7)], Years = [1999, 2004] };
     town.Loans.Items[0] = new("c", 30, 1.0);
     town.Loans.Count = 1;
     var libraries = new Dictionary<int, Library> { [1] = town };
     Eval.AddBuiltinFunctionSymbols(ctx);
     LibraryLayerPlaces.Add(ctx, libraries);   // cmdgen's: library(id), lobby
-    string Text(Expr e) => Exprs.ValueText(Eval.Load(Eval.Run(e, ctx)));
+    string Text(Expr e) => Exprs.ValueText(Eval.Load(Eval.Run(e)));
     var lib = Exprs.Call(LibraryLayerPlaces.FindName, Exprs.Lit(1));
 
     Eq("\"town\"", Text(lib.Get("name")), "a leaf of the data");
@@ -992,9 +1004,9 @@ Run("Places from [Place<K, D>]: cmdgen writes the registration, each data's shap
     Eq("\"by the window\"", Text(Exprs.Name(LibraryLayerPlaces.LobbyName).Get("label")), "and the keyless Place's, read the same");
     Eq("none", Text(Exprs.Call("library", Exprs.Lit(2)).Get("name")), "a key the layer has not: none");
     Eq("none", Text(Exprs.Call("library", Exprs.Lit("one")).Get("name")), "arguments that make no key: none");
-    var book = Eval.Run(lib.Get("books").At(0), ctx);
+    var book = Eval.Run(lib.Get("books").At(0));
     Eq(3L, Eval.Count(book), "a record by shape: its parts are its members");
-    Eq("\"a\"", Exprs.ValueText(Eval.Load(Eval.At(book, 0, ctx))), "its member at an address");
+    Eq("\"a\"", Exprs.ValueText(Eval.Load(Eval.At(book, 0))), "its member at an address");
     Eq("pages", LibraryEval.Type.Members![1].Type.PartType!.Members![1].Name, "the shape is data: the data's members, its list's part's members");
 
     var places = Exprs.Name(Places.ListingName);
@@ -1052,6 +1064,7 @@ Run("View rules: in the tree a model starts with (the schema's: NodeKinds.NewTre
     var model = new Model<Context>((_, _, in _, _) => { }, tree: ShelfKinds.NewTree());   // an app's apply that knows nothing of view rules
     var types = ModelEval.MakeEvalTypes(ShelfKinds.Schema);
     var ctx = new EvalContext();
+    Eval.Select(ctx);
     var (item, zoom) = (types.Kinds[ShelfKinds.Item]!, types.ByField[("frame", "zoom")]);
     var framed = Exprs.Call("frame", Exprs.It);
     void Fill() => ModelEval.FillViewRulesFromModel(ctx, types, model.Tree);
@@ -1097,6 +1110,7 @@ Run("View rules: a node's own, by the same built-in command (Model.SetViewRuleFo
     model.Lenses = lenses;
     var types = ModelEval.MakeEvalTypes(ShelfKinds.Schema);
     var ctx = new EvalContext();
+    Eval.Select(ctx);
     var item = types.Kinds[ShelfKinds.Item]!;
     var framed = Exprs.Call("frame", Exprs.It);
     var lists = ListsOrNew(model.Tree);
@@ -1156,7 +1170,8 @@ Run("node.set: a built-in; its value an expression over the model alone, `it` th
     model.SetField(new NodeId(9999), "name", Exprs.Lit("x"));        // a node gone
     model.Run();
     Eq(gen, model.Gen, "each refused: nothing written");
-    var frames = new EvalContext();   // the context a frame selected: a node.set run mid-frame (Model.Do) leaves it selected
+    var frames = new EvalContext();
+    Eval.Select(frames);   // the context a frame selected: a node.set run mid-frame (Model.Do) leaves it selected
     Eval.Select(frames);
     model.SetField(a, "name", Exprs.Lit("again"));
     model.Run();
@@ -1169,8 +1184,9 @@ Run("Fields: a frame's, each sort an editable field may be: a range's and a pick
     var schema = ShelfKinds.Schema;
     var types = ModelEval.MakeEvalTypes(schema);
     var ctx = new EvalContext();
+    Eval.Select(ctx);
     ModelEval.AddSymbols(ctx, types, () => t);
-    string Zoom() => Exprs.ValueText(Eval.Run(Exprs.Name("root").Get("frame").Get("zoom"), ctx));
+    string Zoom() => Exprs.ValueText(Eval.Run(Exprs.Name("root").Get("frame").Get("zoom")));
     Eq("none", Zoom(), "no frame: none");
     var fr = FrameId.New(t, Nodes.Root);
     Eq("1", Zoom(), "a frame: its default before it is set");
@@ -1199,25 +1215,25 @@ Run("Fields: a frame's, each sort an editable field may be: a range's and a pick
     var framed = types.ByField[("frame", "framed")];
     Eq(true, framed.Choices is { Holder: null, Address: 0 }, "its type's choices: made once, with the type; no tree, no address of their own");
     Eq(ShelfKinds.Item, ModelEval.KindOf(framed.Choices), "the kind they are every node of: what the field may name (the schema's ref)");
-    var field = Eval.Run(Exprs.Name("root").Get("frame").Get("framed"), ctx);
+    var field = Eval.Run(Exprs.Name("root").Get("frame").Get("framed"));
     Eq(2L, Eval.Count(Lenses.ChoicesOf(field)), "read in the tree the context reads (its Model's), as every model value is: its two items");
     var fromSchema = ctx.ViewRules[zoom];
     ctx.ViewRules[zoom] = Exprs.Call("text", Exprs.It);
     var lenses = new LensTable();
     ctx.Add(Lenses.Text.Name, new Value(lenses.Callable, 0, 0, 0, Lenses.Text));
     var setting = Exprs.Name("root").Get("frame").Get("zoom");
-    Eq("text", Eval.Run(setting, ctx).Type?.Lens?.Func.Name, "the field's one type, its view, before it is set");
+    Eq("text", Eval.Run(setting).Type?.Lens?.Func.Name, "the field's one type, its view, before it is set");
     Eq(true, ModelEval.Set(t, writing, fr.Id, "zoom", Exprs.Lit(2.0)), "set at the node, by its key");
-    Eq("text", Eval.Run(setting, ctx).Type?.Lens?.Func.Name, "the same type, its view, after");
-    Eq<(bool, string?)>((true, "zoom"), ModelEval.AddressOf(types, Eval.Run(setting, ctx)) is var (n, k) ? (Nodes.At(t, Nodes.SlotOf(t, n)).Kind == ShelfKinds.Frame, k) : default, "its address: the node (the frame), and the key");
+    Eq("text", Eval.Run(setting).Type?.Lens?.Func.Name, "the same type, its view, after");
+    Eq<(bool, string?)>((true, "zoom"), ModelEval.AddressOf(types, Eval.Run(setting)) is var (n, k) ? (Nodes.At(t, Nodes.SlotOf(t, n)).Kind == ShelfKinds.Frame, k) : default, "its address: the node (the frame), and the key");
     // A lens's argument, with `it` the field it is applied to: owner(it), the node it is on.
     ctx.Add(Lenses.Range.Name, new Value(lenses.Callable, 0, 0, 0, Lenses.Range));
     ctx.ViewRules[zoom] = Exprs.Call("range", Exprs.It, Exprs.Lit(0), Exprs.Call(ModelEval.OwnerName, Exprs.It).Get("zoom"));
-    var slid = Eval.Run(setting, ctx);
+    var slid = Eval.Run(setting);
     ctx.DynamicVar = Value.Of("unrelated");   // what `it` was before: not what the argument sees
-    Eq("2", Exprs.ValueText(Lenses.Arg(Lenses.Of(slid, Lenses.Range)!, 1, slid, ctx)), "its max: owner(it).zoom, read through, `it` the field");
+    Eq("2", Exprs.ValueText(Lenses.Arg(Lenses.Of(slid, Lenses.Range)!, 1, slid)), "its max: owner(it).zoom, read through, `it` the field");
     Eq("\"unrelated\"", Exprs.ValueText(ctx.DynamicVar), "`it` put back after");
-    Eq("none", Exprs.ValueText(Eval.Run(Exprs.Call(ModelEval.OwnerName, Exprs.Lit(3)), ctx)), "owner of what is not a field: none");
+    Eq("none", Exprs.ValueText(Eval.Run(Exprs.Call(ModelEval.OwnerName, Exprs.Lit(3)))), "owner of what is not a field: none");
     ctx.DynamicVar = default;
     ctx.ViewRules.Remove(zoom);
     Eq("2", Zoom(), "read back");
@@ -1357,12 +1373,13 @@ Run("Parse: an address literal finds its node through the model, as one built in
 {
     var t = Nodes.NewTree();
     var ctx = new EvalContext();
+    Eval.Select(ctx);
     ModelEval.AddSymbols(ctx, ModelEval.MakeEvalTypes(ShelfKinds.Schema), () => t);
     var item = Nodes.New(t, ListsOrNew(t), ShelfKinds.Item);
     SetName(t, item, "pear");
     long id = Nodes.IdOf(t, item).Value;
-    Eq("\"pear\"", Exprs.ValueText(Eval.Run(Parsed($"${id}.name"), ctx)), "$id.name, parsed");
-    Eq($"none: ${id + 99} is gone", Exprs.ValueText(Eval.Run(Parsed($"${id + 99}.name"), ctx)), "an address naming no node: none, at evaluation, and why");
+    Eq("\"pear\"", Exprs.ValueText(Eval.Run(Parsed($"${id}.name"))), "$id.name, parsed");
+    Eq($"none: ${id + 99} is gone", Exprs.ValueText(Eval.Run(Parsed($"${id + 99}.name"))), "an address naming no node: none, at evaluation, and why");
 });
 
 //- Status: why a value is none, said where it was made
@@ -1373,6 +1390,7 @@ Run("Parse: an address literal finds its node through the model, as one built in
 {
     var t = Nodes.NewTree();
     var ctx = new EvalContext();
+    Eval.Select(ctx);
     Eval.AddBuiltinFunctionSymbols(ctx);
     ModelEval.AddSymbols(ctx, ModelEval.MakeEvalTypes(ShelfKinds.Schema), () => t);
     SetName(t, Nodes.New(t, ListsOrNew(t), ShelfKinds.Item), "pear");
@@ -1381,13 +1399,13 @@ Run("Parse: an address literal finds its node through the model, as one built in
     return (ctx, t);
 }
 
-string Said(EvalContext ctx, string text) => Exprs.ValueText(Eval.Run(Parsed(text), ctx));
+string Said(EvalContext ctx, string text) => Exprs.ValueText(Eval.Run(Parsed(text)));
 
 Run("Status: nothing there is none, and Produced", () =>
 {
     var (ctx, _) = StatusShelf();
     Eq("none", Said(ctx, "root.frame"), "no frame under it: that is the answer");
-    Eq(Status.Produced, Eval.Run(Parsed("root.frame"), ctx).Status, "Produced");
+    Eq(Status.Produced, Eval.Run(Parsed("root.frame")).Status, "Produced");
 });
 
 Run("Status: a name nothing registered", () =>

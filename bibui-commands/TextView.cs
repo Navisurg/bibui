@@ -44,10 +44,11 @@ public sealed class TextView
     public static string Answer(Expr e, EvalContext ctx, Dictionary<string, TextDrawer> drawers)
     {
         var output = new StringWriter();
-        var outer = ctx.DynamicVar;
+        var (outer, outerIt) = (Eval.Current, ctx.DynamicVar);
+        Eval.Select(ctx);              // what it evaluates in: ctx, whatever was selected before
         ctx.DynamicVar = Value.None;   // at the top of an evaluation, it names nothing
-        Draw(Make(output, ctx, drawers), Eval.Run(e, ctx), Exprs.Text(e));
-        ctx.DynamicVar = outer;
+        Draw(Make(output, ctx, drawers), Eval.Run(e), Exprs.Text(e));
+        (Eval.Current, ctx.DynamicVar) = (outer, outerIt);
         return output.ToString();
     }
 
@@ -57,7 +58,7 @@ public sealed class TextView
     /// </summary>
     public static void Draw(TextView view, in Value value, string name, int depth = 0)
     {
-        var shown = Eval.View(value, view.EvalCtx);   // seen through its view rule, however it was reached (a field read by its hook)
+        var shown = Eval.View(value);   // seen through its view rule, however it was reached (a field read by its hook)
         var drawer = view.Drawers[DrawnBy(view, shown).Name];
         view.Out.WriteLine($"{Pad(depth)}{name}: {drawer.Line(view, shown)}");
         drawer.Block?.Invoke(view, shown, depth + 1);
@@ -66,7 +67,7 @@ public sealed class TextView
     /// <summary><paramref name="value"/> on one line, through the lens it is drawn through: a table's cell.</summary>
     public static string Line(TextView view, in Value value)
     {
-        var shown = Eval.View(value, view.EvalCtx);
+        var shown = Eval.View(value);
         return view.Drawers[DrawnBy(view, shown).Name].Line(view, shown);
     }
 
@@ -98,17 +99,17 @@ public sealed class TextView
     {
         long n = Math.Min(Eval.Count(shown), 32);
         var named = EvalTypes.Bare(shown.Type)?.PartName;
-        for (int i = 0; i < n; i++) Draw(view, Eval.At(shown, i, view.EvalCtx), named?.Invoke(i) ?? $"[{i}]", depth);
+        for (int i = 0; i < n; i++) Draw(view, Eval.At(shown, i), named?.Invoke(i) ?? $"[{i}]", depth);
     }
 
     // rows(it, a, b, …): its first part's line; under it, the first's block, then each other part, its line and block.
-    static string RowsLine(TextView view, in Value shown) => Line(view, Eval.At(shown, 0, view.EvalCtx));
+    static string RowsLine(TextView view, in Value shown) => Line(view, Eval.At(shown, 0));
 
     static void RowsBlock(TextView view, in Value shown, int depth)
     {
         long n = Math.Min(Eval.Count(shown), 32);
-        if (n > 0 && Eval.At(shown, 0, view.EvalCtx) is var first && view.Drawers[DrawnBy(view, first).Name].Block is { } block) block(view, first, depth);
-        for (int i = 1; i < n; i++) Draw(view, Eval.At(shown, i, view.EvalCtx), $"[{i}]", depth);
+        if (n > 0 && Eval.At(shown, 0) is var first && view.Drawers[DrawnBy(view, first).Name].Block is { } block) block(view, first, depth);
+        for (int i = 1; i < n; i++) Draw(view, Eval.At(shown, i), $"[{i}]", depth);
     }
 
     static string TableLine(TextView view, in Value shown) => $"{Eval.Count(shown)} rows";
@@ -130,13 +131,13 @@ public sealed class TextView
         var outer = ctx.DynamicVar;
         for (int r = 0; r < rows; r++)
         {
-            var part = Eval.At(shown, r, ctx);
+            var part = Eval.At(shown, r);
             var row = EvalTypes.Bare(part.Type)?.Label is { } label ? label(part) : $"[{r}]";
             var line = $"{pad}{Cut(row, 15),-16}";
             foreach (var column in columns)
             {
                 ctx.DynamicVar = part;   // it, the row, only while its cell is evaluated: the cell's line is drawn as anywhere
-                var cell = Eval.Run(column, ctx);
+                var cell = Eval.Run(column);
                 ctx.DynamicVar = outer;
                 line += $"{Cut(Line(view, cell), 27),-28}";
             }

@@ -342,10 +342,13 @@ public static partial class Eval
     }
 
     /// <summary>
-    /// <paramref name="e"/>'s value, with <paramref name="ctx"/> as what its names mean, seen through
-    /// its view rule (<see cref="View"/>). Total: None where there is nothing.
+    /// <paramref name="e"/>'s value, in the context selected (<see cref="Select"/>: what its names mean), seen
+    /// through its view rule (<see cref="View"/>). Total: None where there is nothing, or no context is selected.
     /// </summary>
-    public static Value Run(Expr e, EvalContext ctx)
+    public static Value Run(Expr e) => Current is { } ctx ? Run(e, ctx) : Value.None;
+
+    // Run, its context passed down: the evaluator's own recursion, and the one place it is selected from.
+    static Value Run(Expr e, EvalContext ctx)
     {
         Current = ctx;   // hooks are given values, not contexts: they read the selected one
         var v = Step(e, ctx, out bool raw);
@@ -358,7 +361,9 @@ public static partial class Eval
     /// <paramref name="v"/>; as it is when its type has none, while that view is being applied (a view
     /// over a value of its own type), or when the view gives nothing.
     /// </summary>
-    public static Value View(in Value v, EvalContext ctx)
+    public static Value View(in Value v) => Current is { } ctx ? View(v, ctx) : v;
+
+    static Value View(in Value v, EvalContext ctx)
     {
         if (v.Type is not { } type || ctx.Viewing.Contains(type)) return v;
         if (!(ctx.NodeViewRules.Count > 0 && ctx.NodeViewRules.TryGetValue((type, v.Id[0]), out var view)) && !ctx.ViewRules.TryGetValue(type, out view)) return v;
@@ -443,26 +448,22 @@ public static partial class Eval
 
     //- an expression field, evaluated, as a number (a rate, a range's end) or as how many parts it has; 0 for none
 
-    public static T NumberFromExpr<T>(Expr? e, EvalContext ctx) where T : System.Numerics.INumberBase<T> =>
-        e is null ? T.Zero : NumberFromValue<T>(Run(e, ctx));
+    public static T NumberFromExpr<T>(Expr? e) where T : System.Numerics.INumberBase<T> =>
+        e is null ? T.Zero : NumberFromValue<T>(Run(e));
 
-    public static long IntFromExpr(Expr? e, EvalContext ctx) => NumberFromExpr<long>(e, ctx);
-    public static float FloatFromExpr(Expr? e, EvalContext ctx) => NumberFromExpr<float>(e, ctx);
-    public static double DoubleFromExpr(Expr? e, EvalContext ctx) => NumberFromExpr<double>(e, ctx);
+    public static long IntFromExpr(Expr? e) => NumberFromExpr<long>(e);
+    public static float FloatFromExpr(Expr? e) => NumberFromExpr<float>(e);
+    public static double DoubleFromExpr(Expr? e) => NumberFromExpr<double>(e);
 
     /// <summary>How many parts <paramref name="e"/> evaluates to (<see cref="Count(in Value)"/>); 0 for none.</summary>
-    public static long CountFromExpr(Expr? e, EvalContext ctx) => e is null ? 0 : Count(Run(e, ctx));
+    public static long CountFromExpr(Expr? e) => e is null ? 0 : Count(Run(e));
 
     /// <summary>
     /// The value of <c>of[i]</c>: its part at <paramref name="i"/>, seen through its view rule, as any
     /// evaluation of <c>of[i]</c> is. The one way a reader gets a
     /// part: a board's, a table's rows, a tree's paths; none past the last.
     /// </summary>
-    public static Value At(in Value of, long i, EvalContext ctx)
-    {
-        Current = ctx;
-        return View(IndexStep(of, Value.Of(i)), ctx);
-    }
+    public static Value At(in Value of, long i) => View(IndexStep(of, Value.Of(i)));
 
     /// <summary>How many parts <paramref name="of"/> has (count(x)): 0 for anything that has none.</summary>
     public static long Count(in Value of)
@@ -476,9 +477,8 @@ public static partial class Eval
     }
 
     /// <summary>The value of <c>of.name</c>, as the language steps it: its type's hook, else by its shape; not yet seen through its view rule.</summary>
-    public static Value Member(in Value of, string name, EvalContext ctx)
+    public static Value Member(in Value of, string name)
     {
-        Current = ctx;
         var v = Load(of);
         return v.Type?.Member is { } member ? member(v, name) : MemberStep(v, name);
     }

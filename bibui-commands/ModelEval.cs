@@ -395,7 +395,7 @@ public static class ModelEval
             Eval.Select(ctx);
             Addresses.Begin(ctx.Addresses, t.Clock.Gen);
             ctx.DynamicVar = Node(model.Types, t, slot);
-            var got = Eval.Load(Eval.Run(value, ctx));
+            var got = Eval.Load(Eval.Run(value));
             v = IsNode(got) ? Value.Of(new NodeId(got.Id[0])) : got;   // a node, as a handle field holds it: its id
             (Eval.Current, ctx.DynamicVar) = (outer, outerIt);
             if (v.IsNone) return false;

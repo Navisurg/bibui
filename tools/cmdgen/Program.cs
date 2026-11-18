@@ -1179,7 +1179,7 @@ foreach (var (lensSet, ns, lenses) in lensSets)
                     ? $"/// <summary>Its arguments {Snake(pname)}, as written.</summary>\n    public static {Ev}.Expr[] {pname}(in {Ev}.Value shown) => {Ev}.Lenses.Of(shown, Func) is {{ PerPart.Length: > {perPart} }} lens ? lens.PerPart[{perPart}..] : [];"
                     : $"/// <summary>Its argument {Snake(pname)}, as written (evaluated per part); null when left out.</summary>\n    public static {Ev}.Expr? {pname}(in {Ev}.Value shown) => {Ev}.Lenses.Of(shown, Func) is {{ PerPart.Length: > {perPart} }} lens ? lens.PerPart[{perPart}] : null;");
             else if (!repeats)
-                readers.Add($"/// <summary>Its argument {Snake(pname)}, evaluated now, `it` the value it is applied to; none when left out.</summary>\n    public static {Ev}.Value {pname}(in {Ev}.Value shown, {Ev}.EvalContext ctx) => {Ev}.Lenses.Of(shown, Func) is {{ }} lens ? {Ev}.Lenses.Arg(lens, {once}, shown, ctx) : {Ev}.Value.None;");
+                readers.Add($"/// <summary>Its argument {Snake(pname)}, evaluated now, `it` the value it is applied to; none when left out.</summary>\n    public static {Ev}.Value {pname}(in {Ev}.Value shown) => {Ev}.Lenses.Of(shown, Func) is {{ }} lens ? {Ev}.Lenses.Arg(lens, {once}, shown) : {Ev}.Value.None;");
             if (per) perPart++; else once++;
         }
         var lensDesc = Text(Attribute(lens.AttributeLists, "Description")) ?? "\"\"";

@@ -152,7 +152,7 @@ public static class Lenses
         Params = [new("parts", ArgWhen.Once, "What each part is, `it` the value: it.title, tree(vessels(it.title, …).paths, …).", Repeats: true)],
         Count = (in Value of) => Of(of, Rows!) is { } lens ? lens.Once.Length : 0,   // Rows: itself, set by the time a value is seen through it
         Index = (in Value of, in Value at) =>
-            Of(of, Rows!) is { } lens && Eval.Current is { } ctx && at is { Kind: EvalKind.Int, At: >= 0 } ? Run(lens, (int)at.At, of, ctx) : Value.None,
+            Of(of, Rows!) is { } lens && Eval.Current is { } ctx && at is { Kind: EvalKind.Int, At: >= 0 } ? Run(lens, (int)at.At, of) : Value.None,
     };
     public static readonly LensFunc Table = new()
     {
@@ -251,19 +251,19 @@ public static class Lenses
     /// (a field reads as its value) and bare (the value as it is, not through its view rule). None past its
     /// arguments.
     /// </summary>
-    public static Value Arg(Lens lens, int i, in Value of, EvalContext ctx) => Run(lens, i, of, ctx) is var v ? v with { Type = EvalTypes.Bare(v.Type) } : v;
+    public static Value Arg(Lens lens, int i, in Value of) => Run(lens, i, of) is var v ? v with { Type = EvalTypes.Bare(v.Type) } : v;
 
     /// <summary>
     /// <paramref name="lens"/>'s <paramref name="i"/>-th Once argument, evaluated as <see cref="Arg"/> evaluates
     /// it, but as it is seen (its lenses kept): what a lens is given to show (rows' parts, each through its own
     /// lens). None past its arguments.
     /// </summary>
-    public static Value Run(Lens lens, int i, in Value of, EvalContext ctx)
+    public static Value Run(Lens lens, int i, in Value of)
     {
-        if (i >= lens.Once.Length) return Value.None;
+        if (i >= lens.Once.Length || Eval.Current is not { } ctx) return Value.None;
         var outer = ctx.DynamicVar;
         ctx.DynamicVar = of with { Type = EvalTypes.Bare(of.Type) };
-        var v = Eval.Load(Eval.Run(lens.Once[i], ctx));
+        var v = Eval.Load(Eval.Run(lens.Once[i]));
         ctx.DynamicVar = outer;
         return v;
     }
