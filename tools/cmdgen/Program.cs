@@ -86,11 +86,13 @@ foreach (var type in roots.SelectMany(r => r.DescendantNodes().OfType<TypeDeclar
 // `[Many] Case Case` on the parent would say it, so a kind whose record is its data (a record struct: a
 // table's row) holds only its fields. Written here as that parameter of the parent, so what follows reads
 // one way to say where a kind sits; placedBy keeps which parameters were made so (a row kind's children).
+// A kind may sit under more than one parent ([In] repeated): a panel under a page, and under a panel.
 var placedBy = new Dictionary<string, HashSet<string>>();
 foreach (var (_, _, kinds) in nodeSets)
     foreach (var k in kinds.ToList())
+    foreach (var inAttr in k.AttributeLists.SelectMany(l => l.Attributes).Where(a => IsNamed(a, "In")))
     {
-        if (Attribute(k.AttributeLists, "In") is not { ArgumentList.Arguments: [{ Expression: TypeOfExpressionSyntax { Type: var parentType } }, ..] } inAttr) continue;
+        if (inAttr is not { ArgumentList.Arguments: [{ Expression: TypeOfExpressionSyntax { Type: var parentType } }, ..] }) continue;
         var parentName = parentType.ToString()[(parentType.ToString().LastIndexOf('.') + 1)..];
         int at = kinds.FindIndex(q => q.Identifier.Text == parentName);
         if (at < 0)
@@ -140,6 +142,16 @@ foreach (var field in roots.SelectMany(r => r.DescendantNodes().OfType<FieldDecl
     if (labelAt > 0) Enums.Labelled.Add(enumName);
     Enums.ByName[enumName] = $"global::{(NamespaceOf(field) is { } ens ? ens + "." : "")}{enumName}";
 }
+// The plain enums: any other enum declared here (ArtifactType). A field of one is read as a value of the
+// enum's own type (EnumEvalTypes.ArtifactType): its number, printed as its name as C# prints it (a flags
+// value as its names joined: NIR, STABILIZED), so what reads it gets the enum back, typed, and a rule can
+// be about it by its type.
+foreach (var e in roots.SelectMany(r => r.DescendantNodes().OfType<EnumDeclarationSyntax>()))
+    if (!Enums.ByName.ContainsKey(e.Identifier.Text))
+    {
+        var outer = e.Ancestors().OfType<TypeDeclarationSyntax>().Reverse().Select(t => t.Identifier.Text + ".");
+        Enums.Plain[e.Identifier.Text] = $"global::{(NamespaceOf(e) is { } pns ? pns + "." : "")}{string.Concat(outer)}{e.Identifier.Text}";
+    }
 
 // The lens sets: a type marked [LensSet], a lens per record nested in it (BoardLenses.Mesh: the mesh
 // lens). Its first parameter is what it draws; the rest are its arguments, in order. They live in its
@@ -222,7 +234,7 @@ foreach (var m in roots.SelectMany(r => r.DescendantNodes().OfType<MethodDeclara
         Fail(m.ReturnType, $"{where} gives the Place's data: {data} (or {data}?), not {gives}.");
     else if (!typesHere.ContainsKey(LastName(data)))
         Fail(m, $"{where}: the Place's data, {data}, is a type of this project's, whose fields cmdgen reads.");
-    else if (!keyless && (!typesHere.TryGetValue(LastName(key), out var k) || FieldsOf(k).Any(f => EvalLeaf(f.Type) is null or "Node" or "Expression" or "Enum")))
+    else if (!keyless && (!typesHere.TryGetValue(LastName(key), out var k) || FieldsOf(k).Any(f => EvalLeaf(f.Type) is null or "Node" or "Expression" or "Enum" or "EnumName")))
         Fail(m, $"{where}: the Place's key, {key}, is a type of this project's whose fields are numbers, bools or texts: the arguments it is entered with.");
     else
         places.Add((m, owner, key, data, stated[0].Expression.ToString(), stated[1].Expression.ToString(), stateCount == 1 ? ps[0].Type!.ToString() : null));
@@ -862,7 +874,7 @@ foreach (var root in placeTypes)
             // Anything else (a type from elsewhere: a dictionary, a Random) is not read, and not in the shape.
         }
 
-    string TypeOf(string t) => EvalLeaf(t.TrimEnd('?')) is { } leaf ? $"{Ev}.EvalTypes.{(leaf == "Enum" ? "Text" : leaf)}"
+    string TypeOf(string t) => EvalLeaf(t.TrimEnd('?')) is { } leaf ? leaf == "EnumName" ? $"global::EnumEvalTypes.{Enums.Use(LastName(t.TrimEnd('?')))}" : $"{Ev}.EvalTypes.{(leaf == "Enum" ? "Text" : leaf)}"
         : CollectionOf(t.TrimEnd('?'), typesHere) is var (element, _) ? $"L{lists.IndexOf(element)}"
         : $"T_{LastName(t)}";
     var desc = Text(Attribute(root.AttributeLists, "Description")) ?? "\"\"";
@@ -916,11 +928,17 @@ foreach (var root in placeTypes)
     {
         var recDesc = Text(Attribute(rec.AttributeLists, "Description")) ?? "\"\"";
         code.AppendLine($"        T_{rec.Identifier.Text} = new() {{ Name = \"{Snake(rec.Identifier.Text)}\", Description = {recDesc}, Kind = {Ev}.EvalKind.Parts }};");
+        TypeNames.Of[rec.Identifier.Text] = Snake(rec.Identifier.Text);
     }
     for (int i = 0; i < lists.Count; i++)
         code.AppendLine($"        L{i} = new() {{ Name = \"{Snake(LastName(lists[i]))}[]\", Kind = {Ev}.EvalKind.Parts, PartType = {TypeOf(lists[i])} }};");
     foreach (var rec in records)
     {
+        // A field of a type cmdgen does not read is left out of the shape: said (once, however many Places hold
+        // its record), so a member missing in an expression is not a mystery.
+        foreach (var (field, type, at) in FieldsOf(rec))
+            if (!IsRead(type, typesHere) && !kindNames.Contains(LastName(type)) && Warned.Dropped.Add($"{rec.Identifier.Text}.{field}"))
+                Console.Error.WriteLine($"{Where(at)}: warning CMDGEN22: {rec.Identifier.Text}.{field} is a {type}, which cmdgen does not read (a number, a bool, a text, an enum, a list, or a type declared here): an expression does not see it.");
         var fs = FieldsOf(rec).Where(f => IsRead(f.Type, typesHere) && !kindNames.Contains(LastName(f.Type))).ToList();
         var r = $"T_{rec.Identifier.Text}";
         bool own = rowRecord && rec == root;
@@ -1199,6 +1217,34 @@ foreach (var (enumName, ns, table, names, labels) in enumTables)
     if (ns is not null) code.AppendLine("}");
 }
 
+//- the plain enums' types: a value of one holds its number, and prints as its name.
+if (Enums.Used.Count > 0)
+{
+    code.AppendLine();
+    code.AppendLine("/// <summary>The evaluator's type of each enum declared here without a table: a value of one holds its number, and prints as its name (a flags value: its names, joined).</summary>");
+    code.AppendLine("public static class EnumEvalTypes");
+    code.AppendLine("{");
+    foreach (var (name, full) in Enums.Plain.Where(e => Enums.Used.Contains(e.Key)))
+    {
+        TypeNames.Of[name] = Snake(name);
+        code.AppendLine($"    public static readonly global::Bibui.Commands.EvalType {name} = new() {{ Name = \"{Snake(name)}\", Kind = global::Bibui.Commands.EvalKind.Int, Text = (in global::Bibui.Commands.Value v) => (({full})v.At).ToString() }};");
+    }
+    code.AppendLine("}");
+}
+
+//- the names of the types an expression's values are of, by their C# names: what a rule about a type is keyed by
+// (UIView.TypeRules[EvalTypeNames.BlobKey]), without spelling the name the evaluator gives it.
+if (TypeNames.Of.Count > 0)
+{
+    code.AppendLine();
+    code.AppendLine("/// <summary>The evaluator's name of each type in a Place's data, by its C# name: what a rule about the type is keyed by.</summary>");
+    code.AppendLine("public static class EvalTypeNames");
+    code.AppendLine("{");
+    foreach (var (name, snake) in TypeNames.Of.OrderBy(t => t.Key, StringComparer.Ordinal))
+        code.AppendLine($"    public const string {name} = \"{snake}\";");
+    code.AppendLine("}");
+}
+
 var text = code.ToString();
 if (!File.Exists(output) || File.ReadAllText(output) != text)
 {
@@ -1323,7 +1369,8 @@ static List<(string Name, string Type, SyntaxNode At)> FieldsOf(TypeDeclarationS
 }
 
 // A leaf type's EvalTypes field (Int, Real, Bool, Text; a model node's id, Node; an expression held as
-// a value, Expression; an enum table's enum, Enum: a text, its value's name); null for anything else.
+// a value, Expression; an enum table's enum, Enum, and a plain enum, EnumName: a text, its value's name);
+// null for anything else.
 static string? EvalLeaf(string t) => t switch
 {
     "long" or "int" or "short" or "byte" or "uint" => "Int",
@@ -1334,6 +1381,7 @@ static string? EvalLeaf(string t) => t switch
     _ when KindIds.Of.ContainsKey(LastName(t)) => "Node",   // a {Kind}Id: its NodeId
     "Expr" or "global::Bibui.Commands.Expr" or "Bibui.Commands.Expr" => "Expression",
     _ when Enums.ByName.ContainsKey(LastName(t)) => "Enum",   // an enum table's: read as its value's name
+    _ when Enums.Plain.ContainsKey(LastName(t)) => "EnumName",   // a plain enum's: read as a value of its own type
     _ => null,
 };
 
@@ -1345,6 +1393,7 @@ static string LeafRead(string t, string access) => EvalLeaf(t) switch
     "Node" when KindIds.Of.ContainsKey(LastName(t)) => $"global::Bibui.Commands.Value.Of({access}.Id)",
     "Bool" or "Node" or "Expression" => $"global::Bibui.Commands.Value.Of({access})",
     "Enum" => $"global::Bibui.Commands.Value.Of({Enums.ByName[LastName(t)]}Names.Name({access}))",
+    "EnumName" => $"new global::Bibui.Commands.Value(global::EnumEvalTypes.{Enums.Use(LastName(t))}, (long){access}, 0, 0, null)",
     _ => $"global::Bibui.Commands.Value.Of({access} ?? \"\")",
 };
 
@@ -1487,10 +1536,27 @@ static class KindIds
     public static readonly Dictionary<string, (string Kind, string Index)> Of = new();
 }
 
+// The names the evaluator's types are given, by their C# names: written as EvalTypeNames.
+static class TypeNames
+{
+    public static readonly Dictionary<string, string> Of = new();
+}
+
+// What has been warned about already: a record's dropped field, once.
+static class Warned
+{
+    public static readonly HashSet<string> Dropped = new();
+}
+
 static class Enums
 {
     public static readonly Dictionary<string, string> ByName = new();
     public static readonly HashSet<string> Labelled = new();   // those whose table has a Label column
+    public static readonly Dictionary<string, string> Plain = new();   // the enums declared here without a table, by name: their full names
+    public static readonly HashSet<string> Used = new();   // those a field read is of: their types are written
+
+    /// <summary>A plain enum, as a field read uses it: its type is written. Its name.</summary>
+    public static string Use(string name) { Used.Add(name); return name; }
 
     /// <summary>A value of one as written (Body.Card), qualified: global::Body.Card.</summary>
     public static string Qualify(string value) =>

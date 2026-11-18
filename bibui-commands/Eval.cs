@@ -411,6 +411,28 @@ public static class Eval
     /// <summary>The value an address holds now; any other value as it is. For a function's hook that needs the value of an argument.</summary>
     public static Value Load(in Value v) => v.Type is { Kind: EvalKind.Address, Read: { } read } ? read(v) : v;
 
+    //- a value as a number of the type the caller wants: a real as itself, an int or a bool as a whole number (a real
+    //  cut to an int, rounded to a float); 0 for anything else
+
+    public static T NumberFromValue<T>(in Value v) where T : System.Numerics.INumberBase<T> =>
+        Load(v) is var x && x.Kind == EvalKind.Real ? T.CreateTruncating(x.Real) : T.CreateTruncating(x.AsInt);
+
+    public static long IntFromValue(in Value v) => NumberFromValue<long>(v);
+    public static float FloatFromValue(in Value v) => NumberFromValue<float>(v);
+    public static double DoubleFromValue(in Value v) => NumberFromValue<double>(v);
+
+    //- an expression field, evaluated, as a number (a rate, a range's end) or as how many parts it has; 0 for none
+
+    public static T NumberFromExpr<T>(Expr? e, EvalContext ctx) where T : System.Numerics.INumberBase<T> =>
+        e is null ? T.Zero : NumberFromValue<T>(Run(e, ctx));
+
+    public static long IntFromExpr(Expr? e, EvalContext ctx) => NumberFromExpr<long>(e, ctx);
+    public static float FloatFromExpr(Expr? e, EvalContext ctx) => NumberFromExpr<float>(e, ctx);
+    public static double DoubleFromExpr(Expr? e, EvalContext ctx) => NumberFromExpr<double>(e, ctx);
+
+    /// <summary>How many parts <paramref name="e"/> evaluates to (<see cref="Count(in Value)"/>); 0 for none.</summary>
+    public static long CountFromExpr(Expr? e, EvalContext ctx) => e is null ? 0 : Count(Run(e, ctx));
+
     /// <summary>
     /// The value of <c>of[i]</c>: its part at <paramref name="i"/>, seen through its view rule, as any
     /// evaluation of <c>of[i]</c> is. The one way a reader gets a

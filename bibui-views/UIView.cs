@@ -47,6 +47,7 @@ public sealed class UIView<TCtx> where TCtx : struct
     public required ViewStates Views;                                    // what a view keeps between frames (a board's layout and zoom, a tree's pan, zoom and drawing), by the node it is drawn for
     public long Frame;                                                   // this frame: what the view states it touches are kept for
     public required Dictionary<string, UiDrawer<TCtx>> Drawers;                // lens name → its drawing in a window: the app's, given at Make
+    public readonly Dictionary<string, UiDrawer<TCtx>> TypeRules = new();       // type name → how a value of it is drawn when no lens of its says: the app's (a size as people read it), as a bool is a switch
 
     readonly HashSet<string> used = new();                               // the ids given this frame
     readonly List<RowItem> row = new();                                  // a node's row, read again for each node drawn (Commands)
@@ -147,6 +148,19 @@ public sealed class UIView<TCtx> where TCtx : struct
         return view.Drawers.ContainsKey(shape.Name) ? shape : Bibui.Commands.Lenses.Text;
     }
 
+    /// <summary>
+    /// How <paramref name="value"/> is drawn: by the first lens in its chain with a drawer here; else by its type's
+    /// rule (<see cref="TypeRules"/>, by the name of its type under its lenses); else by its shape, as
+    /// <see cref="DrawnBy"/> picks it.
+    /// </summary>
+    public static UiDrawer<TCtx> DrawerOf(UIView<TCtx> view, in Value value)
+    {
+        for (var t = value.Type; t?.Lens is { } lens; t = lens.Inner)
+            if (view.Drawers.TryGetValue(lens.Func.Name, out var byLens)) return byLens;
+        if (view.TypeRules.Count > 0 && EvalTypes.Bare(value.Type) is { } type && view.TypeRules.TryGetValue(type.Name, out var byType)) return byType;
+        return view.Drawers[DrawnBy(view, value).Name];
+    }
+
     public static Value Bare(in Value v) => v with { Type = EvalTypes.Bare(v.Type) };
 
     /// <summary>
@@ -157,7 +171,7 @@ public sealed class UIView<TCtx> where TCtx : struct
     /// </summary>
     public static void Draw(UIView<TCtx> view, in Value value, string id, SemanticSize fill)
     {
-        var drawer = view.Drawers[DrawnBy(view, value).Name];
+        var drawer = DrawerOf(view, value);
         using (view.Ui.Parent(view.Ui.Box().Sized(Size.Fill, Size.Fit))) drawer.Line(view, value, id);
         DrawBlock(view, drawer, value, id, fill);
     }
@@ -215,7 +229,7 @@ public sealed class UIView<TCtx> where TCtx : struct
     static void RowsLine(UIView<TCtx> view, in Value shown, string id)
     {
         var first = Eval.At(shown, 0, view.EvalCtx);
-        view.Drawers[DrawnBy(view, first).Name].Line(view, first, $"{id}/0");
+        DrawerOf(view, first).Line(view, first, $"{id}/0");
     }
 
     // Under it: its first part's block, then each other part, one under another; a part that fills is given
@@ -240,7 +254,7 @@ public sealed class UIView<TCtx> where TCtx : struct
         for (int i = 0; i < n; i++)
         {
             var part = Eval.At(shown, i, view.EvalCtx);
-            var drawer = view.Drawers[DrawnBy(view, part).Name];
+            var drawer = DrawerOf(view, part);
             var at = named is null ? $"{id}/{i}" : $"{id}/{named(i)}";
             if (named is not null)
                 using (ui.Parent(ui.Row().Sized(Size.Fill, Size.Px(Pitch))))
@@ -367,13 +381,13 @@ public sealed class UIView<TCtx> where TCtx : struct
             var row = ui.Row().Sized(Size.Fill, Size.Px(Pitch));
             using (ui.Parent(row))
             {
-                using (ui.Parent(Fixed(ui, Label))) view.Drawers[DrawnBy(view, part).Name].Line(view, part, $"{id}/{r}");
+                using (ui.Parent(Fixed(ui, Label))) DrawerOf(view, part).Line(view, part, $"{id}/{r}");
                 foreach (var column in columns)
                 {
                     ctx.DynamicVar = part;   // it, the row, only while its cell is evaluated
                     var cell = Eval.Run(column, ctx);
                     ctx.DynamicVar = outer;
-                    using (ui.Parent(Yielding(ui, Cell))) view.Drawers[DrawnBy(view, cell).Name].Line(view, cell, $"{id}/{r}/{Exprs.Text(column)}");
+                    using (ui.Parent(Yielding(ui, Cell))) DrawerOf(view, cell).Line(view, cell, $"{id}/{r}/{Exprs.Text(column)}");
                 }
             }
         }

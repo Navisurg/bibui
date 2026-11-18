@@ -34,7 +34,7 @@ public sealed class ManyAttribute : Attribute;
 /// data (a <c>record struct</c>: its fields are a table's row) holds only its fields. cmdgen adds it to the
 /// parent's children.
 /// </summary>
-[AttributeUsage(AttributeTargets.Struct | AttributeTargets.Class)]
+[AttributeUsage(AttributeTargets.Struct | AttributeTargets.Class, AllowMultiple = true)]
 public sealed class InAttribute(Type parent) : Attribute
 {
     public Type Parent { get; } = parent;
