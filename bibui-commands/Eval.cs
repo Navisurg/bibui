@@ -152,6 +152,8 @@ public delegate long CountHook(in Value of);
 /// <summary>A function's result from its arguments, evaluated; <paramref name="call"/> is the call as written, for a hook that keeps it (a lens keeps its arguments unevaluated, so they can be evaluated later against the value it shows).</summary>
 public delegate Value CallHook(in Value callee, ReadOnlySpan<Value> args, Expr.Call call);
 public delegate string TextHook(in Value of);
+/// <summary>The expression that, evaluated, gives <paramref name="of"/> back; null for a value that cannot say.</summary>
+public delegate Expr? ExprFromValueHook(in Value of);
 /// <summary>The value an address holds now: the one place an address is turned into data.</summary>
 public delegate Value ReadHook(in Value at);
 
@@ -189,6 +191,7 @@ public sealed class EvalType
     // --- Display: how a value is printed in a line (Exprs.ValueText) and named as a table's row. ---
     public TextHook? Text;       // how it is printed, when not by its kind
     public TextHook? Label;      // how it is named in a word, as a table's row (a node: its kind and handle); none: by its place
+    public ExprFromValueHook? ExprFromValue;   // the expression that, evaluated, gives a value of it back (case("x").artifacts[3]): what opening it keeps; none: it cannot say
 
     // --- Editing: what a person or an agent may change by its address (node.set), and to what.
     // An editable address is drawn with the edit lens, or the pick lens when it has Choices. ---
@@ -463,6 +466,13 @@ public static partial class Eval
     /// evaluation of <c>of[i]</c> is. The one way a reader gets a
     /// part: a board's, a table's rows, a tree's paths; none past the last.
     /// </summary>
+    /// <summary>
+    /// The expression that, evaluated, gives <paramref name="v"/> back (case("x").artifacts[3]), as its type's
+    /// ExprFromValue says: what a view keeps to show it again, as opening a table's row does. Through its lenses, its
+    /// bare type's. Null for a value whose type cannot say.
+    /// </summary>
+    public static Expr? ExprFromValue(in Value v) => EvalTypes.Bare(v.Type)?.ExprFromValue?.Invoke(v);
+
     public static Value At(in Value of, long i) => View(IndexStep(of, Value.Of(i)));
 
     /// <summary>How many parts <paramref name="of"/> has (count(x)): 0 for anything that has none.</summary>
