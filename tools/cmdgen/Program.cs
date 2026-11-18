@@ -1002,7 +1002,7 @@ foreach (var root in placeTypes)
         }
         code.AppendLine($"            default: return {Ev}.Value.None;\n        }}\n    }}");
     }
-    // A Place's data: the typed way back from an address, as rad's *_from_eval_space: for each type
+    // A Place's data: the typed way back from an address: for each type
     // reachable here, {X}At, the object at a path (as it is: a struct copied, a class the one held), by the
     // same steps the readers take; false for a path that does not end in one.
     if (places.Any(p => LastName(p.Data) == rootName))
@@ -1114,7 +1114,7 @@ foreach (var c in places.GroupBy(p => p.Class))
     if (ns is not null) code.AppendLine("}");
 }
 
-//- the typed way back, as rad's *_from_eval_space: per type in a Place's data, XFromAddress(ctx, address),
+//- the typed way back: per type in a Place's data, XFromAddress(ctx, address),
 // the object an address ends in, as it is: its start's Place's data at its key (the Place's Root, its
 // query), walked along its steps by the root's {X}At. Zero value (null, default) for an address that ends
 // in no X. NOTE(k): an address is good only in the generation it was made in, so it is converted in the

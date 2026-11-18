@@ -114,6 +114,7 @@ public sealed class Lens
 {
     public required LensFunc Func;
     public required EvalType Inner;     // the type of what it shows: a lensed type itself, when lenses stack
+    public required LensTable Table;    // the table its type was made in: what applies it again, to a part (Lenses.Over)
     public required Expr.Call Call;     // as written: printed, stored, and the lensed type's identity
     public Expr[] Once = [];            // the Once arguments, in the order the lens takes them
     public Expr[] PerPart = [];         // the PerPart arguments, in the order the lens takes them (a table's columns)
@@ -171,14 +172,14 @@ public static class Lenses
     {
         if (v.Type is not { } inner) return v;   // nothing to see through it: the none as it came, its status kept
         if (!table.LensedTypes.TryGetValue((func, inner, call), out var lensed))
-            table.LensedTypes[(func, inner, call)] = lensed = TypeOf(func, inner, call);
+            table.LensedTypes[(func, inner, call)] = lensed = TypeOf(table, func, inner, call);
         return v with { Type = lensed };
     }
 
     // The type of a value of type inner seen through func, called as call: its kind and its steps
     // resolved now, a data lens's own over what it shows'; nothing else, which is the bare type's. Its
     // arguments past the value split as the lens takes them: by place, a last that repeats taking the rest.
-    static EvalType TypeOf(LensFunc func, EvalType inner, Expr.Call call)
+    static EvalType TypeOf(LensTable table, LensFunc func, EvalType inner, Expr.Call call)
     {
         var once = new List<Expr>();
         var perPart = new List<Expr>();
@@ -188,15 +189,24 @@ public static class Lenses
             if (at < 0 || (i - 1 >= func.Params.Length && !func.Params[at].Repeats)) break;   // more than it takes: not its
             (func.Params[at].When == ArgWhen.Once ? once : perPart).Add(call.Args[i]);
         }
+        var lens = new Lens { Func = func, Inner = inner, Table = table, Call = call, Once = [.. once], PerPart = [.. perPart] };
         return new EvalType
         {
             Name = func.Name, Description = func.Description, Kind = inner.Kind,
-            Member = func.Member ?? inner.Member, Index = func.Index ?? inner.Index,
+            Member = func.Member ?? inner.Member, Index = func.Index ?? OverParts(lens, inner.Index),
             Count = func.Count ?? inner.Count,
             Call = inner.Call, Read = inner.Read,
-            Lens = new Lens { Func = func, Inner = inner, Call = call, Once = [.. once], PerPart = [.. perPart] },
+            Lens = lens,
         };
     }
+
+    // A lensed type's index with no hook of its lens's own: what it shows indexed; an array's part is seen through the
+    // lens still (range(a, 0, 1)[270], ranged, as a lensed array's parts are), anything else as it is.
+    static IndexHook? OverParts(Lens lens, IndexHook? inner) => inner is null ? null : (in Value v, in Value at) =>
+        inner(v with { Type = lens.Inner }, at) is var part && Arrays.IsArray(EvalTypes.Bare(part.Type)) ? Over(lens, part) : part;
+
+    /// <summary><paramref name="part"/> seen through <paramref name="lens"/>: the lens applied again, to a part of what it showed (its type made once, in the lens's table).</summary>
+    public static Value Over(Lens lens, in Value part) => Apply(lens.Table, lens.Func, part, lens.Call);
 
     /// <summary>The lens <paramref name="func"/> as applied to <paramref name="v"/>, wherever it is in its lens chain; null when it is not.</summary>
     public static Lens? Of(in Value v, LensFunc func)
@@ -260,11 +270,12 @@ public static class Lenses
 
     /// <summary>
     /// The core lens <paramref name="v"/> is drawn through when no lens in its chain is drawn: by its
-    /// shape. Named parts (a node, a record): fields; parts alike (a list): a table; an editable field:
+    /// shape. Parts alike (a list, a set of arrays, named or not): a table; named parts (a node, a record): fields; an editable field:
     /// picked when it has choices, else edited; anything else: text.
     /// </summary>
     public static LensFunc Generic(in Value v) => EvalTypes.Bare(v.Type) switch
     {
+        { Kind: EvalKind.Parts, PartType: not null } => Table,
         { Kind: EvalKind.Parts, PartName: not null } => Fields,
         { Kind: EvalKind.Parts } => Table,
         { Editable: true, Choices.IsNone: false } => Pick,

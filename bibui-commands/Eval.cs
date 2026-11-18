@@ -84,9 +84,9 @@ public enum Status : byte { Produced, Pending, UnknownName, NoMember, NoPart, No
 public enum EvalKind : byte { None, Int, Real, Bool, Text, Parts, Function, LensFunc, Address, Opaque }
 
 /// <summary>
-/// Where a value is, past <see cref="Value.At"/>: four numbers, each type's to encode as it likes (rad's space keys,
-/// u64s[3], are so): a model node's id in [0]; a layer's key and where in what it names (a node's key in [0] and [1],
-/// a byte offset in [2], how deep in [3]). Compared as its numbers, without boxing.
+/// Where a value is, past <see cref="Value.At"/>: four numbers, each type's to encode as it likes: a model node's id
+/// in [0]; a value in a space, its space and its byte offset (Arrays.cs: Eval.InSpace). Compared as its numbers,
+/// without boxing.
 /// </summary>
 [System.Runtime.CompilerServices.InlineArray(4)]
 public struct ValueId : IEquatable<ValueId>
@@ -208,8 +208,22 @@ public sealed class EvalType
 /// <summary>The types every evaluation has: the operators' values, and lenses.</summary>
 public static class EvalTypes
 {
-    public static readonly EvalType Int = new() { Name = "int", Kind = EvalKind.Int };
-    public static readonly EvalType Real = new() { Name = "real", Kind = EvalKind.Real };
+    // The numbers: each a concrete type with a size (an array's elements, read from a space,
+    // keep theirs: a u16 is a u16). Int and Real are the ones the language makes (a literal, an operator's result):
+    // i64 and f64. Their sizes and how their bytes read are the arrays' (Arrays.cs).
+    public static readonly EvalType U8 = new() { Name = "u8", Kind = EvalKind.Int };
+    public static readonly EvalType I8 = new() { Name = "i8", Kind = EvalKind.Int };
+    public static readonly EvalType U16 = new() { Name = "u16", Kind = EvalKind.Int };
+    public static readonly EvalType I16 = new() { Name = "i16", Kind = EvalKind.Int };
+    public static readonly EvalType U32 = new() { Name = "u32", Kind = EvalKind.Int };
+    public static readonly EvalType I32 = new() { Name = "i32", Kind = EvalKind.Int };
+    public static readonly EvalType U64 = new() { Name = "u64", Kind = EvalKind.Int };
+    public static readonly EvalType I64 = new() { Name = "i64", Kind = EvalKind.Int };
+    public static readonly EvalType F16 = new() { Name = "f16", Kind = EvalKind.Real };
+    public static readonly EvalType F32 = new() { Name = "f32", Kind = EvalKind.Real };
+    public static readonly EvalType F64 = new() { Name = "f64", Kind = EvalKind.Real };
+    public static readonly EvalType Int = I64;
+    public static readonly EvalType Real = F64;
     public static readonly EvalType Bool = new() { Name = "bool", Kind = EvalKind.Bool };
     public static readonly EvalType Text = new() { Name = "text", Kind = EvalKind.Text };
 
@@ -282,6 +296,12 @@ public sealed class EvalContext
     /// <summary>The addresses of the generation being evaluated (Addresses): where every value somewhere is, by id, within the Places.</summary>
     public readonly AddressTable Addresses = new();
 
+    /// <summary>
+    /// How a number in a space is read (an array's element): the app's, installed once. Given
+    /// a space, a byte offset and a buffer, it fills the buffer; false when the bytes are not there (yet, or at all).
+    /// </summary>
+    public SpaceRead? ReadSpace;
+
     /// <summary>The model this context reads, when it reads one: its types, its published tree, and its Place (ModelEval.AddSymbols).</summary>
     public ModelRoot? Model;
 
@@ -293,7 +313,7 @@ public sealed class EvalContext
     public void Add(string name, Value value) => Symbols.Add(name, () => value);
 }
 
-public static class Eval
+public static partial class Eval
 {
     /// <summary>
     /// The context evaluations on this thread are in: what a

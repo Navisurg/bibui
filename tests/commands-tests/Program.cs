@@ -220,6 +220,47 @@ Run("Unlogged: a node made so, and all made under it, keeps no history and leave
     Eq("v0", RowAt(ShelfKinds.ItemTable(t), ItemId.At(t, reused), gen + 3).Name, "and its row has its history, though a ring of one was let go before it");
 });
 
+Run("Arrays: a value in a space, its type nested arrays over a number; indexing steps the offset and the type; a number read through the context's read; its range, its shape; a lens stays on its parts", () =>
+{
+    // The space: 2 × 3 of u16, 0..5, little-endian, kind 7.
+    byte[] bytes = [0, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0];
+    var space = new EvalSpace(7, 42);
+    var ctx = new EvalContext
+    {
+        ReadSpace = (in EvalSpace s, long offset, Span<byte> into) =>
+            s == space && offset >= 0 && offset + into.Length <= bytes.Length && bytes.AsSpan((int)offset, into.Length).TryCopyTo(into),
+    };
+    var lenses = new LensTable();
+    ctx.Add(Lenses.Text.Name, new Value(lenses.Callable, 0, 0, 0, Lenses.Text));
+    var type = Arrays.Array(2, Arrays.Array(3, EvalTypes.U16));
+    Eq(true, ReferenceEquals(type, Arrays.Array(2, Arrays.Array(3, EvalTypes.U16))), "interned: the same type");
+    ctx.Add("a", Eval.InSpace(type, space, 0));
+    Value Run(string text) => Eval.Run(ExpParser.Parse(text, out _)!, ctx);
+
+    Eq(2L, Eval.Count(Run("a")), "its count");
+    Eq("u16 2 × 3", Exprs.ValueText(Run("a")), "printed: its number type and its shape");
+    var row = Run("a[1]");
+    Eq(true, ReferenceEquals(row.Type, Arrays.Array(3, EvalTypes.U16)), "a part: the element's type");
+    Eq(6L, Eval.OffsetOf(row), "at the offset stepped: 1 × 3 × 2 bytes");
+    Eq(4L, Run("a[1][1]").AsInt, "an element: read through the context's read");
+    Eq(true, ReferenceEquals(Run("a[1][1]").Type, EvalTypes.U16), "of its own number type: a u16 read is a u16");
+    Eq("u16", Run("a[1][1].elem").AsText, "a number's elem: its own type's name");
+    Eq(true, Run("a[2]").IsNone, "past its count: none");
+    Eq(true, Eval.RangeOf(row, out var range) && range == new SpaceRange(space, 6, 6), "a part's range: its space, its offset, its type's size");
+    Eq("u16", Run("a.elem").AsText, "elem: the number type's name");
+    Eq("2 × 3", Exprs.ValueText(Run("a.shape")), "shape: the counts down the nesting");
+    Eq(3L, Run("a.shape[1]").AsInt, "shape[1]");
+    Eq(12L, Run("a.length").AsInt, "length: its bytes");
+
+    var seen = Run("text(a)");
+    Eq(true, Eval.RangeOf(seen, out var through) && through == new SpaceRange(space, 0, 12), "a lensed array's range: through its lens");
+    Eq("text", Run("text(a)[1]").Type?.Lens?.Func.Name, "a lensed array's part: seen through the lens still");
+    Eq(5L, Run("text(a)[1][2]").AsInt, "and its element, read");
+
+    ctx.ReadSpace = (in EvalSpace _, long _, Span<byte> _) => false;
+    Eq(Status.Pending, Run("a[0][0]").Status, "bytes not there yet: pending");
+});
+
 Run("NodeId: written #1043, read back (with or without its #), and in a command's JSON as that string", () =>
 {
     var id = new NodeId(1043);
@@ -956,7 +997,7 @@ Run("Places from [Place<K, D>]: cmdgen writes the registration, each data's shap
 
     var places = Exprs.Name(Places.ListingName);
     Eq("3", Text(Exprs.Call("count", places)), "places: every Place, itself among them");
-    Eq("\"library(id: int) → library\"", Text(places.At(1).Get("signature")), "how one is entered, from its key's fields");
+    Eq("\"library(id: i64) → library\"", Text(places.At(1).Get("signature")), "how one is entered, from its key's fields");
     Eq("\"lobby → corner\"", Text(places.At(2).Get("signature")), "a keyless one: by its bare name");
     Eq("\"A library, by its id.\"", Text(places.At(1).Get("description")), "and what it is");
 });
