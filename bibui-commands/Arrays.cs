@@ -61,7 +61,11 @@ public static class Arrays
     static readonly Dictionary<(long Count, EvalType Element), EvalType> Interned = new();
     static readonly Dictionary<EvalType, (long Count, EvalType Element, long Size)> Of = new();
 
-    /// <summary>The array of <paramref name="count"/> of <paramref name="element"/> (a number type, or an array): made the first time it is asked for, the same type after.</summary>
+    /// <summary>
+    /// The array of <paramref name="count"/> of <paramref name="element"/> (a number type, an array, or either seen
+    /// through a lens: an array of bitmaps): made the first time it is asked for, the same type after. A set of its
+    /// parts (drawn as one, a row each), printed in a line as its element and its shape.
+    /// </summary>
     public static EvalType Array(long count, EvalType element)
     {
         if (Interned.TryGetValue((count, element), out var found)) return found;
@@ -69,7 +73,7 @@ public static class Arrays
         EvalType t = null!;
         t = new EvalType
         {
-            Name = TypeName, Kind = EvalKind.Opaque,
+            Name = TypeName, Kind = EvalKind.Parts,
             Members = [(Elem, EvalTypes.Text), (Shape, ShapeType), (Length, EvalTypes.Int)],
             Fields = [Elem, Shape, Length],
             Member = (in Value v, string name) =>
@@ -102,12 +106,12 @@ public static class Arrays
 
     /// <summary>The bytes a value of <paramref name="type"/> takes in its space: a number's size, an array's count × its element's; 0 for any other.</summary>
     public static long SizeOf(EvalType? type) =>
-        type is null ? 0 : Numbers.TryGetValue(type, out var n) ? n.Size : Of.TryGetValue(type, out var a) ? a.Size : 0;
+        EvalTypes.Bare(type) is not { } t ? 0 : Numbers.TryGetValue(t, out var n) ? n.Size : Of.TryGetValue(t, out var a) ? a.Size : 0;
 
     /// <summary>The number type at the bottom of <paramref name="type"/>'s nesting (itself, for a number type); null for none.</summary>
     public static EvalType? NumberOf(EvalType? type)
     {
-        for (var t = type; t is not null; t = Of.TryGetValue(t, out var a) ? a.Element : null)
+        for (var t = EvalTypes.Bare(type); t is not null; t = Of.TryGetValue(t, out var a) ? EvalTypes.Bare(a.Element) : null)
             if (Numbers.ContainsKey(t)) return t;
         return null;
     }
@@ -116,7 +120,7 @@ public static class Arrays
     public static int DimsOf(EvalType? type, Span<long> dims)
     {
         int rank = 0;
-        for (var t = type; t is not null && Of.TryGetValue(t, out var a); t = a.Element)
+        for (var t = EvalTypes.Bare(type); t is not null && Of.TryGetValue(t, out var a); t = EvalTypes.Bare(a.Element))
         {
             if (rank < dims.Length) dims[rank] = a.Count;
             rank++;
