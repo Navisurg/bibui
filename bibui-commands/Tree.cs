@@ -13,8 +13,12 @@ namespace Bibui.Commands;
 // Links are slots, indices into Nodes; slot 0 is nil, slot 1 the root. A released slot goes on a free list
 // and is reused; an id is never given twice, so a stale id finds nothing.
 
-/// <summary>One node: its id (given once, never reused, so a stale id finds nothing), its kind (0: none, a free slot), and its links, as slots (0: none).</summary>
-public readonly record struct TreeNode(NodeId Id, ushort Kind, int Parent, int First, int Last, int Prev, int Next);
+/// <summary>
+/// One node: its id (given once, never reused, so a stale id finds nothing), its kind (0: none, a free slot), its links,
+/// as slots (0: none), and whether it is unlogged: made so, or made under a node that is (a scratch subtree), it keeps
+/// no history and leaves no log (ModelStore.cs). Set when it is made, never after: a node moved keeps what it was.
+/// </summary>
+public readonly record struct TreeNode(NodeId Id, ushort Kind, int Parent, int First, int Last, int Prev, int Next, bool Unlogged = false);
 
 /// <summary>The nodes, in place. Written only through <see cref="Trees"/>.</summary>
 public sealed class Tree
@@ -71,9 +75,10 @@ public static class Trees
     /// <summary>
     /// A new node of kind <paramref name="kind"/>, the last child of <paramref name="parent"/>, or unlinked
     /// with parent 0 (placed later with <see cref="Link"/>). A released slot is reused before a fresh one
-    /// is taken; either way the node gets an id never given before.
+    /// is taken; either way the node gets an id never given before. Unlogged when <paramref name="unlogged"/>
+    /// says so, or its parent is.
     /// </summary>
-    public static int New(Tree t, int parent, ushort kind)
+    public static int New(Tree t, int parent, ushort kind, bool unlogged = false)
     {
         int slot;
         if (t.FreeFirst != 0)
@@ -86,7 +91,7 @@ public static class Trees
             slot = t.Count++;
             if (slot == t.Nodes.Length) Array.Resize(ref t.Nodes, slot * 2);
         }
-        Write(t, slot) = new TreeNode(new(t.NextId++), kind, 0, 0, 0, 0, 0);
+        Write(t, slot) = new TreeNode(new(t.NextId++), kind, 0, 0, 0, 0, 0, unlogged || At(t, parent).Unlogged);
         t.Slots[t.Nodes[slot].Id] = slot;
         if (parent != 0) Link(t, parent, At(t, parent).Last, slot);
         return slot;

@@ -43,6 +43,7 @@ public sealed class ModelClock
     public long Gen;
     public long Changes;
     public ModelStore? Live;
+    public bool Unlogged;   // set by Nodes.New while it adds an unlogged node's rows: each is kept so (Table.AddRow)
 }
 
 /// <summary>Who a node is: an id given once and never reused, so a handle to a node that is gone never names another. The one handle a node has; 0 is none. Written <c>#42</c>.</summary>
@@ -86,7 +87,8 @@ public struct Version<T>
 public struct RowEntry<T, TId>
 {
     public TId Id;
-    public Version<T>[] Ring;     // History long: the newest at (Written - 1) % History; the next one written overwrites Written % History
+    public Version<T>[] Ring;     // History long: the newest at (Written - 1) % History; the next one written overwrites Written % History.
+                                  // One long: an unlogged node's row, overwritten in place, of generation 0 (as it is now, in every one)
     public long Written;          // versions pushed, ever
 }
 
@@ -131,18 +133,23 @@ public sealed class Table<T, TId> where TId : struct
         row = Default;
         if (!index.TryGetValue(id, out int e)) return true;
         ref var entry = ref Entries[e];
-        long kept = Math.Min(entry.Written, History);
+        int length = entry.Ring.Length;
+        long kept = Math.Min(entry.Written, length);
         for (long k = 0; k < kept; k++)   // newest first
         {
-            ref var v = ref entry.Ring[(int)((entry.Written - 1 - k) % History)];
+            ref var v = ref entry.Ring[(int)((entry.Written - 1 - k) % length)];
             if (v.Gen <= gen) { row = v.Row; return true; }
         }
-        return entry.Written <= History;   // before its first version: no row then; else before its ring
+        return entry.Written <= length;   // before its first version: no row then; else before its ring
     }
 
     //- writing: in a command
 
-    /// <summary>A new node's row: <paramref name="row"/>, its first version; nothing when it has one already. What making a node of the kind does (Nodes.New).</summary>
+    /// <summary>
+    /// A new node's row: <paramref name="row"/>, its first version; nothing when it has one already. What making a node
+    /// of the kind does (Nodes.New). An unlogged node's (Clock.Unlogged, while Nodes.New adds it): one version, of
+    /// generation 0, never counted as a change.
+    /// </summary>
     public void AddRow(TId id, in T row)
     {
         if (index.ContainsKey(id)) return;
@@ -150,17 +157,19 @@ public sealed class Table<T, TId> where TId : struct
         int e = Count++;
         ref var entry = ref Entries[e];
         entry.Id = id;
-        entry.Ring ??= new Version<T>[History];   // a closed row's ring, reused
-        entry.Ring[0] = new() { Row = row, Gen = Clock.Gen };
+        int length = Clock.Unlogged ? 1 : History;
+        if (entry.Ring?.Length != length) entry.Ring = new Version<T>[length];   // else a closed row's ring, reused
+        entry.Ring[0] = new() { Row = row, Gen = Clock.Unlogged ? 0 : Clock.Gen };
         entry.Written = 1;
         index[id] = e;
-        Clock.Changes++;
+        if (!Clock.Unlogged) Clock.Changes++;
     }
 
     /// <summary>
     /// Writes <paramref name="row"/> as <paramref name="id"/>'s newest: equal to it, nothing; written in this
-    /// generation, replaced; else a new version, the oldest falling off the ring. An id with no row is a
-    /// stale one (its node released): nothing is written; in a table of rows any node may have, the row is added.
+    /// generation, replaced; else a new version, the oldest falling off the ring. An unlogged node's row (a ring of
+    /// one) is replaced, and no change is counted. An id with no row is a stale one (its node released): nothing is
+    /// written; in a table of rows any node may have, the row is added.
     /// </summary>
     public void SetRow(TId id, in T row)
     {
@@ -172,9 +181,10 @@ public sealed class Table<T, TId> where TId : struct
         ref var entry = ref Entries[e];
         ref var newest = ref Newest(ref entry);
         if (EqualityComparer<T>.Default.Equals(newest.Row, row)) return;   // nothing changed: its generation stays
+        if (entry.Ring.Length == 1) { newest.Row = row; return; }       // unlogged: as it is now, no history
         Clock.Changes++;
         if (newest.Gen == Clock.Gen) { newest.Row = row; return; }
-        entry.Ring[(int)(entry.Written % History)] = new() { Row = row, Gen = Clock.Gen };
+        entry.Ring[(int)(entry.Written % entry.Ring.Length)] = new() { Row = row, Gen = Clock.Gen };
         entry.Written++;
     }
 
@@ -191,7 +201,7 @@ public sealed class Table<T, TId> where TId : struct
             index[Entries[e].Id] = e;
         }
         Entries[last] = new() { Ring = closed.Ring };   // kept for the next row
-        Clock.Changes++;
+        if (closed.Ring.Length != 1) Clock.Changes++;
     }
 
     //- every row
@@ -209,5 +219,5 @@ public sealed class Table<T, TId> where TId : struct
         }
     }
 
-    static ref Version<T> Newest(ref RowEntry<T, TId> entry) => ref entry.Ring[(int)((entry.Written - 1) % History)];
+    static ref Version<T> Newest(ref RowEntry<T, TId> entry) => ref entry.Ring[(int)((entry.Written - 1) % entry.Ring.Length)];
 }

@@ -183,6 +183,43 @@ Run("Model: the log keeps the last generations, and drops the oldest; a row's ow
     Eq(1, Counts(model.Tree).Count, "one row");
 });
 
+Run("Unlogged: a node made so, and all made under it, keeps no history and leaves no log: no edit, no change counted, no generation; a row read as it is now at every generation", () =>
+{
+    var model = new Model<Context>(Count, tree: ShelfKinds.NewTree());   // the shelf's kinds, and the count's row beside them
+    var t = model.Tree;
+    model.Cmds.CounterIncrementBy(1);
+    model.Run();
+    long gen = model.Gen;
+    int edits = t.Edits.Count;
+    long changes = t.Tree.Changes + t.Clock.Changes;
+
+    int scratch = Nodes.New(t, Nodes.Root, ShelfKinds.Lists, unlogged: true);
+    int item = Nodes.New(t, scratch, ShelfKinds.Item);
+    SetName(t, item, "a");
+    SetName(t, item, "b");
+    Eq(true, Nodes.At(t, item).Unlogged, "made under an unlogged node: unlogged");
+    Eq(edits, t.Edits.Count, "no edit kept");
+    Eq(changes, t.Tree.Changes + t.Clock.Changes, "no change counted");
+
+    model.Cmds.CounterIncrementBy(1);
+    model.Run();
+    Eq(gen + 1, model.Gen, "the next command publishes its own generation, and only it");
+    var id = ItemId.At(t, item);
+    Eq("b", id.RowFromId(t).Name, "written in place");
+    Eq("b", RowAt(ShelfKinds.ItemTable(t), id, gen).Name, "read as it is now at an older generation: it has no history");
+
+    Nodes.Release(t, scratch);
+    Eq(edits, t.Edits.Count, "its release kept no edit");
+    Eq(false, Nodes.Holds(t, id.Id), "and it is gone");
+
+    int logged = Nodes.New(t, Nodes.Root, ShelfKinds.Lists);
+    int reused = Nodes.New(t, logged, ShelfKinds.Item);
+    Eq(false, Nodes.At(t, reused).Unlogged, "a node made elsewhere is logged");
+    Eq(edits + 2, t.Edits.Count, "its edits kept");
+    for (int i = 0; i < 3; i++) { model.Cmds.CounterIncrementBy(1); model.Run(); SetName(t, reused, $"v{i}"); }
+    Eq("v0", RowAt(ShelfKinds.ItemTable(t), ItemId.At(t, reused), gen + 3).Name, "and its row has its history, though a ring of one was let go before it");
+});
+
 Run("NodeId: written #1043, read back (with or without its #), and in a command's JSON as that string", () =>
 {
     var id = new NodeId(1043);

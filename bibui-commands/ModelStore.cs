@@ -89,20 +89,34 @@ public static class Nodes
 
     //- editing
 
-    /// <summary>A new node of kind <paramref name="kind"/>, the last child of <paramref name="parent"/>, or unlinked with parent 0 (placed with <see cref="InsertChild"/>).</summary>
-    public static int New(ModelStore t, int parent, ushort kind)
+    /// <summary>
+    /// A new node of kind <paramref name="kind"/>, the last child of <paramref name="parent"/>, or unlinked with parent 0
+    /// (placed with <see cref="InsertChild"/>). Unlogged when <paramref name="unlogged"/> says so, or its parent is: a
+    /// scratch subtree's node, its rows kept without history, nothing it does counted as a change or kept in the log.
+    /// </summary>
+    public static int New(ModelStore t, int parent, ushort kind, bool unlogged = false)
     {
-        int slot = Trees.New(t.Tree, parent, kind);
-        if (parent != 0) Edit(t, EditOp.Add, slot);
-        if (t.Schema is { } s) Schemas.Of(s, kind)?.AddRow?.Invoke(t, IdOf(t, slot));   // its kind's row: what a write to it finds
+        long changes = t.Tree.Changes;
+        int slot = Trees.New(t.Tree, parent, kind, unlogged);
+        bool quiet = At(t, slot).Unlogged;
+        if (quiet) t.Tree.Changes = changes;   // an unlogged node's edit is no change
+        else if (parent != 0) Edit(t, EditOp.Add, slot);
+        if (t.Schema is { } s)
+        {
+            t.Clock.Unlogged = quiet;   // its row: one version, no generation (Table.AddRow)
+            Schemas.Of(s, kind)?.AddRow?.Invoke(t, IdOf(t, slot));   // its kind's row: what a write to it finds
+            t.Clock.Unlogged = false;
+        }
         return slot;
     }
 
     /// <summary>Links the unlinked node <paramref name="child"/> under <paramref name="parent"/>, after its child <paramref name="after"/>, or first when 0: a move.</summary>
     public static void InsertChild(ModelStore t, int parent, int after, int child)
     {
+        long changes = t.Tree.Changes;
         Trees.Link(t.Tree, parent, after, child);
-        Edit(t, EditOp.Move, child);
+        if (At(t, child).Unlogged) t.Tree.Changes = changes;
+        else Edit(t, EditOp.Move, child);
     }
 
     /// <summary>Takes <paramref name="slot"/>'s node out of its parent's children, its own children with it, to be inserted elsewhere.</summary>
@@ -121,7 +135,9 @@ public static class Nodes
     /// </summary>
     public static void Release(ModelStore t, int slot)
     {
-        Edit(t, EditOp.Remove, slot);
+        bool quiet = At(t, slot).Unlogged;
+        long changes = t.Tree.Changes;
+        if (!quiet) Edit(t, EditOp.Remove, slot);
         for (int at = slot; at != 0; at = NextInTree(t, at, slot))
         {
             var id = IdOf(t, at);
@@ -131,6 +147,7 @@ public static class Nodes
         }
         t.Released.Clear();
         Trees.Release(t.Tree, slot, t.Released);
+        if (quiet) t.Tree.Changes = changes;
     }
 
     /// <summary>
