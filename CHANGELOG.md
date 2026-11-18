@@ -23,13 +23,8 @@ All notable changes to bibui are recorded here. The format is based on
   queued with each command (`Model<Context>`). `ModelJson` and `TextView` read
   the model as JSON and as text. See `packaging/readme/Bibui.Commands.md`.
 
-- **`Bibui.Views`: a model's values drawn as widgets through their lenses.** `UIView` draws a
-  value through the app's drawer for its lens, or by its shape (fields, a table, rows, a pick),
-  and a node's row of commands as buttons, each pushed in the context the row is drawn in. A view
-  is of a model (`UIView<Context>`), whose context its drawers read. It never writes the model
-  directly: a pick is a `node.set`, a button pushes its command. See `packaging/readme/Bibui.Views.md`.
-
-- **`samples/board`: an app built on Bibui.Commands and Bibui.Views.** Cases shown as cards on
+- **`samples/board`: an app built on Bibui.Commands.** (It drew through Bibui.Views, which is gone: how an
+  app draws its model is the app's own code; it does not build until it has its own.) Cases shown as cards on
   a board, and panels that show any node through a lens: a case opened as its vessel tree, a
   query typed into a panel. Its own lenses (the board, the tree), an app data layer (a
   segmentation cache as a `[Place]`), and a `TestSession`, so `bibui-port` reads and drives
