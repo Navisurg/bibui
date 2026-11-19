@@ -107,12 +107,18 @@ public sealed class KindInfo
     // A row kind's rows, for code that holds only a node's id (cmdgen's, per kind; the library's for its view
     // rules). The per-kind code lives in this table, written once per kind, so generic code (the evaluator,
     // node.set, the port) indexes it by kind and never switches over the app's kinds.
-    public RowRead? ReadRow;                      // the model Place's reader: a leaf of the node's row
+    public RowRead? ReadRow;                      // a leaf of the node's row, along a path in it (the model space's fields)
     public RowWrite? WriteRow;                    // node.set: a field by key; false for a key or a value it refuses
     public Action<ModelStore, NodeId>? AddRow;    // a node of the kind made: its row, the declared defaults (Nodes.New)
     public Action<ModelStore, NodeId>? RemoveRow; // a node released: its row (Nodes.Release)
     public RowDiffSince? DiffRow;                 // the change output: its fields that differ between a generation and now
 }
+
+/// <summary>What a step within a row is: a member of its shape, by its index in its Members; an element of a list, by its index; a list's count.</summary>
+public enum StepKind : byte { Member, Element, Count }
+
+/// <summary>One step within a row.</summary>
+public readonly record struct Step(StepKind Kind, long At);
 
 /// <summary>A leaf of node's row at path.</summary>
 public delegate Value RowRead(ModelStore t, NodeId node, ReadOnlySpan<Step> path);

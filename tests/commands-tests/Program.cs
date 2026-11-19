@@ -274,25 +274,41 @@ Run("NodeId: written #1043, read back (with or without its #), and in a command'
     Eq(false, NodeId.TryParse("a7", out _), "not a number");
 });
 
-Run("Place generations: the model's is its generation, moved by a command that changes it; a Place given none never moves; an address's is its Place's", () =>
+Run("The model's generation: moved by a command that changes it, not by one that changes nothing, nor by a read", () =>
 {
     // An apply that adds an item for Counter_IncrementBy, and changes nothing for Counter_Peek.
     var model = new Model<Context>((t, cmd, in _, _) => { if (cmd is TestCmd.Counter_IncrementBy) ItemId.New(t, ListsOrNew(t)); }, tree: ShelfKinds.NewTree());
     var ctx = new EvalContext();
     Eval.Select(ctx);
     ModelEval.AddSymbols(ctx, ModelEval.MakeEvalTypes(ShelfKinds.Schema), () => model.Tree);
-    Places.AddListing(ctx);
-    PlaceInfo Named(string name) => ctx.Places.Find(p => p.Name == name)!;
-    long gen = Named("model").Gen();
+    long gen = model.Tree.Clock.Gen;
     model.Do(new TestCmd.Counter_IncrementBy(1));
-    Eq(true, Named("model").Gen() > gen, "a command that changed the tree: moved");
-    gen = Named("model").Gen();
+    Eq(true, model.Tree.Clock.Gen > gen, "a command that changed the tree: moved");
+    gen = model.Tree.Clock.Gen;
     model.Do(new TestCmd.Counter_Peek());
-    Eq(gen, Named("model").Gen(), "a command that changed nothing: not moved");
+    Eq(gen, model.Tree.Clock.Gen, "a command that changed nothing: not moved");
     Eval.Run(Exprs.Name("root").Get("lists").Get("item").At(0).Get("name"));
-    Eq(gen, Named("model").Gen(), "read: not moved");
-    Eq(0L, Named(Places.ListingName).Gen(), "places, given none: never");
-    Eq(gen, Addresses.Gen(ctx, Eval.Run(Exprs.Name("root")).Address), "an address's: its Place's");
+    Eq(gen, model.Tree.Clock.Gen, "read: not moved");
+});
+
+Run("A row's list field: its count and elements by hooks over its node's row, a record element's members read as data; a top-level field the last place a value names", () =>
+{
+    var t = ShelfKinds.NewTree();
+    var ctx = new EvalContext();
+    Eval.Select(ctx);
+    var types = ModelEval.MakeEvalTypes(ShelfKinds.Schema);
+    ModelEval.AddSymbols(ctx, types, () => t);
+    int lists = ListsOrNew(t);
+    new ShelfTables(t).Lists.SetRow(ListsId.At(t, lists), ShelfKinds.ListsDefault with { Title = "shopping", Tags = [new("fresh", 2), new("cold", 5)] });
+    Value Run(string text) => Eval.Run(ExpParser.Parse(text, out _)!);
+
+    Eq(2L, Eval.Count(Run("root.lists.tags")), "a list field: its count");
+    Eq(5L, Run("root.lists.tags[1].rank").AsInt, "an element's member: read as data");
+    Eq("cold", Run("root.lists.tags[1].name").AsText, "and another");
+    Eq(true, Run("root.lists.tags[2]").IsNone, "past its count: none");
+    Eq(true, ModelEval.AddressOf(types, Run("root.lists.title")) is ({ } on, "title") && on == Nodes.IdOf(t, lists), "a field: its node and its key");
+    Eq((default(NodeId), (string?)null), ModelEval.AddressOf(types, Run("root.lists.tags[1].rank")), "inside a field: no place of its own");
+    Eq(Nodes.IdOf(t, lists), ModelEval.IdOf(Run("root.lists")), "a node: its id, from its place in the model space");
 });
 
 Run("rows: a value as the expressions it is given, a part each, it the value, each seen through its own lens; stepped by name, the value's own", () =>
@@ -558,7 +574,7 @@ Run("Value: a row's field read by key is a Value, as the evaluator's: a number, 
     Eq(0.55, Value.Of(0.55).AsReal, "a real");
     Eq(true, Value.Of(true).AsBool, "a bool");
     Eq("#5E5E66", Value.Of("#5E5E66").AsText, "a text");
-    Eq(true, Value.Of(id) is { Type: var node } v7 && v7.Id[0] == 7 && node == EvalTypes.Node, "a node, by its id");
+    Eq(true, Value.Of(id) is { Type: var node } v7 && v7.AsNodeId == id && node == EvalTypes.Node, "a node, by its id (its place in the model space)");
     Eq("$7", Exprs.ValueText(Value.Of(id)), "printed as an address");
     Eq("", Value.Of(-7).AsText, "an int read as a text: none");
 });
@@ -865,7 +881,7 @@ Run("Lenses: called, the value seen through the lens; lenses stack; arguments sp
     Eq("text", seen.Type?.Lens?.Func.Name, "a field read: seen through its view rule");
     Eq(EvalKind.Text, seen.Kind, "a leaf: read where it was stepped to, by the node's shape");
     Eq("\"a\"", Exprs.ValueText(seen with { Type = EvalTypes.Bare(seen.Type) }), "its value");
-    Eq(true, seen.Address != 0 && ModelEval.AddressOf(types, seen) is ({ } on, "name") && on == Nodes.IdOf(t, Nodes.Child(t, ListsOrNew(t), ShelfKinds.Item)), "kept where it is: its node and key, from its address");
+    Eq(true, ModelEval.AddressOf(types, seen) is ({ } on, "name") && on == Nodes.IdOf(t, Nodes.Child(t, ListsOrNew(t), ShelfKinds.Item)), "kept where it is: its node and key, from its place in the model space");
     Eq(null, Eval.Run(Exprs.Call("raw", items.At(0).Get("name"))).Type?.Lens, "raw: without its view");
     Eq("text", Eval.At(Eval.Run(items.At(0)), 0).Type?.Lens?.Func.Name, "a part, x[0] (Eval.At): seen through its view too");
     var item = Eval.Run(items.At(0));
@@ -884,136 +900,6 @@ Run("Lenses: called, the value seen through the lens; lenses stack; arguments sp
     lenses.ByName.Add(first.Name, first);
     ctx.Add(first.Name, new Value(lenses.Callable, 0, 0, 0, first));
     Eq("1", Exprs.ValueText(Eval.Run(Exprs.Call("count", Exprs.Call("first", items)))), "count through a data lens: its own");
-});
-
-Run("Addresses: a Place's start at a key (the layer's own, kept by the Place) and the steps from it, interned; the evaluator steps by a type's shape, reading only leaves, through the Place's reader; dropped on a new generation, the Places kept", () =>
-{
-    var ctx = new EvalContext();
-    Eval.Select(ctx);
-    var table = ctx.Addresses;
-    // A hand-made layer: shelves of items, each shelf by its key. Its shape is data; its reader is its own.
-    var itemType = new EvalType { Name = "shelf_item", Kind = EvalKind.Parts, Members = [("name", EvalTypes.Text), ("weight", EvalTypes.Real)] };
-    var itemsType = new EvalType { Name = "shelf_item[]", Kind = EvalKind.Parts, PartType = itemType };
-    var shelfType = new EvalType { Name = "shelf", Kind = EvalKind.Parts, Members = [("label", EvalTypes.Text), ("items", itemsType)] };
-    var keyType = new EvalType { Name = "shelf_key", Kind = EvalKind.Parts, Members = [("id", EvalTypes.Int)] };
-    string[][] names = [["a", "b"], ["c"]];
-    int reads = 0;
-    var shelf = Places.Add(ctx, "shelf", "A shelf, by its key.", shelfType, (in ShelfKey k, ReadOnlySpan<Step> path) =>
-    {
-        reads++;
-        return path switch
-        {
-            [{ Kind: StepKind.Member, At: 0 }] => Value.Of($"shelf {k.Id}"),
-            [{ Kind: StepKind.Member, At: 1 }, { Kind: StepKind.Count }] => Value.Of((long)names[k.Id].Length),
-            [{ Kind: StepKind.Member, At: 1 }, { Kind: StepKind.Element, At: var i }, { Kind: StepKind.Member, At: 0 }] => Value.Of(names[k.Id][i]),
-            [{ Kind: StepKind.Member, At: 1 }, { Kind: StepKind.Element, At: var i }, { Kind: StepKind.Member, At: 1 }] => Value.Of(1.5 * i),
-            _ => Value.None,
-        };
-    }, keyType, (ReadOnlySpan<Value> args, out ShelfKey key) =>
-    {
-        key = args.Length == 1 ? new ShelfKey((int)Eval.Load(args[0]).AsInt) : default;
-        return args.Length == 1;
-    });
-    Eval.AddBuiltinFunctionSymbols(ctx);
-    Value Run(Expr e) => Eval.Load(Eval.Run(e));
-    var s0 = Exprs.Call("shelf", Exprs.Lit(0));
-    var s1 = Exprs.Call("shelf", Exprs.Lit(1));
-
-    reads = 0;
-    var items = Run(s0.Get("items"));
-    Eq(0, reads, "a member that is no leaf: an address, nothing read");
-    Eq(true, Run(Exprs.Call("shelf")).IsNone, "entered by its name with no key: none");
-    Eq("\"shelf 0\"", Exprs.ValueText(Run(s0.Get("label"))), "a member that is a leaf: read by the Place's reader");
-    Eq(2L, Run(Exprs.Call("count", s0.Get("items"))).AsInt, "a set's count, by shape: read by the reader");
-    Eq("\"b\"", Exprs.ValueText(Run(s0.Get("items").At(1).Get("name"))), "an element's member");
-    Eq("1.5", Exprs.ValueText(Run(s0.Get("items").At(1).Get("weight"))), "and another");
-    Eq(true, Run(s0.Get("items").At(2)).IsNone, "past its last: none");
-    Eq(true, Eval.At(items, 1).Address == Run(s0.Get("items").At(1)).Address, "the same steps, however reached: the same address");
-    Eq(true, Run(s0).Address != Run(s1).Address, "another key: another address");
-    Eq(new ShelfKey(1), Places.KeyOf(ctx, shelf, Run(s1.Get("items").At(0)).Address), "an address's key: the layer's own, from its start's Place");
-
-    // A key of the layer's own, whatever it is: here a text and a number, kept by the Place, not as bytes.
-    var named = Places.Add(ctx, "named", "Entered by no name: no key packer.", shelfType, (in NamedKey k, ReadOnlySpan<Step> _) => Value.Of(k.Name));
-    int n1 = Places.Start(ctx, named, new NamedKey("north", 2)), n2 = Places.Start(ctx, named, new NamedKey("north", 2));
-    Eq(true, n1 == n2 && n1 != Places.Start(ctx, named, new NamedKey("south", 2)), "a key with a text: the same key, the same start; another, another");
-    Eq(new NamedKey("north", 2), Places.KeyOf(ctx, named, n1), "read back whole, as the layer's own key");
-    Eq(default(NamedKey), Places.KeyOf(ctx, named, Run(s1).Address), "asked of an address in another Place: none");
-    Eq(false, ctx.Symbols.ContainsKey("named"), "a Place with no key packer: not entered by name");
-
-    ulong before = Addresses.Hash(ctx, Run(s1.Get("items").At(0)).Address);
-    Eq(true, before != 0 && before != Addresses.Hash(ctx, Run(s0.Get("items").At(0)).Address) && before != Addresses.Hash(ctx, Run(s1.Get("items")).Address),
-        "an address's hash (XxHash3): what it means, so another key or another step hashes otherwise");
-    ulong north = Addresses.Hash(ctx, n1);
-    Addresses.Begin(table, 7);
-    Eq(1, table.Count, "a new generation: its addresses dropped");
-    Eq(before, Addresses.Hash(ctx, Run(s1.Get("items").At(0)).Address), "the same address in the next generation: the same hash, its id another");
-    Places.Start(ctx, named, new NamedKey("south", 2));   // first this time: north's index in the Place's keys is another
-    Eq(north, Addresses.Hash(ctx, Places.Start(ctx, named, new NamedKey("north", 2))), "and a text key's: by the key, not by its index in the Place's keys");
-    Eq(2, named.Keys.All.Count, "the Place's keys: dropped with the generation, only those entered since kept");
-    Eq("\"c\"", Exprs.ValueText(Run(s1.Get("items").At(0).Get("name"))), "its Places kept: stepped and read again");
-});
-
-Run("Places: XFromAddress gives back the object an address ends in, as it is; the zero value for one that ends in none", () =>
-{
-    var ctx = new EvalContext();
-    Eval.Select(ctx);
-    var corner = new Corner { Label = "east" };
-    var town = new Library { Name = "town", Books = [new("a", 10, 0.5), new("b", 20, 0.7)], Corner = corner };
-    town.Loans.Items[0] = new("c", 30, 1.0);
-    town.Loans.Count = 1;
-    LibraryLayerPlaces.Add(ctx, new Dictionary<int, Library> { [1] = town });
-    Eval.Select(ctx);
-    int At(Expr e) => Eval.Run(e).Address;
-    var lib = Exprs.Call(LibraryLayerPlaces.FindName, Exprs.Lit(1));
-
-    Eq(true, ReferenceEquals(town, ctx.LibraryFromAddress(At(lib))), "a keyed Place's root: the object its query gives");
-    Eq(new Book("b", 20, 0.7), ctx.BookFromAddress(At(lib.Get("books").At(1))), "a list's element: the struct, as it is");
-    Eq(new Book("c", 30, 1.0), ctx.BookFromAddress(At(lib.Get("loans").At(0))), "an element of a collection of the layer's own");
-    Eq(true, ReferenceEquals(corner, ctx.CornerFromAddress(At(lib.Get("corner")))), "a member: the object held");
-    Eq(true, ReferenceEquals(corner, ctx.CornerFromAddress(At(Exprs.Name(LibraryLayerPlaces.LobbyName)))), "a keyless Place's root");
-    Eq(default(Book), ctx.BookFromAddress(At(lib.Get("corner"))), "an address that ends in another type: the zero value");
-    Eq(null, ctx.LibraryFromAddress(At(Exprs.Call(LibraryLayerPlaces.FindName, Exprs.Lit(9)))), "a key with no data: none");
-    Eq(null, ctx.CornerFromAddress(0), "no address: none");
-});
-
-Run("Places from [Place<K, D>]: cmdgen writes the registration, each data's shape and reader, and its key's packer; entered by name, listed in places", () =>
-{
-    var ctx = new EvalContext();
-    Eval.Select(ctx);
-    var town = new Library { Name = "town", Books = [new("a", 10, 0.5), new("b", 20, 0.7)], Years = [1999, 2004] };
-    town.Loans.Items[0] = new("c", 30, 1.0);
-    town.Loans.Count = 1;
-    var libraries = new Dictionary<int, Library> { [1] = town };
-    Eval.AddBuiltinFunctionSymbols(ctx);
-    LibraryLayerPlaces.Add(ctx, libraries);   // cmdgen's: library(id), lobby
-    string Text(Expr e) => Exprs.ValueText(Eval.Load(Eval.Run(e)));
-    var lib = Exprs.Call(LibraryLayerPlaces.FindName, Exprs.Lit(1));
-
-    Eq("\"town\"", Text(lib.Get("name")), "a leaf of the data");
-    Eq("2", Text(Exprs.Call("count", lib.Get("books"))), "a list's count");
-    Eq("\"b\"", Text(lib.Get("books").At(1).Get("title")), "a list's element's member");
-    Eq("20", Text(lib.Get("books").At(1).Get("pages")), "another");
-    Eq("2004", Text(lib.Get("years").At(1)), "an array of leaves");
-    Eq("1", Text(Exprs.Call("count", lib.Get("loans"))), "the layer's own collection: its Count");
-    Eq("\"c\"", Text(lib.Get("loans").At(0).Get("title")), "and its indexer");
-    Eq("none: library(1).books[2] is no part", Text(lib.Get("books").At(2)), "past the last: none, and why");
-    Eq("none", Text(lib.Get("corner").Get("label")), "a nested record that is null: none");
-    Eq("none", Text(Exprs.Name(LibraryLayerPlaces.LobbyName).Get("label")), "a keyless Place, entered by its bare name: its data none yet");
-    town.Corner = new Corner { Label = "by the window" };
-    Eq("\"by the window\"", Text(lib.Get("corner").Get("label")), "and once it is there: read through it, the same address");
-    Eq("\"by the window\"", Text(Exprs.Name(LibraryLayerPlaces.LobbyName).Get("label")), "and the keyless Place's, read the same");
-    Eq("none", Text(Exprs.Call("library", Exprs.Lit(2)).Get("name")), "a key the layer has not: none");
-    Eq("none", Text(Exprs.Call("library", Exprs.Lit("one")).Get("name")), "arguments that make no key: none");
-    var book = Eval.Run(lib.Get("books").At(0));
-    Eq(3L, Eval.Count(book), "a record by shape: its parts are its members");
-    Eq("\"a\"", Exprs.ValueText(Eval.Load(Eval.At(book, 0))), "its member at an address");
-    Eq("pages", LibraryEval.Type.Members![1].Type.PartType!.Members![1].Name, "the shape is data: the data's members, its list's part's members");
-
-    var places = Exprs.Name(Places.ListingName);
-    Eq("3", Text(Exprs.Call("count", places)), "places: every Place, itself among them");
-    Eq("\"library(id: i64) → library\"", Text(places.At(1).Get("signature")), "how one is entered, from its key's fields");
-    Eq("\"lobby → corner\"", Text(places.At(2).Get("signature")), "a keyless one: by its bare name");
-    Eq("\"A library, by its id.\"", Text(places.At(1).Get("description")), "and what it is");
 });
 
 Run("Tables: a node's row from its making, its last versions in a ring; a write equal to the newest changes nothing, one in the same generation replaces it; released, gone, its id stale, its entry reused", () =>
@@ -1213,7 +1099,7 @@ Run("Fields: a frame's, each sort an editable field may be: a range's and a pick
     Nodes.New(t, lists, ShelfKinds.Item);
     Nodes.New(t, lists, ShelfKinds.Item);
     var framed = types.ByField[("frame", "framed")];
-    Eq(true, framed.Choices is { Holder: null, Address: 0 }, "its type's choices: made once, with the type; no tree, no address of their own");
+    Eq(true, framed.Choices is { Holder: null }, "its type's choices: made once, with the type; no tree of their own");
     Eq(ShelfKinds.Item, ModelEval.KindOf(framed.Choices), "the kind they are every node of: what the field may name (the schema's ref)");
     var field = Eval.Run(Exprs.Name("root").Get("frame").Get("framed"));
     Eq(2L, Eval.Count(Lenses.ChoicesOf(field)), "read in the tree the context reads (its Model's), as every model value is: its two items");
@@ -1502,7 +1388,9 @@ public static partial class Shelf
     [Description("The items, in order, and a title among them.")]
     public sealed record Lists(
         [Description("What the list is called: a field among its items.")] string Title,
+        [Description("Its tags, in order: a list in its row, each a record.")] List<Tag> Tags,
         [Description("One item.")] [Many] Item Item);
+
 
     [Description("An item.")]
     public sealed record Item(
@@ -1517,6 +1405,11 @@ public static partial class Shelf
         [Description("The item it frames.")] [Editable] ItemId Framed);
 }
 
+/// <summary>A tag: a name and a rank. Data in a row (Lists.Tags), not a node.</summary>
+public readonly record struct Tag(
+    [property: System.ComponentModel.Description("What it says.")] string Name,
+    [property: System.ComponentModel.Description("Where it ranks.")] long Rank);
+
 // An enum table: its rows are Edge's values (cmdgen writes Edge and EdgeNames from the first column).
 public static class Frames
 {
@@ -1530,46 +1423,8 @@ public readonly record struct NoteRow(string Text, long N);
 // The model tests' count.
 public readonly record struct CountRow(long N);
 
-// The addresses test's keys: a shelf's, and one with a text, as a layer's own key may be.
+// A layer's own key, as the context test picks one: a shelf's.
 public readonly record struct ShelfKey(int Id);
-public readonly record struct NamedKey(string Name, long Floor);
-
-// The Places test's layer: libraries by id, each its books, a ring of loans of its own, and a corner that
-// may be there; and the lobby, the first library's corner. Only the queries are marked: cmdgen reaches the
-// rest through their data's fields.
-static class LibraryLayer
-{
-    [Place<ShelfKey, Library>("library", "A library, by its id.")]
-    public static Library? Find(Dictionary<int, Library> libraries, in ShelfKey key) => libraries.GetValueOrDefault(key.Id);
-
-    [Place<NoKey, Corner>("lobby", "The first library's corner.")]
-    public static Corner? Lobby(Dictionary<int, Library> libraries) => libraries.GetValueOrDefault(1)?.Corner;
-}
-
-[Description("A library: its name, its books, its loans, the years it was open, and a corner.")]
-public sealed class Library
-{
-    public string Name = "";
-    public List<Book> Books = new();
-    public LoanRing Loans = new();
-    public long[] Years = [];
-    public Corner? Corner;
-}
-
-public readonly record struct Book(string Title, long Pages, double Weight);
-
-public sealed class Corner
-{
-    public string Label = "";
-}
-
-// A collection of the layer's own: what C# counts and indexes (a Count and an int indexer), no interface.
-public sealed class LoanRing
-{
-    public int Count;
-    public Book[] Items = new Book[4];
-    public ref readonly Book this[int i] => ref Items[i];
-}
 
 // Kinds for the tests of a plain tree: a tree needs no schema, so any index will do; each named for Kids.
 static class K

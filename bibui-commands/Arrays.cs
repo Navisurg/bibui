@@ -8,22 +8,8 @@ namespace Bibui.Commands;
 // 960 is Array(678, Array(520, Array(960, F16)))), interned. Indexing steps the offset
 // and gives the element's type: the type alone says a part's shape and size, so a value's bytes are its offset and
 // its type's size (Eval.RangeOf). A number is read when it is reached (an array's element,
-// or a number placed in a space), through the one read the app installs (EvalContext.ReadSpace).
-//
-// A value in a space keeps it in Id by one convention, read only here: [0] the space's kind, [1] and [2] which one of
-// it (128 bits, low then high), [3] the byte offset. Id stays four numbers any other type uses as it likes.
-
-/// <summary>Where data is: a space, the app's (its kind, 0 none; which one of that kind, 128 bits).</summary>
-public readonly record struct EvalSpace(long Kind, UInt128 Id)
-{
-    public bool IsNone => Kind == 0;
-}
-
-/// <summary>A value's bytes: a range of its space.</summary>
-public readonly record struct SpaceRange(EvalSpace Space, long Offset, long Length);
-
-/// <summary>Fills <paramref name="into"/> with the bytes of <paramref name="space"/> from <paramref name="offset"/>: false when they are not there (yet, or at all).</summary>
-public delegate bool SpaceRead(in EvalSpace space, long offset, Span<byte> into);
+// or a number placed in a space), through the one read the app installs (EvalContext.ReadSpace). A space, and how a
+// value says where it is in one, is Spaces.cs's.
 
 public static class Arrays
 {
@@ -177,39 +163,5 @@ public static class Arrays
             Number.F32 => new Value(type, 0, default(ValueId), MemoryMarshal.Read<float>(b), null),
             _ => new Value(type, 0, default(ValueId), MemoryMarshal.Read<double>(b), null),
         };
-    }
-}
-
-public static partial class Eval
-{
-    /// <summary>
-    /// A value of <paramref name="type"/> at <paramref name="offset"/> in <paramref name="space"/>: an array (or any
-    /// type a layer gives its items), where its data is; a number type, its number, read now (pending while it is not
-    /// there).
-    /// </summary>
-    public static Value InSpace(EvalType type, in EvalSpace space, long offset)
-    {
-        if (Arrays.IsNumber(type)) return Arrays.Read(type, space, offset);
-        ValueId id = default;
-        (id[0], id[1], id[2], id[3]) = (space.Kind, (long)(ulong)space.Id, (long)(ulong)(space.Id >> 64), offset);
-        return new Value(type, 0, id, 0, null);
-    }
-
-    /// <summary>The space a value in one is in (InSpace); none for any other.</summary>
-    public static EvalSpace SpaceOf(in Value v) => new(v.Id[0], new UInt128((ulong)v.Id[2], (ulong)v.Id[1]));
-
-    /// <summary>The byte offset into its space of a value in one (InSpace).</summary>
-    public static long OffsetOf(in Value v) => v.Id[3];
-
-    /// <summary>
-    /// Where <paramref name="v"/>'s bytes are, through its lenses: its space, its offset, and
-    /// its type's size. False for a value of no sized type, or in no space.
-    /// </summary>
-    public static bool RangeOf(in Value v, out SpaceRange range)
-    {
-        long size = Arrays.SizeOf(EvalTypes.Bare(v.Type));
-        var space = SpaceOf(v);
-        range = size > 0 && !space.IsNone ? new SpaceRange(space, OffsetOf(v), size) : default;
-        return size > 0 && !space.IsNone;
     }
 }

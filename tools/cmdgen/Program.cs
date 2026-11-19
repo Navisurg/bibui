@@ -193,54 +193,15 @@ foreach (var (set, _, commands) in sets)
             Console.Error.WriteLine($"{Where(c)}: warning CMDGEN5: {set}.{c.Identifier.Text} has no [Description]: a palette or a client sees only its name.");
     }
 
-//- the Places: a function marked [Place<K, D>("name", "description")] is a layer's query, its data (D)
-// at a key (K; NoKey for one with no key). Checked against K and D here, so a Place's stated types are
-// its function's: its parameters are the layer's state (or none), then `in K key` (none for NoKey); it
-// gives D or D?. A key is a type of this project's (the layer's own) whose fields are numbers, bools or
-// texts: the arguments the Place is entered with. A mismatch is an error, and nothing is written.
+// The types declared here, by name: what a field's type is looked up by.
 var typesHere = roots.SelectMany(r => r.DescendantNodes().OfType<TypeDeclarationSyntax>())
     .GroupBy(t => t.Identifier.Text).ToDictionary(g => g.Key, g => g.First());
-var places = new List<(MethodDeclarationSyntax Query, string Class, string Key, string Data, string Name, string Description, string? State)>();
 bool failed = false;
 void Fail(SyntaxNode at, string message)
 {
     Console.Error.WriteLine($"{Where(at)}: error CMDGEN30: {message}");
     failed = true;
 }
-foreach (var m in roots.SelectMany(r => r.DescendantNodes().OfType<MethodDeclarationSyntax>()))
-{
-    var a = m.AttributeLists.SelectMany(l => l.Attributes).FirstOrDefault(x => IsNamed(x, "Place"));
-    if (a is null) continue;
-    var g = a.Name switch { GenericNameSyntax n => n, QualifiedNameSyntax { Right: GenericNameSyntax n } => n, _ => null };
-    var owner = (m.Parent as TypeDeclarationSyntax)?.Identifier.Text ?? "";
-    var where = $"{owner}.{m.Identifier.Text}";
-    if (g is not { TypeArgumentList.Arguments.Count: 2 } || a.ArgumentList?.Arguments is not { Count: 2 } stated)
-    {
-        Fail(m, $"{where}: a Place is declared [Place<K, D>(\"name\", \"description\")]: its key's type, its data's type, its name and what it is.");
-        continue;
-    }
-    string key = g.TypeArgumentList.Arguments[0].ToString(), data = g.TypeArgumentList.Arguments[1].ToString();
-    bool keyless = LastName(key) == "NoKey";
-    var ps = m.ParameterList.Parameters;
-    int stateCount = ps.Count - (keyless ? 0 : 1);
-    var gives = m.ReturnType.ToString();
-    if (!m.Modifiers.Any(x => x.IsKind(SyntaxKind.StaticKeyword)))
-        Fail(m, $"{where} is a Place's query: a static function.");
-    else if (stateCount is not (0 or 1))
-        Fail(m, $"{where} is the query of a Place keyed by {key}: its parameters are the layer's state (or none), then {(keyless ? "nothing" : $"in {key} key")}.");
-    else if (!keyless && ps[^1].Type?.ToString() != key)
-        Fail(ps[^1], $"{where}'s last parameter is the Place's key: in {key}, not {ps[^1].Type}.");
-    else if (gives.TrimEnd('?') != data)
-        Fail(m.ReturnType, $"{where} gives the Place's data: {data} (or {data}?), not {gives}.");
-    else if (!typesHere.ContainsKey(LastName(data)))
-        Fail(m, $"{where}: the Place's data, {data}, is a type of this project's, whose fields cmdgen reads.");
-    else if (!keyless && (!typesHere.TryGetValue(LastName(key), out var k) || FieldsOf(k).Any(f => EvalLeaf(f.Type) is null or "Node" or "Expression" or "Enum" or "EnumName")))
-        Fail(m, $"{where}: the Place's key, {key}, is a type of this project's whose fields are numbers, bools or texts: the arguments it is entered with.");
-    else
-        places.Add((m, owner, key, data, stated[0].Expression.ToString(), stated[1].Expression.ToString(), stateCount == 1 ? ps[0].Type!.ToString() : null));
-}
-foreach (var c in places.GroupBy(p => p.Class))   // one registration per class: its queries read one state
-    if (c.Select(p => p.State).Distinct().Count() > 1) Fail(c.First().Query, $"{c.Key}'s Places read one state: their queries' first parameters differ.");
 //- the context: what each command reads from it, [Context.DependsOn<T>(Role)] on its record, any type in
 // a role (This when none is said). Its field is named by the type, its name with Id or Key cut from its
 // end (PanelId, CaseKey: Panel, Case), and the role (PanelFrom); on the wire, panel, panel_from. A node
@@ -288,15 +249,11 @@ foreach (var (_, _, kinds) in nodeSets)
                 Fail(arg, $"{k.Identifier.Text}'s row names {rowType}, which takes arguments: a row's command takes none, and reads what it needs from the context ([Context.DependsOn]).");
 
 if (failed) return 1;
-// What cmdgen writes a shape and a reader for: each Place's data and key, as declared (a type reached
-// from two Places, once).
-var placeTypes = places.SelectMany(p => LastName(p.Key) == "NoKey" ? [p.Data] : new[] { p.Data, p.Key })
-    .Select(LastName).Distinct().Select(n => typesHere[n]).ToList();
-var keyTypes = places.Select(p => LastName(p.Key)).Where(k => k != "NoKey").ToHashSet();
-// And each row kind's record: the model's Place reads a
-// node's row by its shape (a list in a row stepped into as any layer's is), which is its kind's shape, each
+// What cmdgen writes a shape and a reader for: each row kind's record. The model reads a
+// node's row by its shape (a list in a row stepped into by its path), which is its kind's shape, each
 // field a type of its own (its name, kind.field; whether it is editable; its choices). A field that is a
 // child kind is the tree's, not the row's: not in the shape.
+var rowTypes = new List<TypeDeclarationSyntax>();
 var rowRecordKind = new Dictionary<TypeDeclarationSyntax, string>();   // a row kind's record → its kind's name
 foreach (var k in nodeSets.SelectMany(n => n.Kinds))
 {
@@ -305,7 +262,7 @@ foreach (var k in nodeSets.SelectMany(n => n.Kinds))
     if (typesHere.TryGetValue(k.Identifier.Text, out var declared)) rowType = declared;
     if (rowType is null) continue;
     rowRecordKind[rowType] = Snake(k.Identifier.Text);
-    if (!placeTypes.Contains(rowType)) placeTypes.Add(rowType);
+    if (!rowTypes.Contains(rowType)) rowTypes.Add(rowType);
 }
 
 //- the file
@@ -317,8 +274,7 @@ code.AppendLine("""
     using Bibui.Commands;
     """);
 // The usings of the files that declare node sets: a key's type is written as it is there (BibuiStr).
-foreach (var u in roots.Where(r => r.DescendantNodes().OfType<TypeDeclarationSyntax>().Any(t => Attribute(t.AttributeLists, "NodeSet") is not null || placeTypes.Contains(t))
-                                 || r.DescendantNodes().OfType<MethodDeclarationSyntax>().Any(m => places.Any(p => p.Query == m)))
+foreach (var u in roots.Where(r => r.DescendantNodes().OfType<TypeDeclarationSyntax>().Any(t => Attribute(t.AttributeLists, "NodeSet") is not null || rowTypes.Contains(t)))
              .SelectMany(r => r.Usings).Select(u => u.ToString()).Distinct())
     if (u != "using System.Text.Json.Serialization;" && u != "using Bibui.Commands;") code.AppendLine(u);
 // The context's type, as the generated code names it: in the first set's namespace.
@@ -842,17 +798,15 @@ foreach (var (set, ns, kinds) in nodeSets)
 const string Ev = "global::Bibui.Commands";
 
 var fieldNamesWritten = new HashSet<string>();   // a type's field names are written once, however many roots reach it
-var dataRoots = new List<(string Name, string Type, bool Value, List<TypeDeclarationSyntax> Records)>();   // a Place's data's: what XFromAddress reads from
 
-//- the shapes: a Place's data (the vessel layer's vessels: a Vessels) and its key. cmdgen follows its
-// fields to every type reachable from it and writes, in a static class beside it (VesselsEval), each
-// one's shape as data (an EvalType: its Members; a collection's PartType) and a typed reader per type,
-// following a path of steps (Addresses) to a leaf. The evaluator steps by this generated shape and these
-// readers, not by reflection; for a key, a packer from the arguments a Place is entered with. What is not reachable from a
-// Place is not readable. A collection is what C# itself counts and indexes: an array, a
+//- the shapes: a row kind's record. cmdgen follows its fields to every type reachable from it and writes, in a
+// static class beside it (ViewEval), each one's shape as data (an EvalType: its Members; a collection's PartType)
+// and a typed reader per type, following a path of steps (Step: a member, an element, a count) to a leaf. The model
+// reads a row by this generated shape and these readers, not by reflection. A collection is what C# itself counts
+// and indexes: an array, a
 // List/IReadOnlyList/IList, or a type of the layer's own with a Count or Length and an int indexer.
 // Nothing is written into the data's own types: they stay data.
-foreach (var root in placeTypes)
+foreach (var root in rowTypes)
 {
     var rootName = root.Identifier.Text;
     // Every record reachable from the root, in the order reached; the collections' element types.
@@ -882,10 +836,10 @@ foreach (var root in placeTypes)
     if (ns is not null) code.AppendLine($"namespace {ns}\n{{");
     code.AppendLine($$"""
 
-        /// <summary>{{rootName}}, a Place's data or key, to the evaluator: the shape of every type reachable from it, and a reader along a path (Addresses). cmdgen's, from its fields.</summary>
+        /// <summary>{{rootName}}, a row kind's record, to the evaluator: the shape of every type reachable from it, and a reader along a path within it. cmdgen's, from its fields.</summary>
         public static class {{rootName}}Eval
         {
-            /// <summary>Its type: what Places.Add is given for it.</summary>
+            /// <summary>Its type: its shape.</summary>
             public static readonly {{Ev}}.EvalType Type;
         """);
     foreach (var rec in records) code.AppendLine($"    static readonly {Ev}.EvalType T_{rec.Identifier.Text};");
@@ -934,7 +888,7 @@ foreach (var root in placeTypes)
         code.AppendLine($"        L{i} = new() {{ Name = \"{Snake(LastName(lists[i]))}[]\", Kind = {Ev}.EvalKind.Parts, PartType = {TypeOf(lists[i])} }};");
     foreach (var rec in records)
     {
-        // A field of a type cmdgen does not read is left out of the shape: said (once, however many Places hold
+        // A field of a type cmdgen does not read is left out of the shape: said (once, however many rows hold
         // its record), so a member missing in an expression is not a mystery.
         foreach (var (field, type, at) in FieldsOf(rec))
             if (!IsRead(type, typesHere) && !kindNames.Contains(LastName(type)) && Warned.Dropped.Add($"{rec.Identifier.Text}.{field}"))
@@ -1002,65 +956,6 @@ foreach (var root in placeTypes)
         }
         code.AppendLine($"            default: return {Ev}.Value.None;\n        }}\n    }}");
     }
-    // A Place's data: the typed way back from an address: for each type
-    // reachable here, {X}At, the object at a path (as it is: a struct copied, a class the one held), by the
-    // same steps the readers take; false for a path that does not end in one.
-    if (places.Any(p => LastName(p.Data) == rootName))
-    {
-        dataRoots.Add((rootName, Qualified(root), IsValueType(rootName, typesHere), records));
-        foreach (var target in records)
-        {
-            var x = target.Identifier.Text;
-            var xType = Qualified(target) + (IsValueType(x, typesHere) ? "" : "?");
-            code.AppendLine($"\n    /// <summary>The {x} at <paramref name=\"path\"/> in <paramref name=\"root\"/>; false for a path that ends in none.</summary>");
-            code.AppendLine($"    public static bool {x}At(in {Qualified(root)} root, global::System.ReadOnlySpan<{Ev}.Step> path, out {xType} x) => Find_{x}_In_{rootName}(root, path, out x);");
-            foreach (var rec in records)
-            {
-                var name = rec.Identifier.Text;
-                code.AppendLine($"\n    static bool Find_{x}_In_{name}(in {Qualified(rec)} v, global::System.ReadOnlySpan<{Ev}.Step> p, out {xType} x)\n    {{\n        x = default;");
-                code.AppendLine(name == x ? "        if (p.Length == 0) { x = v; return true; }" : "        if (p.Length == 0) return false;");
-                code.AppendLine($"        if (p[0].Kind != {Ev}.StepKind.Member) return false;\n        switch (p[0].At)\n        {{");
-                var fs = FieldsOf(rec).Where(f => IsRead(f.Type, typesHere) && !kindNames.Contains(LastName(f.Type))).ToList();
-                for (int m = 0; m < fs.Count; m++)
-                {
-                    var (field, type, _) = fs[m];
-                    var t = type.TrimEnd('?');
-                    bool nullable = type.EndsWith('?') || !IsValueType(t, typesHere);
-                    if (EvalLeaf(t) is not null) continue;   // a leaf holds no record
-                    if (CollectionOf(t, typesHere) is var (element, count))
-                    {
-                        if (EvalLeaf(element) is not null) continue;
-                        code.AppendLine($"            case {m}:\n            {{\n                var c = v.{field};");
-                        code.AppendLine($"                if ({(nullable ? "c is null || " : "")}p.Length < 2 || p[1].Kind != {Ev}.StepKind.Element || p[1].At >= c.{count}) return false;");
-                        code.AppendLine($"                return Find_{x}_In_{LastName(element)}(c[(int)p[1].At], p[2..], out x);\n            }}");
-                        continue;
-                    }
-                    code.AppendLine(nullable
-                        ? $"            case {m}: return v.{field} is {{ }} r{m} && Find_{x}_In_{LastName(t)}(r{m}, p[1..], out x);"
-                        : $"            case {m}: return Find_{x}_In_{LastName(t)}(v.{field}, p[1..], out x);");
-                }
-                code.AppendLine("            default: return false;\n        }\n    }");
-            }
-        }
-    }
-    if (keyTypes.Contains(rootName))
-    {
-        // The key from a Place's arguments, evaluated, in its fields' order: a number for a number, a bool for
-        // a bool, a text for a text.
-        var fs = FieldsOf(root);
-        code.AppendLine($"\n    /// <summary>A {rootName} from a Place's arguments, one per field in order; false when they make none.</summary>");
-        code.AppendLine($"    public static bool Pack(global::System.ReadOnlySpan<{Ev}.Value> args, out {rootName} key)\n    {{");
-        code.AppendLine($"        key = default;\n        if (args.Length != {fs.Count}) return false;");
-        for (int i = 0; i < fs.Count; i++)
-        {
-            var (field, type, _) = fs[i];
-            var ok = EvalLeaf(type) switch { "Int" => "Int", "Real" => $"Int or {Ev}.EvalKind.Real", "Text" => "Text", _ => "Bool" };
-            var get = EvalLeaf(type) switch { "Int" => $"({type})a{i}.AsInt", "Real" => $"({type})a{i}.AsReal", "Text" => $"a{i}.AsText", _ => $"a{i}.AsBool" };
-            code.AppendLine($"        var a{i} = {Ev}.Eval.Load(args[{i}]);\n        if (a{i}.Kind is not ({Ev}.EvalKind.{ok})) return false;");
-            fs[i] = (field, get, fs[i].At);
-        }
-        code.AppendLine($"        key = new {rootName} {{ {string.Join(", ", fs.Select(f => $"{f.Name} = {f.Type}"))} }};\n        return true;\n    }}");
-    }
     code.AppendLine("}");
     // Each reachable record's field names, as the evaluator names them, for code that steps to one
     // without spelling it (VesselPathFields.Parent): a class of constants beside the type, not in it.
@@ -1073,70 +968,6 @@ foreach (var root in placeTypes)
         code.AppendLine("}");
     }
     if (ns is not null) code.AppendLine("}");
-}
-
-//- the Places' registrations: per class declaring Places, {Class}Places: each Place's name, and Add,
-// which registers them all (Places.Add), each read as its data's reader along the path from what its
-// query gives at the key.
-foreach (var c in places.GroupBy(p => p.Class))
-{
-    var first = c.First();
-    var ns = NamespaceOf(first.Query);
-    // The layer's generation: its [PlaceGen] function of its state, given to each of its Places.
-    var owner = (first.Query.Parent as TypeDeclarationSyntax)!;
-    var genOf = owner.Members.OfType<MethodDeclarationSyntax>().FirstOrDefault(m => Attribute(m.AttributeLists, "PlaceGen") is not null);
-    if (genOf is null && first.State is not null)
-        Console.Error.WriteLine($"{Where(owner)}: warning CMDGEN31: {c.Key}'s Places read its state and it has no [PlaceGen]: their data is taken never to change, so nothing derived from it is ever made again.");
-    var gen = genOf is null ? "" : $", gen: () => {c.Key}.{genOf.Identifier.Text}({(first.State is null ? "" : "state")})";
-    if (ns is not null) code.AppendLine($"namespace {ns}\n{{");
-    code.AppendLine($"\n/// <summary>{c.Key}'s Places, as its [Place]s declare them: their names, and their registration. cmdgen's.</summary>");
-    code.AppendLine($"static class {c.Key}Places\n{{");
-    foreach (var p in c) code.AppendLine($"    public const string {p.Query.Identifier.Text}Name = {p.Name};");
-    code.AppendLine($"\n    /// <summary>Registers them in <paramref name=\"ctx\"/>, each reading {(first.State is null ? "through its query" : "the layer's state through its query")}.</summary>");
-    code.AppendLine($"    public static void Add({Ev}.EvalContext ctx{(first.State is { } st ? $", {st} state" : "")})\n    {{");
-    foreach (var p in c)
-    {
-        bool keyless = LastName(p.Key) == "NoKey";
-        var k = keyless ? $"{Ev}.NoKey" : p.Key;
-        var passed = string.Join(", ", new[] { first.State is null ? null : "state", keyless ? null : "key" }.Where(x => x is not null));
-        var query = $"{c.Key}.{p.Query.Identifier.Text}({passed})";
-        var data = LastName(p.Data);
-        bool maybe = p.Query.ReturnType.ToString().EndsWith('?') || !IsValueType(p.Data, typesHere);
-        var read = maybe ? $"{query} is {{ }} d ? {data}Eval.Read(d, path) : {Ev}.Value.None" : $"{data}Eval.Read({query}, path)";
-        var placeVar = $"p{p.Query.Identifier.Text}";
-        code.AppendLine($"        var {placeVar} = {Ev}.Places.Add<{k}>(ctx, {p.Name}, {p.Description}, {data}Eval.Type,");
-        code.AppendLine($"            (in {k} key, global::System.ReadOnlySpan<{Ev}.Step> path) => {read}{(keyless ? "" : $", {LastName(p.Key)}Eval.Type, {LastName(p.Key)}Eval.Pack")}{gen});");
-        // Its data at a key, typed: what XFromAddress takes objects from.
-        var rootQuery = $"{c.Key}.{p.Query.Identifier.Text}({string.Join(", ", new[] { first.State is null ? null : "state", keyless ? null : $"{placeVar}.Keys.All[k]" }.Where(x => x is not null))})";
-        code.AppendLine($"        ctx.Places[{placeVar}.Id - 1].Root = (global::System.Func<int, {p.Data}?>)(k => {rootQuery});");
-    }
-    code.AppendLine("    }\n}");
-    if (ns is not null) code.AppendLine("}");
-}
-
-//- the typed way back: per type in a Place's data, XFromAddress(ctx, address),
-// the object an address ends in, as it is: its start's Place's data at its key (the Place's Root, its
-// query), walked along its steps by the root's {X}At. Zero value (null, default) for an address that ends
-// in no X. NOTE(k): an address is good only in the generation it was made in, so it is converted in the
-// frame that evaluated it; what is kept is the object, or its key, never the address.
-if (dataRoots.Count > 0)
-{
-    code.AppendLine($"\n/// <summary>The objects addresses end in, by type: XFromAddress. cmdgen's, for every type in a Place's data.</summary>");
-    code.AppendLine("public static class PlaceObjects\n{");
-    var targets = dataRoots.SelectMany(r => r.Records).DistinctBy(t => t.Identifier.Text).ToList();
-    foreach (var target in targets)
-    {
-        var x = target.Identifier.Text;
-        var xType = Qualified(target) + (IsValueType(x, typesHere) ? "" : "?");
-        code.AppendLine($"\n    /// <summary>The {x} <paramref name=\"address\"/> ends in; {(IsValueType(x, typesHere) ? "default" : "null")} for none.</summary>");
-        code.AppendLine($"    public static {xType} {x}FromAddress(this {Ev}.EvalContext ctx, int address)\n    {{");
-        code.AppendLine($"        int start = {Ev}.Addresses.StartOf(ctx, address, out var path);\n        if (start == 0) return default;");
-        code.AppendLine($"        ref var s = ref ctx.Addresses.Entries[start];\n        var root = ctx.Places[s.Place - 1].Root;");
-        foreach (var r in dataRoots.Where(r => r.Records.Any(rec => rec.Identifier.Text == x)))
-            code.AppendLine($"        if (root is global::System.Func<int, {r.Type}?> from{r.Name}) return from{r.Name}(s.Key) is {{ }} d{r.Name} && {r.Name}Eval.{x}At(d{r.Name}, path, out var in{r.Name}) ? in{r.Name} : default;");
-        code.AppendLine("        return default;\n    }");
-    }
-    code.AppendLine("}");
 }
 
 //- the lenses: per lens of a [LensSet], a part of <Name>Lens, beside its hand-written drawers: its
@@ -1237,7 +1068,7 @@ if (Enums.Used.Count > 0)
 if (TypeNames.Of.Count > 0)
 {
     code.AppendLine();
-    code.AppendLine("/// <summary>The evaluator's name of each type in a Place's data, by its C# name: what a rule about the type is keyed by.</summary>");
+    code.AppendLine("/// <summary>The evaluator's name of each type in a row, by its C# name: what a rule about the type is keyed by.</summary>");
     code.AppendLine("public static class EvalTypeNames");
     code.AppendLine("{");
     foreach (var (name, snake) in TypeNames.Of.OrderBy(t => t.Key, StringComparer.Ordinal))
@@ -1319,8 +1150,8 @@ static void RowModule(StringBuilder code, string row, string tid, RecordDeclarat
             "Bool" => ($"v.Kind == {C}.EvalKind.Bool", "v.AsBool"),
             "String" when Enums.ByName.ContainsKey(TypeName(p)) => ($"v.Kind == {C}.EvalKind.Text && global::System.Array.IndexOf({type}Names.All, v.AsText) >= 0", "v.AsText"),
             "String" => ($"v.Kind == {C}.EvalKind.Text", "v.AsText"),
-            "Id" => ($"v.Type == {C}.EvalTypes.Node && !{type}.From(t, new {C}.NodeId(v.Id[0])).IsNone", $"{type}.From(t, new {C}.NodeId(v.Id[0]))"),
-            "Handle" => ($"v.Type == {C}.EvalTypes.Node", $"new {C}.NodeId(v.Id[0])"),
+            "Id" => ($"v.Type == {C}.EvalTypes.Node && !{type}.From(t, v.AsNodeId).IsNone", $"{type}.From(t, v.AsNodeId)"),
+            "Handle" => ($"v.Type == {C}.EvalTypes.Node", "v.AsNodeId"),
             "Expr" => ($"v.Type == {C}.EvalTypes.Expression", $"(v.Holder as {C}.Expr)"),
             _ => ($"v.Type == {C}.EvalTypes.Object", "v.Holder"),
         };

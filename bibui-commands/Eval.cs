@@ -54,7 +54,7 @@ public abstract record Expr
     public sealed record Index(Expr Of, Expr At) : Expr;
     /// <summary><c>callee(args)</c>: a function's result, or a lens over its argument.</summary>
     public sealed record Call(Expr Callee, Expr[] Args) : Expr;
-    /// <summary>A value as it is: a number, a text; an address ($15), found in the tree being evaluated by whoever owns its space (<see cref="EvalContext.Addresses"/>).</summary>
+    /// <summary>A value as it is: a number, a text; a node literal ($15), found in the tree being evaluated by whoever owns its space (<see cref="EvalContext.AddressLiterals"/>).</summary>
     public sealed record Lit(Value Value) : Expr;
     public sealed record Not(Expr Of) : Expr;
     /// <summary>A comparison or a condition: what a column, a filter or a check asks of what it found.</summary>
@@ -85,11 +85,11 @@ public enum EvalKind : byte { None, Int, Real, Bool, Text, Parts, Function, Lens
 
 /// <summary>
 /// Where a value is, past <see cref="Value.At"/>: four numbers, each type's to encode as it likes: a model node's id
-/// in [0]; a value in a space, its space and its byte offset (Arrays.cs: Eval.InSpace). Compared as its numbers,
+/// in [0]; a value in a space, its space and its byte offset (Spaces.cs: Eval.InSpace). Compared as its numbers,
 /// without boxing.
 /// </summary>
 [System.Runtime.CompilerServices.InlineArray(4)]
-public struct ValueId : IEquatable<ValueId>
+public partial struct ValueId : IEquatable<ValueId>
 {
     long _first;
 
@@ -103,8 +103,8 @@ public struct ValueId : IEquatable<ValueId>
 /// <summary>
 /// A result: what it is (<see cref="Type"/>), and where it is or what it holds, read only by its
 /// type's hooks: a value is a location plus the type that knows how to read it, never the data itself. Read as "in <see cref="Holder"/>, at
-/// <see cref="At"/>, while it is still <see cref="Id"/>": a model node is its tree, its slot and its
-/// id (Id[0]); a struct record, the list holding it and its index there; a class record, the object itself; a
+/// <see cref="At"/>, while it is still <see cref="Id"/>": a model node is its slot (At) and its place in the
+/// model space (Id: ValueId.InModel); a struct record, the list holding it and its index there; a class record, the object itself; a
 /// layer's value, what its type encodes in Id (four numbers, its own). A number is in <see cref="At"/> (an int, a
 /// bool) or <see cref="Real"/>, a text in <see cref="Holder"/>. <c>default</c> is None: nothing there (a node gone,
 /// a key never written, a step its type has no hook for).
@@ -114,7 +114,6 @@ public readonly record struct Value(EvalType? Type, long At, ValueId Id, double 
     /// <summary>A value whose Id is one number (a model node's id; 0 for none): the rest 0.</summary>
     public Value(EvalType? type, long at, long id, double real, object? holder) : this(type, at, ValueId.Of(id), real, holder) { }
 
-    public int Address { get; init; }    // where it is, when it is somewhere: an address in the evaluator's table (Addresses), in some Place; 0 for none
     public string? Text { get; init; }   // a text's: itself
     public Status Status { get; init; }  // whether it is what was asked for (Produced), or why not; Holder: what that is about
 
@@ -126,7 +125,7 @@ public readonly record struct Value(EvalType? Type, long At, ValueId Id, double 
     public static Value Of(double x) => new(EvalTypes.Real, 0, 0, x, null);
     public static Value Of(bool b) => new(EvalTypes.Bool, b ? 1 : 0, 0, 0, null);
     public static Value Of(string s) => new(EvalTypes.Text, 0, 0, 0, null) { Text = s };
-    public static Value Of(NodeId id) => new(EvalTypes.Node, 0, id.Value, 0, null);
+    public static Value Of(NodeId id) => new(EvalTypes.Node, 0, ValueId.InModel(id.Value), 0, null);
     public static Value Of(Expr? e) => new(EvalTypes.Expression, 0, 0, 0, e);
     public static Value OfObject(object? o) => new(EvalTypes.Object, 0, 0, 0, o);
 
@@ -134,6 +133,7 @@ public readonly record struct Value(EvalType? Type, long At, ValueId Id, double 
     public double AsReal => Kind == EvalKind.Real ? Real : Kind == EvalKind.Int ? At : 0;
     public bool AsBool => Kind switch { EvalKind.Bool or EvalKind.Int => At != 0, EvalKind.None => false, EvalKind.Real => Real != 0, _ => true };
     public string AsText => Kind == EvalKind.Text ? Text ?? "" : "";
+    public NodeId AsNodeId => Id[0] == SpaceKinds.Model ? new(Id[1]) : default;   // a model node's id: a node, a handle, a field (its node's); none for any other
 
     /// <summary>
     /// The object this value holds, if it is a <typeparamref name="T"/> (a class record, a cache's
@@ -175,13 +175,12 @@ public sealed class EvalType
     public IndexHook? Index;     // of[at]: a set's part at a place (0 to Count - 1), a thing's by its place among its parts
     public CountHook? Count;     // how many parts a set has (count(x))
     public CallHook? Call;       // a function's body; a lens's wrapping of its argument
-    public ReadHook? Read;       // an address's: the value there now
+    public ReadHook? Read;       // a reference's (a handle field): the value it names now
 
     // --- Shape: how a thing or a set is laid out, for whatever lays it out. Parts with a PartName are
-    // drawn as fields, named by it; parts alike as a table, a column per field of their PartType. A
-    // value somewhere (Value.Address) whose type has Members or a PartType and no hook for the step is
-    // stepped by the evaluator itself, with no hook code per type: of.name to the member's address,
-    // of[i] to the element's, count(of) and a leaf read by its Place's reader (Addresses, Places). ---
+    // drawn as fields, named by it; parts alike as a table, a column per field of their PartType. It says
+    // what its parts are; stepping into them is its hooks' (Member, Index, Count): the evaluator steps
+    // nothing by shape. ---
     public (string Name, EvalType Type)[]? Members;   // a thing's members, in order: what of.name steps to by shape
     public EvalType? PartType;              // a set's: the type of every part, when they share one
     public string[] Fields = [];            // a thing's fields, by name, when fixed (a kind's, a record's): a table's default columns over a set of it
@@ -231,7 +230,7 @@ public static class EvalTypes
     public static readonly EvalType Text = new() { Name = "text", Kind = EvalKind.Text };
 
     /// <summary>A node, by its id (a field naming one, an address literal $15): read through, the node it names in the model being evaluated (ModelEval).</summary>
-    public static readonly EvalType Node = new() { Name = "node", Kind = EvalKind.Address, Text = (in Value v) => $"${v.Id[0]}" };
+    public static readonly EvalType Node = new() { Name = "node", Kind = EvalKind.Address, Text = (in Value v) => $"${v.AsNodeId.Value}" };
     /// <summary>An expression held as a value (a panel's lens): printed as written, not evaluated.</summary>
     public static readonly EvalType Expression = new() { Name = "expr", Kind = EvalKind.Opaque, Text = (in Value v) => v.Holder is Expr e ? Exprs.Text(e) : "none" };
     /// <summary>An object held as a value (a list in a row, a text buffer): as it is.</summary>
@@ -251,10 +250,10 @@ public static class EvalTypes
 
 /// <summary>
 /// What an evaluation sees: its symbol table, what each name in an expression means (Symbols); how an
-/// address literal finds what it names (AddressLiterals); the Places it may enter and the addresses
-/// within them (Places, Addresses); the view rules (ViewRules, NodeViewRules); and the evaluation's own
-/// state (DynamicVar, Viewing). Filled by the layers that own the state, each adding its own: the language its builtin
-/// functions, the model its root and its handles, a layer its Places, the lens table its lenses.
+/// address literal finds what it names (AddressLiterals); the view rules (ViewRules, NodeViewRules); how a number in
+/// a space is read (ReadSpace); and the evaluation's own state (DynamicVar, Viewing). Filled by the layers that own the
+/// state, each adding its own: the language its builtin functions, the model its root and its handles, a layer its
+/// items, the lens table its lenses.
 /// Nothing else is reachable: what an app lets be evaluated is what it named.
 /// </summary>
 public sealed class EvalContext
@@ -293,12 +292,6 @@ public sealed class EvalContext
     /// </summary>
     public readonly Dictionary<(EvalType Type, long Id), Expr> NodeViewRules = new();
 
-    /// <summary>The Places it may enter, by id - 1 (Places.Add): registered at startup, kept.</summary>
-    public readonly List<PlaceInfo> Places = new();
-
-    /// <summary>The addresses of the generation being evaluated (Addresses): where every value somewhere is, by id, within the Places.</summary>
-    public readonly AddressTable Addresses = new();
-
     /// <summary>
     /// How a number in a space is read (an array's element): the app's, installed once. Given
     /// a space, a byte offset and a buffer, it fills the buffer; false when the bytes are not there (yet, or at all).
@@ -335,10 +328,9 @@ public static partial class Eval
     // that evaluating x would apply; it has no body.
     static readonly EvalType Raw = new() { Name = RawName, Description = "A value as it is, without its view rule.", Kind = EvalKind.Function };
 
-    /// <summary>The language's own functions, as symbols: count(set), raw(x); and places, the Places it may enter.</summary>
+    /// <summary>The language's own functions, as symbols: count(set), raw(x).</summary>
     public static void AddBuiltinFunctionSymbols(EvalContext ctx)
     {
-        Places.AddListing(ctx);
         ctx.Add(CountName, EvalTypes.Function(CountName, "How many parts a set has.",
             (in Value _, ReadOnlySpan<Value> args, Expr.Call _) => args.Length == 1 ? Value.Of(Count(args[0])) : Value.None));
         ctx.Add(RawName, new Value(Raw, 0, 0, 0, null));
@@ -369,7 +361,7 @@ public static partial class Eval
     static Value View(in Value v, EvalContext ctx)
     {
         if (v.Type is not { } type || ctx.Viewing.Contains(type)) return v;
-        if (!(ctx.NodeViewRules.Count > 0 && ctx.NodeViewRules.TryGetValue((type, v.Id[0]), out var view)) && !ctx.ViewRules.TryGetValue(type, out view)) return v;
+        if (!(ctx.NodeViewRules.Count > 0 && ctx.NodeViewRules.TryGetValue((type, v.AsNodeId.Value), out var view)) && !ctx.ViewRules.TryGetValue(type, out view)) return v;
         ctx.Viewing.Add(type);
         var outer = ctx.DynamicVar;
         ctx.DynamicVar = v;
@@ -392,8 +384,8 @@ public static partial class Eval
             case Expr.Name name: return ctx.Symbols.TryGetValue(name.Id, out var named) ? named() : Value.None with { Status = Status.UnknownName };
             case Expr.Member m:
             {
-                var of = Load(Run(m.Of, ctx));   // a none, as it came; else its type's hook or shape, which say NoMember for a key it has not
-                return of.IsNone ? of : of.Type!.Member is { } member ? member(of, m.Key) : MemberStep(of, m.Key);
+                var of = Load(Run(m.Of, ctx));   // a none, as it came; else its type's hook, which says NoMember for a key it has not
+                return of.IsNone ? of : Member(of, m.Key);
             }
             case Expr.Index ix:
             {
@@ -475,61 +467,26 @@ public static partial class Eval
 
     public static Value At(in Value of, long i) => View(IndexStep(of, Value.Of(i)));
 
-    /// <summary>How many parts <paramref name="of"/> has (count(x)): 0 for anything that has none.</summary>
+    /// <summary>How many parts <paramref name="of"/> has (count(x)), as its type's Count hook says: 0 for anything that has none.</summary>
     public static long Count(in Value of)
     {
         var v = Load(of);
-        if (v.Type?.Count is { } count) return count(v);
-        if (v.Address == 0 || Current is not { } ctx) return 0;
-        var shape = EvalTypes.Bare(v.Type);
-        if (shape?.PartType is not null) return Addresses.Read(ctx, Addresses.Child(ctx.Addresses, v.Address, new Step(StepKind.Count, 0))).AsInt;   // a set, by shape: its Place's reader counts
-        return shape?.Members?.Length ?? 0;   // a thing, by shape: its members
+        return v.Type?.Count is { } count ? count(v) : 0;
     }
 
-    /// <summary>The value of <c>of.name</c>, as the language steps it: its type's hook, else by its shape; not yet seen through its view rule.</summary>
+    /// <summary>The value of <c>of.name</c>, as its type's Member hook gives it; NoMember for a type with none; not yet seen through its view rule.</summary>
     public static Value Member(in Value of, string name)
     {
         var v = Load(of);
-        return v.Type?.Member is { } member ? member(v, name) : MemberStep(v, name);
+        return v.Type?.Member is { } member ? member(v, name) : Value.None with { Status = Status.NoMember };
     }
-
-    /// <summary>
-    /// <c>of.name</c> by shape: the member's address, its value read when it is a leaf (a number, a text, a
-    /// node's id, an expression: anything not laid out as parts); none for a name its type has not, or a value
-    /// nowhere. What a type's member hook gives a name it does not handle itself (a model node: its fields).
-    /// </summary>
-    public static Value MemberStep(in Value of, string name)
-    {
-        if (of.Address == 0 || EvalTypes.Bare(of.Type)?.Members is not { } members || Current is not { } ctx) return Value.None;
-        for (int i = 0; i < members.Length; i++)
-            if (members[i].Name == name) return ValueAt(ctx, members[i].Type, Addresses.Child(ctx.Addresses, of.Address, new Step(StepKind.Member, i)));
-        return Value.None with { Status = Status.NoMember };   // a shape that has no such member
-    }
-
-    // What is at an address of type t: a leaf (anything not laid out as parts: a number, a text, a node's id)
-    // read now, by its Place's reader, typed as the member it is (a field's own type: its view rule, whether it
-    // is editable) and kept where it is (its address: what a write finds the node and key by); anything else,
-    // the address itself.
-    // An address-kind member (a reference: a model node's handle field) is not read here: Load reads it
-    // through its type, to what it names.
-    static Value ValueAt(EvalContext ctx, EvalType t, int address) =>
-        t.Members is null && t.PartType is null && t.Kind != EvalKind.Address
-            ? Addresses.Read(ctx, address) is { IsNone: false } leaf ? leaf with { Type = t, Address = address } : Value.None
-            : new Value(t, 0, 0, 0, null) { Address = address };
 
     // of[at], of and at evaluated: the part its type's Index hook gives (a lensed type's: its lens's,
     // else what it shows'), not yet seen through its view: Run and At each apply that once.
     internal static Value IndexStep(in Value of, in Value at)
     {
         var v = Load(of);
-        if (v.Type?.Index is { } index) return index(v, at);
-        // by shape: a set's element, while it is one of its; a thing's member at that place among them
-        if (v.Address == 0 || at is not { Kind: EvalKind.Int, At: >= 0 } || at.At >= Count(v)) return Value.None;
-        var ctx = Current!;
-        var shape = EvalTypes.Bare(v.Type);
-        if (shape?.PartType is { } part) return ValueAt(ctx, part, Addresses.Child(ctx.Addresses, v.Address, new Step(StepKind.Element, at.At)));
-        if (shape?.Members is { } members) return ValueAt(ctx, members[at.At].Type, Addresses.Child(ctx.Addresses, v.Address, new Step(StepKind.Member, at.At)));
-        return Value.None;
+        return v.Type?.Index is { } index ? index(v, at) : Value.None;
     }
 
     // A comparison: equality of anything, order of numbers; none for an order of anything else.

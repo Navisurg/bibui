@@ -1,46 +1,38 @@
 namespace Bibui.Commands;
 
 // The model, to the evaluator: a type per kind of node, made from the schema, so every read of a node
-// goes through what its kind declares. The model is one Place, `model` (Places.cs), entered by its own
-// symbols (root, $15), not by name. Each node is a root address in it, keyed by its id rather than by
-// the path it was reached by, so a node reached two ways (as a child, and through a handle field) is one
-// address, and a view state or cache keyed on it finds the same entry; its slot and id are also in At
-// and Id. No value holds the tree: a hook reads the tree of the context it is evaluated in
+// goes through what its kind declares. The model is a space (SpaceKinds.Model), entered by its own symbols (root,
+// $15): a node's value is its place in it, its id (ValueId.InModel), so a node reached two ways (as a child, and
+// through a handle field) is one value, and a view state or cache keyed on it finds the same entry; its slot is in
+// At, checked against its id. No value holds the tree: a hook reads the tree of the context it is evaluated in
 // (Eval.Current's Model: the published generation). A node's parts, in order (node[i] is its i-th):
 //
-//   its fields      by its row's shape (its kind's Shape, cmdgen's): a leaf, read through the Place from
-//                   the node's newest row (its declared default before one is written), typed as the
-//                   field and kept at its address (a write finds the node and key from it: AddressOf); a
-//                   list, its address, stepped on by shape; a handle field reads as the node it names,
-//                   none once that is gone
+//   its fields      its row's top-level fields (its kind's Shape, cmdgen's), each a place of its own (the node, the
+//                   field): a leaf read from the node's newest row (its declared default before one is written),
+//                   typed as the field (what a write finds the node and key from: AddressOf); a handle field read
+//                   as the node it names, none once that is gone; a list or a record stepped by hooks, what is in
+//                   it read as data (a list's element: the node, the field, the element; its members, plain values)
 //   its child kinds a kind under it one: the child node; many: the set of those children, in order
 //
-// Its fields are steps of its row's shape (0 up); its child kinds are hooks, at steps no row
-// member has (below 0), so an address never names two things. Shown, a set of a kind is a table of that
-// kind's fields (its type's Fields).
+// Shown, a set of a kind is a table of that kind's fields (its type's Fields).
 //
-// Other layers are not reached through it, nor it through them: each is a Place of its own, and an
-// expression builds the key into one from the model's facts (vessels(it.title, it.modes[it.picked].index)).
-// A kind's row of commands is the schema's ([Row]), read where the node is drawn (Schemas.RowOf), not a
-// member of its nodes: an expression over a node sees its facts, never the buttons shown beside it.
-// Writing is a command's: Set is what a generic node.set applies, checked by the field's type and its
-// table.
+// A kind's row of commands is the schema's ([Row]), read where the node is drawn (Schemas.RowOf), not a member of
+// its nodes: an expression over a node sees its facts, never the buttons shown beside it. Writing is a command's:
+// Set is what a generic node.set applies, checked by the field's type and its table.
 //
-// An address literal, $15, is the node with id 15 in the tree being evaluated: a node's id is its
+// A node literal, $15, is the node with id 15 in the tree being evaluated: a node's id is its
 // name in any expression, stable across generations, so a lens or query written with it keeps working.
 //
 // Nothing here is particular to an app: any node set's schema makes its types.
 
 /// <summary>
-/// The model, as an evaluation context reads it (EvalContext.Model): its types, the tree it reads (the
-/// published generation), and its Place: a node is a root in it, keyed by its id. Made by
-/// ModelEval.AddSymbols.
+/// The model, as an evaluation context reads it (EvalContext.Model): its types, and the tree it reads (the
+/// published generation). Made by ModelEval.AddSymbols.
 /// </summary>
 public sealed class ModelRoot
 {
     public required ModelTypes Types;
     public required Func<ModelStore> Tree;
-    public required Place<NodeId> Place;
 }
 
 /// <summary>The types of one schema's kinds: made once, for every tree of that schema.</summary>
@@ -90,10 +82,25 @@ public static class ModelEval
                 PartName = i => PartName(schema, k, i),
                 Members = k.Shape?.Members,
                 Fields = k.Shape?.Fields ?? [],
-                Text = (in Value v) => $"{k.Name} {new NodeId(v.Id[0])}",
-                Label = (in Value v) => $"{k.Name} {new NodeId(v.Id[0])}",
+                Text = (in Value v) => $"{k.Name} {v.AsNodeId}",
+                Label = (in Value v) => $"{k.Name} {v.AsNodeId}",
             };
             types.Named[k.Name] = types.Kinds[k.Index]!;
+
+            // What is inside a field, stepped by hooks over its node's row: a list's count and elements, a record's
+            // members (a list's element, a record field). A leaf inside is read now, as data: nothing addresses it.
+            foreach (var (_, field) in k.Shape?.Members ?? [])
+            {
+                if (field.PartType is { } element)
+                {
+                    field.Count ??= (in Value of) => ReadInRow(of, [new Step(StepKind.Count, 0)]).AsInt;
+                    field.Index ??= (in Value of, in Value at) =>
+                        at is { Kind: EvalKind.Int, At: >= 0 } && at.At < ReadInRow(of, [new Step(StepKind.Count, 0)]).AsInt
+                            ? Inside(element, ValueId.InModel(of.Id[1], of.Id[2], at.At + 1), [new Step(StepKind.Element, at.At)], of) : Value.None;
+                    if (element.Members is not null) element.Member ??= RecordMember;
+                }
+                if (field.Members is not null) field.Member ??= RecordMember;
+            }
         }
         // A set per kind that sits under some kind as many: the children of that kind under one node.
         foreach (var kind in schema.Kinds)
@@ -192,27 +199,14 @@ public static class ModelEval
     /// </summary>
     public static void AddSymbols(EvalContext ctx, ModelTypes types, Func<ModelStore> tree)
     {
-        // The model's Place: a node, by its id. Its child kinds are stepped by hooks (Member, Part); its
-        // fields by its row's shape, read here: the node's newest row in its kind's table, along the path.
-        // Entered by root and its address literals, so it has no key packer.
-        var place = Places.Add(ctx, "model", "The model's nodes, each by its id: entered by root and $15, stepped by its kinds.",
-            EvalTypes.Node, (in NodeId id, ReadOnlySpan<Step> path) =>
-            {
-                var t = tree();
-                int slot = Nodes.SlotOf(t, id);
-                if (slot == 0 || Schemas.Of(types.Schema, Nodes.At(t, slot).Kind) is not { } kind) return Value.None;
-                return kind.ReadRow is { } read ? Rows(types.Schema, t, read, id, path) : Value.None;
-            },
-            // its generation: the model's, which every command that changes the tree or a row moves on
-            gen: () => tree().Clock.Gen);
-        ctx.Model = new ModelRoot { Types = types, Tree = tree, Place = place };
+        ctx.Model = new ModelRoot { Types = types, Tree = tree };
         Eval.Select(ctx);
         ctx.Add(Nodes.RootKey, () => Node(types, tree(), Nodes.Root));
         ctx.Add(OwnerName, EvalTypes.Function(OwnerName, "The node a field is on.",
             (in Value _, ReadOnlySpan<Value> args, Expr.Call _) =>
                 args.Length == 1 && EvalTypes.Bare(args[0].Type) is { } field && types.Fields.ContainsKey(field)
-                    ? Node(types, tree(), Nodes.SlotOf(tree(), Places.KeyOf(ctx, place, args[0].Address))) : Value.None));
-        ctx.AddressLiterals[EvalTypes.Node] = at => tree() is var t && Node(types, t, Nodes.SlotOf(t, new NodeId(at.Id[0]))) is { IsNone: false } node
+                    ? Node(types, tree(), Nodes.SlotOf(tree(), args[0].AsNodeId)) : Value.None));
+        ctx.AddressLiterals[EvalTypes.Node] = at => tree() is var t && Node(types, t, Nodes.SlotOf(t, at.AsNodeId)) is { IsNone: false } node
             ? node : Value.None with { Status = Status.NodeGone };
     }
 
@@ -225,36 +219,35 @@ public static class ModelEval
         if (slot == 0) return Value.None;
         var n = Nodes.At(t, slot);
         if (n.Kind >= types.Kinds.Length || types.Kinds[n.Kind] is not { } type) return Value.None;
-        int address = Eval.Current is { Model: { } model } ctx ? Places.Start(ctx, model.Place, n.Id) : 0;
-        return new Value(type, slot, n.Id.Value, 0, null) { Address = address };
+        return new Value(type, slot, ValueId.InModel(n.Id.Value), 0, null);
     }
 
     /// <summary>The address literal <c>$15</c>: evaluated, the node with that id in the tree being evaluated.</summary>
     public static Expr Address(ModelTypes types, NodeId id) => new Expr.Lit(Value.Of(id));
 
     /// <summary>
-    /// Whether <paramref name="v"/> is a model node, as it is (an address is not: see IdOf): its
+    /// Whether <paramref name="v"/> is a model node, as it is (a handle field is not until it is read: see IdOf): its
     /// type is its node's kind's, and its slot still holds it. Nothing else is: a set of a kind and every
     /// node of a kind hold a node too, but are not typed as its kind.
     /// </summary>
     public static bool IsNode(in Value v) =>
         Eval.Current?.Model is { } model && model.Tree() is var t && EvalTypes.Bare(v.Type) is { } type
-        && Nodes.At(t, (int)v.At) is var n && n.Id.Value == v.Id[0] && n.Kind < model.Types.Kinds.Length && model.Types.Kinds[n.Kind] == type;
+        && v.Id[0] == SpaceKinds.Model && v.Id[2] == 0
+        && Nodes.At(t, (int)v.At) is var n && n.Id.Value == v.Id[1] && n.Kind < model.Types.Kinds.Length && model.Types.Kinds[n.Kind] == type;
 
     /// <summary>The id of a node found by an evaluation: what its row and its view state are kept by; none for anything else.</summary>
-    public static NodeId IdOf(in Value v) => Eval.Load(v) is var n && IsNode(n) ? new(n.Id[0]) : default;
+    public static NodeId IdOf(in Value v) => Eval.Load(v) is var n && IsNode(n) ? n.AsNodeId : default;
 
     /// <summary>
-    /// The node and key of a field found by an evaluation, to pass to a command that writes there: the node
-    /// its address starts at, its key its type's; (default, null)
-    /// for anything else.
+    /// The node and key of a field found by an evaluation, to pass to a command that writes there: its node, its key
+    /// its type's (a field of a row: its place in the model space, ValueId.InModel); (default, null) for anything else.
     /// </summary>
     public static (NodeId Node, string? Key) AddressOf(ModelTypes types, in Value v) =>
-        EvalTypes.Bare(v.Type) is { } t && types.Fields.TryGetValue(t, out var key) && Eval.Current is { Model: { } model } ctx
-            ? (Places.KeyOf(ctx, model.Place, v.Address), key) : (default, null);
+        EvalTypes.Bare(v.Type) is { } t && types.Fields.TryGetValue(t, out var key) && v.Id[0] == SpaceKinds.Model && v.Id[2] != 0 && v.Id[3] == 0
+            ? (v.AsNodeId, key) : (default, null);
 
     // The node a value names in its tree, or 0 when it is gone (its slot released, maybe reused).
-    static int Slot(in Value of) => TreeNow() is { } t && Nodes.At(t, (int)of.At).Id.Value == of.Id[0] ? (int)of.At : 0;
+    static int Slot(in Value of) => TreeNow() is { } t && Nodes.At(t, (int)of.At).Id.Value == of.Id[1] ? (int)of.At : 0;
 
     /// <summary>The tree and slot of the node <paramref name="v"/> is, in the tree its context reads: for code that works on the tree (a node's row, its context for a command); (an empty tree, 0) for anything else.</summary>
     public static (ModelStore Tree, int Slot) NodeOf(in Value v)
@@ -292,13 +285,6 @@ public static class ModelEval
             }
         return Value.None;
     }
-
-    // The address one member from of's: a row member's at i (0 up); a child kind's below 0.
-    static int MemberAddress(in Value of, long i) =>
-        Eval.Current is { } ctx && of.Address != 0 ? Addresses.Child(ctx.Addresses, of.Address, new Step(StepKind.Member, i)) : 0;
-
-    // The step from a node to its j-th child kind (ChildStep - j): no member of its row's shape.
-    const long ChildStep = -2;
 
     /// <summary>
     /// A field's choices when they are names (an enum field's): a list of texts, read from the array it is
@@ -349,10 +335,10 @@ public static class ModelEval
         return Kinds.None;
     }
 
-    /// <summary>A handle field's read (its type's Read hook, cmdgen's): the node its id names, read through the model's Place; none once that is gone, or its own node is.</summary>
+    /// <summary>A handle field's read (its type's Read hook, cmdgen's): the node its id names, read from its node's row; none once that is gone, or its own node is.</summary>
     public static Value ReadNode(in Value at) =>
-        Eval.Current is { Model: { } model } ctx && Addresses.Read(ctx, at.Address) is { Type: var type } id && type == EvalTypes.Node
-            && model.Tree() is var t ? Node(model.Types, t, Nodes.SlotOf(t, new NodeId(id.Id[0]))) : Value.None;
+        ReadInRow(at, []) is { Type: var type } id && type == EvalTypes.Node && Eval.Current?.Model is { } model
+            && model.Tree() is var t ? Node(model.Types, t, Nodes.SlotOf(t, id.AsNodeId)) : Value.None;
 
     /// <summary>
     /// The context node.set evaluates its value in (<see cref="Set"/>): the model's symbols over
@@ -393,10 +379,9 @@ public static class ModelEval
             if (value is null) return false;
             var (outer, outerIt) = (Eval.Current, ctx.DynamicVar);
             Eval.Select(ctx);
-            Addresses.Begin(ctx.Addresses, t.Clock.Gen);
             ctx.DynamicVar = Node(model.Types, t, slot);
             var got = Eval.Load(Eval.Run(value));
-            v = IsNode(got) ? Value.Of(new NodeId(got.Id[0])) : got;   // a node, as a handle field holds it: its id
+            v = IsNode(got) ? Value.Of(got.AsNodeId) : got;   // a node, as a handle field holds it: its id
             (Eval.Current, ctx.DynamicVar) = (outer, outerIt);
             if (v.IsNone) return false;
         }
@@ -440,7 +425,7 @@ public static class ModelEval
     static Value Part(ModelTypes types, KindInfo k, in Value of, long i)
     {
         int fields = k.Shape?.Members?.Length ?? 0;
-        if (i < fields) return Eval.MemberStep(of, k.Shape!.Members![i].Name);
+        if (i < fields) return Field(k, of, (int)i);
         return ChildKindOf(types, k, (int)(i - fields), of);
     }
 
@@ -456,11 +441,67 @@ public static class ModelEval
     static Value Member(ModelTypes types, KindInfo k, in Value of, string name)
     {
         if (Slot(of) == 0) return Value.None with { Status = Status.NodeGone };
-        foreach (var (field, _) in k.Shape?.Members ?? [])
-            if (field == name) return Eval.MemberStep(of, name);
+        var members = k.Shape?.Members ?? [];
+        for (int m = 0; m < members.Length; m++)
+            if (members[m].Name == name) return Field(k, of, m);
         for (int j = 0; j < k.Children.Length; j++)
             if (Schemas.Of(types.Schema, k.Children[j].Kind)?.Name == name) return ChildKindOf(types, k, j, of);
         return Value.None with { Status = Status.NoMember };   // a key its kind does not have; one it has and nothing wrote is Produced
+    }
+
+    //- a node's row, as the model space has it: a top-level field is the last place a value names (node, field: what a
+    //  write and a view rule hang on); what is inside a field (a list's elements, a record's members) is read as data
+
+    // A node's m-th field, its value's place (the node, the field, 1 up): a leaf, read now from the node's newest row; a
+    // handle field, read as the node it names when it is loaded (ReadNode); a list or a record, stepped by its hooks.
+    static Value Field(KindInfo k, in Value of, int m)
+    {
+        if (Slot(of) == 0) return Value.None with { Status = Status.NodeGone };
+        var type = k.Shape!.Members![m].Type;
+        var place = ValueId.InModel(of.Id[1], m + 1);
+        if (type.Kind == EvalKind.Address || type.Members is not null || type.PartType is not null) return new Value(type, 0, place, 0, null);
+        var leaf = ReadInRow(new Value(type, 0, place, 0, null), []);
+        return leaf with { Type = type, Id = place };
+    }
+
+    // What is inside a field (of: a field, or an element of a list field), past steps of its own: its row read along
+    // the path from the field. None for no node, or a node gone.
+    static Value ReadInRow(in Value of, ReadOnlySpan<Step> after)
+    {
+        if (of.Id[0] != SpaceKinds.Model || of.Id[2] == 0 || Eval.Current?.Model is not { } model || model.Tree() is not { } t) return Value.None;
+        var node = of.AsNodeId;
+        int slot = Nodes.SlotOf(t, node);
+        if (slot == 0 || Schemas.Of(model.Types.Schema, Nodes.At(t, slot).Kind) is not { ReadRow: { } read }) return Value.None;
+        Span<Step> path = stackalloc Step[2 + after.Length];
+        int n = 0;
+        path[n++] = new Step(StepKind.Member, of.Id[2] - 1);
+        if (of.Id[3] != 0) path[n++] = new Step(StepKind.Element, of.Id[3] - 1);
+        after.CopyTo(path[n..]);
+        n += after.Length;
+        return Rows(model.Types.Schema, t, read, node, path[..n]);
+    }
+
+    // An element of a list field (place: its node, its field, its element, 1 up), of type: a record, stepped by its
+    // members; a leaf, read now; anything deeper, none.
+    static Value Inside(EvalType type, in ValueId place, ReadOnlySpan<Step> step, in Value list)
+    {
+        if (type.Members is not null) return new Value(type, 0, place, 0, null);
+        if (type.PartType is not null) return Value.None;
+        return ReadInRow(list, step) with { Type = type };
+    }
+
+    // A record's member (a record field, or a list's element): a leaf, read now as data; anything deeper, none.
+    static Value RecordMember(in Value of, string name)
+    {
+        var members = EvalTypes.Bare(of.Type)?.Members ?? [];
+        for (int i = 0; i < members.Length; i++)
+        {
+            if (members[i].Name != name) continue;
+            var type = members[i].Type;
+            if (type.Members is not null || type.PartType is not null) return Value.None;
+            return ReadInRow(of, [new Step(StepKind.Member, i)]) with { Type = type };
+        }
+        return Value.None with { Status = Status.NoMember };
     }
 
     // A node's j-th child kind: many, the set of those children; one, the child node.
@@ -468,7 +509,7 @@ public static class ModelEval
     {
         if (TreeNow() is not { } t) return Value.None;
         var child = k.Children[j];
-        if (child.Many) return types.Sets[child.Kind] is { } set ? new Value(set, of.At, of.Id, 0, null) { Address = MemberAddress(of, ChildStep - j) } : Value.None;
+        if (child.Many) return types.Sets[child.Kind] is { } set ? new Value(set, of.At, of.Id, 0, null) : Value.None;
         return Node(types, t, Nodes.Child(t, (int)of.At, child.Kind));
     }
 
