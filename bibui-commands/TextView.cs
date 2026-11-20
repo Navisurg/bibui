@@ -83,15 +83,12 @@ public sealed class TextView
     }
 
 
-    /// <summary>The value without the lens it is shown with.</summary>
-    public static Value Bare(in Value v) => v with { Type = EvalTypes.Bare(v.Type) };
-
     public static string Pad(int depth) => new(' ', 3 + depth * 3);
 
     // A cell's text, cut to its column.
     static string Cut(string s, int width) => s.Length <= width ? s : s[..(width - 1)] + "…";
 
-    static string PlainLine(TextView view, in Value shown) => Exprs.ValueText(Bare(shown));
+    static string PlainLine(TextView view, in Value shown) => Exprs.ValueText(Eval.Bare(shown));
 
     // A thing's parts, each under its name, each through its own lens: part i is shown[i], as the
     // language evaluates it (Eval.At). The first 32.

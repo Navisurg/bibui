@@ -327,9 +327,9 @@ Run("rows: a value as the expressions it is given, a part each, it the value, ea
     var seen = Eval.Run(Exprs.Call("rows", item, Exprs.It.Get("name"), Exprs.Call("text", Exprs.It.Get("weight"))));
     Eq("rows", seen.Type?.Lens?.Func.Name, "seen through rows");
     Eq(2L, Eval.Count(seen), "a part per expression past it");
-    Eq("\"a\"", Exprs.ValueText(TextView.Bare(Eval.At(seen, 0))), "a part: its expression, it the value");
+    Eq("\"a\"", Exprs.ValueText(Eval.Bare(Eval.At(seen, 0))), "a part: its expression, it the value");
     Eq("text", Eval.At(seen, 1).Type?.Lens?.Func.Name, "each seen through its own lens");
-    Eq("\"a\"", Exprs.ValueText(TextView.Bare(Eval.Member(seen, "name"))), "by name: the value's own member");
+    Eq("\"a\"", Exprs.ValueText(Eval.Bare(Eval.Member(seen, "name"))), "by name: the value's own member");
 });
 
 Run("Own view rules: a node's own rule is a view_rule child of it; it wins over its kind's for that node only; built into the context each frame", () =>

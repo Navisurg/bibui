@@ -254,6 +254,13 @@ public static class Lenses
     public static Value Arg(Lens lens, int i, in Value of) => Run(lens, i, of) is var v ? v with { Type = EvalTypes.Bare(v.Type) } : v;
 
     /// <summary>
+    /// <paramref name="v"/>'s <paramref name="func"/> lens's <paramref name="i"/>-th Once argument, evaluated as
+    /// <see cref="Arg(Lens, int, in Value)"/> evaluates it: what a lens's drawer reads its arguments with (a dot's
+    /// colour). None for a value not seen through the lens.
+    /// </summary>
+    public static Value Arg(in Value v, LensFunc func, int i) => Of(v, func) is { } lens ? Arg(lens, i, v) : Value.None;
+
+    /// <summary>
     /// <paramref name="lens"/>'s <paramref name="i"/>-th Once argument, evaluated as <see cref="Arg"/> evaluates
     /// it, but as it is seen (its lenses kept): what a lens is given to show (rows' parts, each through its own
     /// lens). None past its arguments.

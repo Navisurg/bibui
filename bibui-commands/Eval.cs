@@ -312,6 +312,12 @@ public sealed class EvalContext
 public static partial class Eval
 {
     /// <summary>
+    /// <paramref name="v"/> without the lenses it is seen through: its own type's value (an artifact type, not
+    /// dot(...) over it), as it prints by its type's Text. What raw(x) is to an expression, for a value evaluated already.
+    /// </summary>
+    public static Value Bare(in Value v) => v with { Type = EvalTypes.Bare(v.Type) };
+
+    /// <summary>
     /// The context evaluations on this thread are in: what a
     /// type's hooks, given only values, read through (its places, its model). Set by the evaluator's entry
     /// points, and by an app once a frame (Select) for what it reads outside an evaluation.
