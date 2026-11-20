@@ -3053,7 +3053,21 @@ void TextureContract(string name, Bibui.Core.Draw.DrawToPixels draw, CreateTextu
     for (int i = 0; i < 8; i++) (bgra[4 * i], bgra[4 * i + 1], bgra[4 * i + 2], bgra[4 * i + 3]) = (a[4 * i + 2], a[4 * i + 1], a[4 * i], a[4 * i + 3]);
     var bgra8 = create(Bibui.Core.Draw.TextureFormat.BGRA8, stream, 4, 2, bgra, 0);
     IsTrue(Draw(bgra8).SequenceEqual(a), $"{name}: BGRA8 draws as the RGBA8 it reorders");
-    release(r8); release(a8); release(rg8); release(bgra8);
+    // RGB8: 3 bytes a pixel given, drawn opaque; kept as the renderer likes, so a Stream's update and a Static
+    // both draw it, and rows apart by more than 12 bytes read as the pixels they hold.
+    var three = new byte[24];
+    for (int i = 0; i < 8; i++) (three[3 * i], three[3 * i + 1], three[3 * i + 2]) = ((byte)(i * 30), (byte)(255 - i * 30), (byte)(i * 7));
+    byte[] Opaque(byte[] rgb) => Enumerable.Range(0, rgb.Length / 3).SelectMany(i => new[] { rgb[3 * i], rgb[3 * i + 1], rgb[3 * i + 2], (byte)255 }).ToArray();
+    var rgb8 = create(Bibui.Core.Draw.TextureFormat.RGB8, stream, 4, 2, three, 0);
+    IsTrue(Draw(rgb8).SequenceEqual(Opaque(three)), $"{name}: RGB8 draws (r, g, b, 1)");
+    var threeAgain = three.Reverse().ToArray();
+    var paddedRgb = new byte[16 * 2];
+    for (int y = 0; y < 2; y++) Array.Copy(threeAgain, y * 12, paddedRgb, y * 16, 12);
+    update(rgb8, paddedRgb, 16);
+    IsTrue(Draw(rgb8).SequenceEqual(Opaque(threeAgain)), $"{name}: an RGB8 Stream updates in place, its rows padded");
+    var rgb8Still = create(Bibui.Core.Draw.TextureFormat.RGB8, Bibui.Core.Draw.TextureKind.Static, 4, 2, three, 0);
+    IsTrue(Draw(rgb8Still).SequenceEqual(Opaque(three)), $"{name}: a Static RGB8 draws (r, g, b, 1)");
+    release(r8); release(a8); release(rg8); release(bgra8); release(rgb8); release(rgb8Still);
 
     var empty = new byte[4 * 2 * 4];
     IsTrue(Draw(Bibui.Core.Draw.TextureHandle.None).SequenceEqual(empty), $"{name}: None draws nothing");

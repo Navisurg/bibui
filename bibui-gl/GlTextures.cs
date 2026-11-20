@@ -41,7 +41,7 @@ public static class GlTextures
     public static void Upload(GL gl, uint texture, TextureFormat format, int width, int height, ReadOnlySpan<byte> pixels, int rowBytes)
     {
         gl.BindTexture(TextureTarget.Texture2D, texture);
-        // Rows of a 1- or 2-byte format need not start on 4 bytes.
+        // Rows of a 1-, 2- or 3-byte format need not start on 4 bytes.
         gl.PixelStore(PixelStoreParameter.UnpackAlignment, 1);
         gl.PixelStore(PixelStoreParameter.UnpackRowLength, rowBytes / format.BytesPerPixel());
         gl.TexSubImage2D(TextureTarget.Texture2D, 0, 0, 0, (uint)width, (uint)height,
@@ -57,6 +57,7 @@ public static class GlTextures
     {
         TextureFormat.R8 or TextureFormat.A8 => Silk.NET.OpenGL.InternalFormat.R8,
         TextureFormat.RG8 => Silk.NET.OpenGL.InternalFormat.RG8,
+        TextureFormat.RGB8 => Silk.NET.OpenGL.InternalFormat.Rgb8,   // the driver keeps it as it likes, alpha 1
         _ => Silk.NET.OpenGL.InternalFormat.Rgba8,   // RGBA8 and BGRA8: the driver swizzles BGRA on upload
     };
 
@@ -65,6 +66,7 @@ public static class GlTextures
     {
         TextureFormat.R8 or TextureFormat.A8 => Silk.NET.OpenGL.PixelFormat.Red,
         TextureFormat.RG8 => Silk.NET.OpenGL.PixelFormat.RG,
+        TextureFormat.RGB8 => Silk.NET.OpenGL.PixelFormat.Rgb,
         TextureFormat.BGRA8 => Silk.NET.OpenGL.PixelFormat.Bgra,
         _ => Silk.NET.OpenGL.PixelFormat.Rgba,
     };

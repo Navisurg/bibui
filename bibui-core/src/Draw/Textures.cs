@@ -21,7 +21,7 @@ public readonly record struct TextureHandle(ulong Id, ulong Generation)
 /// <summary>
 /// What a texture's pixels are. Each draws with a default look the
 /// renderer gives it, so any texture drawn plainly shows: R8 grey (r, r, r, 1),
-/// A8 white coverage (1, 1, 1, a), RG8 (r, g, 0, 1), RGBA8 and BGRA8 as they are. What reads
+/// A8 white coverage (1, 1, 1, a), RG8 (r, g, 0, 1), RGB8 (r, g, b, 1), RGBA8 and BGRA8 as they are. What reads
 /// a texture's own channels (a lookup) reads them raw, before that look.
 /// </summary>
 public enum TextureFormat : byte
@@ -36,6 +36,11 @@ public enum TextureFormat : byte
     A8,
     /// <summary>Blue, green, red, alpha; 4 bytes a pixel, straight alpha: what many decoders and CPU framebuffers hold.</summary>
     BGRA8,
+    /// <summary>
+    /// Red, green, blue; 3 bytes a pixel, opaque: a picture as numpy and cameras hold one. Given 3 bytes a pixel; a
+    /// renderer keeps it as it likes (4, its alpha 255, where it has no 3-byte format).
+    /// </summary>
+    RGB8,
 }
 
 /// <summary>How often a texture's pixels change, which says how a renderer keeps it and whether it takes an update.</summary>
@@ -53,7 +58,7 @@ public enum TextureKind : byte
 
 /// <summary>
 /// A channel of a texture as it is stored, before its format's default look:
-/// R8 has R, A8 has A, RG8 has R and G, RGBA8 and BGRA8 have all four (straight
+/// R8 has R, A8 has A, RG8 has R and G, RGB8 has R, G and B, RGBA8 and BGRA8 have all four (straight
 /// alpha). A channel the format does not have reads 0, and A reads 255.
 /// </summary>
 public enum TextureChannel : byte { R, G, B, A, None = 255 }
@@ -78,10 +83,11 @@ public readonly record struct TextureLookup(TextureHandle Table, TextureChannel 
 /// <summary>The sizes a renderer checks a texture's pixels against.</summary>
 public static class TexturePixels
 {
-    /// <summary>Bytes a pixel of <paramref name="format"/>.</summary>
+    /// <summary>Bytes a pixel of <paramref name="format"/>, as its pixels are given (not as a renderer keeps them).</summary>
     public static int BytesPerPixel(this TextureFormat format) => format switch
     {
         TextureFormat.RGBA8 or TextureFormat.BGRA8 => 4,
+        TextureFormat.RGB8 => 3,
         TextureFormat.RG8 => 2,
         _ => 1,
     };

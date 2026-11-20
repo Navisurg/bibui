@@ -73,7 +73,8 @@ public sealed class SkiaCpuRenderer : IDisposable
     /// <paramref name="format"/>, from <paramref name="pixels"/> (rows
     /// <paramref name="rowBytes"/> apart, or packed tight when 0; RGBA8 is straight
     /// alpha). A Static one is a copy of the pixels; a Stream one a buffer its
-    /// updates overwrite. Empty pixels make a Stream texture of zeros. The caller
+    /// updates overwrite. Empty pixels make a Stream texture of zeros. RGB8 is kept
+    /// 4 bytes a pixel (Skia has no 3-byte format): spread as it is copied. The caller
     /// owns it: <see cref="ReleaseTexture"/> frees it.
     /// </summary>
     public TextureHandle CreateTexture(TextureFormat format, TextureKind kind, int width, int height,
@@ -82,14 +83,23 @@ public sealed class SkiaCpuRenderer : IDisposable
         var texture = new SkiaTexture { Format = format, Kind = kind, Width = width, Height = height };
         bool blank = pixels.IsEmpty && kind == TextureKind.Stream;
         int stride = blank ? 0 : TexturePixels.RowBytes(format, width, height, pixels, rowBytes);
-        if (kind == TextureKind.Static)
+        if (kind == TextureKind.Static && format == TextureFormat.RGB8)
+        {
+            // Skia's own pixels, written once: an immutable bitmap's image shares them, no second copy.
+            using var bitmap = new SKBitmap(SkiaOps.Info(format, width, height));
+            Spread(pixels, stride, bitmap.GetPixelSpan(), width, height);
+            bitmap.SetImmutable();
+            texture.Image = SKImage.FromBitmap(bitmap)
+                ?? throw new ArgumentException($"Skia took no {width}×{height} {format} image from these pixels.", nameof(pixels));
+        }
+        else if (kind == TextureKind.Static)
         {
             texture.Image = SKImage.FromPixelCopy(SkiaOps.Info(format, width, height), pixels, stride)
                 ?? throw new ArgumentException($"Skia took no {width}×{height} {format} image from these pixels.", nameof(pixels));
         }
         else
         {
-            texture.Pixels = GC.AllocateArray<byte>(width * height * format.BytesPerPixel(), pinned: true);
+            texture.Pixels = GC.AllocateArray<byte>(width * height * Kept(format), pinned: true);
             if (!blank) Copy(pixels, stride, texture);
             texture.Image = Wrap(texture);
         }
@@ -115,17 +125,42 @@ public sealed class SkiaCpuRenderer : IDisposable
     /// <summary>Frees <paramref name="texture"/>; drawing it afterwards draws nothing.</summary>
     public void ReleaseTexture(TextureHandle texture) => _ops.Textures.Remove(texture)?.Image?.Dispose();
 
+    // Bytes a pixel of a format as Skia keeps it: RGB8 as Rgb888x, the rest as given.
+    private static int Kept(TextureFormat format) => format == TextureFormat.RGB8 ? 4 : format.BytesPerPixel();
+
     // A Stream texture's pixels, rows packed tight in the buffer it owns.
     private static void Copy(ReadOnlySpan<byte> pixels, int stride, SkiaTexture into)
     {
+        if (into.Format == TextureFormat.RGB8)
+        {
+            Spread(pixels, stride, into.Pixels, into.Width, into.Height);
+            return;
+        }
         int row = into.Width * into.Format.BytesPerPixel();
         for (int y = 0; y < into.Height; y++)
             pixels.Slice(y * stride, row).CopyTo(into.Pixels.AsSpan(y * row, row));
     }
 
+    // RGB8 rows, stride apart, as Rgb888x packed tight: each pixel's 3 bytes, then 255 (unread, opaque).
+    private static void Spread(ReadOnlySpan<byte> pixels, int stride, Span<byte> into, int width, int height)
+    {
+        for (int y = 0; y < height; y++)
+        {
+            var src = pixels.Slice(y * stride, width * 3);
+            var dst = into.Slice(y * width * 4, width * 4);
+            for (int i = 0; i < width; i++)
+            {
+                dst[4 * i] = src[3 * i];
+                dst[4 * i + 1] = src[3 * i + 1];
+                dst[4 * i + 2] = src[3 * i + 2];
+                dst[4 * i + 3] = 255;
+            }
+        }
+    }
+
     private static SKImage Wrap(SkiaTexture t) =>
         SKImage.FromPixels(SkiaOps.Info(t.Format, t.Width, t.Height),
-            Marshal.UnsafeAddrOfPinnedArrayElement(t.Pixels!, 0), t.Width * t.Format.BytesPerPixel())
+            Marshal.UnsafeAddrOfPinnedArrayElement(t.Pixels!, 0), t.Width * Kept(t.Format))
         ?? throw new InvalidOperationException($"Skia took no {t.Format} image over the texture's pixels.");
 
     public void Dispose()
