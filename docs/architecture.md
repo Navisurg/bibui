@@ -3,7 +3,7 @@
 This document is meant to detail the architecture of bibui, and help agents
 and humans write PRs and feature requests for bibui.
 
-We will go over the different layers of bibui, and in the end we will pose 
+We will go over the different layers of bibui, and in the end we will pose
 the question any human/agent should ask when writing code to see if it fits
 within the spirit of bibui.
 
@@ -12,11 +12,26 @@ within the spirit of bibui.
 Bibui has an architecture defined by projects and layers, where a project
 exit to group a single or multiple layers together.
 
+Three principles shape it. Each is stated as rules under Goals; the project
+descriptions below are instances of them.
+
+1. **Layers go down.** A layer calls into the layers below it. 
+   We use hooks - a delegate in a struct, set up once - to call into layers above, or
+   to call into specific platform layers. See
+   [Layers Are Immediate Mode](#layers-are-immediate-mode-and-no-layer-mirrors-anothers-state).
+2. **Data crosses boundaries.** Between layers and projects, information
+   travels as data structures. One side relays what happened, or what it
+   intends; the other side interprets it. See
+   [Cross Layer Data Flow](#cross-layer-data-flow).
+3. **Derive from state you already have.** Layers are immediate mode, and no
+   layer keeps a mirror of another layer's state. See
+   [What state bibui keeps, and why](#what-state-bibui-keeps-and-why).
+
 Both projects and layers must only point downwards for their dependencies.
 At the bottom, we have leaf level projects/layers such as `bibui-gl`
 which sets up OpenGL for rendering, but know nothing about bibui apps.
 Similarly, bibui-text exists to answer questions about text such as sizing,
-fonts, grapheme clusters and more. It also depends on nothing. 
+fonts, grapheme clusters and more. It also depends on nothing.
 Both contain just one layer - the project itself.
 
 On the other hand, bibui-core is a project with multiple layers to define
@@ -36,7 +51,7 @@ also lay out which projects or layers a project depends on.
 A typical bibui application targets a platform and renderer.
 For [samples/counter](samples/counter) we specify a simple bibui program in
 [samples/counter/program.cs][samples/counter/program.cs] which doesn't depend
-on any specific OS platform or renderer. The app only depends on `BibuiRuntime` 
+on any specific OS platform or renderer. The app only depends on `BibuiRuntime`
 and `BibuiApp`.
 
 `BibuiRuntime` is a fat class with everything you need to build up bibui
@@ -53,37 +68,58 @@ This way, you can compile the same bibui app to different platforms by changing
 the compile target for the platform+renderer, and you won't have compiled in
 dependencies for other platforms.
 
-We provide a set of curated platforms + renderers we use, but the layered 
+**Goal:** an app's code names no platform and no renderer. Changing its compile
+target (for example `-p:App=WaylandManaged`) moves the same app, unchanged, to
+another platform or renderer. Every platform+renderer package provides the same
+`partial` members of `BibuiApp`, so the choice is made at compile time, not
+through an interface at run time.
+
+We provide a set of curated platforms + renderers we use, but the layered
 architecture lets you implement your own platform+renderer.
 Note also, that you don't need to use `BibuiApp` when building a bibui app.
-We provide it as a convenicence interface to give a standardized way to start
-and manage a bibui application.
+We provide it as a convenience, to give a standardized way to start and manage
+a bibui application.
 
 ## Bibui Layers and Projects
 
 Bibui consists of a combination of multiple projects and layers within a project.
 Each project contains at least one layer to define what the project can do.
 A project may also define multiple layers. In either case,
-projects and layers are organized hierarchically so that dependencies only point 
+projects and layers are organized hierarchically so that dependencies only point
 downward to projects and layers beneath.
-For instance, in the `counter` sample app using Silk+GL, we use at least 4 projects
+The layers, from the app down:
 
 ```
-bibui-app -> bibui-core -> bibui-platform-silk
-                        -> bibui-rasster-skia
+app code                 builds the UI every frame, from state it holds
+   |
+   v
+bibui-core               the UI: boxes and text, layout, interaction, the DrawList
+   |
+   +--> bibui-text       called with its own state (Fonts): widths, runs, lines
+   +--> renderer         Skia (CPU or GL) or managed: interprets the DrawList
+   +--> window layer     a platform (Silk, Wayland, browser): the OS's window
+
+bibui-apps               the loop that joins one platform and one renderer,
+                         chosen at compile time
 ```
 
-All platform and rasters must share the same API, which is what enables us to 
-at compile time change out either the platform or raster.
-For instance, we may build a macOS cocoa platform, but reuse the Skia raster.
+Arrows point from a layer to the layers below it. Input comes back up as data
+(`WindowEvent`s), handed to core by the loop, never as a call into core.
 
-bibui-core sits at the bottom, and knows nothing of how to raster using Skia.
-Instead the bibui skia renderer gets access to `bibui-core` and can use the
-layers and data structures in that project for rendering.
+NOTE: today the platform and renderer projects reference `bibui-core`, the
+other way round, because the data structures that cross (`WindowEvent`,
+`WindowFrame`, `DrawList`) live in core. That is known debt: moving those data
+structures below core makes the project references point the way the layers
+do.
+
+Platforms and renderers are swappable because each one meets core at the same
+data structures: a platform produces `WindowEvent`s and `WindowFrame`, a
+renderer interprets the `DrawList`. For instance, we may build a macOS Cocoa
+platform and reuse the Skia renderer.
 
 ### Core bibui project
 
-One of the most important top level project is the [core bibui layer](bibui-core/src/). 
+One of the most important top level project is the [core bibui layer](bibui-core/src/).
 This is a definition of several it contains at least the following layers.
 
 1. Draw
@@ -97,13 +133,13 @@ We will go over briefly what some of the layers in a core project does
 #### Layers
 
 **Draw**
-At the bottom sits the `Draw` layer which emits drawing operations which a 
+At the bottom sits the `Draw` layer which emits drawing operations which a
 renderer then converts to dedicated draw calls that makes sense for that
 renderer.
 Draw uses no other layers.
 
 **Public**
-This defines the core data structures of Bibui. This includes the bibui 
+This defines the core data structures of Bibui. This includes the bibui
 [layout nodes](bibui-core/src/Public/LayoutNodes.cs) such as `UiNode` and `Box`
 and concrete [builtin components](bibui-core/src/Public/Componentmodels.cs) such as
 `Text` for showing text. This part of the codebase could currently use a refactor.
@@ -112,31 +148,51 @@ including a UiComponent. We should ideally have just UiNode, or perhaps Box,
 and at most one level of inheritance for Text if any.
 
 In short, you can think of the only bibui builtin components as being `Box` or
-`Text`. There will not come anything else, and you must compose these to build 
+`Text`. There will not come anything else, and you must compose these to build
 up your interface.
 
 Other cores data structures defined in the `Public` layer are things like strings,
 and platform independent events such as `BibUiEvent`.
 2
 In short this layer defines everything that lets bibui-core be completely independent
-of any platform. 
+of any platform.
 
 - `
 **Layout**
-This layer is inspired by [reference to rfleury]() for an auto-layout algorithm 
+This layer is inspired by [reference to rfleury]() for an auto-layout algorithm
 working on the builtin bibui components.
 
-#### Important data structures
+#### What crosses its boundaries
+
+- **In, from the app:** the app's own values, each frame, as arguments to
+  components; nothing of the app's is kept.
+- **In, from the window layer:** `WindowEvent`s and the `WindowFrame`, once a
+  frame, through `BeginBuild`.
+- **Out, to the app:** what happened to each box (`Interaction`), returned
+  when the app asks.
+- **Out, to the renderer:** the frame as a `DrawList`.
+- **Down, into bibui-text:** calls with the text layer's state (`Fonts`),
+  returning widths, runs and lines.
+
+What crosses the boundary into `bibui-core` is facts from another layer,
+and not a instructions on what to do. 
+This has a clean separation, where facts and interpretation are separated, 
+and `bibui-core` is free to interpret the facts relayed to it
+as it pleases. 
+An example is the WindowEvent facts translated to BibUiEvent 
+intent which a Box can handle. This is the general pattern in bibui:
+communication across layers issues intent and facts through data types,
+and the receiving layer must then interpret it however it likes.
 
 ### Platform layer
 
 `bibui-core` by itself is platform independent. For input, the core translates
-generic [window events](bibui-core/src/Platform/WindowEvent.cs) into intent 
+generic [window events](bibui-core/src/Platform/WindowEvent.cs) into intent
 [BibUiEvent](bibui-core/src/Public/BibUiEvent.cs) which bibui boxes can consume.
 
 This leaves a gap for how OS and platform events get pushed into bibui.
 A platform is therefore responsible for translating its own events
-into `WindowEvent`s and pass it to the bibui runtime.
+into `WindowEvent`s and pass it to the bibui runtime. 
 
 Similarly, to relay the size of the OS window, we use the `WindowFrame` struct
 which we update each frame.
@@ -150,12 +206,11 @@ platform or build a new one that fits the platform.
 
 Each platform simply has a single layer that translates platform events into bibui events.
 The implementation is different for each platform, and the details don't matter.
+    
+#### What crosses its boundaries
 
-
-#### Important data structures
-
-- WindowEvent
-- WindowFrame
+- **Out, to core:** `WindowEvent`s for what happened, and the `WindowFrame`
+  for what the window is now.
 
 ### Text layer
 
@@ -164,17 +219,22 @@ This layer depends on the native HarfBuzz and FreeType libraries. This layer
 currently doesn't do any rendering, but only text measuring.
 
 For the Skia renderer, we still use Skia for rendering, and this misallignment might cause
-us issues. 
+us issues.
 
 #### Layers
 
-#### Important data structures
+#### What crosses its boundaries
+
+- **In, from core:** calls that take the text layer's state (`Fonts`) and
+  plain data (characters, a style, a width).
+- **Out, to core:** plain data in return: widths, runs (`RunHandle`), lines
+  (`TextLine`). The text layer never calls core.   
 
 ### Render layer
 
 Builtin to bibui are three different renderers in their own project:
 
-- [bibui-raster-skia](bibui-raster-skia/) renders using Skia. 
+- [bibui-raster-skia](bibui-raster-skia/) renders using Skia.
 Together with the platform, this can render either on the CPU or OpenGL
 - [bibui-raster-managed](bibui-raster-managed) uses a simple c# rasterizer
 
@@ -188,25 +248,137 @@ covering just a common subset accross renderers. With a data-first approach,
 if there is no natural `DrawOp` on the rasterizer, you must interpret the op
 into something the rasterizer has.
 
-#### Important data structures
+#### What crosses its boundaries
+
+- **In, from core:** the frame's `DrawList`, through the loop.
+- **Out, to the app:** a `TextureHandle` for each texture the app creates on
+  the renderer; core carries the handle inside `DrawOp`s without knowing what
+  it refers to.
+  Otherwise, the final output are the pixels on the window.
+
+
+
+
+
+## General style
+
+**Few fat data types and functional style programming**
+We design each layer around fewer, but fatter data types, and with functions
+on those types that look like pure functions. 
+
+Examples are the `runtime.BoxFromId` which has the signature of a pure function 
+that gives you a fresh new box from a unique Id. This is just an immediate-mode API
+in `bibui-core` or that underneath looks up a box from a cache and returns it.
+
+Similarly, in the [textlayer](bibui-text/src/TextLayer.cs), LinesFromText is 
+an immediate mode API of the text layer that gives you a wrapped lines for 
+a piece of text of a certain style. This API also has the signature of a 
+pure function with the `ThingFromOtherThing` like naming, and the text layer
+uses caching for performance to not recalculate line wrapping.
+
+**Naming** 
+
+As mentioned above, we often use the naming `ThingFromotherthing` to denote
+that a function returns `Thing` using `Otherthing` as the main way of producing.
+Other arguments may follow. 
+
+**API design**
+The layers are designed around an immediate mode API, where the caller
+does not hold some "mirror object" to duplicate the state of the layer.
+We use caching for performance, and not for correctness, to support an
+immediate mode API together with a few fat types the caller holds for
+one source of truth.
 
 # Goals
 
 In this section we outline the general goals for bibui.
 The idea is to get an overview of what bibui tries to do, and what it shouldn't do.
 The hope is that before submitting a change request to bibui, it should be
-obvious weather this is a fit for the bibui library, or if it should live in your 
+obvious weather this is a fit for the bibui library, or if it should live in your
 own internal app.
 
 ## Non-goals
 
-<!-- What bibui will not do. One line each, pointing to the section with the reason. -->
+### Any Non UI related API
+
+Bibui will not, and should not, provide any API such as an async layer,
+file system layer, network and database layer, or any kind of layers you might
+typically also have in an application.
+
+Bibui will provide nice composable primitives that:
+
+1. Contain a curated set of platforms and renderers to work with bibui such as:
+   - `bibui-platform-silk`
+   - `bibui-raster-skia`
+   - `bibui-gl`
+2. The `bibui-app` template fro joining together a platform + renderer into one
+application loop.
+2. Builtin "widget-like" UI components such as buttons, sliders, checkbox,
+layouer helpers such as rows and collumns.
+3. Building blocks that let you create any platform+renderer or other layers
+to wrap bibui.
+
+Thise primitives are basic and composable.
+Before anything should be added to bibui, consider whether the feature request
+are aligned with the goals, or should be application specific rather than UI
+related.
+
+## Builtin widgets
+
+Bibui contain a set of [built in widgets](bibui-core/src/Runtime) for common
+fast paths for widgets you might want to use.
+
+These widgets should be generic, common, and reusable. It is expected that each
+application will create many of its own widget-like bibui code paths for
+whatever you application needs. This also includes data structures needed to
+manage you widgets.
 
 ## Architecture
 
 ### Only Downwards Dependent Layer dependencies
 
 There must never be a cycle between a project or layers.
+
+### Layers Are Immediate Mode, and No Layer Mirrors Another's State
+
+**Derive from state you already have.** A new feature computes what it needs
+from state that already exists, instead of adding a second copy of it, or a
+state machine that must be kept in step with the first.
+
+A layer lower in the call stack produces effects from state its caller already
+has: the runtime turns the app's values into boxes, the text layer turns
+characters into widths and lines, a renderer turns a `DrawList` into pixels.
+Such a layer offers an immediate mode API: the caller states what it wants each
+time, from its own state, and gets the result.
+
+The anti-pattern is a lower layer that asks its caller to create, update and
+destroy objects mirroring state the caller already holds (a widget object per
+checkbox whose `Checked` the app must keep in sync with its own `bool`, a
+retained text object to update whenever the string changes). Every such mirror
+is a second source of truth, and usage code must keep the two in step. bibui's
+layers never ask for that.
+
+A layer may still group its own state in one struct or class, such as the text
+layer's `Fonts` or the runtime itself. That state is the layer's: its caches,
+its interaction state, its buffers. The caller holds the object and passes it
+to the calls that need it; calls that need none are plain functions. The
+runtime holds the text layer's state and calls
+`TextLayer.WidthFromChars(fonts, …)` and `TextLayer.LinesFromText(fonts, …)`;
+the text layer keeps its run buffer and wrap cache inside `Fonts`, and never
+calls the runtime.
+
+Calls go down. The only way back up is a hook: a delegate the lower layer is
+given, so it can reach something it cannot depend on. Hooks:
+
+- are few, and grouped into structs by what belongs together, fatter rather
+  than scattered;
+- have named delegate types, and are never an interface;
+- are made once, as method groups or static lambdas, never a lambda per frame;
+- may be null, which means "not available here", and the layer has a defined
+  answer for that.
+
+There may be several hook structs, but each one is a bridge between two
+layers, so finding these structs finds every bridge.
 
 ### Cross Layer Data Flow
 
@@ -220,7 +392,7 @@ next pass to interpret.
 To illustrate this design we will show how we use this architecture deisgn for
 handling input, and in the drawing api.
 
-**Input: platform → core** 
+**Input: platform → core**
 Silk registers GLFW callbacks for keys, mouse and window
 events, and each callback appends a WindowEvent to the window's event list. A
 WindowEvent says what the OS reported and nothing more: a MouseDown at (x, y), a
@@ -234,7 +406,7 @@ input crosses the project boundary as a plain list, anything that writes the
 list can stand in for a platform. BibuiTestServer does exactly that to drive a
 real runtime in tests, with no window.
 
-**Drawing: core → renderer** 
+**Drawing: core → renderer**
 At the end of a frame, core walks the UiNode tree and
 records a DrawList: rects, lines, paths, clips, transforms and glyph runs, each
 with a resolved Rgba and Paint. Theme tokens are resolved before an op is
@@ -255,8 +427,32 @@ In both interactions the layer boundary is a data structure, not an interface
 for core to call into. To change what crosses it, you change the data structure,
 and every producer and consumer of that structure shows up in the diff.
 
+Two rules follow, at every layer or project boundary.
+
+**One side reports what happened, the other decides what it means.** The
+producing side relays what happened or what is wanted, in plain terms, and
+stops there. The receiving side interprets it, in one place. A platform reports
+a mouse press; the runtime decides it is a double click. Core records a `Rect`
+op; the renderer decides how to fill it.
+
+*Anti-pattern:* the producing side interpreting on the receiver's behalf. A
+platform that counts clicks, decides which box an event lands on, or picks
+which clipboard type the app wants; a recorder that emits Skia-specific ops.
+Each copy of the interpretation drifts from the others, and the feature
+behaves differently depending on which producer you use.
+
+**Only plain data in the receiver's vocabulary crosses.** What crosses a layer
+or project boundary is values the receiving layer already understands:
+numbers in its units, its own enums and structs, strings, bytes, handles it
+issued. Translating from the producer's own format is the producer's job.
+
+*Anti-pattern:* a type, handle, enum or object that belongs to the producing
+side reaching across: an OS handle or protocol object in core, a `UiNode` or a
+theme in a renderer, a Skia type in a `DrawOp`. The receiver then depends on
+the producer after all, only without a project reference to show it.
+
 Whenever you must make an API where information has to travel accross layer
-or project boundaries, it should be defined in terms of what data structure 
+or project boundaries, it should be defined in terms of what data structure
 needs to be passed across and shared.
 
 ## Memory and Performance
@@ -284,11 +480,11 @@ easier to reason about:
 
 ### No Async/Await
 
-Bibui should not use Async/Await anywhere. 
+Bibui should not use Async/Await anywhere.
 
 This will end up polluting the entire codebase, and promote a style that is
 callback based reacting to changes, instead of the immediate mod style - work on
-the state of your data whatever it is now. 
+the state of your data whatever it is now.
 
 We determine the imemdiate mode style less error prone, and easier to reason
 about since:
@@ -298,6 +494,379 @@ about since:
 something over your data.
 3. We can much more easily reason about the semantics of memory allocations
 and control the GC.
+
+## Platform Integration
+
+Some features need the OS: files dropped on a window, the clipboard by MIME
+type, the pointer's shape, the window's title, a file chooser. Each one crosses
+between a platform project and `bibui-core`, and each is a chance to break the
+rules above. This section is the OS case of the cross-layer rules under
+Architecture: data crosses, one side reports and the other interprets, and the
+only way up is a hook struct. It says how such a feature is shaped, whatever
+the OS.
+
+NOTE: this section describes the target design. Today a window reaches core
+through `WindowFrame`, the `WindowEvent` list, and the `WindowClipboard` and
+`WakeUp` delegates on the runtime. `OSWindow` does not exist yet.
+
+### The two directions
+
+1. **The OS tells bibui something.** It is pulled at BeginFrame, into core's
+   data structures: `WindowEvent`s for what happened (a key, a drop, focus
+   lost), and `WindowFrame` fields for what the window is now (its size,
+   scale, refresh rate, focus). How a platform gathers them is its own
+   business: on the loop's thread today, or on a thread of its own later,
+   without the contract changing.
+2. **bibui asks or tells the OS something.** It goes through the hooks in
+   `OSWindow`, which the platform sets on the runtime once, when it connects
+   its window. There are two kinds of hook:
+   - An **ask** (named `Get…`) is called during the build, in response to an event, and
+     fetches data the OS already holds: what is on the clipboard, and in which
+     types. Its wait is bounded, and only for getting the data out. An ask
+     never starts work in the OS (no dialog, no network, nothing a person must
+     answer), and is never called every frame.
+   - A **tell** (named `Set…`) is called by core once, in `EndBuild`, with the frame's final
+     value, and only when that value changed: the title, the pointer's shape,
+     text to copy. The value is the runtime's state, and the tell takes it as
+     an argument. Anything that starts work in the OS is a tell. If that work
+     has a result, it arrives as a `WindowEvent` at a later BeginFrame.
+
+### OSWindow
+
+`OSWindow` is the window layer below the UI. `bibui-core` calls down into it,
+as into any lower layer: to ask the OS for data it already holds, and to tell
+it what the build decided. A platform implements the layer by filling in
+`OSWindow`'s hooks once, when it connects its window to the runtime
+(`runtime.OS = window.OS`).
+
+The calls carry intent, and the window layer interprets it. The build says
+"copy this text" or "this is the title"; the platform decides what that means
+on its OS: which clipboard formats to offer, which call shows the title. The
+window layer's own state (the window, the OS's clipboard) stays in the
+platform; what the build wants stays in the runtime until `EndBuild`.
+
+NOTE: today a platform project depends on `bibui-core`, because the window's
+vocabulary (`WindowEvent`, `WindowFrame`, `CursorShape`) lives there. Moving
+that vocabulary below core removes the edge, so the projects point the way the
+layers do. See known debt.
+
+```csharp
+public struct OSWindow
+{
+    public ClipboardHooks Clipboard;
+    public DragHooks Drag;
+    public WindowHooks Window;
+}
+
+/// <summary>The types an offer (the clipboard, a drag) holds, in its owner's order, added to <paramref name="into"/>.</summary>
+public delegate void GetOfferTypesHook(List<string> into);
+/// <summary>The offer's bytes in <paramref name="mimeType"/>, or null when it holds none.</summary>
+public delegate byte[]? GetOfferDataHook(string mimeType);
+/// <summary>Puts <paramref name="content"/> on the clipboard, in whatever formats this OS offers for its kind.</summary>
+public delegate void SetClipboardHook(in ClipboardContent content);
+
+public enum ClipboardContentKind : byte { None, Text }
+
+/// <summary>
+/// What the build copied this frame: the runtime's. Written by the build when a
+/// copy is handled, handed to SetContent and cleared in EndBuild.
+/// </summary>
+public struct ClipboardContent
+{
+    public ClipboardContentKind Kind;
+    public BibuiStr Text;                    // the runtime's buffer, refilled per copy; valid only during the call
+}
+
+public struct ClipboardHooks
+{
+    public GetOfferTypesHook? GetTypes;      // ask
+    public GetOfferDataHook? GetData;        // ask
+    public SetClipboardHook? SetContent;     // tell: in EndBuild, when the build copied something
+}
+
+/// <summary>What a drag from another application holds, while it is over the window or just dropped on it.</summary>
+public struct DragHooks
+{
+    public GetOfferTypesHook? GetTypes;      // ask: while a pointer event carries a drag
+    public GetOfferDataHook? GetData;        // ask: in response to the drop
+}
+
+public delegate void SetTitleHook(string title);
+public delegate void SetCursorHook(CursorShape shape);
+public delegate void WakeHook();
+
+public struct WindowHooks
+{
+    public SetTitleHook? SetTitle;           // tell: in EndBuild, when the title changed
+    public SetCursorHook? SetCursor;         // tell: in EndBuild, when the shape changed
+    public WakeHook? Wake;                   // any thread, any time: only RequestFrame calls it
+}
+```
+
+- Asks are named `Get…` and tells `Set…`, so a reader can tell them apart
+  at the call site: a `Get` may run during the build, a `Set` only in
+  `EndBuild`. `Wake` is neither, and is the one exception (see below).
+- A tell carries intent in bibui's terms, not the OS's format. Copy hands over
+  a `ClipboardContent` of a kind (text), and the platform decides which
+  formats and encodings its OS stores it as (`text/plain;charset=utf-8` and
+  `UTF8_STRING` on Wayland, `CF_UNICODETEXT` on Windows). A new kind of copy
+  is a new `ClipboardContentKind`, not a new hook.
+- `WindowFrame` stays plain values, handed to `BeginBuild` every frame and
+  separate from `OSWindow`. Drawing is handed only `WindowFrame`, so drawing
+  can never reach the OS.
+- The hook structs hold no build state. What the build asked for (the title,
+  the pointer's shape, the copied text) is the runtime's, and is passed to the
+  tell.
+- The platform binds method groups once, when it connects the window
+  (`SetTitle = window.SetTitle`). Nothing is allocated per frame.
+- A null hook is one this host cannot do. A runtime with no window has
+  `default`, so every hook is null and core's fallbacks apply. A test sets
+  `runtime.OS` to fakes, or replaces a single hook.
+
+`OSWindow` is a struct of hooks, not an interface, on purpose. A host fills in
+what it can, and a missing hook is visibly null rather than a stub that
+pretends or throws. One hook can be replaced without the others. There is no
+type for core to test (`is SilkClipboard`), so platform knowledge cannot leak
+back into core. And every way down from core into the window is a field in one
+place.
+
+### Wake
+
+A window may sleep between frames, inside its platform's wait for events, and
+only the platform can end that wait. Any thread asks for a frame with
+`runtime.RequestFrame()`, which is thread-safe and calls `OSWindow.Window.Wake`.
+App code calls `RequestFrame`, never `Wake`.
+
+`Wake` is the one hook that may be called from any thread at any time, so the
+platform's wake function must be non-blocking and thread-safe.
+
+### Platforms report, core interprets
+
+This is the first cross-layer rule at the OS boundary. Each layer does one
+thing: the platform translates what the OS said, core interprets it, and the
+app's box asks what happened.
+
+1. **Report in the vocabulary core already has.** When an OS event is a
+   variant of something bibui already knows, the platform reports it as that,
+   with a mark or a field for what is different. A new `WindowEventKind` is
+   only for something no existing kind describes.
+2. **Events carry facts, not payloads.** An event says what happened, where
+   and when. What the OS holds (content, offers, lists) stays in the platform,
+   behind an ask that is called in response to the event.
+3. **Interpret with the mechanisms core already has.** Hot, active, claims and
+   ask order already decide which box an input belongs to. A feature extends
+   them with a flag or a field; it does not add a parallel system beside them.
+   This is the layer rule, derive from state you already have, at the OS
+   boundary.
+4. **The platform decides nothing that depends on the UI.** Which box, whether
+   it was a click, which type the app wants: these are core's or the app's.
+
+For example, a file dropped from another application is pointer motion and a
+release that carry a drag, a claim, and two asks; see "Files dropped on a box"
+under Examples.
+
+*Anti-patterns:*
+
+- a platform hit-testing boxes, counting clicks, choosing a type for the app,
+  or debouncing and reordering events;
+- a new event kind for what is a variant of an existing one;
+- an event that carries the OS's content on every occurrence;
+- a new interaction system in core beside hot, active and claims.
+
+Each one makes the feature behave differently per host, or makes it stop
+composing with the input bibui already handles.
+
+### Only bibui's terms cross the OS boundary
+
+This is the second cross-layer rule at the OS boundary. What crosses between a
+platform and core is plain data in core's vocabulary: positions in logical px,
+`Key`s, strings, bytes, core's own enums. Translating the OS's formats into
+those terms happens in the platform project. (For example, a file manager's
+`text/uri-list` becomes plain paths before it reaches core.)
+
+*Anti-pattern:* anything of the OS's reaching core: a native handle, a protocol
+object, a platform library's enum or struct, a format core would have to parse
+for one OS. Core then knows that OS, without a project reference to show it.
+
+### Things in the UI are claims on boxes
+
+When an integration is about a place in the UI (a drop target, the pointer's
+shape over a splitter), a box claims it and asks what happened, as it does for
+a press: an `InteractionKinds` flag and fields on `Interaction`. Ask order is
+z-order, so the box on top wins without the app routing anything. Only what has
+no place in the UI stays a window-wide event or runtime property.
+
+### Hosts differ, so the contract allows less
+
+Not every OS can report or do everything. One host reports a drop without the
+drag before it; another holds only text on its clipboard. The contract is
+written so a host that can do less does less, never something wrong:
+
+- A hook it cannot provide is null. Missing information is a sentinel, not an
+  exception: a position of NaN, an empty type list, a `null` read.
+- Core's behaviour with the lesser host is defined and tested. A drop with no
+  position goes to no box and stays in the frame's events.
+- The app-facing API is the same on every host. An app built against it
+  compiles and runs everywhere, and does less where the host can.
+- A PR says which hosts it covers and what an app sees on the others.
+
+### Desktop services are one project of their own
+
+Features that are not about the window (a file chooser, notifications, opening
+a URL) live in one desktop services project, built the way platforms and
+renderers are: one API, with a layer for each OS inside the project (a Linux
+portal layer, a macOS layer, a Win32 layer), and the OS's layer chosen at
+compile time. The app calls the services directly. Core does not know the
+project exists.
+
+A service's API is immediate mode. The caller holds the service's state struct
+(for a file chooser: the options in; pending, chosen with paths, or cancelled
+out), calls it every frame, and reads the status. How a layer waits on the OS
+(a thread, D-Bus, a run loop) stays inside it. No `Task` or `await` reaches the
+caller.
+
+NOTE: today the Linux file chooser is its own project,
+[bibui-platform-portal](bibui-platform-portal/), with a `Task`-based API. Both
+are known debt against this rule: it becomes the Linux layer of the desktop
+services project.
+
+### Sorting a feature
+
+Answer these in order. The first "yes" gives the feature's shape.
+
+1. Is it not about the window? → a **desktop service**.
+2. Does the OS report it without being asked? → a **`WindowEvent`** for
+   something that happened, or a **`WindowFrame` field** for what the window
+   is now.
+3. Is it about a place in the UI? → also a **claim on a box**.
+4. Does bibui need data the OS already holds, in response to an event? → an
+   **ask**.
+5. Does bibui change something in the OS, or start work there? → a **tell**.
+   A result comes back as a `WindowEvent`.
+6. None of these → it is probably not bibui's. Say so in the issue.
+
+A feature can take more than one: a file drop is 2 and 3.
+
+### Examples
+
+Each example names the shape, what crosses, where the meaning lives, what a
+host that cannot do it gives, and the wrong shape a PR might reach for.
+
+**Files dropped on a box.**
+- *Shape:* pointer input bibui already has (a `MouseMove` and a `MouseUp`
+  marked as carrying a drag, and the pointer leaving), a claim
+  (`InteractionKinds.Drop`), and two asks (`Drag.GetTypes`, `Drag.GetData`).
+- *What crosses:* positions in logical px, the mark that a drag is held, and
+  on asking, MIME types and bytes (for files, `text/uri-list`'s content as
+  plain paths).
+- *Meaning:* core treats the drag as hover and the drop as a release over the
+  hot box; the box claiming `Drop` takes it.
+- *A host that cannot:* one that reports no drag before the drop sends only
+  the release. One that knows no position sends NaN, and the drop goes to no
+  box and stays in the frame's events.
+- *Wrong shape:* the platform hit-testing boxes itself; a separate drop event
+  beside the pointer events; a drag system in core beside hot, active and
+  claims; the platform handing core the OS's drag object.
+
+**Paste by type.**
+- *Shape:* asks, on Ctrl+V: `Clipboard.GetTypes`, then `Clipboard.GetData`.
+- *What crosses:* MIME types as strings, and bytes.
+- *Meaning:* the app picks the type it wants from what is offered.
+- *A host that cannot:* `GetTypes` and `GetData` are null; the app sees no types and
+  reads nothing, and text paste works as before.
+- *Wrong shape:* an `IClipboard` a platform implements; every type's bytes
+  read every frame into the events; the platform choosing the type.
+
+**Copy.**
+- *Shape:* a tell, `Clipboard.SetContent`, in `EndBuild`.
+- *What crosses:* a `ClipboardContent` of kind `Text`, holding the copied
+  text in the runtime's `BibuiStr`.
+- *Meaning:* the app decides what to copy; the platform decides which formats
+  its OS stores it as.
+- *A host that cannot:* `SetContent` is null, and nothing is copied.
+- *Wrong shape:* writing to the clipboard in the middle of the build; core
+  handing over MIME types and encoded bytes, which is the OS's format, not
+  the intent; holding a reference to the app's text until `EndBuild`, which
+  a cut has already changed.
+
+**The window's title.**
+- *Shape:* a tell, `Window.SetTitle`.
+- *What crosses:* a string the build left on the runtime.
+- *Meaning:* the app's; the platform only shows it.
+- *A host that cannot:* `SetTitle` is null, and the title is not shown.
+- *Wrong shape:* a field on `WindowFrame`, which is what the window reports,
+  not what the app asks; or a call into the window during the build.
+
+**The pointer's shape.**
+- *Shape:* a box asks for a shape; at `EndBuild` core takes the hot or active
+  box's shape and calls `Window.SetCursor` when it changed.
+- *What crosses:* a `CursorShape`.
+- *Meaning:* core decides which box's shape wins, as it decides hot and active.
+- *A host that cannot:* `SetCursor` is null, and the pointer keeps its shape.
+- *Wrong shape:* an app-wide setter that every widget overwrites; the platform
+  tracking hover itself.
+
+**Display scale or dark mode changes.**
+- *Shape:* `WindowFrame` fields, pulled at BeginFrame.
+- *What crosses:* a scale factor, a flag.
+- *Meaning:* core rescales or picks the theme.
+- *A host that cannot:* reports a scale of 1 and no dark mode.
+- *Wrong shape:* core asking the OS every frame through a hook.
+
+**Text input through an input method (IME).**
+- *Shape:* a tell (the focused field's caret rectangle, in `EndBuild`), and
+  `WindowEvent`s back (composition started, changed, committed).
+- *What crosses:* a rectangle in logical px; composed text.
+- *Meaning:* core decides which field is composing, as it decides focus.
+- *A host that cannot:* sends no composition events, and typing works as
+  today.
+- *Wrong shape:* the platform inserting committed text into the field itself;
+  an `ITextInputClient` the platform calls back into.
+
+**A file chooser.**
+- *Shape:* a desktop service.
+- *What crosses:* nothing through core. The app holds the chooser's state and
+  calls it every frame until it is chosen or cancelled.
+- *Meaning:* the app's.
+- *A host that cannot:* the service reports it is not available, and the app
+  hides the button.
+- *Wrong shape:* a `Task` the app awaits; an ask that opens a dialog; a call
+  that blocks the loop while the dialog is open.
+
+### Shapes we reject
+
+A reviewer can match a diff against these without reading the design:
+
+- An interface a platform implements. (Hooks are named delegates in structs.)
+- A platform type, handle or enum in a core signature. (Only bibui's terms
+  cross.)
+- Core keeping an OS object between frames, or a mirror of the OS's state.
+  (One source of truth.)
+- An ask that starts work in the OS, or is called every frame. (Asks fetch
+  what exists, in response to an event.)
+- A hook named against the convention: an ask not named `Get…`, a tell not
+  named `Set…`.
+- A tell called during the build. (Tells run in `EndBuild`.)
+- A tell that hands over the OS's format (MIME types, encoded bytes) instead
+  of bibui's intent. (The window layer interprets.)
+- A lambda made per frame for a hook. (Hooks are made once.)
+- Per-OS branches or `#if` in core. (That is the platform's job.)
+- A feature with no defined behaviour when its hook is null. (Hosts differ.)
+- `Task` or `await` reaching core or the app. (No async.)
+- A platform deciding meaning: hit-testing, counting clicks, choosing a type.
+  (Platforms report, core interprets.)
+
+### What a PR for an integration shows
+
+- Its shape, by the sorting questions, and that it follows that shape.
+- The new data: `WindowEventKind`s, `WindowFrame` fields, hooks, runtime
+  properties, `InteractionKinds` flags, and the exact meaning of each,
+  including its sentinel and what a null hook gives.
+- Tests on both sides, without a real OS: runtime tests that send the
+  `WindowEvent`s a host would and pass the hooks a host would, and platform
+  tests against a fake of the OS (as `tests/wayland-tests` does over its fake
+  wire).
+- Which hosts are covered, and what an app sees on the others.
 
 ## bibui-core
 
@@ -335,9 +904,9 @@ Bibui uses an immediate mode API for building the user interfaces:
 At each frame you define the entire UI tree and render it in one immediate
 mode pass. The pass describes what should appear on screen this frame.
 
-Allthough this is the API, it doesn't mean that bibui holds now cross-frame 
-state. In bibui, we for instance recycle all UI nodes, so a steady frame 
-allocates nothing. We also store cross-frame animation state, hot/active 
+Allthough this is the API, it doesn't mean that bibui holds now cross-frame
+state. In bibui, we for instance recycle all UI nodes, so a steady frame
+allocates nothing. We also store cross-frame animation state, hot/active
 interaction state like defined by Casey Muratori. bibui also stores the nodes
 last frame's positions uch that we can hit test clicks and interactions against
 the last known UI tree bounding boxes.
@@ -345,7 +914,7 @@ the last known UI tree bounding boxes.
 bibui will never, and never should never, hold application specific state:
 All state needed to render some UI node or subtree must be passed in, and bibui
 expects that you hold you state in whatever fashion makes sense for your application.
-This is standard immediate-mode UI practice where the UI library doesn't hold 
+This is standard immediate-mode UI practice where the UI library doesn't hold
 duplicated application state used only for UI and rendering work.
 
 This also ties in to what you can expect from builtin UI components:
@@ -355,7 +924,7 @@ retain state.
 ### Builtin UI Components and Data Structures
 
 Bibui tries to ship with nice to use builtin "Widgets" or "UI components"
-found in [bibui-core/src/Runtime](bibui-core/src/Runtime) with good defaults. 
+found in [bibui-core/src/Runtime](bibui-core/src/Runtime) with good defaults.
 Some of these are basic widget-like components such as
 
 - Slider
@@ -371,7 +940,7 @@ In all cases, the state is passed into the widgets, and not stored on the widget
 For instance, the `MultiLine` textfield in `TextField.cs` renders a flat `BibuiStr`
 on multiple lines, wrapped by newline characters and the outer box width.
 The caller is expected to pass in the flat text string (`BibuiStr`) and edit state.
-That is, the stateful part of the text is expected to sit with the caller. 
+That is, the stateful part of the text is expected to sit with the caller.
 What bibui stores in its text layer is line wrapping information - at which character
 or word do we wrap lines.
 
@@ -452,6 +1021,7 @@ where its lines break at a given width.
 No bibui project. Natively, FreeType and HarfBuzz.
 
 ### Text Layer and Text Rendering
+
 
 # Considerations when you want to update bibui
 
