@@ -537,6 +537,21 @@ public static class Exprs
 {
     public static Expr Name(string id) => new Expr.Name(id);
     public static readonly Expr It = new Expr.It();
+
+    /// <summary>
+    /// <paramref name="e"/> with every it in it replaced by <paramref name="with"/>: a type view's expression over a
+    /// value (bitmap(heat(range(it, 0, 1), Viridis), ...)) made an expression of its own, over what a view shows.
+    /// </summary>
+    public static Expr WithIt(Expr e, Expr with) => e switch
+    {
+        Expr.It => with,
+        Expr.Member m => m with { Of = WithIt(m.Of, with) },
+        Expr.Index i => i with { Of = WithIt(i.Of, with), At = WithIt(i.At, with) },
+        Expr.Call c => c with { Callee = WithIt(c.Callee, with), Args = [.. c.Args.Select(a => WithIt(a, with))] },
+        Expr.Not n => n with { Of = WithIt(n.Of, with) },
+        Expr.Binary b => b with { Left = WithIt(b.Left, with), Right = WithIt(b.Right, with) },
+        _ => e,
+    };
     public static Expr Lit(long n) => new Expr.Lit(Value.Of(n));
     public static Expr Lit(double x) => new Expr.Lit(Value.Of(x));
     public static Expr Lit(string s) => new Expr.Lit(Value.Of(s));
