@@ -12,7 +12,7 @@ within the spirit of bibui.
 Bibui has an architecture defined by projects and layers, where a project
 exit to group a single or multiple layers together.
 
-Three principles shape it. Each is stated as rules under Goals; the project
+Three principles shape it. Each is stated as rules under Bibui Rules; the project
 descriptions below are instances of them.
 
 1. **Layers go down.** A layer calls into the layers below it. 
@@ -153,11 +153,10 @@ up your interface.
 
 Other cores data structures defined in the `Public` layer are things like strings,
 and platform independent events such as `BibUiEvent`.
-2
+
 In short this layer defines everything that lets bibui-core be completely independent
 of any platform.
 
-- `
 **Layout**
 This layer is inspired by [Ryan Fleury's UI series](https://www.dgtlgrove.com/p/ui-part-2-build-it-every-frame-immediate) for an auto-layout algorithm
 working on the builtin bibui components.
@@ -289,7 +288,8 @@ We use caching for performance, and not for correctness, to support an
 immediate mode API together with a few fat types the caller holds for
 one source of truth.
 
-# Goals
+
+# Bibui Rules
 
 In this section we outline the general goals for bibui.
 The idea is to get an overview of what bibui tries to do, and what it shouldn't do.
@@ -317,11 +317,43 @@ application loop.
 layouer helpers such as rows and collumns.
 3. Building blocks that let you create any platform+renderer or other layers
 to wrap bibui.
+4. Primitive UI building blocks through `Box` and `Text` to build all of
+your UI
+5. A composable set of nice-to heave widgets have see 
+[bibui-core/src/Runtime](../bibui-core/src/Runtime)
 
 Thise primitives are basic and composable.
 Before anything should be added to bibui, consider whether the feature request
 are aligned with the goals, or should be application specific rather than UI
 related.
+
+### bibui and apps use the same primitives
+
+bibui does nothing an app cannot do. Everything a built-in widget does goes
+through the same primitives an app has, so a library author and an app author
+can express the same things.
+
+This holds for every layer in bibui. A built-in widget is `Box`es and `Text`,
+and an app builds its own widgets from the same two. The text layer is a
+primitive the built-in text fields rely on, and an app can build its own text
+widget from that text layer and the same boxes. A desktop service such as the
+file chooser is a layer too: the app calls it directly, as bibui would, and
+builds its own flow on top of it.
+
+So a new widget or feature in bibui has a cost beyond its own code: the
+primitives must still cover both the library and every app built on them.
+Changes often make the library nicer while making apps harder to write. A
+widget that reaches past the primitives gives bibui something apps cannot
+have. A convenience added for one app's case grows the API every other app
+must learn, for something that app could have written itself. When an app can
+solve its problem with the primitives, the solution belongs in the app, and
+bibui stays small enough that its primitives keep covering everything.
+
+The same reasoning sets where bibui stops. It covers what a person sees and
+does, through primitives an app composes with its own layers (storage, files,
+network). Growing those layers inside bibui, or changing bibui to fit one
+app's systems, would make bibui nicer for that app and the primitives worse
+for the rest.
 
 ## Builtin widgets
 
@@ -1022,9 +1054,3 @@ No bibui project. Natively, FreeType and HarfBuzz.
 
 ### Text Layer and Text Rendering
 
-
-# Considerations when you want to update bibui
-
-## Checklist
-
-<!-- The questions to answer before writing code, and again in the PR description. Each one points to the rule it checks. -->
