@@ -49,8 +49,8 @@ also lay out which projects or layers a project depends on.
 ## A typical bibui application.
 
 A typical bibui application targets a platform and renderer.
-For [samples/counter](samples/counter) we specify a simple bibui program in
-[samples/counter/program.cs][samples/counter/program.cs] which doesn't depend
+For [samples/counter](../samples/counter) we specify a simple bibui program in
+[samples/counter/Program.cs](../samples/counter/Program.cs) which doesn't depend
 on any specific OS platform or renderer. The app only depends on `BibuiRuntime`
 and `BibuiApp`.
 
@@ -60,10 +60,10 @@ user interfaces. A typical app, has one instance to be used everywhere.
 `BibuiApp` glues together a platform with a renderer. It is a convenicence
 helper for openeing a window, rendering to it, and getting user inputs from
 the OS.
-In [BibuiApp.cs](bibui-apps/BibuiApp.cs) the class is defined as partial,
+In [BibuiApp.cs](../bibui-apps/BibuiApp.cs) the class is defined as partial,
 and the actual implementation of BibuiApp for each platform gets compiled in
-when you choose a platform such as [Silk](bibui-platform-silk) for the window
-and inputs and  [Skia + OpenGL](bibui-raster-skia) for rendering.
+when you choose a platform such as [Silk](../bibui-platform-silk) for the window
+and inputs and  [Skia + OpenGL](../bibui-raster-skia) for rendering.
 This way, you can compile the same bibui app to different platforms by changing
 the compile target for the platform+renderer, and you won't have compiled in
 dependencies for other platforms.
@@ -119,7 +119,7 @@ platform and reuse the Skia renderer.
 
 ### Core bibui project
 
-One of the most important top level project is the [core bibui layer](bibui-core/src/).
+One of the most important top level project is the [core bibui layer](../bibui-core/src/).
 This is a definition of several it contains at least the following layers.
 
 1. Draw
@@ -140,8 +140,8 @@ Draw uses no other layers.
 
 **Public**
 This defines the core data structures of Bibui. This includes the bibui
-[layout nodes](bibui-core/src/Public/LayoutNodes.cs) such as `UiNode` and `Box`
-and concrete [builtin components](bibui-core/src/Public/Componentmodels.cs) such as
+[layout nodes](../bibui-core/src/Public/LayoutNodes.cs) such as `UiNode` and `Box`
+and concrete [builtin components](../bibui-core/src/Public/ComponentModels.cs) such as
 `Text` for showing text. This part of the codebase could currently use a refactor.
 We have a needles inheritance hierarchy where everything inherits from UiNode,
 including a UiComponent. We should ideally have just UiNode, or perhaps Box,
@@ -159,7 +159,7 @@ of any platform.
 
 - `
 **Layout**
-This layer is inspired by [reference to rfleury]() for an auto-layout algorithm
+This layer is inspired by [Ryan Fleury's UI series](https://www.dgtlgrove.com/p/ui-part-2-build-it-every-frame-immediate) for an auto-layout algorithm
 working on the builtin bibui components.
 
 #### What crosses its boundaries
@@ -187,8 +187,8 @@ and the receiving layer must then interpret it however it likes.
 ### Platform layer
 
 `bibui-core` by itself is platform independent. For input, the core translates
-generic [window events](bibui-core/src/Platform/WindowEvent.cs) into intent
-[BibUiEvent](bibui-core/src/Public/BibUiEvent.cs) which bibui boxes can consume.
+generic [window events](../bibui-core/src/Runtime/Platform/WindowEvent.cs) into intent
+[BibUiEvent](../bibui-core/src/Public/BibUiEvent.cs) which bibui boxes can consume.
 
 This leaves a gap for how OS and platform events get pushed into bibui.
 A platform is therefore responsible for translating its own events
@@ -214,7 +214,7 @@ The implementation is different for each platform, and the details don't matter.
 
 ### Text layer
 
-The text layer is a leaf project in bibui found in [bibui-text](bibui-text/src/).
+The text layer is a leaf project in bibui found in [bibui-text](../bibui-text/src/).
 This layer depends on the native HarfBuzz and FreeType libraries. This layer
 currently doesn't do any rendering, but only text measuring.
 
@@ -234,9 +234,9 @@ us issues.
 
 Builtin to bibui are three different renderers in their own project:
 
-- [bibui-raster-skia](bibui-raster-skia/) renders using Skia.
+- [bibui-raster-skia](../bibui-raster-skia/) renders using Skia.
 Together with the platform, this can render either on the CPU or OpenGL
-- [bibui-raster-managed](bibui-raster-managed) uses a simple c# rasterizer
+- [bibui-raster-managed](../bibui-raster-managed) uses a simple c# rasterizer
 
 The pattern for a rasterizer is again that it translates the `DrawOp`s from the
 `Draw` layer of `bibui-core` to draw calls that makes sense in that layer.
@@ -270,7 +270,7 @@ Examples are the `runtime.BoxFromId` which has the signature of a pure function
 that gives you a fresh new box from a unique Id. This is just an immediate-mode API
 in `bibui-core` or that underneath looks up a box from a cache and returns it.
 
-Similarly, in the [textlayer](bibui-text/src/TextLayer.cs), LinesFromText is 
+Similarly, in the [textlayer](../bibui-text/src/TextLayer.cs), LinesFromText is 
 an immediate mode API of the text layer that gives you a wrapped lines for 
 a piece of text of a certain style. This API also has the signature of a 
 pure function with the `ThingFromOtherThing` like naming, and the text layer
@@ -325,7 +325,7 @@ related.
 
 ## Builtin widgets
 
-Bibui contain a set of [built in widgets](bibui-core/src/Runtime) for common
+Bibui contain a set of [built in widgets](../bibui-core/src/Runtime) for common
 fast paths for widgets you might want to use.
 
 These widgets should be generic, common, and reusable. It is expected that each
@@ -726,7 +726,7 @@ out), calls it every frame, and reads the status. How a layer waits on the OS
 caller.
 
 NOTE: today the Linux file chooser is its own project,
-[bibui-platform-portal](bibui-platform-portal/), with a `Task`-based API. Both
+[bibui-platform-portal](../bibui-platform-portal/), with a `Task`-based API. Both
 are known debt against this rule: it becomes the Linux layer of the desktop
 services project.
 
@@ -924,7 +924,7 @@ retain state.
 ### Builtin UI Components and Data Structures
 
 Bibui tries to ship with nice to use builtin "Widgets" or "UI components"
-found in [bibui-core/src/Runtime](bibui-core/src/Runtime) with good defaults.
+found in [bibui-core/src/Runtime](../bibui-core/src/Runtime) with good defaults.
 Some of these are basic widget-like components such as
 
 - Slider
@@ -933,8 +933,8 @@ Some of these are basic widget-like components such as
 - Dialogs, Checkboxes
 - and much more
 
-Other components are more complicated such as [TextField](bibui-core/src/Runtime/TextField.cs)
-or the [markdown viewer](bibui-core/src/Runtime/Markdown.cs).
+Other components are more complicated such as [TextField](../bibui-core/src/Runtime/TextField.cs)
+or the [markdown viewer](../bibui-core/src/Runtime/Markdown.cs).
 
 In all cases, the state is passed into the widgets, and not stored on the widget.
 For instance, the `MultiLine` textfield in `TextField.cs` renders a flat `BibuiStr`
@@ -962,9 +962,9 @@ State in a bibui app falls into three kinds, and only one of them is the app's.
    changes nothing but time.
 
 The line wrap cache is the third kind. `TextLayer.LinesFromText`
-([TextLayer.cs](bibui-text/src/TextLayer.cs)) answers "what are this text's
+([TextLayer.cs](../bibui-text/src/TextLayer.cs)) answers "what are this text's
 lines at this width?", and keeps the answer in `Fonts.Wraps`
-([Fonts.cs](bibui-text/src/Fonts.cs)). The key is a hash of everything that
+([Fonts.cs](../bibui-text/src/Fonts.cs)). The key is a hash of everything that
 can move a line break: the characters, the width, the style, the scale and the
 wrap mode. A changed input is therefore a different key, never a stale entry,
 and nothing has to invalidate the cache. A wrap nobody asks for in 60 frames is
