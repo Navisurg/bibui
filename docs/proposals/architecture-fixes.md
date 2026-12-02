@@ -26,7 +26,7 @@ handle") is closed by this group.
 
 | # | Today | Where | Rule it breaks | Fix | Breaks API |
 |---|---|---|---|---|---|
-| B1 | The window reaches core through separate delegates (`WindowClipboard`, `WakeUp`) | `BibuiRuntime.Input.cs:47`, `BibuiRuntime.cs:151` | The window layer is one hook struct, `OSWindow` | `runtime.OS`, set once when the window is connected; `WindowFrame` and the events stay `BeginBuild`'s arguments | Deprecation of the old delegates |
+| B1 | The window reaches core through separate delegates (`WindowClipboard`, `WakeUp`) | `BibuiRuntime.Input.cs:47`, `BibuiRuntime.cs:151` | The window layer is one hook struct, `OSWindow` | `runtime.OS`, set once when the window is connected; `WindowFrame` and the events stay `BeginBuild`'s arguments | Yes |
 | B2 | Every window host wires the clipboard and wake-up by hand | the five `bibui-apps/*` packages, `samples/counter-browser` | — | Each platform window builds its `OSWindow` once, binding method groups; the app packages set `runtime.OS = window.OS` | No |
 | B3 | Silk, Wayland and browser windows expose `SetCursor` that no build reaches | `SilkWindow`, `WaylandWindow`, `BrowserWindow` | — | Bind it to `WindowHooks.SetCursor` now, so a later cursor feature only adds the build's side | No |
 
@@ -36,7 +36,7 @@ Groups A, B and C land together, or B first.
 
 | # | Today | Where | Rule it breaks | Fix | Breaks API |
 |---|---|---|---|---|---|
-| C1 | `runtime.WakeUp` is a separate delegate, and nothing says app code must not call it | `BibuiRuntime.cs:145-151` | Wake is a hook of the window layer; app code calls `RequestFrame` | `OSWindow.Window.Wake`, called only by `RequestFrame`; documented as the one hook callable from any thread, in its comment and in `docs/concepts.md` | Deprecation of `WakeUp` |
+| C1 | `runtime.WakeUp` is a separate delegate, and nothing says app code must not call it | `BibuiRuntime.cs:145-151` | Wake is a hook of the window layer; app code calls `RequestFrame` | `OSWindow.Window.Wake`, called only by `RequestFrame`; documented as the one hook callable from any thread, in its comment and in `docs/concepts.md` | Yes |
 
 ### D. Desktop services become one project
 
