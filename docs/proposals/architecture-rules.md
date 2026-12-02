@@ -12,6 +12,9 @@ fixes it on the side.
 Every rule applies to all of bibui (core, text, the platforms, the renderers,
 desktop services), except groups K and T, which are for one project each.
 
+A rule may have exceptions. A PR that deviates from a rule says so and why, and
+a reviewer pays close attention to it.
+
 ## N. Fit
 
 **Status: reviewed.** N1–N5 accepted; explanations in `architecture.md`.
@@ -84,27 +87,12 @@ hold another concern's types because they were convenient to put there.
   which core and the platforms both use.
 - *Advice.* → [Only Downwards Dependent Layer dependencies](../architecture.md#only-downwards-dependent-layer-dependencies)
 
-**A2. A layer calls down. It reaches a layer above, or one it cannot reference,
-only through a hook.**
-The app owns the loop and the call stack; bibui runs app code only through a
-hook the app set.
-- *Breaks it:* a lower layer holding an object of a higher layer to call it; a
-  callback registered across layers outside a hook struct; bibui taking over
-  the loop or calling app code the app did not hand it.
-- *Blocking.* → [Layers Are Immediate Mode](../architecture.md#layers-are-immediate-mode-and-no-layer-mirrors-anothers-state)
-<!-- NOTE(K): Not sure I like this rule. It is unclear what it means -->
-
-**A3. Hooks are named delegate types, grouped in structs, set up once.**
+**A3. A layer reaches code it cannot reference only through a hook. Hooks are
+named delegate types, grouped in structs, set up once.**
 - *Breaks it:* `Func`/`Action` as a hook; a lambda made per frame for a hook;
   a hook as a lone field instead of in its struct.
 - *Known debt:* `Box.Draw` set to a lambda every frame; the `WindowClipboard`
   tuple.
-- *Blocking.* → [Layers Are Immediate Mode](../architecture.md#layers-are-immediate-mode-and-no-layer-mirrors-anothers-state)
-
-**A4. A null hook means "not available here", and the caller has a defined
-answer for it.**
-- *Breaks it:* calling a hook without handling null; throwing when a hook is
-  missing. 
 - *Blocking.* → [Layers Are Immediate Mode](../architecture.md#layers-are-immediate-mode-and-no-layer-mirrors-anothers-state)
 
 **A5. Information crosses a boundary as a data structure, not through an
@@ -201,12 +189,13 @@ frame ends.**
 - *Breaks it:* a class made per item and dropped for the GC.
 - *Advice.* → [Don't Rely on the GC](../architecture.md#dont-rely-on-the-gc)
 
-**M3. A call allocates nothing of its own.** Memory a component needs between
-frames is the caller's (a state object the caller holds and passes in); memory
-it needs within a frame is the layer's per-frame buffers. The caller decides
-where memory lives.
-- *Breaks it:* a component renting or allocating its own buffers on every
-  call; state a component keeps for itself instead of in the caller's state
+**M3. A widget call allocates nothing of its own.** Widget state a widget needs
+between frames is the caller's (a state object the caller holds and passes in);
+memory it needs within a frame is the layer's per-frame buffers. The caller
+decides where widget state lives. The runtime's own state (interaction state,
+retained boxes, caches) is the runtime's.
+- *Breaks it:* a widget renting or allocating its own buffers on every call;
+  widget state a widget keeps for itself instead of in the caller's state
   object.
 - *Blocking.* → [Don't Rely on the GC](../architecture.md#dont-rely-on-the-gc)
 
@@ -327,15 +316,18 @@ feature without a particular platform.
 ## P. Platform integration
 
 **P1. Every OS feature takes one shape, by the sorting questions:** a
-`WindowEvent`, a `WindowFrame` field, a claim on a box, an ask, a tell, or a
-desktop service. The PR names it. A feature passes N1's test first: a person
+`WindowEvent`, a `WindowFrame` field, a claim on a box, a `Get…` or a `Set…`
+on `OSWindow`, or a desktop service. The PR names it. A feature passes N1's test first: a person
 sees it or does it.
 - *Breaks it:* a shape outside the list; a PR that does not say which.
 - *Blocking.* → [Sorting a feature](../architecture.md#sorting-a-feature)
 
-**P2. What the OS tells bibui is pulled at BeginFrame, as for instance `WindowEvent`s,
-`WindowFrame` or results from earlier OSWindow asks**
-- *Breaks it:* a platform calling into the runtime; core polling the OS.
+**P2. What the OS reports, and the results of OS work started earlier, become
+available to bibui at BeginFrame.** Events and the window's state arrive as
+`WindowEvent`s and `WindowFrame`; a result of earlier OS work is held on
+`OSWindow`, for a `Get…` to read.
+- *Breaks it:* a platform calling into the runtime; core polling the OS; a
+  result of OS work reaching core in the middle of a frame.
 - *Blocking.* → [The two directions](../architecture.md#the-two-directions)
 
 **P3. A platform reports in the vocabulary core already has.** A new
@@ -373,25 +365,26 @@ flag and fields on `Interaction`.
 - *Breaks it:* a window-wide event the app must route to a box by position.
 - *Blocking.* → [Things in the UI are claims on boxes](../architecture.md#things-in-the-ui-are-claims-on-boxes)
 
-**P9. An ask is named `Get…`, is called during the build in response to an
-event, fetches data the OS already holds, and waits a bounded time.**
-- *Breaks it:* an ask that opens a dialog, touches the network or needs a
-  person; an ask called every frame; a wait without a bound.
-- *Blocking.* → [The two directions](../architecture.md#the-two-directions)
-
-**P10. A tell is named `Set…`, is called by core in `EndBuild` with the
-frame's final value, only when it changed, and carries intent in bibui's
-terms.**
-- *Breaks it:* an OS call during the build; a tell taking the OS's format
-  (MIME types and encoded bytes) instead of intent.
+**P9. The OS layer is `OSWindow`: one instance per window, passed to whoever
+needs it, with hooks each platform implements.** Core and the app call it
+directly; there is no global.
+- *Breaks it:* a call from core or the app to a platform by name; an OS feature
+  reached by any other route than `OSWindow`; a global OS object.
+- *Known debt:* `WindowClipboard`, `ClipboardGet`/`ClipboardSet`, `WakeUp`.
 - *Blocking.* → [OSWindow](../architecture.md#oswindow)
 
-**P11. Core reaches the window layer only through `OSWindow`, set once when the
-window is connected. `Wake` is the only hook called from any thread, and only
-`RequestFrame` calls it.**
-- *Breaks it:* a new delegate on the runtime for an OS feature; app code
-  calling `Wake`.
-- *Known debt:* `WindowClipboard`, `ClipboardGet`/`ClipboardSet`, `WakeUp`.
+**P10. `OSWindow`'s API is immediate mode.** A call relays what the caller wants
+at that call: on Ctrl+C, the text field calls `os.SetClipboardText(selection)`. When and
+how it reaches the OS is the platform's choice.
+- *Breaks it:* a caller keeping a stateful object that must be kept in sync,
+or some duplicate state to do diff-tracking to check if a call must be made.
+- *Blocking.* → [OSWindow](../architecture.md#oswindow)
+
+**P11. Every `OSWindow` call is a `Get…` or a `Set…`.** A `Get…` returns what
+the OS holds now; a `Set…` relays an intent. `Wake` is the one exception: it may
+come from any thread, and only `RequestFrame` makes it.
+- *Breaks it:* an `OSWindow` call named otherwise; a `Get…` that changes
+  something; a `Set…` that returns the OS's state; app code calling `Wake`.
 - *Blocking.* → [OSWindow](../architecture.md#oswindow), [Wake](../architecture.md#wake)
 
 **P12. Hosts differ only in what they relay.** This follows from A5, A6, A7 and
@@ -423,27 +416,19 @@ what a host would, and platform tests against a fake of the OS.
 
 ## K. bibui-core
 
-**K1. Core never opens a window, talks to an OS, or names a platform or a
-renderer.**
+**K1. Core never opens a window, calls a platform-specific OS API, or names a
+platform or a renderer.** It reaches the OS only through `OSWindow`.
 - *Blocking.* → [bibui-core, Never](../architecture.md#never)
 
 **K2. Core depends on no bibui project but `bibui-text`.**
 - *Blocking.* → [bibui-core, Depends on](../architecture.md#depends-on)
+
+**K3. All bibui interatable "widgets" relay intend on what happened to them**
+- **Breaks it:** Taking a callback when something happens. 
+- → [What state bibui keeps, and why](../architecture.md#what-state-bibui-keeps-and-why)
 
 ## T. bibui-text
 
 **T1. The text layer depends on no bibui project, never calls core, and draws
 nothing.**
 - *Blocking.* → [bibui-text, Never](../architecture.md#never-1)
-
-## Not yet decidable from the document
-
-These came up while writing the rules, and need a decision before the rule
-can be checked:
-
-- **Fact versus content (P4).** Where a fact stops: a `KeyChar` carries a
-  `Rune`; is a list of paths on a drop content? A definition such as "a fact is
-  a small, fixed-size value; content is variable-size data the OS holds" would
-  settle it.
-- **Target versus today.** P9–P11 describe `OSWindow`, which does not exist
-  yet. What does a PR do when a rule's target design is missing?
