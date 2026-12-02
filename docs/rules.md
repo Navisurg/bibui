@@ -363,8 +363,8 @@ flag and fields on `Interaction`.
 - *Breaks it:* a window-wide event the app must route to a box by position.
 - *Blocking.* → [Things in the UI are claims on boxes](architecture.md#things-in-the-ui-are-claims-on-boxes)
 
-**P9. The OS layer is `OSWindow`: one instance per window, passed to whoever
-needs it, with hooks each platform implements.** Core and the app call it
+**P9. The OS layer is `OSWindow`: one set of hooks per window, set once by the
+platform and passed to whoever needs it.** Core and the app call it
 directly; there is no global.
 - *Breaks it:* a call from core or the app to a platform by name; an OS feature
   reached by any other route than `OSWindow`; a global OS object.

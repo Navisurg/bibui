@@ -8,7 +8,7 @@
 
 ## Rules
 
-<!-- Only deviations: each rule this change departs from, by number, and why. Also any known debt the change touches. Otherwise write "Follows the rules." -->
+<!-- Only deviations: each rule this change departs from, by number, and why. Also any known debt the change touches or pays off. Also list anything else this PR changes besides its main change, such as a bug fixed along the way. Otherwise write "Follows the rules." -->
 
 ## Shape and hosts
 
