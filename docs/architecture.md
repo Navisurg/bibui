@@ -3,10 +3,6 @@
 This document is meant to detail the architecture of bibui, and help agents
 and humans write PRs and feature requests for bibui.
 
-We will go over the different layers of bibui, and in the end we will pose
-the question any human/agent should ask when writing code to see if it fits
-within the spirit of bibui.
-
 # Architecture
 
 Bibui has an architecture defined by projects and layers, where a project
@@ -556,8 +552,8 @@ type, the pointer's shape, the window's title, a file chooser. Each one crosses
 between a platform project and `bibui-core`, and each is a chance to break the
 rules above. This section is the OS case of the cross-layer rules under
 Architecture: data crosses, one side reports and the other interprets, and the
-only way up is a hook struct. It says how such a feature is shaped, whatever
-the OS.
+OS is reached through one layer, `OSWindow`. It says how such a feature is
+shaped, whatever the OS.
 
 NOTE: this section describes the target design. Today a window reaches core
 through `WindowFrame`, the `WindowEvent` list, and the `WindowClipboard` and
@@ -565,130 +561,102 @@ through `WindowFrame`, the `WindowEvent` list, and the `WindowClipboard` and
 
 ### The two directions
 
-1. **The OS tells bibui something.** It is pulled at BeginFrame, into core's
-   data structures: `WindowEvent`s for what happened (a key, a drop, focus
-   lost), and `WindowFrame` fields for what the window is now (its size,
-   scale, refresh rate, focus). How a platform gathers them is its own
-   business: on the loop's thread today, or on a thread of its own later,
-   without the contract changing.
-2. **bibui asks or tells the OS something.** It goes through the hooks in
-   `OSWindow`, which the platform sets on the runtime once, when it connects
-   its window. There are two kinds of hook:
-   - An **ask** (named `Get…`) is called during the build, in response to an event, and
-     fetches data the OS already holds: what is on the clipboard, and in which
-     types. Its wait is bounded, and only for getting the data out. An ask
-     never starts work in the OS (no dialog, no network, nothing a person must
-     answer), and is never called every frame.
-   - A **tell** (named `Set…`) is called by core once, in `EndBuild`, with the frame's final
-     value, and only when that value changed: the title, the pointer's shape,
-     text to copy. The value is the runtime's state, and the tell takes it as
-     an argument. Anything that starts work in the OS is a tell. If that work
-     has a result, it arrives as a `WindowEvent` at a later BeginFrame.
+1. **The OS tells bibui something.** It becomes available at BeginFrame:
+   `WindowEvent`s for what happened (a key, a drop, focus lost), `WindowFrame`
+   fields for what the window is now (its size, scale, refresh rate, focus),
+   and the results of OS work started earlier, held on `OSWindow` for a `Get…`
+   to read. How a platform gathers them is its own business: on the loop's
+   thread today, or on a thread of its own later, without the contract
+   changing.
+2. **bibui asks or tells the OS something.** Core or the app calls
+   `OSWindow`. Every call is one of two kinds:
+   - A **`Get…`** returns what the OS holds now: what is on the clipboard, and
+     in which types. It changes nothing.
+   - A **`Set…`** relays an intent: copy this text, show this pointer shape,
+     this is the title. It is a call made when the caller wants the thing, in
+     bibui's terms.
+
+   When and how a call reaches the OS is the platform's choice: at once, at the
+   end of the frame, or scheduled off the loop, as its OS needs. No caller
+   depends on that timing, and no caller keeps what it last sent in order to
+   compare. Work that is slow, or needs a person, is started by a `Set…`; its
+   result becomes available at a later BeginFrame, as in 1.
 
 ### OSWindow
 
-`OSWindow` is the window layer below the UI. `bibui-core` calls down into it,
-as into any lower layer: to ask the OS for data it already holds, and to tell
-it what the build decided. A platform implements the layer by filling in
-`OSWindow`'s hooks once, when it connects its window to the runtime
-(`runtime.OS = window.OS`).
+`OSWindow` is the OS layer below the UI: one instance per window, passed to
+whoever needs it. Core and the app both call it directly, as any layer calls
+the layers below it; there is no global. A platform implements the layer by
+filling in `OSWindow`'s hooks once, when it opens its window.
 
-The calls carry intent, and the window layer interprets it. The build says
-"copy this text" or "this is the title"; the platform decides what that means
-on its OS: which clipboard formats to offer, which call shows the title. The
-window layer's own state (the window, the OS's clipboard) stays in the
-platform; what the build wants stays in the runtime until `EndBuild`.
+The calls carry intent, and the window layer interprets it. A text field says
+"copy this text"; the app says "this is the title"; the platform decides what
+that means on its OS: which clipboard formats to offer, which call shows the
+title, and when. The OS window's own state (its title, the clipboard) stays in
+the platform.
 
 NOTE: today a platform project depends on `bibui-core`, because the window's
 vocabulary (`WindowEvent`, `WindowFrame`, `CursorShape`) lives there. Moving
-that vocabulary below core removes the edge, so the projects point the way the
-layers do. See known debt.
+that vocabulary into an OS layer project of its own removes the edge, so the
+projects point the way the layers do. See known debt.
 
 ```csharp
 public struct OSWindow
 {
-    public ClipboardHooks Clipboard;
-    public DragHooks Drag;
-    public WindowHooks Window;
+    // Get…: what the OS holds now.
+    public GetClipboardTextHook? GetClipboardText;
+    public GetClipboardTypesHook? GetClipboardTypes;
+    public GetClipboardDataHook? GetClipboardData;
+    public GetDragTypesHook? GetDragTypes;   // while a pointer event carries a drag
+    public GetDragDataHook? GetDragData;     // after the drop
+
+    // Set…: an intent.
+    public SetClipboardTextHook? SetClipboardText;
+    public SetTitleHook? SetTitle;
+    public SetCursorHook? SetCursor;
+
+    // Any thread, any time: only RequestFrame calls it.
+    public WakeHook? Wake;
 }
 
-/// <summary>The types an offer (the clipboard, a drag) holds, in its owner's order, added to <paramref name="into"/>.</summary>
-public delegate void GetOfferTypesHook(List<string> into);
-/// <summary>The offer's bytes in <paramref name="mimeType"/>, or null when it holds none.</summary>
-public delegate byte[]? GetOfferDataHook(string mimeType);
-/// <summary>Puts <paramref name="content"/> on the clipboard, in whatever formats this OS offers for its kind.</summary>
-public delegate void SetClipboardHook(in ClipboardContent content);
-
-public enum ClipboardContentKind : byte { None, Text }
-
-/// <summary>
-/// What the build copied this frame: the runtime's. Written by the build when a
-/// copy is handled, handed to SetContent and cleared in EndBuild.
-/// </summary>
-public struct ClipboardContent
-{
-    public ClipboardContentKind Kind;
-    public BibuiStr Text;                    // the runtime's buffer, refilled per copy; valid only during the call
-}
-
-public struct ClipboardHooks
-{
-    public GetOfferTypesHook? GetTypes;      // ask
-    public GetOfferDataHook? GetData;        // ask
-    public SetClipboardHook? SetContent;     // tell: in EndBuild, when the build copied something
-}
-
-/// <summary>What a drag from another application holds, while it is over the window or just dropped on it.</summary>
-public struct DragHooks
-{
-    public GetOfferTypesHook? GetTypes;      // ask: while a pointer event carries a drag
-    public GetOfferDataHook? GetData;        // ask: in response to the drop
-}
-
-public delegate void SetTitleHook(string title);
-public delegate void SetCursorHook(CursorShape shape);
-public delegate void WakeHook();
-
-public struct WindowHooks
-{
-    public SetTitleHook? SetTitle;           // tell: in EndBuild, when the title changed
-    public SetCursorHook? SetCursor;         // tell: in EndBuild, when the shape changed
-    public WakeHook? Wake;                   // any thread, any time: only RequestFrame calls it
-}
+/// <summary>The clipboard's text now; empty when it holds none.</summary>
+public delegate string GetClipboardTextHook();
+/// <summary>Puts <paramref name="text"/> on the clipboard, in whatever formats this OS offers for text.</summary>
+public delegate void SetClipboardTextHook(ReadOnlySpan<char> text);
+// … one named delegate type per hook.
 ```
 
-- Asks are named `Get…` and tells `Set…`, so a reader can tell them apart
-  at the call site: a `Get` may run during the build, a `Set` only in
-  `EndBuild`. `Wake` is neither, and is the one exception (see below).
-- A tell carries intent in bibui's terms, not the OS's format. Copy hands over
-  a `ClipboardContent` of a kind (text), and the platform decides which
-  formats and encodings its OS stores it as (`text/plain;charset=utf-8` and
-  `UTF8_STRING` on Wayland, `CF_UNICODETEXT` on Windows). A new kind of copy
-  is a new `ClipboardContentKind`, not a new hook.
+- Every call is a `Get…` or a `Set…`, so a reader can tell at the call site
+  whether it reads the OS or relays an intent. `Wake` is the one exception (see
+  below).
+- A `Set…` carries intent in bibui's terms, not the OS's format. Copy hands over
+  text, and the platform decides which formats and encodings its OS stores it
+  as (`text/plain;charset=utf-8` and `UTF8_STRING` on Wayland, `CF_UNICODETEXT`
+  on Windows).
+- The API is immediate mode. The app calls `SetTitle` with the title it wants,
+  as it states a box, and core calls `SetCursor` with the shape the hot box
+  asks for. Whether the OS needs every such call, or only a changed one, is
+  the platform's to decide, as the one owner of the OS window's state.
 - `WindowFrame` stays plain values, handed to `BeginBuild` every frame and
   separate from `OSWindow`. Drawing is handed only `WindowFrame`, so drawing
   can never reach the OS.
-- The hook structs hold no build state. What the build asked for (the title,
-  the pointer's shape, the copied text) is the runtime's, and is passed to the
-  tell.
-- The platform binds method groups once, when it connects the window
-  (`SetTitle = window.SetTitle`). Nothing is allocated per frame.
-- A null hook is one this host cannot do. A runtime with no window has
-  `default`, so every hook is null and core's fallbacks apply. A test sets
-  `runtime.OS` to fakes, or replaces a single hook.
+- The platform binds method groups once, when it opens the window
+  (`SetTitle = window.SetTitle`). Nothing is allocated per call.
+- A null hook is one this host cannot do. Without a window every hook is null,
+  and core's answer for nothing applies. A test hands the runtime an
+  `OSWindow` of fakes, or replaces a single hook.
 
 `OSWindow` is a struct of hooks, not an interface, on purpose. A host fills in
 what it can, and a missing hook is visibly null rather than a stub that
 pretends or throws. One hook can be replaced without the others. There is no
 type for core to test (`is SilkClipboard`), so platform knowledge cannot leak
-back into core. And every way down from core into the window is a field in one
-place.
+back into core. And every way from bibui into the OS is a field in one place.
 
 ### Wake
 
 A window may sleep between frames, inside its platform's wait for events, and
 only the platform can end that wait. Any thread asks for a frame with
-`runtime.RequestFrame()`, which is thread-safe and calls `OSWindow.Window.Wake`.
+`runtime.RequestFrame()`, which is thread-safe and calls `OSWindow.Wake`.
 App code calls `RequestFrame`, never `Wake`.
 
 `Wake` is the one hook that may be called from any thread at any time, so the
@@ -706,7 +674,7 @@ app's box asks what happened.
    only for something no existing kind describes.
 2. **Events carry facts, not payloads.** An event says what happened, where
    and when. What the OS holds (content, offers, lists) stays in the platform,
-   behind an ask that is called in response to the event.
+   behind a `Get…` the receiver calls when it wants it.
 3. **Interpret with the mechanisms core already has.** Hot, active, claims and
    ask order already decide which box an input belongs to. A feature extends
    them with a flag or a field; it does not add a parallel system beside them.
@@ -716,8 +684,8 @@ app's box asks what happened.
    it was a click, which type the app wants: these are core's or the app's.
 
 For example, a file dropped from another application is pointer motion and a
-release that carry a drag, a claim, and two asks; see "Files dropped on a box"
-under Examples.
+release that carry a drag, a claim, and two `Get…` calls; see "Files dropped
+on a box" under Examples.
 
 *Anti-patterns:*
 
@@ -757,7 +725,7 @@ drag before it; another holds only text on its clipboard. The contract is
 written so a host that can do less does less, never something wrong:
 
 - A hook it cannot provide is null. Missing information is a sentinel, not an
-  exception: a position of NaN, an empty type list, a `null` read.
+  exception: a position of NaN, an empty type list, an empty read.
 - Core's behaviour with the lesser host is defined and tested. A drop with no
   position goes to no box and stays in the frame's events.
 - The app-facing API is the same on every host. An app built against it
@@ -793,10 +761,9 @@ Answer these in order. The first "yes" gives the feature's shape.
    something that happened, or a **`WindowFrame` field** for what the window
    is now.
 3. Is it about a place in the UI? → also a **claim on a box**.
-4. Does bibui need data the OS already holds, in response to an event? → an
-   **ask**.
-5. Does bibui change something in the OS, or start work there? → a **tell**.
-   A result comes back as a `WindowEvent`.
+4. Does bibui need data the OS holds now? → a **`Get…`** on `OSWindow`.
+5. Does bibui want something done in the OS? → a **`Set…`** on `OSWindow`.
+   A result of that work becomes available at a later BeginFrame.
 6. None of these → it is probably not bibui's. Say so in the issue.
 
 A feature can take more than one: a file drop is 2 and 3.
@@ -809,9 +776,10 @@ host that cannot do it gives, and the wrong shape a PR might reach for.
 **Files dropped on a box.**
 - *Shape:* pointer input bibui already has (a `MouseMove` and a `MouseUp`
   marked as carrying a drag, and the pointer leaving), a claim
-  (`InteractionKinds.Drop`), and two asks (`Drag.GetTypes`, `Drag.GetData`).
+  (`InteractionKinds.Drop`), and two `Get…` calls (`GetDragTypes`,
+  `GetDragData`).
 - *What crosses:* positions in logical px, the mark that a drag is held, and
-  on asking, MIME types and bytes (for files, `text/uri-list`'s content as
+  through the `Get…` calls, MIME types and bytes (for files, `text/uri-list`'s content as
   plain paths).
 - *Meaning:* core treats the drag as hover and the drop as a release over the
   hot box; the box claiming `Drop` takes it.
@@ -823,53 +791,55 @@ host that cannot do it gives, and the wrong shape a PR might reach for.
   claims; the platform handing core the OS's drag object.
 
 **Paste by type.**
-- *Shape:* asks, on Ctrl+V: `Clipboard.GetTypes`, then `Clipboard.GetData`.
+- *Shape:* `Get…` calls, on Ctrl+V: `GetClipboardTypes`, then
+  `GetClipboardData`.
 - *What crosses:* MIME types as strings, and bytes.
 - *Meaning:* the app picks the type it wants from what is offered.
-- *A host that cannot:* `GetTypes` and `GetData` are null; the app sees no types and
-  reads nothing, and text paste works as before.
+- *A host that cannot:* `GetClipboardTypes` and `GetClipboardData` are null;
+  the app sees no types and reads nothing, and text paste works as before.
 - *Wrong shape:* an `IClipboard` a platform implements; every type's bytes
   read every frame into the events; the platform choosing the type.
 
 **Copy.**
-- *Shape:* a tell, `Clipboard.SetContent`, in `EndBuild`.
-- *What crosses:* a `ClipboardContent` of kind `Text`, holding the copied
-  text in the runtime's `BibuiStr`.
+- *Shape:* a `Set…`: the text field calls `SetClipboardText` when it handles
+  Ctrl+C or Ctrl+X.
+- *What crosses:* the copied text.
 - *Meaning:* the app decides what to copy; the platform decides which formats
-  its OS stores it as.
-- *A host that cannot:* `SetContent` is null, and nothing is copied.
-- *Wrong shape:* writing to the clipboard in the middle of the build; core
-  handing over MIME types and encoded bytes, which is the OS's format, not
-  the intent; holding a reference to the app's text until `EndBuild`, which
-  a cut has already changed.
+  its OS stores it as, and when.
+- *A host that cannot:* `SetClipboardText` is null, and nothing is copied.
+- *Wrong shape:* core handing over MIME types and encoded bytes, which is the
+  OS's format, not the intent; a caller keeping what it last copied to
+  compare.
 
 **The window's title.**
-- *Shape:* a tell, `Window.SetTitle`.
-- *What crosses:* a string the build left on the runtime.
-- *Meaning:* the app's; the platform only shows it.
+- *Shape:* a `Set…`: the app calls `SetTitle` with the title it wants.
+- *What crosses:* a string.
+- *Meaning:* the app's; the platform only shows it. Core is not involved.
 - *A host that cannot:* `SetTitle` is null, and the title is not shown.
 - *Wrong shape:* a field on `WindowFrame`, which is what the window reports,
-  not what the app asks; or a call into the window during the build.
+  not what the app asks; a title passed through core; the app keeping the
+  last title it set, to compare.
 
 **The pointer's shape.**
-- *Shape:* a box asks for a shape; at `EndBuild` core takes the hot or active
-  box's shape and calls `Window.SetCursor` when it changed.
+- *Shape:* a box asks for a shape; core calls `SetCursor` with the hot or
+  active box's shape.
 - *What crosses:* a `CursorShape`.
 - *Meaning:* core decides which box's shape wins, as it decides hot and active.
 - *A host that cannot:* `SetCursor` is null, and the pointer keeps its shape.
 - *Wrong shape:* an app-wide setter that every widget overwrites; the platform
-  tracking hover itself.
+  tracking hover itself; core keeping the last shape it set, to compare.
 
 **Display scale or dark mode changes.**
 - *Shape:* `WindowFrame` fields, pulled at BeginFrame.
 - *What crosses:* a scale factor, a flag.
 - *Meaning:* core rescales or picks the theme.
 - *A host that cannot:* reports a scale of 1 and no dark mode.
-- *Wrong shape:* core asking the OS every frame through a hook.
+- *Wrong shape:* a `Get…` polled every frame for what the window reports
+  anyway.
 
 **Text input through an input method (IME).**
-- *Shape:* a tell (the focused field's caret rectangle, in `EndBuild`), and
-  `WindowEvent`s back (composition started, changed, committed).
+- *Shape:* a `Set…` (the focused field's caret rectangle), and `WindowEvent`s
+  back (composition started, changed, committed).
 - *What crosses:* a rectangle in logical px; composed text.
 - *Meaning:* core decides which field is composing, as it decides focus.
 - *A host that cannot:* sends no composition events, and typing works as
@@ -884,31 +854,42 @@ host that cannot do it gives, and the wrong shape a PR might reach for.
 - *Meaning:* the app's.
 - *A host that cannot:* the service reports it is not available, and the app
   hides the button.
-- *Wrong shape:* a `Task` the app awaits; an ask that opens a dialog; a call
-  that blocks the loop while the dialog is open.
+- *Wrong shape:* a `Task` the app awaits; a `Get…` that opens a dialog; a
+  call that blocks the loop while the dialog is open.
 
 ### Shapes we reject
 
 A reviewer can match a diff against these without reading the design:
 
-- An interface a platform implements. (Hooks are named delegates in structs.)
+- An interface a platform implements. (Hooks are named delegates in a struct.)
 - A platform type, handle or enum in a core signature. (Only bibui's terms
   cross.)
 - Core keeping an OS object between frames, or a mirror of the OS's state.
   (One source of truth.)
-- An ask that starts work in the OS, or is called every frame. (Asks fetch
-  what exists, in response to an event.)
-- A hook named against the convention: an ask not named `Get…`, a tell not
-  named `Set…`.
-- A tell called during the build. (Tells run in `EndBuild`.)
-- A tell that hands over the OS's format (MIME types, encoded bytes) instead
+- An `OSWindow` call named neither `Get…` nor `Set…`, other than `Wake`.
+- A `Get…` that changes something, or starts work in the OS. (That is a
+  `Set…`.)
+- A `Set…` that hands over the OS's format (MIME types, encoded bytes) instead
   of bibui's intent. (The window layer interprets.)
-- A lambda made per frame for a hook. (Hooks are made once.)
+- A caller keeping what it last sent to `OSWindow`, to compare. (Immediate
+  mode; the platform owns the OS's state.)
+- A lambda made per call for a hook. (Hooks are made once.)
 - Per-OS branches or `#if` in core. (That is the platform's job.)
 - A feature with no defined behaviour when its hook is null. (Hosts differ.)
 - `Task` or `await` reaching core or the app. (No async.)
 - A platform deciding meaning: hit-testing, counting clicks, choosing a type.
   (Platforms report, core interprets.)
+
+### Testing without a window
+
+Everything bibui needs from the OS goes through `OSWindow`, so bibui runs
+without a window. A test hands the runtime an `OSWindow` of its own: its
+`Get…` hooks answer with what the test set up, and its `Set…` hooks record what
+was asked, so a test can check what bibui asked the OS to do. Together with
+`WindowEvent`s for input, a `WindowFrame` the test builds, and the managed
+renderer drawing into memory, a whole app runs headless, in tests and in CI.
+
+A platform's own OS code is tested separately, against a fake of its OS.
 
 ### What a PR for an integration shows
 
