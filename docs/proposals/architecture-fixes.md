@@ -11,33 +11,6 @@ Line numbers are as of `main` at f0e8085.
 
 Grouped so each group can be one PR.
 
-### A. The clipboard becomes hooks in `OSWindow`
-
-| # | Today | Where | Rule it breaks | Fix | Breaks API |
-|---|---|---|---|---|---|
-| A1 | `WindowClipboard` is a tuple of `Func`/`Action` | `BibuiRuntime.Input.cs:47` | Hooks are named delegates in structs | `ClipboardHooks` inside `OSWindow`: `GetData` for paste (text for now), `SetContent` for copy | Yes |
-| A2 | `ClipboardGet`/`ClipboardSet` override the window's clipboard a second time | `BibuiRuntime.Input.cs:23-36` | Hooks are few; one bridge, one place | Remove. A test replaces the hook in `runtime.OS` | Yes |
-| A3 | Copy calls the clipboard during the build | `TextField.cs:244`, `StyledTextField.cs:215` | Tells run in `EndBuild` | When a copy or cut is handled, the build fills the runtime's `ClipboardContent` (kind `Text`, the text captured into a runtime-owned `BibuiStr`); `EndBuild` calls `SetContent` with it and clears it. The text is captured then, not referenced: a cut deletes the selection in the same step, and the app's text may change later in the build | No |
-
-The `TODO(K)` on `WindowClipboard` ("should be something we get from a window
-handle") is closed by this group.
-
-### B. The platform sets `OSWindow` once
-
-| # | Today | Where | Rule it breaks | Fix | Breaks API |
-|---|---|---|---|---|---|
-| B1 | The window reaches core through separate delegates (`WindowClipboard`, `WakeUp`) | `BibuiRuntime.Input.cs:47`, `BibuiRuntime.cs:151` | The window layer is one hook struct, `OSWindow` | `runtime.OS`, set once when the window is connected; `WindowFrame` and the events stay `BeginBuild`'s arguments | Yes |
-| B2 | Every window host wires the clipboard and wake-up by hand | the five `bibui-apps/*` packages, `samples/counter-browser` | — | Each platform window builds its `OSWindow` once, binding method groups; the app packages set `runtime.OS = window.OS` | No |
-| B3 | Silk, Wayland and browser windows expose `SetCursor` that no build reaches | `SilkWindow`, `WaylandWindow`, `BrowserWindow` | — | Bind it to `WindowHooks.SetCursor` now, so a later cursor feature only adds the build's side | No |
-
-Groups A, B and C land together, or B first.
-
-### C. Wake belongs to the window layer
-
-| # | Today | Where | Rule it breaks | Fix | Breaks API |
-|---|---|---|---|---|---|
-| C1 | `runtime.WakeUp` is a separate delegate, and nothing says app code must not call it | `BibuiRuntime.cs:145-151` | Wake is a hook of the window layer; app code calls `RequestFrame` | `OSWindow.Window.Wake`, called only by `RequestFrame`; documented as the one hook callable from any thread, in its comment and in `docs/concepts.md` | Yes |
-
 ### D. Desktop services become one project
 
 | # | Today | Where | Rule it breaks | Fix | Breaks API |
@@ -118,7 +91,7 @@ either intended or a tree that must ask in a different order.
 | G7 | Links throughout | Paths are relative to the repository root, but the file is in `docs/`; `bibui-core/src/Platform/WindowEvent.cs` is really `Runtime/Platform/`; `Componentmodels.cs` is `ComponentModels.cs` | Prefix `../`, fix the two paths |
 | G8 | "Render layer" | "three different renderers", two listed | List what exists: Skia (CPU and GL), managed |
 | G9 | "Only Downwards Dependent Layer dependencies" | "There must never be a cycle": core has three | Keep the rule for new code; add a known debt section listing the cycles (see deferred) |
-| G10 | "bibui-core", Never | The `WakeUp`/`WindowClipboard` note | Rewrite after groups A–C: core calls down into `OSWindow`, never into a platform by name |
+| G10 | "bibui-core", Never | The `WakeUp`/`WindowClipboard` note | Rewrite: core calls down into `OSWindow`, never into a platform by name |
 | G11 | "Builtin widgets" | Ends at `TODO: CONTINUE HERE` and a half sentence | Finish |
 | G12 | "Non-goals", "Checklist" | Checklist is a placeholder | Write |
 | G13 | "Text layer", "bibui-text" goals | Empty "Layers" and "Important data structures"; empty "Text Layer and Text Rendering" | Write, or remove the headings |
