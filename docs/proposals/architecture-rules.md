@@ -75,7 +75,7 @@ target moves it, unchanged, to another platform or renderer.
   `WindowFrame`, platform and renderer projects referencing `bibui-core`.
 - *Blocking.* → [Only Downwards Dependent Layer dependencies](../architecture.md#only-downwards-dependent-layer-dependencies)
 
-**A1a. A type lives in the layer whose concern it is.** A project holds its
+**A2. A type lives in the layer whose concern it is.** A project holds its
 own layers' data structures and the operations on them, together. It does not
 hold another concern's types because they were convenient to put there.
 `bibui-core` is the UI; the window's vocabulary (`WindowEvent`, `WindowFrame`,
@@ -95,14 +95,14 @@ named delegate types, grouped in structs, set up once.**
   tuple.
 - *Blocking.* → [Layers Are Immediate Mode](../architecture.md#layers-are-immediate-mode-and-no-layer-mirrors-anothers-state)
 
-**A5. Information crosses a boundary as a data structure, not through an
-interface.** With data, a side that has nothing to say says nothing (A9). An
+**A4. Information crosses a boundary as a data structure, not through an
+interface.** With data, a side that has nothing to say says nothing (A8). An
 interface makes every implementer answer every member, so a side that cannot
 must pretend or throw.
 - *Breaks it:* an interface one side implements and the other calls.
 - *Blocking.* → [Cross Layer Data Flow](../architecture.md#cross-layer-data-flow)
 
-**A6. The producing side relays what happened or what it intends; the
+**A5. The producing side relays what happened or what it intends; the
 receiving side interprets it.**
 - *Breaks it:* the producer interpreting on the receiver's behalf: a platform
   counting clicks, a recorder emitting renderer-specific ops; an action done
@@ -110,18 +110,18 @@ receiving side interprets it.**
   handled in one place.
 - *Blocking.* → [Cross Layer Data Flow](../architecture.md#cross-layer-data-flow)
 
-**A7. Only the receiver's vocabulary crosses.**
+**A6. Only the receiver's vocabulary crosses.**
 - *Breaks it:* a type, handle or enum of the producing side in the receiver's
   signatures: an OS handle in core, a `UiNode` or a theme in a renderer, a Skia
   type in a `DrawOp`.
 - *Blocking.* → [Cross Layer Data Flow](../architecture.md#cross-layer-data-flow)
 
-**A8. To change what crosses a boundary, change its data structure.**
+**A7. To change what crosses a boundary, change its data structure.**
 - *Breaks it:* information carried across by another route: a static, a
   global, an extra call beside the data structure.
 - *Blocking.* → [Cross Layer Data Flow](../architecture.md#cross-layer-data-flow)
 
-**A9. Relaying nothing is always valid, and zero is a valid value.** The zero
+**A8. Relaying nothing is always valid, and zero is a valid value.** The zero
 value of anything that crosses a boundary (an event, a field, a hook, a handle)
 means "nothing happened" or "not available", and the receiver has a defined
 answer for it. The same holds for all bibui data: `default` of a bibui struct is
@@ -139,7 +139,7 @@ and no code anywhere says "this platform has no drag and drop".
   GLFW's numbering, cast across by the Silk platform.
 - *Blocking.* → (to write, in Cross Layer Data Flow)
 
-**A10. Take the app's data in plain types.** A bibui API accepts what the app
+**A9. Take the app's data in plain types.** A bibui API accepts what the app
 already has: spans, strings, numbers, its own arrays. It does not make the app
 convert into a bibui type to call it.
 - *Breaks it:* an API taking a bibui wrapper type where a span or a number
@@ -240,7 +240,7 @@ result, checked once at an entry point, not deep in the call stack. An
 exception is only for a programmer's misuse at a public API's entry, or a
 failure at the process's boundary.
 - *Breaks it:* an exception as control flow; an exception for a missing
-  capability (that is A9); `null` returned for "nothing"; the same check
+  capability (that is A8); `null` returned for "nothing"; the same check
   repeated at every level of a call stack.
 - *Blocking.* → (to write)
 
@@ -268,13 +268,13 @@ the same work, allocations, cache keys and pixels as before it existed.
   moving.
 - *Blocking.* → (to write)
 
-**E4. Cross-cutting options come from scope, not from every component.**
+**E3. Cross-cutting options come from scope, not from every component.**
 Theme, font, size and similar settings apply to a subtree.
 - *Breaks it:* a component gaining a parameter for something its scope already
   provides.
 - *Advice.* → (to write)
 
-**E5. Domain knowledge lives at the highest layer that needs it.** Lower
+**E4. Domain knowledge lives at the highest layer that needs it.** Lower
 layers and generic widgets stay generic.
 - *Breaks it:* a generic layer or widget learning about one domain: Markdown,
   syntax, one app's data.
@@ -282,19 +282,19 @@ layers and generic widgets stay generic.
   the planned `bibui-widgets` project).
 - *Blocking.* → (to write)
 
-**E6. Larger work is a pipeline of stages, with a data type between each.** Each
+**E5. Larger work is a pipeline of stages, with a data type between each.** Each
 stage is a `ThingFromOtherThing` and can be tested on its own.
 - *Breaks it:* one function that parses, decides and draws.
 - *Advice.* → (to write)
 
-**E7. A mechanism needed twice becomes one parameterised piece, but not before
+**E6. A mechanism needed twice becomes one parameterised piece, but not before
 the second caller.** Write the usage code first; the shape to extract comes
 from the code that uses it.
 - *Breaks it:* a second copy of a cache, a pool or a loop; an abstraction
   extracted with one caller.
 - *Advice.* → (to write)
 
-**E9. Continuous granularity: a higher-level function can be replaced by a few
+**E7. Continuous granularity: a higher-level function can be replaced by a few
 calls to the lower-level ones it is built from.** The primitives a built-in
 widget is made of are reachable by an app, so an app can build the same
 widget, or a variant of it, without changing bibui. Implementation details may
@@ -307,7 +307,7 @@ stay private; the primitives may not.
   or only implementation details.
 - *Blocking.* → (to write)
 
-**E10. Using one part does not require another.** Each part of bibui works on
+**E8. Using one part does not require another.** Each part of bibui works on
 its own: the runtime without `BibuiApp`, a widget without a particular theme, a
 feature without a particular platform.
 - *Breaks it:* a hidden requirement that using A means also using B.
@@ -387,8 +387,8 @@ come from any thread, and only `RequestFrame` makes it.
   something; a `Set…` that returns the OS's state; app code calling `Wake`.
 - *Blocking.* → [OSWindow](../architecture.md#oswindow), [Wake](../architecture.md#wake)
 
-**P12. Hosts differ only in what they relay.** This follows from A5, A6, A7 and
-A9: a host that cannot do something does not relay it, and core already has a
+**P12. Hosts differ only in what they relay.** This follows from A4, A5, A6 and
+A8: a host that cannot do something does not relay it, and core already has a
 defined answer for nothing. So a feature may come to one platform first; the
 others gain nothing yet, and change no code. A platform without drag and drop just never
 produces a drag.
