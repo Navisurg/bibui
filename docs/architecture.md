@@ -369,7 +369,29 @@ manage you widgets.
 
 ### Only Downwards Dependent Layer dependencies
 
-There must never be a cycle between a project or layers.
+There must never be a cycle between a project or layers. A layer knows the
+layers below it, and nothing about the layers above. Some places where bibui
+already works this way:
+
+- **`bibui-core` → `bibui-text`.** Core measures, shapes and wraps text by
+  calling the text layer. `bibui-text` references no bibui project: it knows
+  nothing of boxes, themes or the runtime, so `bibui-glyphs` and any other
+  project can use it as well.
+- **Inside core, Imaging is a leaf.** It decodes and encodes pictures
+  (`Png`, `RgbaImage`) and uses no other layer in core. The Runtime uses it,
+  for example to save a frame as a picture.
+- **Inside core, Layout → Public.** The layout solver works on the tree's
+  nodes and sizes, and knows nothing of drawing, themes or the runtime that
+  calls it.
+- **A platform → `bibui-core`.** The Silk platform references core, and core
+  references no platform. A platform produces what core reads; core never
+  names it.
+
+The last example also shows a type in the wrong place. A platform references
+all of `bibui-core` only for the window's vocabulary (`WindowEvent`,
+`WindowFrame`, `CursorShape`), which is not UI work. Those types belong to a
+cross-platform OS layer of their own, used by both core and the platforms; see
+known debt.
 
 ### Layers Are Immediate Mode, and No Layer Mirrors Another's State
 
