@@ -8154,11 +8154,13 @@ Run("OSWindow: RequestFrame calls Wake, from any thread", () =>
 });
 
 // The system clipboard is the window's, so the key translation reaches for
-// none of its own.
-Run("Window clipboard: a paste with no clipboard given pastes nothing", () =>
+// none of its own: it decides Ctrl+V is a paste, and the runtime, which holds
+// OS.GetClipboardText, fetches the text.
+Run("Window clipboard: FromKey decides a paste and reads no clipboard", () =>
 {
-    IsNull(BibUiEvent.FromKey(Key.V, ctrl: true, shift: false).PasteData,
-        "with no clipboard given, a paste pastes nothing (no system clipboard behind the window's back)");
+    var ev = BibUiEvent.FromKey(Key.V, ctrl: true, shift: false);
+    IsTrue((ev.Flags & TextActionFlags.Paste) != 0, "Ctrl+V is a paste");
+    IsNull(ev.PasteData, "with nothing in it (no system clipboard behind the window's back)");
 });
 
 // Silk.NET finds the bundled GLFW only where its own RID guess lands, and

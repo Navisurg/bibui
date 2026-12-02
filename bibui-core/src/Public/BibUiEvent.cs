@@ -233,18 +233,19 @@ public sealed class BibUiEvent
     /// than read from a keyboard. Every caller has it to hand already — the window pump captures
     /// it with the event, and <see cref="BibuiTestServer"/> synthesises presses over a socket
     /// with no keyboard at all — so both produce identical events. Duplicating this switch is
-    /// how the two would drift. <paramref name="clipboard"/> is read on Ctrl+V; null means
-    /// there is no clipboard, and the paste is empty (the runtime passes its <c>OS.GetClipboardText</c>).
+    /// how the two would drift. Ctrl+V is only decided to be a paste, with nothing in it: the
+    /// caller that holds the clipboard reads it and fills the paste in (the runtime calls
+    /// <c>Paste(OS.GetClipboardText?.Invoke())</c>), so this reaches for no clipboard of its own.
     /// </summary>
-    public static BibUiEvent FromKey(Key key, bool ctrl, bool shift, GetClipboardTextHook? clipboard = null)
+    public static BibUiEvent FromKey(Key key, bool ctrl, bool shift)
     {
         var ev = new BibUiEvent();
-        FillFromKey(ev, key, ctrl, shift, clipboard);
+        FillFromKey(ev, key, ctrl, shift);
         return ev;
     }
 
     // FromKey into an event the caller has: the runtime's, from its pool.
-    internal static void FillFromKey(BibUiEvent ev, Key key, bool ctrl, bool shift, GetClipboardTextHook? clipboard)
+    internal static void FillFromKey(BibUiEvent ev, Key key, bool ctrl, bool shift)
     {
         ev.Key   = key;
         ev.Ctrl  = ctrl;
@@ -336,12 +337,11 @@ public sealed class BibUiEvent
                 ev.Kind = BibUiEventKind.Edit;   // it deletes, so it is an edit
                 break;
             case Key.V when ev.Ctrl:
-                // Read the clipboard at the WM boundary so the event stays
-                // I/O-free (and so the splice is testable without touching the
-                // system clipboard).
-                // No clipboard (null) pastes nothing: the host's clipboard
-                // arrives through the argument, as the runtime's OS.GetClipboardText.
-                ev.Paste(clipboard?.Invoke());
+                // Decide, then fetch: this only says the key is a paste. The
+                // caller that holds the clipboard hook reads it and calls Paste
+                // with the text, so the translation stays I/O-free and a paste
+                // with no clipboard behind it pastes nothing.
+                ev.Paste(null);
                 break;
             default:
                 ev.Kind = BibUiEventKind.Press;

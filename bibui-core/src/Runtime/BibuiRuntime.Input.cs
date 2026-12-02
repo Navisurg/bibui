@@ -127,7 +127,11 @@ public sealed partial class BibuiRuntime
                 case WindowEventKind.KeyDown:
                 {
                     var ev = PushEvent();
-                    BibUiEvent.FillFromKey(ev, e.Key, (held & KeyModifiers.Ctrl) != 0, (held & KeyModifiers.Shift) != 0, OS.GetClipboardText);
+                    BibUiEvent.FillFromKey(ev, e.Key, (held & KeyModifiers.Ctrl) != 0, (held & KeyModifiers.Shift) != 0);
+                    // FromKey decided it is a paste; the clipboard is read here, by
+                    // the runtime that holds the hook, and only for a paste.
+                    if ((ev.Flags & TextActionFlags.Paste) != 0)
+                        ev.Paste(OS.GetClipboardText?.Invoke());
                     // FromKey decided on Ctrl and Shift; the event reports all that
                     // was held, Alt and Super included.
                     ev.Modifiers = held;

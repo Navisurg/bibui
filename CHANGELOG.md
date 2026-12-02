@@ -57,8 +57,11 @@ All notable changes to bibui are recorded here. The format is based on
   `GetClipboardText()` returns an empty string, not null, when the clipboard
   holds no text, and `SetClipboardText` takes a `ReadOnlySpan<char>` (a
   string still converts).
-- **Breaking:** `BibUiEvent.FromKey`'s clipboard is a `GetClipboardTextHook`,
-  not a `Func<string?>`.
+- **Breaking:** `BibUiEvent.FromKey(key, ctrl, shift)` takes no clipboard. On
+  Ctrl+V it only decides the key is a paste (`TextActionFlags.Paste`, with no
+  `PasteData`); the caller that holds the clipboard reads it and calls
+  `ev.Paste(text)`, as the runtime does with `OS.GetClipboardText`. A caller
+  that passed a clipboard as the fourth argument now does that itself.
 
 ### Removed
 
