@@ -211,10 +211,17 @@ internal static unsafe class HostTests
             Assert.True(host.IsClosing, "closing before open");
             Assert.Eq(1f, host.Scale, "scale");
             Assert.Eq(KeyModifiers.None, host.HeldModifiers, "modifiers");
-            Assert.True(host.GetClipboardText() is null, "no clipboard");
+            Assert.Eq("", host.GetClipboardText(), "no clipboard: empty, not null");
             host.SetClipboardText("x");
             host.SetCursor(CursorShape.Text);
             host.Wake();
+            // Its OS layer is bound to those same methods, and as inert.
+            Assert.True(host.OS.GetClipboardText is not null && host.OS.SetClipboardText is not null
+                && host.OS.SetCursor is not null && host.OS.Wake is not null, "every hook bound");
+            Assert.Eq("x", host.OS.GetClipboardText!(), "the hook reads the same clipboard the method wrote");
+            host.OS.SetClipboardText!("x");
+            host.OS.SetCursor!(CursorShape.Text);
+            host.OS.Wake!();
             var events = host.GetEvents(wait: true);
             Assert.Eq(0, events.Count, "GetEvents on a closed window returns nothing at once");
             host.Dispose(); // copes with never having opened

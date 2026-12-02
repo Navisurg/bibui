@@ -70,8 +70,7 @@ using Bibui.Core.Runtime;
 
 var runtime = BibuiRuntime.Create();
 var window = await BrowserWindow.OpenAsync("app");   // <canvas id="app">
-runtime.WakeUp = window.Wake;
-runtime.WindowClipboard = (window.GetClipboardText, window.SetClipboardText);
+runtime.OS = window.OS;
 var managed = new ManagedRenderer(window.Cpu);
 int count = 0;
 
@@ -189,7 +188,7 @@ public static partial class Embed
     {
         var runtime = BibuiRuntime.Create();
         var window = await BrowserWindow.OpenAsync(canvas);
-        runtime.WakeUp = window.Wake;
+        runtime.OS = window.OS;
         var managed = new ManagedRenderer(window.Cpu);
         BrowserWindow.Run(window, () => runtime.FramesRequested > 0, () => { /* the frame */ });
     }

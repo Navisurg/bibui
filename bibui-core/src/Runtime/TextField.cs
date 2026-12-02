@@ -237,11 +237,13 @@ public static class TextField
                 continue;
             }
             var op = TextOp.FromStateAndEvent(runtime.Fonts, font, text, edit, ev, charBuf);
+            // NOTE(k): before the splice. CopyString is a slice of the text, and
+            // a cut deletes what it copies in the same op.
+            if (op.CopyString.Length > 0) runtime.OS.SetClipboardText?.Invoke(op.CopyString);
             if (op.Range.Item1 != op.Range.Item2 || op.ReplaceString.Length > 0) edited = true;
             text.ReplaceRange(op.Range, op.ReplaceString);
             edit.Cursor = op.NewCursor;
             edit.Mark = op.NewMark;
-            if (op.CopyString.Length > 0) runtime.ClipboardSet(new string(op.CopyString));
             ev.Eat();
         }
         return edited;

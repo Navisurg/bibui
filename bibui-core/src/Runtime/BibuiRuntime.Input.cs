@@ -13,38 +13,18 @@ namespace Bibui.Core.Runtime;
 public sealed partial class BibuiRuntime
 {
     /// <summary>
-    /// How this reaches the system clipboard. By default, the clipboard of the
-    /// window the runtime runs in (<see cref="WindowClipboard"/>, set by the
-    /// platform when it opens), and none (null, nothing written) for a runtime
-    /// with no window. A seam because a test asserting on the real clipboard
-    /// would clobber whatever the developer had copied, and headless CI may have
-    /// none at all.
+    /// The OS layer of the window this runtime runs in: the clipboard, the
+    /// pointer's shape, and the wake that ends the window's wait for events.
+    /// Handed over once, when the window is connected
+    /// (<c>runtime.OS = window.OS</c>); <c>default</c>, every hook null, for a
+    /// runtime with no window, which then copies nothing, pastes nothing and
+    /// wakes nothing. A test sets hooks of its own, so it never reaches the
+    /// developer's real clipboard.
+    ///
+    /// <para>Written on the loop's thread, before frames run. Read there, and
+    /// <see cref="OSWindow.Wake"/> from any thread by <see cref="RequestFrame"/>.</para>
     /// </summary>
-    public Func<string?> ClipboardGet
-    {
-        get => _clipboardGet ??= () => WindowClipboard.Get?.Invoke();
-        set => _clipboardGet = value;
-    }
-
-    /// <inheritdoc cref="ClipboardGet"/>
-    public Action<string> ClipboardSet
-    {
-        get => _clipboardSet ??= text => WindowClipboard.Set?.Invoke(text);
-        set => _clipboardSet = value;
-    }
-
-    // Created once, on first read, so passing ClipboardGet along per key press
-    // allocates nothing.
-    private Func<string?>? _clipboardGet;
-    private Action<string>? _clipboardSet;
-
-    /// <summary>
-    /// The clipboard of the window the runtime runs in: set by a platform when it
-    /// opens. What the default <see cref="ClipboardGet"/> and
-    /// <see cref="ClipboardSet"/> reach; an app that set its own keeps it.
-    /// </summary>
-    // TODO(K): This should be something we get from a window handle
-    public (Func<string?>? Get, Action<string>? Set) WindowClipboard { get; set; }
+    public OSWindow OS;
 
     /// <summary>
     /// Queues events already translated, in order, for the frame built next: for
@@ -147,7 +127,7 @@ public sealed partial class BibuiRuntime
                 case WindowEventKind.KeyDown:
                 {
                     var ev = PushEvent();
-                    BibUiEvent.FillFromKey(ev, e.Key, (held & KeyModifiers.Ctrl) != 0, (held & KeyModifiers.Shift) != 0, ClipboardGet);
+                    BibUiEvent.FillFromKey(ev, e.Key, (held & KeyModifiers.Ctrl) != 0, (held & KeyModifiers.Shift) != 0, OS.GetClipboardText);
                     // FromKey decided on Ctrl and Shift; the event reports all that
                     // was held, Alt and Super included.
                     ev.Modifiers = held;

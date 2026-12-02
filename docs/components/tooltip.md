@@ -48,7 +48,7 @@ sealed class CopyButton
     {
         var copy = runtime.Button("copy", Copy, ghost: true);
         if (copy.Hovering) Tooltip.Build(runtime, Tip, (Box)copy.Node);
-        if (copy.Clicked) runtime.ClipboardSet("copied text");
+        if (copy.Clicked) runtime.OS.SetClipboardText?.Invoke("copied text");
         return copy;
     }
 }

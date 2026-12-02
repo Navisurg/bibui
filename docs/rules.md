@@ -92,8 +92,7 @@ function.
 - *Breaks it:* `Func`/`Action` as a hook; a lambda made per frame for a hook;
   a hook as a lone field instead of in its struct; a function that takes a hook
   as an argument (see C7).
-- *Known debt:* `Box.Draw` set to a lambda every frame; the `WindowClipboard`
-  tuple.
+- *Known debt:* `Box.Draw` set to a lambda every frame.
 - *Blocking.* → [Layers Are Immediate Mode](architecture.md#layers-are-immediate-mode-and-no-layer-mirrors-anothers-state)
 
 **A4. Information crosses a boundary as a data structure, not through an
@@ -382,7 +381,6 @@ platform and passed to whoever needs it.** Core and the app call it
 directly; there is no global.
 - *Breaks it:* a call from core or the app to a platform by name; an OS feature
   reached by any other route than `OSWindow`; a global OS object.
-- *Known debt:* `WindowClipboard`, `ClipboardGet`/`ClipboardSet`, `WakeUp`.
 - *Blocking.* → [OSWindow](architecture.md#oswindow)
 
 **P10. `OSWindow`'s API is immediate mode.** A call relays what the caller wants

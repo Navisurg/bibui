@@ -14,7 +14,7 @@ namespace Bibui.Core.Runtime;
 ///
 /// <para>One thread: the app's loop, which applies input, builds and draws. The
 /// only members safe from any other thread are <see cref="RequestFrame"/> and
-/// what it calls (<see cref="WakeUp"/>), and <see cref="FramesRequested"/> and
+/// what it calls (<see cref="OS"/>'s <see cref="OSWindow.Wake"/>), and <see cref="FramesRequested"/> and
 /// <see cref="FrameCount"/>, which read counters.</para>
 /// </summary>
 public sealed partial class BibuiRuntime
@@ -116,8 +116,7 @@ public sealed partial class BibuiRuntime
     /// <summary>
     /// Frames the loop still owes. Zero means it may go back to waiting on
     /// events. Public because the loop's owner reads it and takes one
-    /// (<see cref="ConsumeFrame"/>) for the frame it starts, as it sets
-    /// <see cref="WakeUp"/>.
+    /// (<see cref="ConsumeFrame"/>) for the frame it starts.
     /// </summary>
     public int FramesRequested => Volatile.Read(ref _framesRequested);
 
@@ -135,25 +134,20 @@ public sealed partial class BibuiRuntime
     /// apart: a counter the sleeping thread will never read schedules nothing,
     /// and a wake with nothing owed is a frame the loop declines to draw. One
     /// verb, safe from any thread — a Timer, an async continuation, a resize.
+    /// It wakes through <see cref="OS"/>'s <see cref="OSWindow.Wake"/>, which
+    /// app code never calls itself.
     /// </summary>
     public void RequestFrame()
     {
         Interlocked.Exchange(ref _framesRequested, FramesPerRequest);
-        WakeUp?.Invoke();
+        OS.Wake?.Invoke();
     }
 
-    /// <summary>
-    /// Wakes a window that blocks between frames — for Silk, a call to
-    /// <c>ContinueEvents()</c>. Set by whoever connects the window to the runtime (<c>BibuiApp</c>); invoked on any state change,
-    /// from any thread (main, Timer thread, VideoService pump, etc.), so a
-    /// handler must be non-blocking and thread-safe.
-    /// </summary>
-    public Action? WakeUp { get; set; }
-
-    // At least one frame owed, without topping up a request already counting down.
+    // At least one frame owed, without topping up a request already counting
+    // down. RequestFrame's narrower twin, so the other caller of Wake.
     private void OweOneFrame()
     {
-        if (Interlocked.CompareExchange(ref _framesRequested, 1, 0) == 0) WakeUp?.Invoke();
+        if (Interlocked.CompareExchange(ref _framesRequested, 1, 0) == 0) OS.Wake?.Invoke();
     }
 
     /// <summary>

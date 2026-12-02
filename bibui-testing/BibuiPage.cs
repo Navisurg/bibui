@@ -43,9 +43,9 @@ public sealed class BibuiPage : IDisposable
         }
         _draw = draw;
         // Point the runtime's copy and paste at this page's own clipboard, so a
-        // test never reaches the real one.
-        _runtime.ClipboardGet = () => _clipboard;
-        _runtime.ClipboardSet = text => _clipboard = text;
+        // test never reaches the real one. The other hooks stay as they were.
+        _runtime.OS.GetClipboardText = GetClipboardText;
+        _runtime.OS.SetClipboardText = SetClipboardText;
 
         // A page opens on a built frame, the way a window does. Actions
         // hit-test the frame that was on screen when they happened, so the
@@ -338,6 +338,10 @@ public sealed class BibuiPage : IDisposable
         set => _clipboard = value;
     }
     private string _clipboard = "";
+
+    // The page's clipboard hooks, bound once in the constructor.
+    private string GetClipboardText() => _clipboard;
+    private void SetClipboardText(ReadOnlySpan<char> text) => _clipboard = new string(text);
 
     /// <summary>Presses Backspace.</summary>
     public void PressBackspace()

@@ -7078,7 +7078,7 @@ Run("Dismiss: opening a dropdown after it was begun asks for the frame it shows 
     var runtime = BibuiRuntime.Create();
     int wakes = 0;
     bool openLate = false;
-    runtime.WakeUp = () => wakes++;
+    runtime.OS.Wake = () => wakes++;
     runtime.SetBuild(() =>
     {
         var page = runtime.Column().Sized(Size.Fill, Size.Fill);
@@ -7775,7 +7775,7 @@ Run("TextField read-only: moves and copies, never edits", () =>
     var edit = new TextEditState();
     var (runtime, _, _) = MountField(text, edit, events: Bibui.Core.Runtime.TextField.SingleLineReadOnlyEvents);
     string copied = "";
-    runtime.ClipboardSet = t => copied = t;
+    runtime.OS.SetClipboardText = t => copied = new string(t);
     ClickAt(runtime, 1f, 5f);   // the start
     runtime.Step();
     TypeInto(runtime, "x");
@@ -8085,25 +8085,72 @@ Run("Frames owed: a frame that handled input owes one more, and an idle runtime 
     IsTrue(rt.FramesRequested > 0, "the frame that handled input owes the one that shows what it did");
 });
 
-Run("Window clipboard: the runtime's clipboard is the window's unless the app set its own", () =>
+Run("OSWindow: Ctrl+C and Ctrl+X, as the window sends them, hand the selection to SetClipboardText", () =>
 {
-    var bare = BibuiRuntime.Create();
-    IsNull(bare.ClipboardGet(), "a runtime with no window has no clipboard");
-    bare.ClipboardSet("nowhere"); // and writing to it is harmless
+    var text = BibuiStr.FromStrLit("hello world");
+    var edit = new TextEditState();
+    var (runtime, _, _) = MountField(text, edit);
+    var copies = new List<string>();
+    runtime.OS.SetClipboardText = t => copies.Add(new string(t));
+    ClickAt(runtime, 1f, 5f);   // the start
+    runtime.Step();
+    PressKey(runtime, Bibui.Core.Key.Right, shift: true);
+    PressKey(runtime, Bibui.Core.Key.Right, shift: true);
+    runtime.Step([WindowEvent.KeyPress(Bibui.Core.Key.C, KeyModifiers.Ctrl)]);
+    Eq(1, copies.Count, "Ctrl+C copies once");
+    Eq("he", copies[0], "the selection");
+    Eq("hello world", text.ToString(), "and changes nothing");
+    runtime.Step([WindowEvent.KeyPress(Bibui.Core.Key.X, KeyModifiers.Ctrl)]);
+    Eq(2, copies.Count, "Ctrl+X copies once");
+    Eq("he", copies[1], "the selection, as it was before the cut");
+    Eq("llo world", text.ToString(), "and deletes it");
+});
 
-    string? system = null;
+Run("OSWindow: Ctrl+V, as the window sends it, reads GetClipboardText", () =>
+{
+    var text = BibuiStr.FromStrLit("");
+    var edit = new TextEditState();
+    var (runtime, _, _) = MountField(text, edit);
+    int reads = 0;
+    runtime.OS.GetClipboardText = () => { reads++; return "pasted"; };
+    ClickAt(runtime, 1f, 5f);
+    runtime.Step();
+    Eq(0, reads, "nothing reads the clipboard before a paste");
+    runtime.Step([WindowEvent.KeyPress(Bibui.Core.Key.V, KeyModifiers.Ctrl)]);
+    Eq(1, reads, "a paste reads it once");
+    Eq("pasted", text.ToString(), "and inserts what it held");
+});
+
+Run("OSWindow: a runtime with no hooks copies nothing and pastes nothing, without failing", () =>
+{
+    var text = BibuiStr.FromStrLit("hello world");
+    var edit = new TextEditState();
+    var (runtime, _, _) = MountField(text, edit);
+    IsTrue(runtime.OS.GetClipboardText is null && runtime.OS.SetClipboardText is null
+        && runtime.OS.SetCursor is null && runtime.OS.Wake is null, "a runtime with no window has no hooks");
+    ClickAt(runtime, 1f, 5f);
+    runtime.Step();
+    PressKey(runtime, Bibui.Core.Key.Right, shift: true);
+    PressKey(runtime, Bibui.Core.Key.Right, shift: true);
+    runtime.Step([WindowEvent.KeyPress(Bibui.Core.Key.C, KeyModifiers.Ctrl)]);
+    runtime.Step([WindowEvent.KeyPress(Bibui.Core.Key.X, KeyModifiers.Ctrl)]);
+    Eq("llo world", text.ToString(), "a cut still deletes");
+    runtime.Step([WindowEvent.KeyPress(Bibui.Core.Key.V, KeyModifiers.Ctrl)]);
+    Eq("llo world", text.ToString(), "a paste inserts nothing");
+    runtime.RequestFrame(); // and wakes nothing
+});
+
+Run("OSWindow: RequestFrame calls Wake, from any thread", () =>
+{
     var rt = BibuiRuntime.Create();
-    rt.WindowClipboard = (() => system, text => system = text);
-    rt.ClipboardSet("copied");
-    Eq("copied", system, "a copy reaches the window's clipboard");
-    system = "pasted";
-    Eq("pasted", rt.ClipboardGet(), "a paste reads it");
-
-    string? own = "app's";
-    var app = BibuiRuntime.Create();
-    app.ClipboardGet = () => own;
-    app.WindowClipboard = (() => "window's", _ => { });
-    Eq("app's", app.ClipboardGet(), "a clipboard the app set survives the window");
+    int wakes = 0;
+    rt.OS.Wake = () => Interlocked.Increment(ref wakes);
+    rt.RequestFrame();
+    Eq(1, Volatile.Read(ref wakes), "RequestFrame wakes the window");
+    var other = new Thread(rt.RequestFrame);
+    other.Start();
+    other.Join();
+    Eq(2, Volatile.Read(ref wakes), "a request from another thread wakes it too");
 });
 
 // The system clipboard is the window's, so the key translation reaches for

@@ -98,7 +98,8 @@ should also acquire its frame with `InteractionKinds.Disabled`, as the
   focus while it is built and no press lands elsewhere; a press on another field
   moves it there. `runtime.Focus(id)` gives it focus from code.
 - While it has focus, it eats the frame's events of the kinds in `events`. Copy
-  and cut go to the clipboard through `runtime.ClipboardSet`.
+  and cut go to the clipboard through `runtime.OS.SetClipboardText`; with no
+  such hook, nothing is copied.
 - Escape ends the edit: `Interaction.Cancelled`, and the field gives up focus.
   On a single line that edits, Enter does too, as `Interaction.Submitted`. A
   multi-line field takes Enter as a line break.

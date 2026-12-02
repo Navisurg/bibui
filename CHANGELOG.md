@@ -41,6 +41,44 @@ All notable changes to bibui are recorded here. The format is based on
     throws for what is in the bytes. `Images.DecodeFile(path)` is null as well
     for a file that cannot be read. See [Pictures](docs/concepts.md#pictures).
 
+### Changed
+
+- **Breaking:** the window reaches the runtime through one struct of hooks,
+  **`OSWindow`** (`Bibui.Core.Runtime.Platform`): `GetClipboardText`,
+  `SetClipboardText`, `SetCursor` and `Wake`, each a named delegate type. Each
+  platform window (`SilkWindow`, `WaylandWindow`, `BrowserWindow`) builds its
+  own once, as `window.OS`, and the app hands it over in one line:
+  `runtime.OS = window.OS`. The `Bibui.App` packages do this for you. A hook a
+  host cannot provide is null: a runtime with no window copies nothing, pastes
+  nothing and wakes nothing. A test sets its own hooks
+  (`runtime.OS.SetClipboardText = …`). `SetCursor` is bound on every platform
+  but not yet called by core.
+- **Breaking:** `SilkWindow`, `WaylandWindow` and `BrowserWindow`:
+  `GetClipboardText()` returns an empty string, not null, when the clipboard
+  holds no text, and `SetClipboardText` takes a `ReadOnlySpan<char>` (a
+  string still converts).
+- **Breaking:** `BibUiEvent.FromKey`'s clipboard is a `GetClipboardTextHook`,
+  not a `Func<string?>`.
+
+### Removed
+
+- **Breaking:** `runtime.WakeUp`. The window's `Wake` is `runtime.OS.Wake`,
+  which `runtime.RequestFrame()` calls; app code keeps calling
+  `RequestFrame`, never `Wake`.
+- **Breaking:** `runtime.WindowClipboard`, and `runtime.ClipboardGet` and
+  `ClipboardSet`, which overrode it a second time. Hand the runtime the
+  window's `OSWindow` (`runtime.OS = window.OS`); copy from app code with
+  `runtime.OS.SetClipboardText?.Invoke(text)`, and replace a clipboard hook in
+  a test with `runtime.OS.GetClipboardText = …` or
+  `runtime.OS.SetClipboardText = …`.
+  Removed without a deprecated release first.
+
+### Fixed
+
+- `TextField`, `StyledTextField`: Ctrl+X put the text after the cut on the
+  clipboard, not the text it cut. The selection is now copied before it is
+  deleted.
+
 ## [1.2.0] - 2026-11-11
 
 Text in more than one style, and Markdown edited in place. The text layer

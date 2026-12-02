@@ -8,8 +8,7 @@ static libraries, linked into the app.
 ```csharp
 var runtime = BibuiRuntime.Create();
 var window = await BrowserWindow.OpenAsync("app");            // <canvas id="app">
-runtime.WakeUp = window.Wake;
-runtime.WindowClipboard = (window.GetClipboardText, window.SetClipboardText);
+runtime.OS = window.OS;
 var managed = new ManagedRenderer(window.Cpu);                // Bibui.Raster.Managed.Backend
 BrowserWindow.Run(window, () => runtime.FramesRequested > 0, () =>
 {

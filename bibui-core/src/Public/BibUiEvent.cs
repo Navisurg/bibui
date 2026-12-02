@@ -1,3 +1,4 @@
+using Bibui.Core.Runtime.Platform;
 
 namespace Bibui.Core.TextEdit;
 
@@ -233,9 +234,9 @@ public sealed class BibUiEvent
     /// it with the event, and <see cref="BibuiTestServer"/> synthesises presses over a socket
     /// with no keyboard at all — so both produce identical events. Duplicating this switch is
     /// how the two would drift. <paramref name="clipboard"/> is read on Ctrl+V; null means
-    /// there is no clipboard, and the paste is empty.
+    /// there is no clipboard, and the paste is empty (the runtime passes its <c>OS.GetClipboardText</c>).
     /// </summary>
-    public static BibUiEvent FromKey(Key key, bool ctrl, bool shift, Func<string?>? clipboard = null)
+    public static BibUiEvent FromKey(Key key, bool ctrl, bool shift, GetClipboardTextHook? clipboard = null)
     {
         var ev = new BibUiEvent();
         FillFromKey(ev, key, ctrl, shift, clipboard);
@@ -243,7 +244,7 @@ public sealed class BibUiEvent
     }
 
     // FromKey into an event the caller has: the runtime's, from its pool.
-    internal static void FillFromKey(BibUiEvent ev, Key key, bool ctrl, bool shift, Func<string?>? clipboard)
+    internal static void FillFromKey(BibUiEvent ev, Key key, bool ctrl, bool shift, GetClipboardTextHook? clipboard)
     {
         ev.Key   = key;
         ev.Ctrl  = ctrl;
@@ -339,7 +340,7 @@ public sealed class BibUiEvent
                 // I/O-free (and so the splice is testable without touching the
                 // system clipboard).
                 // No clipboard (null) pastes nothing: the host's clipboard
-                // arrives through the argument, as the runtime's ClipboardGet.
+                // arrives through the argument, as the runtime's OS.GetClipboardText.
                 ev.Paste(clipboard?.Invoke());
                 break;
             default:
