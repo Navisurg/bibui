@@ -1,13 +1,13 @@
-# Draft: bibui's rules
+# bibui rules
 
-A draft of the numbered rules for `architecture.md`, taken from what the
-document already says. Each rule is one plain statement, followed by what
-breaking it looks like in a diff, any stated exception, whether a break blocks a
-merge, and the explanation it comes from.
+The rules a change to bibui follows. Each rule is one plain statement, followed
+by what breaking it looks like in a diff, any stated exception, whether a break
+blocks a merge, and a link to the part of [architecture.md](architecture.md)
+that explains it.
 
-**Blocking** and **advice** are proposals; decide each one. Where a rule names
-**known debt**, today's code breaks it, and a PR neither copies the debt nor
-fixes it on the side.
+**Blocking** means a break stops the merge; **advice** means a reviewer may
+accept it with a reason. Where a rule names **known debt**, today's code breaks
+it, and a change neither copies the debt nor fixes it on the side.
 
 Every rule applies to all of bibui (core, text, the platforms, the renderers,
 desktop services), except groups K and T, which are for one project each.
@@ -16,8 +16,6 @@ A rule may have exceptions. A PR that deviates from a rule says so and why, and
 a reviewer pays close attention to it.
 
 ## N. Fit
-
-**Status: reviewed.** N1–N5 accepted; explanations in `architecture.md`.
 
 This section covers a set of rule to determine whether a change fits for Bibui
 as a library, or if it should be defined in your application layer.
@@ -37,7 +35,7 @@ integration easier.
   sync); a desktop service that goes on past the person's part (a file chooser
   that also opens the file); a change whose reason is fitting a particular
   app's systems.
-- *Blocking.* → [Any Non UI related API](../architecture.md#any-non-ui-related-api), [bibui and apps use the same primitives](../architecture.md#bibui-and-apps-use-the-same-primitives)
+- *Blocking.* → [Any Non UI related API](architecture.md#any-non-ui-related-api), [bibui and apps use the same primitives](architecture.md#bibui-and-apps-use-the-same-primitives)
 
 **N2. Change bibui only as a last resort.** Before a PR, the author has made
 sure the problem cannot be solved by composing bibui's API, or by new functions
@@ -47,24 +45,24 @@ and why it falls short.
 - *Breaks it:* a PR whose need could be met in the app; a PR for style, naming,
   ergonomics, convenience overloads or a nicer way to do what is already
   possible.
-- *Deprioritised, and may be closed.* → [bibui and apps use the same primitives](../architecture.md#bibui-and-apps-use-the-same-primitives)
+- *Deprioritised, and may be closed.* → [bibui and apps use the same primitives](architecture.md#bibui-and-apps-use-the-same-primitives)
 
 **N3. There are two node types, `Box` and `Text`.** Everything else is
 composed from them.
 - *Breaks it:* a new `UiNode` subclass, or a new kind of node in the tree.
 - *Known debt:* the `UiNode` inheritance (`UiComponent` and others).
-- *Blocking.* → [Core bibui project](../architecture.md#core-bibui-project)
+- *Blocking.* → [Core bibui project](architecture.md#core-bibui-project)
 
 **N4. Built-in widgets are generic, common and reusable.** What one app needs
 stays in that app.
 - *Breaks it:* a widget, or an option on one, that serves a single app's case.
-- *Advice.* → [Builtin widgets](../architecture.md#builtin-widgets)
+- *Advice.* → [Builtin widgets](architecture.md#builtin-widgets)
 
 **N5. An app's code names no platform and no renderer.** Changing the compile
 target moves it, unchanged, to another platform or renderer.
 - *Breaks it:* a platform or renderer type in an app-facing API; app code that
   must change to switch target.
-- *Blocking.* → [A typical bibui application](../architecture.md#a-typical-bibui-application)
+- *Blocking.* → [A typical bibui application](architecture.md#a-typical-bibui-application)
 
 ## A. Layers and data across boundaries
 
@@ -73,7 +71,7 @@ target moves it, unchanged, to another platform or renderer.
   from a layer above it; a new pair of layers using each other.
 - *Known debt:* the Draw ⇄ Public and Public ⇄ Theming cycles, Draw using
   `WindowFrame`, platform and renderer projects referencing `bibui-core`.
-- *Blocking.* → [Only Downwards Dependent Layer dependencies](../architecture.md#only-downwards-dependent-layer-dependencies)
+- *Blocking.* → [Only Downwards Dependent Layer dependencies](architecture.md#only-downwards-dependent-layer-dependencies)
 
 **A2. A type lives in the layer whose concern it is.** A project holds its
 own layers' data structures and the operations on them, together. It does not
@@ -85,7 +83,7 @@ hold another concern's types because they were convenient to put there.
 - *Known debt:* the window's vocabulary lives in `bibui-core`, so every platform
   references core for it. It belongs in the cross-platform OS layer's project,
   which core and the platforms both use.
-- *Advice.* → [Only Downwards Dependent Layer dependencies](../architecture.md#only-downwards-dependent-layer-dependencies)
+- *Advice.* → [Only Downwards Dependent Layer dependencies](architecture.md#only-downwards-dependent-layer-dependencies)
 
 **A3. A layer reaches code it cannot reference only through a hook. Hooks are
 named delegate types, grouped in structs, set up once.**
@@ -93,14 +91,14 @@ named delegate types, grouped in structs, set up once.**
   a hook as a lone field instead of in its struct.
 - *Known debt:* `Box.Draw` set to a lambda every frame; the `WindowClipboard`
   tuple.
-- *Blocking.* → [Layers Are Immediate Mode](../architecture.md#layers-are-immediate-mode-and-no-layer-mirrors-anothers-state)
+- *Blocking.* → [Layers Are Immediate Mode](architecture.md#layers-are-immediate-mode-and-no-layer-mirrors-anothers-state)
 
 **A4. Information crosses a boundary as a data structure, not through an
 interface.** With data, a side that has nothing to say says nothing (A8). An
 interface makes every implementer answer every member, so a side that cannot
 must pretend or throw.
 - *Breaks it:* an interface one side implements and the other calls.
-- *Blocking.* → [Cross Layer Data Flow](../architecture.md#cross-layer-data-flow)
+- *Blocking.* → [Cross Layer Data Flow](architecture.md#cross-layer-data-flow)
 
 **A5. The producing side relays what happened or what it intends; the
 receiving side interprets it.**
@@ -108,18 +106,18 @@ receiving side interprets it.**
   counting clicks, a recorder emitting renderer-specific ops; an action done
   where it is asked for, instead of relayed as data (a kind and its fields) and
   handled in one place.
-- *Blocking.* → [Cross Layer Data Flow](../architecture.md#cross-layer-data-flow)
+- *Blocking.* → [Cross Layer Data Flow](architecture.md#cross-layer-data-flow)
 
 **A6. Only the receiver's vocabulary crosses.**
 - *Breaks it:* a type, handle or enum of the producing side in the receiver's
   signatures: an OS handle in core, a `UiNode` or a theme in a renderer, a Skia
   type in a `DrawOp`.
-- *Blocking.* → [Cross Layer Data Flow](../architecture.md#cross-layer-data-flow)
+- *Blocking.* → [Cross Layer Data Flow](architecture.md#cross-layer-data-flow)
 
 **A7. To change what crosses a boundary, change its data structure.**
 - *Breaks it:* information carried across by another route: a static, a
   global, an extra call beside the data structure.
-- *Blocking.* → [Cross Layer Data Flow](../architecture.md#cross-layer-data-flow)
+- *Blocking.* → [Cross Layer Data Flow](architecture.md#cross-layer-data-flow)
 
 **A8. Relaying nothing is always valid, and zero is a valid value.** The zero
 value of anything that crosses a boundary (an event, a field, a hook, a handle)
@@ -151,43 +149,43 @@ convert into a bibui type to call it.
 **S1. Derive from state you already have.**
 - *Breaks it:* a second copy of existing state; a state machine that must be
   kept in step with another.
-- *Blocking.* → [Layers Are Immediate Mode](../architecture.md#layers-are-immediate-mode-and-no-layer-mirrors-anothers-state)
+- *Blocking.* → [Layers Are Immediate Mode](architecture.md#layers-are-immediate-mode-and-no-layer-mirrors-anothers-state)
 
 **S2. No layer asks its caller to mirror state the caller already holds.** APIs
 are immediate mode: the caller states what it wants each call.
 - *Breaks it:* an API that needs an object created, kept in sync and destroyed
   to stand for something the caller already has (a checkbox object whose
   `Checked` follows the app's `bool`).
-- *Blocking.* → [Layers Are Immediate Mode](../architecture.md#layers-are-immediate-mode-and-no-layer-mirrors-anothers-state)
+- *Blocking.* → [Layers Are Immediate Mode](architecture.md#layers-are-immediate-mode-and-no-layer-mirrors-anothers-state)
 
 **S3. bibui never holds app state.** A component takes the value to draw and
 returns what happened; the caller updates its own state.
 - *Breaks it:* a component keeping the app's value between frames, or writing
   the caller's state itself.
-- *Blocking.* → [Immediate mode API and Who State Management](../architecture.md#immediate-mode-api-and-who-state-management)
+- *Blocking.* → [Immediate mode API and Who State Management](architecture.md#immediate-mode-api-and-who-state-management)
 
 **S4. A cache's key covers every input, and dropping the cache changes nothing
 but time.** Caches are for performance, never for correctness.
 - *Breaks it:* a cache that needs invalidating; a key missing an input that
   changes the answer. Caches are for performance.
-- *Blocking.* → [What state bibui keeps, and why](../architecture.md#what-state-bibui-keeps-and-why)
+- *Blocking.* → [What state bibui keeps, and why](architecture.md#what-state-bibui-keeps-and-why)
 
 **S5. What a layer hands out from its per-frame buffers is valid until the
 frame ends.**
 - *Breaks it:* holding lines from `LinesFromText`, runs or a hook's buffer past
   the end of the frame.
-- *Blocking.* → [What state bibui keeps, and why](../architecture.md#what-state-bibui-keeps-and-why)
+- *Blocking.* → [What state bibui keeps, and why](architecture.md#what-state-bibui-keeps-and-why)
 
 ## M. Memory
 
 **M1. A steady frame allocates no managed garbage.**
 - *Breaks it:* `new` of a class, a lambda that captures, LINQ, boxing or string
   building in code that runs every frame.
-- *Blocking.* → [Don't Rely on the GC](../architecture.md#dont-rely-on-the-gc)
+- *Blocking.* → [Don't Rely on the GC](architecture.md#dont-rely-on-the-gc)
 
 **M2. Objects that come and go are reused through pools and free lists.**
 - *Breaks it:* a class made per item and dropped for the GC.
-- *Advice.* → [Don't Rely on the GC](../architecture.md#dont-rely-on-the-gc)
+- *Advice.* → [Don't Rely on the GC](architecture.md#dont-rely-on-the-gc)
 
 **M3. A widget call allocates nothing of its own.** Widget state a widget needs
 between frames is the caller's (a state object the caller holds and passes in);
@@ -197,16 +195,16 @@ retained boxes, caches) is the runtime's.
 - *Breaks it:* a widget renting or allocating its own buffers on every call;
   widget state a widget keeps for itself instead of in the caller's state
   object.
-- *Blocking.* → [Don't Rely on the GC](../architecture.md#dont-rely-on-the-gc)
+- *Blocking.* → [Don't Rely on the GC](architecture.md#dont-rely-on-the-gc)
 
 ## C. Code style
 
 **C1. No async/await, and no `Task` in an API.**
 - *Breaks it:* an `async` method, an `await`, a `Task`-returning API.
 - *Known debt:* `bibui-platform-portal`'s file chooser (fix D2 in
-  `architecture-fixes.md`). The browser platform is
+  [architecture-fixes.md](proposals/architecture-fixes.md)). The browser platform is
   outside the document's guarantees until it is reviewed.
-- *Blocking.* → [No Async/Await](../architecture.md#no-asyncawait)
+- *Blocking.* → [No Async/Await](architecture.md#no-asyncawait)
 
 **C2. Interfaces only for performance or as type constraints, never to say
 what something is or can do.**
@@ -216,7 +214,7 @@ what something is or can do.**
 - *Allowed:* an interface used only as a generic constraint over structs, to
   specialise a hot loop (`ICoverageSink`).
 - *Known debt:* the Wayland interfaces, `IPathStroker`, `IMaskBlur`.
-- *Blocking.* → [Style of Data Structures](../architecture.md#style-of-data-structures)
+- *Blocking.* → [Style of Data Structures](architecture.md#style-of-data-structures)
 
 **C3. Few fat types, with a kind and flags, over many small types and
 hierarchies.** A new kind of thing is a combination of flags and fields on the
@@ -225,14 +223,14 @@ button is a box with flags.
 - *Breaks it:* a new inheritance hierarchy; a small type per variant of one
   thing; a subclass to add a kind to an open set; virtual dispatch per element
   in a hot loop, where a switch on a kind or a table would do.
-- *Advice.* → [Style of Data Structures](../architecture.md#style-of-data-structures)
+- *Advice.* → [Style of Data Structures](architecture.md#style-of-data-structures)
 
 **C4. Prefer structs; a class only where reference identity is needed.**
-- *Advice.* → [Style of Data Structures](../architecture.md#style-of-data-structures)
+- *Advice.* → [Style of Data Structures](architecture.md#style-of-data-structures)
 
 **C5. A function that produces a thing reads like a pure function and is
 named `ThingFromOtherThing`.**
-- *Advice.* → [General style](../architecture.md#general-style)
+- *Advice.* → [General style](architecture.md#general-style)
 
 **C6. Code paths are valid for any input; failures are data.** Zero and empty
 inputs take the same path as any other. A failure becomes a sentinel or an empty
@@ -320,7 +318,7 @@ feature without a particular platform.
 on `OSWindow`, or a desktop service. The PR names it. A feature passes N1's test first: a person
 sees it or does it.
 - *Breaks it:* a shape outside the list; a PR that does not say which.
-- *Blocking.* → [Sorting a feature](../architecture.md#sorting-a-feature)
+- *Blocking.* → [Sorting a feature](architecture.md#sorting-a-feature)
 
 **P2. What the OS reports, and the results of OS work started earlier, become
 available to bibui at BeginFrame.** Events and the window's state arrive as
@@ -328,42 +326,42 @@ available to bibui at BeginFrame.** Events and the window's state arrive as
 `OSWindow`, for a `Get…` to read.
 - *Breaks it:* a platform calling into the runtime; core polling the OS; a
   result of OS work reaching core in the middle of a frame.
-- *Blocking.* → [The two directions](../architecture.md#the-two-directions)
+- *Blocking.* → [The two directions](architecture.md#the-two-directions)
 
 **P3. A platform reports in the vocabulary core already has.** A new
 `WindowEventKind` only for something no existing kind describes.
 - *Breaks it:* a new event kind for a variant of pointer or key input.
-- *Blocking.* → [Platforms report, core interprets](../architecture.md#platforms-report-core-interprets)
+- *Blocking.* → [Platforms report, core interprets](architecture.md#platforms-report-core-interprets)
 
 **P4. Events carry facts, not content.** Content the OS holds stays in the
 platform, behind an ask, and the core or another layer can interpret the fact
 however it likes.
 - *Breaks it:* a list or a byte array on a `WindowEvent`.
-- *Blocking.* → [Platforms report, core interprets](../architecture.md#platforms-report-core-interprets)
+- *Blocking.* → [Platforms report, core interprets](architecture.md#platforms-report-core-interprets)
 
 **P5. A platform decides nothing that depends on the UI.**
 - *Breaks it:* hit-testing, counting clicks, choosing a type for the app,
   debouncing or reordering events, in a platform.
-- *Blocking.* → [Platforms report, core interprets](../architecture.md#platforms-report-core-interprets)
+- *Blocking.* → [Platforms report, core interprets](architecture.md#platforms-report-core-interprets)
 
 **P6. Core interprets with the mechanisms it already has: hot, active, claims
 and ask order.**
 - *Breaks it:* bookkeeping for a feature beside hot and active (its own owner,
   its own hover); a parallel interaction system, or any other parallel
   system that mirros another parts state machine.
-- *Blocking.* → [Platforms report, core interprets](../architecture.md#platforms-report-core-interprets),
- [Layers Are Immediate Mode](../architecture.md#layers-are-immediate-mode-and-no-layer-mirrors-anothers-state)
+- *Blocking.* → [Platforms report, core interprets](architecture.md#platforms-report-core-interprets),
+ [Layers Are Immediate Mode](architecture.md#layers-are-immediate-mode-and-no-layer-mirrors-anothers-state)
 
 **P7. Only bibui's terms cross the OS boundary.** The platform translates the
 OS's formats.
 - *Breaks it:* a native handle, protocol object or platform enum in core; core
   parsing a format of one OS.
-- *Blocking.* → [Only bibui's terms cross the OS boundary](../architecture.md#only-bibuis-terms-cross-the-os-boundary)
+- *Blocking.* → [Only bibui's terms cross the OS boundary](architecture.md#only-bibuis-terms-cross-the-os-boundary)
 
 **P8. What has a place in the UI is a claim on a box:** an `InteractionKinds`
 flag and fields on `Interaction`.
 - *Breaks it:* a window-wide event the app must route to a box by position.
-- *Blocking.* → [Things in the UI are claims on boxes](../architecture.md#things-in-the-ui-are-claims-on-boxes)
+- *Blocking.* → [Things in the UI are claims on boxes](architecture.md#things-in-the-ui-are-claims-on-boxes)
 
 **P9. The OS layer is `OSWindow`: one instance per window, passed to whoever
 needs it, with hooks each platform implements.** Core and the app call it
@@ -371,21 +369,21 @@ directly; there is no global.
 - *Breaks it:* a call from core or the app to a platform by name; an OS feature
   reached by any other route than `OSWindow`; a global OS object.
 - *Known debt:* `WindowClipboard`, `ClipboardGet`/`ClipboardSet`, `WakeUp`.
-- *Blocking.* → [OSWindow](../architecture.md#oswindow)
+- *Blocking.* → [OSWindow](architecture.md#oswindow)
 
 **P10. `OSWindow`'s API is immediate mode.** A call relays what the caller wants
 at that call: on Ctrl+C, the text field calls `os.SetClipboardText(selection)`. When and
 how it reaches the OS is the platform's choice.
 - *Breaks it:* a caller keeping a stateful object that must be kept in sync,
 or some duplicate state to do diff-tracking to check if a call must be made.
-- *Blocking.* → [OSWindow](../architecture.md#oswindow)
+- *Blocking.* → [OSWindow](architecture.md#oswindow)
 
 **P11. Every `OSWindow` call is a `Get…` or a `Set…`.** A `Get…` returns what
 the OS holds now; a `Set…` relays an intent. `Wake` is the one exception: it may
 come from any thread, and only `RequestFrame` makes it.
 - *Breaks it:* an `OSWindow` call named otherwise; a `Get…` that changes
   something; a `Set…` that returns the OS's state; app code calling `Wake`.
-- *Blocking.* → [OSWindow](../architecture.md#oswindow), [Wake](../architecture.md#wake)
+- *Blocking.* → [OSWindow](architecture.md#oswindow), [Wake](architecture.md#wake)
 
 **P12. Hosts differ only in what they relay.** This follows from A4, A5, A6 and
 A8: a host that cannot do something does not relay it, and core already has a
@@ -399,7 +397,7 @@ produces a drag.
   platform it runs on; an app-facing API that exists on one host only; no test
   of what core does when nothing is relayed.
 - *The PR says* which hosts relay the feature.
-- *Blocking.* → [Hosts differ](../architecture.md#hosts-differ-so-the-contract-allows-less)
+- *Blocking.* → [Hosts differ](architecture.md#hosts-differ-so-the-contract-allows-less)
 
 **P13. OS UI outside the window is a desktop service:** one project, one
 immediate mode API, a layer per OS chosen at compile time. Core does not know
@@ -407,28 +405,28 @@ it. A service covers the person's part and returns plain data (a file chooser
 returns paths); what the app does next is the app's.
 - *Breaks it:* a desktop feature in core or in a platform window; a
   `Task`-based service API; a service that goes on past the person's part.
-- *Blocking.* → [Desktop services](../architecture.md#desktop-services-are-one-project-of-their-own)
+- *Blocking.* → [Desktop services](architecture.md#desktop-services-are-one-project-of-their-own)
 
 **P14. An integration is tested without a real OS:** runtime tests that send
 what a host would, and platform tests against a fake of the OS.
 - *Breaks it:* an integration whose only test needs a real window or a person.
-- *Blocking.* → [What a PR for an integration shows](../architecture.md#what-a-pr-for-an-integration-shows)
+- *Blocking.* → [What a PR for an integration shows](architecture.md#what-a-pr-for-an-integration-shows)
 
 ## K. bibui-core
 
 **K1. Core never opens a window, calls a platform-specific OS API, or names a
 platform or a renderer.** It reaches the OS only through `OSWindow`.
-- *Blocking.* → [bibui-core, Never](../architecture.md#never)
+- *Blocking.* → [bibui-core, Never](architecture.md#never)
 
 **K2. Core depends on no bibui project but `bibui-text`.**
-- *Blocking.* → [bibui-core, Depends on](../architecture.md#depends-on)
+- *Blocking.* → [bibui-core, Depends on](architecture.md#depends-on)
 
 **K3. All bibui interatable "widgets" relay intend on what happened to them**
 - **Breaks it:** Taking a callback when something happens. 
-- → [What state bibui keeps, and why](../architecture.md#what-state-bibui-keeps-and-why)
+- → [What state bibui keeps, and why](architecture.md#what-state-bibui-keeps-and-why)
 
 ## T. bibui-text
 
 **T1. The text layer depends on no bibui project, never calls core, and draws
 nothing.**
-- *Blocking.* → [bibui-text, Never](../architecture.md#never-1)
+- *Blocking.* → [bibui-text, Never](architecture.md#never-1)

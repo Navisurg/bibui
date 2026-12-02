@@ -8,7 +8,8 @@ and humans write PRs and feature requests for bibui.
 Bibui has an architecture defined by projects and layers, where a project
 exit to group a single or multiple layers together.
 
-Three principles shape it. Each is stated as rules under Bibui Rules; the project
+Three principles shape it. Each is stated as numbered rules in
+[rules.md](rules.md), and explained under Bibui Rules below; the project
 descriptions below are instances of them.
 
 1. **Layers go down.** A layer calls into the layers below it. 
@@ -286,6 +287,8 @@ one source of truth.
 
 
 # Bibui Rules
+
+The numbered rules are in [rules.md](rules.md); this part explains them.
 
 In this section we outline the general goals for bibui.
 The idea is to get an overview of what bibui tries to do, and what it shouldn't do.
