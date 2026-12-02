@@ -86,9 +86,12 @@ hold another concern's types because they were convenient to put there.
 - *Advice.* → [Only Downwards Dependent Layer dependencies](architecture.md#only-downwards-dependent-layer-dependencies)
 
 **A3. A layer reaches code it cannot reference only through a hook. Hooks are
-named delegate types, grouped in structs, set up once.**
+named delegate types, grouped in structs, set up once.** A hook is called only
+through its struct, by the code that holds the struct; it is never passed to a
+function.
 - *Breaks it:* `Func`/`Action` as a hook; a lambda made per frame for a hook;
-  a hook as a lone field instead of in its struct.
+  a hook as a lone field instead of in its struct; a function that takes a hook
+  as an argument (see C7).
 - *Known debt:* `Box.Draw` set to a lambda every frame; the `WindowClipboard`
   tuple.
 - *Blocking.* → [Layers Are Immediate Mode](architecture.md#layers-are-immediate-mode-and-no-layer-mirrors-anothers-state)
@@ -229,7 +232,7 @@ button is a box with flags.
 - *Advice.* → [Style of Data Structures](architecture.md#style-of-data-structures)
 
 **C5. A function that produces a thing reads like a pure function and is
-named `ThingFromOtherThing`.**
+named `ThingFromOtherThing`.** It works only on its arguments.
 - *Advice.* → [General style](architecture.md#general-style)
 
 **C6. Code paths are valid for any input; failures are data.** Zero and empty
@@ -241,6 +244,17 @@ failure at the process's boundary.
   capability (that is A8); `null` returned for "nothing"; the same check
   repeated at every level of a call stack.
 - *Blocking.* → (to write)
+
+**C7. A callback as a function argument is a warning sign and is reviewed
+closely.** Behaviour that differs by platform or host lives behind an API made
+for it, such as `OSWindow`, which the caller calls directly; not in a callback
+passed down, and not in an interface.
+- *Breaks it:* `FromKey(key, ctrl, shift, clipboard)`, which took a callback so
+  it could read whichever clipboard the host had. `FromKey` decides that the
+  key is a paste; the runtime reads the clipboard through `OSWindow`.
+- *Allowed:* a static function that only builds a value from its arguments,
+  such as `ResourceCache.FromKey`'s `produce`. The PR still names it.
+- *Blocking.*
 
 ## E. Composition
 

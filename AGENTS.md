@@ -17,7 +17,8 @@ documents that hold the rules; they do not repeat them.
 ## While writing
 
 4. Follow the rules. Where you deviate from one, note the rule's number and
-   why; the pull request asks for it.
+   why; the pull request asks for it. When you replace an API, check each
+   call site against the rules; don't just swap the name.
 5. One change per pull request. A new capability in a lower layer and the
    feature built on it are two pull requests.
 
