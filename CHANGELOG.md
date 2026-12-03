@@ -78,6 +78,92 @@ All notable changes to bibui are recorded here. The format is based on
   (modifiers, `--repeat`), `drag`, `hover`, `scroll`, `click --right/--middle`,
   and `screenshot --id`. While a button is held the agent
   cursor follows the pointer at once, so a drag reads as one.
+- **`Bibui.Platform.Portal`**, a package of its own: the desktop's own file
+  chooser through xdg-desktop-portal's `org.freedesktop.portal.FileChooser`,
+  for any bibui window. `FileChooser.OpenAsync(new FileChooserOptions { Title,
+  Multiple, Directory, Filters, … })` returns the chosen files or folders as
+  local paths, or null when the person cancelled or there is no portal;
+  `FileChooser.SaveAsync(new SaveFileOptions { Title, CurrentName,
+  CurrentFolder, CurrentFile, Filters, … })` returns where to save a file.
+  `ChooseAsync` and `ChooseSaveAsync` say which (`FileChooserOutcome`) and why
+  (`Reason`). It holds no thread while the dialog is open, and without a
+  session bus or a portal it comes back `Unavailable` rather than throwing.
+  `FileChooser.VersionAsync()` asks the portal's version without opening a
+  dialog. It speaks D-Bus over the session bus socket itself, with no
+  dependency and no reflection, so it publishes with Native AOT. The dialog is
+  unparented: exporting a Wayland window's handle (xdg-foreign) is still to
+  come.
+- **`Bibui.Imaging`**, a package of its own: JPEG and WebP decode, to the same
+  straight 8-bit `RgbaImage` as `Png.Decode`, through the system's libraries,
+  which are loaded the first time a picture of their kind is decoded. It
+  depends on `Bibui.Core` only, links nothing, and `Bibui` includes it.
+  - `Jpeg.Decode`, through libjpeg-turbo (`libturbojpeg.so.0`): baseline and
+    progressive, every subsampling, grey and Adobe CMYK, turned upright by the
+    EXIF orientation (a portrait phone photo comes back portrait).
+  - `WebP.Decode`, through libwebp (`libwebp.so.7`): lossy, lossless and either
+    with alpha. An animated WebP is refused.
+  - Each throws its own `JpegException` or `WebPException` (a `FormatException`,
+    as `PngException` is), and `DllNotFoundException` when its library is not
+    installed; `Jpeg.IsAvailable` and `WebP.IsAvailable` ask first.
+  - **`Images.Decode(bytes)`**: PNG, JPEG or WebP, told apart by the first bytes
+    (`Images.FormatOf`, `ImageFormat`), or null for anything it cannot decode:
+    an unknown format, a corrupt or truncated file, a missing library. It never
+    throws for what is in the bytes. `Images.DecodeFile(path)` is null as well
+    for a file that cannot be read. See [Pictures](docs/concepts.md#pictures).
+
+### Changed
+
+- **Breaking:** the window reaches the runtime through one struct of hooks,
+  **`OSWindow`** (`Bibui.Core.Runtime.Platform`): `GetClipboardText`,
+  `SetClipboardText`, `SetCursor` and `Wake`, each a named delegate type. Each
+  platform window (`SilkWindow`, `WaylandWindow`, `BrowserWindow`) builds its
+  own once, as `window.OS`, and the app hands it over in one line:
+  `runtime.OS = window.OS`. The `Bibui.App` packages do this for you. A hook a
+  host cannot provide is null: a runtime with no window copies nothing, pastes
+  nothing and wakes nothing. A test sets its own hooks
+  (`runtime.OS.SetClipboardText = …`). `SetCursor` is bound on every platform
+  but not yet called by core.
+- **Breaking:** `SilkWindow`, `WaylandWindow` and `BrowserWindow`:
+  `GetClipboardText()` returns an empty string, not null, when the clipboard
+  holds no text, and `SetClipboardText` takes a `ReadOnlySpan<char>` (a
+  string still converts).
+- **Breaking:** `BibUiEvent.FromKey(key, ctrl, shift)` takes no clipboard. On
+  Ctrl+V it only decides the key is a paste (`TextActionFlags.Paste`, with no
+  `PasteData`); the caller that holds the clipboard reads it and calls
+  `ev.Paste(text)`, as the runtime does with `OS.GetClipboardText`. A caller
+  that passed a clipboard as the fourth argument now does that itself.
+
+### Removed
+
+- **Breaking:** `runtime.WakeUp`. The window's `Wake` is `runtime.OS.Wake`,
+  which `runtime.RequestFrame()` calls; app code keeps calling
+  `RequestFrame`, never `Wake`.
+- **Breaking:** `runtime.WindowClipboard`, and `runtime.ClipboardGet` and
+  `ClipboardSet`, which overrode it a second time. Hand the runtime the
+  window's `OSWindow` (`runtime.OS = window.OS`); copy from app code with
+  `runtime.OS.SetClipboardText?.Invoke(text)`, and replace a clipboard hook in
+  a test with `runtime.OS.GetClipboardText = …` or
+  `runtime.OS.SetClipboardText = …`.
+  Removed without a deprecated release first.
+
+### Fixed
+
+- `TextField`, `StyledTextField`: Ctrl+X put the text after the cut on the
+  clipboard, not the text it cut. The selection is now copied before it is
+  deleted.
+
+## [1.2.0] - 2026-11-11
+
+Text in more than one style, and Markdown edited in place. The text layer
+measures and breaks a text in runs of their own style, and
+`StyledTextField` is a multi-line field over it, with ranges in a colour or a
+weight; `MarkdownEditor` renders a document and shows the block being edited
+as its source. Inter's italics are embedded, and emphasis is set in them.
+Subpixel text can be asked for on an RGB panel, and glyph masks moved out of
+the text layer into a package of their own (`Bibui.Glyphs`). This release
+changes and removes public API; each change below says what to use instead.
+
+### Added
 
 - **Subpixel text:** `fonts.UseTextAntialias(TextAntialias.Subpixel)` draws
   text with one coverage per colour stripe of an RGB-striped panel, which
@@ -132,8 +218,26 @@ All notable changes to bibui are recorded here. The format is based on
   italic is set upright in its own face. `Bibui.Text`, and so a Native AOT app
   or a browser download, grows by about 840 KB.
 
+- **`MarkdownEditor`:** a Markdown document rendered, with the block being
+  edited shown as its source in a `StyledTextField` in its place, its markers
+  dimmed, code in the accent colour, strong and emphasis in their faces. A
+  press edits a block; edits, joins and ticked tasks go into the caller's
+  `BibuiStr`. The caller keeps a `MarkdownEditState`, and setting it opens a
+  block.
+
+- `MarkdownHighlight.RangesFromSource(text, ref ranges)`: a Markdown source's
+  syntax as `StyledTextField` ranges, the editor's colouring for any field.
+
 ### Changed
 
+- `RowScrollList`, `ScrollList`: a list not laid out yet is built as tall as
+  the window, no longer a fixed 4096 px. It decides only how many rows are
+  built, never where the list may scroll to.
+- `ScrollList` takes, for a row measured by building it, a lower bound of its
+  height until it is known (one line of its text, say), where its docs said
+  the exact height. A lower bound never stops the list short of the view's
+  bottom; a guess above the row's height does, and leaves a gap under the last
+  row while the list scrolls.
 - **Breaking:** rendering glyphs into masks is no longer the text layer's.
   `FontStrike.GetMask`, `PlaceGlyph` and `Place` are gone, and `GlyphMask`,
   `PlacedGlyph` and `MaskGamma` moved from `Bibui.Text.FreeType` to
@@ -191,8 +295,7 @@ All notable changes to bibui are recorded here. The format is based on
   and slant are read from the file. `IsRegistered(family)` takes the family
   alone. A TrueType collection (`.ttc`) or a WOFF/WOFF2 file, which only the
   numbered `Register` took, can no longer be registered. Removed without a
-  deprecated release first, so the next release is a major one
-  ([versioning](docs/versioning.md)).
+  deprecated release first.
 
 - **Breaking: the test server is gone; `TestPort` replaces it.** `BibuiTestServer`,
   `BIBUI_TEST_SERVER` and `BIBUI_TEST_SERVER_OUT`, `WorkflowClient`,
@@ -208,6 +311,14 @@ All notable changes to bibui are recorded here. The format is based on
 
 ### Fixed
 
+- `RowScrollList`, `ScrollList`: a list built again, not laid out yet (shown
+  again after being hidden, as a page gone back to), keeps the scroll point
+  it is given. Its first frame clamped the point to a height it had not
+  measured, so a list scrolled near its end lost its place.
+- `EllipsisTextField` cuts a line too wide for its box after the last whole
+  word that fits beside the "…", or the last whole letter when not even the
+  first word does, and puts the "…" right after it. It clipped the line at the
+  box's edge, through a letter, with the "…" at the far end.
 - `ScrollList`: the wheel up at the top, or past it, no longer moves what is
   shown down. The first row jumped down by each notch and eased back, a
   flicker for as long as the wheel turned.
@@ -1094,7 +1205,8 @@ before it was published.
   pipeline.
 - The `Bibui.Contracts` and `Bibui.Runtime` packages (merged into `Bibui`).
 
-[Unreleased]: https://github.com/Navisurg/bibui/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/Navisurg/bibui/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/Navisurg/bibui/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Navisurg/bibui/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Navisurg/bibui/compare/v0.10.1...v1.0.0
 [0.10.1]: https://github.com/Navisurg/bibui/compare/v0.10.0...v0.10.1

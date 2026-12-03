@@ -32,8 +32,8 @@ A browser app is a `Microsoft.NET.Sdk.WebAssembly` project (the SDK of the
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Bibui.Platform.Browser" Version="1.1.0" />
-    <PackageReference Include="Bibui.Raster.Managed.Backend" Version="1.1.0" />
+    <PackageReference Include="Bibui.Platform.Browser" Version="1.2.0" />
+    <PackageReference Include="Bibui.Raster.Managed.Backend" Version="1.2.0" />
   </ItemGroup>
 </Project>
 ```
@@ -70,8 +70,7 @@ using Bibui.Core.Runtime;
 
 var runtime = BibuiRuntime.Create();
 var window = await BrowserWindow.OpenAsync("app");   // <canvas id="app">
-runtime.WakeUp = window.Wake;
-runtime.WindowClipboard = (window.GetClipboardText, window.SetClipboardText);
+runtime.OS = window.OS;
 var managed = new ManagedRenderer(window.Cpu);
 int count = 0;
 
@@ -189,7 +188,7 @@ public static partial class Embed
     {
         var runtime = BibuiRuntime.Create();
         var window = await BrowserWindow.OpenAsync(canvas);
-        runtime.WakeUp = window.Wake;
+        runtime.OS = window.OS;
         var managed = new ManagedRenderer(window.Cpu);
         BrowserWindow.Run(window, () => runtime.FramesRequested > 0, () => { /* the frame */ });
     }

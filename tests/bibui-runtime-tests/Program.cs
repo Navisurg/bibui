@@ -1056,6 +1056,7 @@ Run("Ctrl+A selects everything", () =>
 Run("Copy, cut and paste move text through the clipboard", () =>
 {
     var (page, text, edit) = TextFieldPage();
+    page.UseClipboard();
     page.DoubleClick("txt");                     // selects "world"
 
     page.Press(Key.C, ctrl: true);
@@ -1073,6 +1074,7 @@ Run("Copy, cut and paste move text through the clipboard", () =>
 Run("Pasting a newline into a single-line field does not break the line", () =>
 {
     var (page, text, edit) = TextFieldPage("");
+    page.UseClipboard();
     page.SetClipboard("one\ntwo");
     page.Press(Key.V, ctrl: true);
     Eq("one two", Value(text), "a newline should arrive as a space in a single-line input");
@@ -6510,7 +6512,7 @@ Run("Dismiss: opening a dropdown after it was begun asks for the frame it shows 
     var runtime = BibuiRuntime.Create();
     int wakes = 0;
     bool openLate = false;
-    runtime.WakeUp = () => wakes++;
+    runtime.OS.Wake = () => wakes++;
     runtime.SetBuild(() =>
     {
         var page = runtime.Column().Sized(Size.Fill, Size.Fill);
@@ -6888,9 +6890,12 @@ Run("runtime.Gap: pixels along the parent's axis, nothing across it", () =>
     Eq(new System.Numerics.Vector2(8f, 0f), rowGap.Extent, "along a row");
 });
 
-Run("runtime.EllipsisTextField: \"…\" only when the line is wider than its box, and the line gives it room", () =>
+Run("runtime.EllipsisTextField: \"…\" only when the line is wider than its box, after the last whole word that fits, or letter when no word does", () =>
 {
-    foreach (var (words, cut) in new[] { ("Fits", false), ("A label far too long for a box this narrow", true) })
+    const string Long = "A label far too long for a box this narrow";
+    // What it shows, and the next step the cut could not take: a word, or a letter when no word fits.
+    foreach (var (words, shown, more) in new[] { ("Fits", "Fits", ""), (Long, "A label far too", " long"),
+                 ("Supercalifragilisticexpialidocious", "Supercalifragili", "s") })
     {
         var runtime = BibuiRuntime.Create();
         Box box = null!;
@@ -6904,12 +6909,21 @@ Run("runtime.EllipsisTextField: \"…\" only when the line is wider than its box
         runtime.Step();
         runtime.Step();   // whether it fits is told by last frame's width
         runtime.Step();
-        bool dots = Texts(runtime).Contains("\u2026");
-        Eq(cut, dots, $"\"{words}\" ends in \"…\"");
-        var line = box.FirstChild!;   // the line's own box, inside the label
+        var texts = Texts(runtime);
         var font = runtime.FontInScope();
-        float dotsWidth = TextLayer.WidthFromChars(runtime.Fonts, "\u2026", TextLayer.StyleFromFont(runtime.Fonts, font, font.Scale), font.Scale);
-        Eq(cut ? 120f - 2f - dotsWidth : 120f, line.Extent.X, "the line takes what the gap and the \"…\" leave");
+        var style = TextLayer.StyleFromFont(runtime.Fonts, font, font.Scale);
+        float Width(string chars) => TextLayer.WidthFromChars(runtime.Fonts, chars, style, font.Scale);
+        bool cut = shown != words;
+        Eq(cut, texts.Contains("\u2026"), $"\"{words}\" ends in \"…\"");
+        Eq(shown, texts[0], $"\"{words}\" shows its words up to the cut");
+        var line = box.FirstChild!;   // the line's own box, inside the label
+        if (!cut) { Eq(120f, line.Extent.X, "a line that fits takes the box"); continue; }
+        IsTrue(Width(shown) + 2f + Width("\u2026") <= 120f && Width(shown + more) + 2f + Width("\u2026") > 120f,
+            $"\"{shown}\" fits beside the \"…\", and \"{shown + more}\" would not");
+        Eq(Width(shown), line.Extent.X, "a cut line is as wide as what it shows, so the \"…\" follows it");
+        var dots = line.Next!.Next!;   // after the gap
+        IsTrue(MathF.Abs(line.Rect.X + line.Extent.X + 2f - dots.Rect.X) < 0.01f, "the \"…\" two pixels after the last letter");
+        IsTrue(dots.Rect.X + dots.Extent.X <= box.Rect.X + box.Extent.X + 0.01f, "inside the box");
     }
 });
 
@@ -7195,7 +7209,7 @@ Run("TextField read-only: moves and copies, never edits", () =>
     var edit = new TextEditState();
     var (runtime, _, _) = MountField(text, edit, events: Bibui.Core.Runtime.TextField.SingleLineReadOnlyEvents);
     string copied = "";
-    runtime.ClipboardSet = t => copied = t;
+    runtime.OS.SetClipboardText = t => copied = new string(t);
     ClickAt(runtime, 1f, 5f);   // the start
     runtime.Step();
     TypeInto(runtime, "x");
@@ -7505,33 +7519,82 @@ Run("Frames owed: a frame that handled input owes one more, and an idle runtime 
     IsTrue(rt.FramesRequested > 0, "the frame that handled input owes the one that shows what it did");
 });
 
-Run("Window clipboard: the runtime's clipboard is the window's unless the app set its own", () =>
+Run("OSWindow: Ctrl+C and Ctrl+X, as the window sends them, hand the selection to SetClipboardText", () =>
 {
-    var bare = BibuiRuntime.Create();
-    IsNull(bare.ClipboardGet(), "a runtime with no window has no clipboard");
-    bare.ClipboardSet("nowhere"); // and writing to it is harmless
+    var text = BibuiStr.FromStrLit("hello world");
+    var edit = new TextEditState();
+    var (runtime, _, _) = MountField(text, edit);
+    var copies = new List<string>();
+    runtime.OS.SetClipboardText = t => copies.Add(new string(t));
+    ClickAt(runtime, 1f, 5f);   // the start
+    runtime.Step();
+    PressKey(runtime, Bibui.Core.Key.Right, shift: true);
+    PressKey(runtime, Bibui.Core.Key.Right, shift: true);
+    runtime.Step([WindowEvent.KeyPress(Bibui.Core.Key.C, KeyModifiers.Ctrl)]);
+    Eq(1, copies.Count, "Ctrl+C copies once");
+    Eq("he", copies[0], "the selection");
+    Eq("hello world", text.ToString(), "and changes nothing");
+    runtime.Step([WindowEvent.KeyPress(Bibui.Core.Key.X, KeyModifiers.Ctrl)]);
+    Eq(2, copies.Count, "Ctrl+X copies once");
+    Eq("he", copies[1], "the selection, as it was before the cut");
+    Eq("llo world", text.ToString(), "and deletes it");
+});
 
-    string? system = null;
+Run("OSWindow: Ctrl+V, as the window sends it, reads GetClipboardText", () =>
+{
+    var text = BibuiStr.FromStrLit("");
+    var edit = new TextEditState();
+    var (runtime, _, _) = MountField(text, edit);
+    int reads = 0;
+    runtime.OS.GetClipboardText = () => { reads++; return "pasted"; };
+    ClickAt(runtime, 1f, 5f);
+    runtime.Step();
+    Eq(0, reads, "nothing reads the clipboard before a paste");
+    runtime.Step([WindowEvent.KeyPress(Bibui.Core.Key.V, KeyModifiers.Ctrl)]);
+    Eq(1, reads, "a paste reads it once");
+    Eq("pasted", text.ToString(), "and inserts what it held");
+});
+
+Run("OSWindow: a runtime with no hooks copies nothing and pastes nothing, without failing", () =>
+{
+    var text = BibuiStr.FromStrLit("hello world");
+    var edit = new TextEditState();
+    var (runtime, _, _) = MountField(text, edit);
+    IsTrue(runtime.OS.GetClipboardText is null && runtime.OS.SetClipboardText is null
+        && runtime.OS.SetCursor is null && runtime.OS.Wake is null, "a runtime with no window has no hooks");
+    ClickAt(runtime, 1f, 5f);
+    runtime.Step();
+    PressKey(runtime, Bibui.Core.Key.Right, shift: true);
+    PressKey(runtime, Bibui.Core.Key.Right, shift: true);
+    runtime.Step([WindowEvent.KeyPress(Bibui.Core.Key.C, KeyModifiers.Ctrl)]);
+    runtime.Step([WindowEvent.KeyPress(Bibui.Core.Key.X, KeyModifiers.Ctrl)]);
+    Eq("llo world", text.ToString(), "a cut still deletes");
+    runtime.Step([WindowEvent.KeyPress(Bibui.Core.Key.V, KeyModifiers.Ctrl)]);
+    Eq("llo world", text.ToString(), "a paste inserts nothing");
+    runtime.RequestFrame(); // and wakes nothing
+});
+
+Run("OSWindow: RequestFrame calls Wake, from any thread", () =>
+{
     var rt = BibuiRuntime.Create();
-    rt.WindowClipboard = (() => system, text => system = text);
-    rt.ClipboardSet("copied");
-    Eq("copied", system, "a copy reaches the window's clipboard");
-    system = "pasted";
-    Eq("pasted", rt.ClipboardGet(), "a paste reads it");
-
-    string? own = "app's";
-    var app = BibuiRuntime.Create();
-    app.ClipboardGet = () => own;
-    app.WindowClipboard = (() => "window's", _ => { });
-    Eq("app's", app.ClipboardGet(), "a clipboard the app set survives the window");
+    int wakes = 0;
+    rt.OS.Wake = () => Interlocked.Increment(ref wakes);
+    rt.RequestFrame();
+    Eq(1, Volatile.Read(ref wakes), "RequestFrame wakes the window");
+    var other = new Thread(rt.RequestFrame);
+    other.Start();
+    other.Join();
+    Eq(2, Volatile.Read(ref wakes), "a request from another thread wakes it too");
 });
 
 // The system clipboard is the window's, so the key translation reaches for
-// none of its own.
-Run("Window clipboard: a paste with no clipboard given pastes nothing", () =>
+// none of its own: it decides Ctrl+V is a paste, and the runtime, which holds
+// OS.GetClipboardText, fetches the text.
+Run("Window clipboard: FromKey decides a paste and reads no clipboard", () =>
 {
-    IsNull(BibUiEvent.FromKey(Key.V, ctrl: true, shift: false).PasteData,
-        "with no clipboard given, a paste pastes nothing (no system clipboard behind the window's back)");
+    var ev = BibUiEvent.FromKey(Key.V, ctrl: true, shift: false);
+    IsTrue((ev.Flags & TextActionFlags.Paste) != 0, "Ctrl+V is a paste");
+    IsNull(ev.PasteData, "with nothing in it (no system clipboard behind the window's back)");
 });
 
 // Silk.NET finds the bundled GLFW only where its own RID guess lands, and
@@ -7980,6 +8043,9 @@ StyleRunTests.Register(Run);
 Console.WriteLine();
 Console.WriteLine("Styled text field");
 StyledTextFieldTests.Register(Run);
+Console.WriteLine();
+Console.WriteLine("Markdown editor");
+MarkdownEditorTests.Register(Run);
 Console.WriteLine();
 Console.WriteLine("Icon names");
 IconNameTests.Register(Run);

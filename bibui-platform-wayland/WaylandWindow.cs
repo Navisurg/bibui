@@ -71,8 +71,7 @@ public sealed record WaylandHostOptions
 ///
 /// <code>
 /// using var window = WaylandWindow.Open(new("My app", 960, 640));
-/// runtime.WakeUp = window.Wake;
-/// runtime.WindowClipboard = (window.GetClipboardText, window.SetClipboardText);
+/// runtime.OS = window.OS;
 /// window.OnRefresh = runtime.RequestFrame;
 /// using var managed = new ManagedRenderer(window.Cpu);
 /// while (!window.IsClosing)
@@ -167,7 +166,20 @@ public sealed unsafe class WaylandWindow : IDisposable
         // The clipboard comes before input: it binds a wl_seat proxy of its own
         // and passes the global on, where input binds it and claims it.
         _features = [_clipboard, _input, _scale];
+        OS = new OSWindow
+        {
+            GetClipboardText = GetClipboardText,
+            SetClipboardText = SetClipboardText,
+            SetCursor = SetCursor,
+            Wake = Wake,
+        };
     }
+
+    /// <summary>
+    /// This window's OS layer, bound once here to its own methods: what the app
+    /// hands the runtime (<c>runtime.OS = window.OS</c>).
+    /// </summary>
+    public readonly OSWindow OS;
 
     // ── Clipboard hook, for input ──────────────────────────────────────────────
 
@@ -222,8 +234,11 @@ public sealed unsafe class WaylandWindow : IDisposable
     /// <summary>The modifiers held now, asked of the keyboard rather than accumulated.</summary>
     public KeyModifiers HeldModifiers => _input.HeldModifiers;
 
-    public string? GetClipboardText() => _clipboard.GetText();
-    public void SetClipboardText(string text) => _clipboard.SetText(text);
+    /// <summary>The selection's text now; empty when it holds none or no text.</summary>
+    public string GetClipboardText() => _clipboard.GetText() ?? "";
+    /// <summary>Takes the selection with <paramref name="text"/>, offered as UTF-8 text.</summary>
+    public void SetClipboardText(ReadOnlySpan<char> text) => _clipboard.SetText(new string(text));
+    /// <summary>Shows <paramref name="shape"/> while the pointer is over the window.</summary>
     public void SetCursor(CursorShape shape) => _scale.SetCursor(shape);
 
     /// <summary>Cursor → input: where the pointer's owner reports the pointer, its enter serial and its leave.</summary>

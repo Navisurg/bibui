@@ -23,7 +23,7 @@ done
 # If no explicit version, build one from the csproj Version + worktree name
 if [[ -z "$VERSION" ]]; then
   BASE_VERSION="$(grep -oPm1 '(?<=<Version>)[^<]+' "$SCRIPT_DIR/Directory.Build.props")"
-  VERSION="${BASE_VERSION:-1.1.0}-${WORKTREE_NAME}"
+  VERSION="${BASE_VERSION:-1.2.0}-${WORKTREE_NAME}"
 fi
 
 PROJECTS=(
@@ -44,6 +44,10 @@ PROJECTS=(
   "bibui-raster-managed/src/Bibui.Raster.Managed.csproj"
   "bibui-raster-managed/backend/Bibui.Raster.Managed.Backend.csproj"
   "bibui-platform-wayland/bibui-platform-wayland.csproj"
+  # The desktop's file chooser through xdg-desktop-portal, over D-Bus.
+  "bibui-platform-portal/bibui-platform-portal.csproj"
+  # JPEG and WebP decode through the system's libjpeg-turbo and libwebp.
+  "bibui-imaging/bibui-imaging.csproj"
   # The browser host, with FreeType and HarfBuzz built for the browser
   # (bibui-platform-browser/native/build.sh; skipped below until they are).
   "bibui-platform-browser/bibui-platform-browser.csproj"

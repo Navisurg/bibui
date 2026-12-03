@@ -100,8 +100,6 @@ public static class TestBuild
     {
         var app = new App(build, window ?? DefaultWindow);
         s_apps.AddOrUpdate(runtime, app);
-        runtime.ClipboardGet = () => app.Clipboard;
-        runtime.ClipboardSet = text => app.Clipboard = text;
         if (theme is not null) runtime.SetTheme(theme);
     }
 
@@ -239,6 +237,17 @@ public static class TestBuild
         if (value.Length == 0) PressKey(runtime, Key.Backspace, ctrl: false, shift: false);
         foreach (var rune in value.EnumerateRunes()) AppOf(runtime).Keys.Add(WindowEvent.Text(rune));
         runtime.Step();
+    }
+
+    /// <summary>
+    /// The test's clipboard, as the window's: the runtime's OS hooks read and write it. A runtime has none until a
+    /// test asks, as a runtime with no window has none.
+    /// </summary>
+    public static void UseClipboard(this BibuiRuntime runtime)
+    {
+        var app = AppOf(runtime);
+        runtime.OS.GetClipboardText = () => app.Clipboard;
+        runtime.OS.SetClipboardText = text => app.Clipboard = text.ToString();
     }
 
     /// <summary>What the test's clipboard holds.</summary>
