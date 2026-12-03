@@ -673,7 +673,16 @@ and the renderer's own eased values included, arrive in one step.
 
 If your own state changes outside a build (a timer, a network reply), call
 `runtime.RequestFrame()`. It is safe from any thread, and it wakes a window
-that is waiting for input.
+that is waiting for input, through the `Wake` hook of the window's `OSWindow`.
+Call `RequestFrame`, never `Wake` itself: `Wake` is the one `OSWindow` hook
+that may be called from any thread, and only `RequestFrame` calls it.
+
+`runtime.OS` is that `OSWindow`: the window's OS layer, its clipboard, pointer
+shape and wake as hooks the platform filled in when it opened the window
+(`runtime.OS = window.OS`, which a `Bibui.App` package does for you). Your
+code may call it too, to copy text from a button
+(`runtime.OS.SetClipboardText?.Invoke(text)`). A hook a host cannot provide is
+null, and a runtime with no window has none.
 
 ## Components are functions
 

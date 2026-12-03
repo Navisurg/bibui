@@ -12,8 +12,7 @@ using Bibui.Core.Runtime;
 
 var runtime = BibuiRuntime.Create();
 var window = await BrowserWindow.OpenAsync("counter");
-runtime.WakeUp = window.Wake;
-runtime.WindowClipboard = (window.GetClipboardText, window.SetClipboardText);
+runtime.OS = window.OS;
 var managed = new ManagedRenderer(window.Cpu);
 int count = 0;
 

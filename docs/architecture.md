@@ -558,9 +558,10 @@ Architecture: data crosses, one side reports and the other interprets, and the
 OS is reached through one layer, `OSWindow`. It says how such a feature is
 shaped, whatever the OS.
 
-NOTE: this section describes the target design. Today a window reaches core
-through `WindowFrame`, the `WindowEvent` list, and the `WindowClipboard` and
-`WakeUp` delegates on the runtime. `OSWindow` does not exist yet.
+NOTE: `OSWindow` exists with the hooks every platform already had:
+`GetClipboardText`, `SetClipboardText`, `SetCursor` and `Wake`. The other hooks
+below (clipboard types, drag and drop, the title) are the target, added by the
+features that need them.
 
 ### The two directions
 
@@ -925,8 +926,9 @@ draws it.
 
 ### Never
 
-- Opens a window or talks to an OS. (It does call back into the platform today,
-  through two delegates the app sets: `WakeUp` and `WindowClipboard`.)
+- Opens a window or talks to an OS other than through `OSWindow`, the window's
+  hooks it is handed. It calls down into `OSWindow`, never into a platform by
+  name.
 - Calls a renderer, or knows about Skia or OpenGL.
 - Holds application state.
 - Adds a node type beyond `Box` and `Text`.

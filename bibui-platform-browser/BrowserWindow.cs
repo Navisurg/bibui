@@ -11,8 +11,7 @@ namespace Bibui.Platform.Browser;
 /// CPU and shown with <c>putImageData</c>, in a .NET WebAssembly app. What
 /// <see cref="OpenAsync(string)"/> makes, and <see cref="Run"/> draws. It
 /// knows no runtime: the frame hands the runtime <see cref="Frame"/> and
-/// <see cref="Events"/>, and the app wires <see cref="Wake"/> and the
-/// clipboard to it.
+/// <see cref="Events"/>, and the app hands it <see cref="OS"/> once.
 ///
 /// <para>The browser owns the loop. A page's code may not block, so there is no
 /// <c>while</c> loop: the app hands its frame to <see cref="Run"/>, which
@@ -21,8 +20,7 @@ namespace Bibui.Platform.Browser;
 /// desktop loop has:</para>
 /// <code>
 /// var window = await BrowserWindow.OpenAsync("app");   // &lt;canvas id="app"&gt;
-/// runtime.WakeUp = window.Wake;
-/// runtime.WindowClipboard = (window.GetClipboardText, window.SetClipboardText);
+/// runtime.OS = window.OS;
 /// var managed = new ManagedRenderer(window.Cpu);
 /// BrowserWindow.Run(window, () => runtime.FramesRequested > 0, () =>
 /// {
@@ -79,7 +77,23 @@ public sealed class BrowserWindow : IDisposable
     // The browser hands the clipboard over only in a paste event.
     private string? _pasted;
 
-    private BrowserWindow(int handle) => _handle = handle;
+    private BrowserWindow(int handle)
+    {
+        _handle = handle;
+        OS = new OSWindow
+        {
+            GetClipboardText = GetClipboardText,
+            SetClipboardText = SetClipboardText,
+            SetCursor = SetCursor,
+            Wake = Wake,
+        };
+    }
+
+    /// <summary>
+    /// This window's OS layer, bound once here to its own methods: what the app
+    /// hands the runtime (<c>runtime.OS = window.OS</c>).
+    /// </summary>
+    public readonly OSWindow OS;
 
     /// <summary>
     /// The memory this frame is drawn into, from <see cref="BeginDraw"/> to
@@ -111,11 +125,11 @@ public sealed class BrowserWindow : IDisposable
     /// <summary>This frame's window, for <c>runtime.BeginBuild(window.Frame, window.Events)</c>.</summary>
     public WindowFrame Frame => new(Math.Max(1, _size.Width), Math.Max(1, _size.Height), _size.Ratio > 0f ? _size.Ratio : 1f, RefreshRate);
 
-    /// <summary>The text the page's last paste event carried: the browser hands the clipboard over only in a paste event.</summary>
-    public string? GetClipboardText() => _pasted;
+    /// <summary>The text the page's last paste event carried, or empty: the browser hands the clipboard over only in a paste event.</summary>
+    public string GetClipboardText() => _pasted ?? "";
 
     /// <summary>Writes <paramref name="text"/> to the clipboard, through <c>navigator.clipboard</c>.</summary>
-    public void SetClipboardText(string text) => BrowserInterop.WriteClipboard(text);
+    public void SetClipboardText(ReadOnlySpan<char> text) => BrowserInterop.WriteClipboard(new string(text));
 
     /// <summary>Starts the page's frame loop when it stopped, so a frame asked for from anywhere is drawn.</summary>
     public void Wake() => BrowserInterop.Wake();

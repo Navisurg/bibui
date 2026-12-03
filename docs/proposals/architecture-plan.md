@@ -37,104 +37,12 @@ The fixes themselves are listed in
   breaking change is marked **Breaking** in `CHANGELOG.md`, with what a caller
   uses instead.
 
-## First change: `OSWindow`
-
-The first change made to follow the rules. It replaces the separate window
-delegates on the runtime with the OS layer the rules describe, and adds no new
-feature: every call it introduces exists today in another form. The open PRs
-that touch the OS (the clipboard by MIME type, files dropped on a box, the
-pointer's shape) are then rebased onto it, and add their features as new
-`Get…`/`Set…` calls and events.
-
-It covers fix groups A, B and C in `architecture-fixes.md`, following the rules
-as they now stand; where those groups still describe tells in `EndBuild` or a
-`ClipboardContent`, this section replaces them.
-
-### What it adds
-
-```csharp
-// One per window. Filled in by the platform when the window opens; a hook a
-// platform cannot provide stays null (rule A8).
-public struct OSWindow
-{
-    public GetClipboardTextHook? GetClipboardText;   // the clipboard's text now, or empty
-    public SetClipboardTextHook? SetClipboardText;   // put this text on the clipboard
-    public SetCursorHook? SetCursor;                 // show this pointer shape
-    public WakeHook? Wake;                           // any thread; only RequestFrame calls it
-}
-```
-
-- **Where it lives:** in `bibui-core`'s `Runtime.Platform` namespace for now,
-  beside `WindowEvent` and `WindowFrame`. Moving the window's vocabulary into an
-  OS layer project of its own is rule A2's known debt, and a later change.
-- **Who holds it:** the platform window builds it once, binding its own methods
-  (`SetClipboardText = window.SetClipboardText`). The app holds the instance;
-  core is handed it once when the window is connected, and the app may call it
-  directly for its own decisions.
-- **What calls it:** a text field calls `os.SetClipboardText(selection)` when it
-  handles Ctrl+C or Ctrl+X; core calls `os.GetClipboardText()` when it turns
-  Ctrl+V into a paste (in `ApplyInput`, where `ClipboardGet` is read today).
-  `RequestFrame` calls `Wake`. When each call reaches the OS is the platform's
-  choice (rule P10).
-- **The platforms already have these calls:** Silk, Wayland and the browser
-  each have `GetClipboardText`, `SetClipboardText`, `SetCursor` and `Wake`.
-  The change binds them; it does not write them. Their `GetClipboardText`
-  returns `null` for nothing today, and returns an empty string instead (A8).
-- **The cursor:** `SetCursor` is bound now, since all three windows already
-  have one, so the cursor feature later only adds the build's side.
-
-### What it removes
-
-- `runtime.WindowClipboard` (the tuple of `Func`/`Action`) and
-  `runtime.ClipboardGet`/`ClipboardSet` (the second override): replaced by the
-  clipboard hooks. A test sets its own hooks in the `OSWindow` it hands the
-  runtime.
-- `runtime.WakeUp`: replaced by `OSWindow.Wake`. App code keeps calling
-  `RequestFrame`.
-- The wiring in the five `bibui-apps/*` packages and `samples/counter-browser`
-  (`runtime.WakeUp = …`, `runtime.WindowClipboard = …`) becomes one line that
-  hands the window's `OSWindow` to the runtime.
-
-Each removal is made directly, with no deprecation first, and marked
-**Breaking** in `CHANGELOG.md` with what a caller uses instead.
-
-### Rules it follows
-
-A3 (hooks in a struct, set up once), A8 (a missing hook is null, and core has
-an answer for it), S1 (no caller keeps what it last sent), P9 (one `OSWindow`
-per window, no global), P10 (immediate mode, timing is the platform's), P11
-(every call a `Get…` or `Set…`, `Wake` the exception), P12 (a host that cannot
-leaves a hook null; no other platform changes), P14 (tested without a real OS).
-
-### Tests
-
-- Runtime tests with a fake `OSWindow`: Ctrl+C and Ctrl+X call
-  `SetClipboardText` with the selected text; Ctrl+V reads `GetClipboardText`; a
-  runtime with no hooks copies nothing and pastes nothing, without failing;
-  `RequestFrame` calls `Wake`.
-- Each platform's own tests where it has them (the Wayland fake wire) for its
-  hooks.
-- The pixel fixtures unchanged: nothing is drawn differently.
-
-### Documentation it updates
-
-`docs/concepts.md`, `docs/app-packages.md` and `docs/browser.md` (which tell
-readers to set `WakeUp` and `WindowClipboard`), the `OSWindow` section of
-`architecture.md` (which still describes tells in `EndBuild`), and the
-CHANGELOG.
-
-### Not in it
-
-Clipboard types other than text, drag and drop, the build asking for a cursor,
-the window's title: these are the open PRs' features, or later ones, added on
-top of `OSWindow` once it exists.
-
 ## Decided so far
 
-- The OS layer is `OSWindow`: one instance per window, passed to whoever needs
-  it (core and the app call it directly), with hooks each platform implements.
-  There is no global. `WindowFrame` and the events stay `BeginBuild`'s
-  arguments.
+- The OS layer is `OSWindow`: one set of hooks per window, set once by the
+  platform, passed to whoever needs it (core and the app call it directly),
+  with hooks each platform implements. There is no global. `WindowFrame` and
+  the events stay `BeginBuild`'s arguments.
 - `OSWindow`'s API is immediate mode: a call relays what the caller wants at
   that call. When and how it reaches the OS is the platform's choice; no caller
   keeps what it last sent, to compare.

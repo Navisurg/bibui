@@ -204,7 +204,7 @@ internal sealed partial class App
         if (rt.MenuItem("menu-log", "Open observing log", "file-text", "4").Clicked) { Selected = t.Id; Page = Page.Journal; close = true; }
         if (rt.MenuItem("menu-copy", "Copy coordinates", "copy", null).Clicked)
         {
-            rt.ClipboardSet($"{t.Code}  RA {t.RaHours:0.000}h  Dec {t.DecDeg:+0.00;-0.00}°");
+            rt.OS.SetClipboardText?.Invoke($"{t.Code}  RA {t.RaHours:0.000}h  Dec {t.DecDeg:+0.00;-0.00}°");
             close = true;
         }
         Menu.Separator(rt);

@@ -20,8 +20,7 @@ namespace Bibui.Core.Runtime.Platform;
 /// <para>One thread: the one that opened it runs every frame.</para>
 /// <code>
 /// using var window = SilkWindow.Open(SilkGl.Options(new("My app", 960, 640)));
-/// runtime.WakeUp = window.Wake;
-/// runtime.WindowClipboard = (window.GetClipboardText, window.SetClipboardText);
+/// runtime.OS = window.OS;
 /// var gl = SilkGl.Target(window);
 /// using var skia = new SkiaGlRenderer(gl);
 /// while (!window.IsClosing)
@@ -55,7 +54,20 @@ public sealed class SilkWindow : IDisposable
     internal SilkWindow(IWindow native)
     {
         Native = native;
+        OS = new OSWindow
+        {
+            GetClipboardText = GetClipboardText,
+            SetClipboardText = SetClipboardText,
+            SetCursor = SetCursor,
+            Wake = Wake,
+        };
     }
+
+    /// <summary>
+    /// This window's OS layer, bound once here to its own methods: what the app
+    /// hands the runtime (<c>runtime.OS = window.OS</c>).
+    /// </summary>
+    public readonly OSWindow OS;
 
     /// <summary>
     /// The app's frame, called from GLFW's refresh callback when the window must
@@ -109,11 +121,11 @@ public sealed class SilkWindow : IDisposable
     /// <summary>This frame's window, for <c>runtime.BeginBuild(window.Frame, window.Events)</c>.</summary>
     public WindowFrame Frame => new(FramebufferWidth, FramebufferHeight, Scale, RefreshRate);
 
-    /// <summary>The system clipboard's text, or null when it holds none (TextCopy; wl-clipboard on Wayland).</summary>
-    public string? GetClipboardText() => Clipboard.GetText();
+    /// <summary>The system clipboard's text, or empty when it holds none (TextCopy; wl-clipboard on Wayland).</summary>
+    public string GetClipboardText() => Clipboard.GetText() ?? "";
 
     /// <summary>Puts <paramref name="text"/> on the system clipboard.</summary>
-    public void SetClipboardText(string text) => Clipboard.SetText(text);
+    public void SetClipboardText(ReadOnlySpan<char> text) => Clipboard.SetText(new string(text));
 
     // ── Input ────────────────────────────────────────────────────────────────
 
@@ -307,7 +319,7 @@ public sealed class SilkWindow : IDisposable
     /// Opens a window with <paramref name="windowOptions"/> (<see cref="DefaultOptions"/>,
     /// or a route's on top of them), with its input wired. It knows no runtime:
     /// the loop hands the runtime <see cref="Frame"/> and <see cref="Events"/>, and
-    /// wires <see cref="Wake"/> and the clipboard to it. Set
+    /// <see cref="OS"/> once. Set
     /// <see cref="SilkWindow.OnRefresh"/> to the loop body to keep it drawing
     /// during a resize on Windows or macOS.
     /// </summary>
