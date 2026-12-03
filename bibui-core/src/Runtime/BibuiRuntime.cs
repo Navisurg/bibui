@@ -149,6 +149,14 @@ public sealed partial class BibuiRuntime
         OS.Wake?.Invoke();
     }
 
+    /// <summary>
+    /// Asks for one frame, not <see cref="RequestFrame"/>'s few: for a producer
+    /// of new data at its own rate (a video's frames, 60 a second), whose every
+    /// frame is one redraw. Topping up to a few each time would keep the loop at
+    /// the display's rate whatever the data's. Safe from any thread.
+    /// </summary>
+    public void RequestOneFrame() => OweOneFrame();
+
     // At least one frame owed, without topping up a request already counting
     // down. RequestFrame's narrower twin, so the other caller of Wake.
     private void OweOneFrame()
