@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Bibui.Platform.Wayland;
 using Bibui.Platform.Wayland.Protocol;
+using Bibui.Stdlib;
 
 namespace Bibui.WaylandTests;
 
@@ -78,10 +79,23 @@ internal static unsafe class ClipboardTests
         }
     }
 
-    private static void Offer(WaylandClipboard c, nint offer, params string[] mimes)
+    private static SelectionOffer Offer(WaylandClipboard c, nint handle, params string[] mimes)
     {
-        c.OnDataOffer(offer);
-        foreach (var m in mimes) c.OnOfferMime(offer, m);
+        var offer = c.OnDataOffer(handle);
+        foreach (var m in mimes) WaylandClipboard.OnOfferMime(offer, m);
+        return offer;
+    }
+
+    /// <summary>The handles of the offers that died, in order, taken off the dead list.</summary>
+    private static string Dead(SelectionOffers o)
+    {
+        var handles = new List<nint>();
+        while (Sll.Pop(ref o.Dead) is { } dead)
+        {
+            handles.Add(dead.Handle);
+            Sll.Push(ref o.Unused, dead);
+        }
+        return string.Join(",", handles.Order());
     }
 
     /// <summary>
@@ -95,7 +109,14 @@ internal static unsafe class ClipboardTests
         var read = ClipboardPipe.BeginRead(fd, timeout, maxBytes);
         PipeStatus status;
         while ((status = ClipboardPipe.Read(ref read, scratch.Arena)) == PipeStatus.Waiting) whileWaiting?.Invoke();
-        return status == PipeStatus.Done ? ClipboardPipe.Bytes(read).ToArray() : null;
+        if (status != PipeStatus.Done) return null;
+        var bytes = new List<byte>();
+        for (var c = read.First; c.Count != 0; c = scratch.Arena.Span(c)[0].Next)
+        {
+            var chunk = scratch.Arena.Span(c)[0];
+            bytes.AddRange(scratch.Arena.Span(chunk.Bytes)[..chunk.Used]);
+        }
+        return bytes.ToArray();
     }
 
     private static void WaitSends(WaylandClipboard c)
@@ -112,53 +133,69 @@ internal static unsafe class ClipboardTests
         t.Run("clipboard offers: the best text mime is pasted, matched without case", () =>
         {
             var o = new SelectionOffers();
-            o.Introduced(1);
-            o.MimeOffered(1, "text/html");
-            o.MimeOffered(1, "text/plain");
-            o.MimeOffered(1, "TEXT/PLAIN;CHARSET=UTF-8");
-            o.MimeOffered(1, "text/plain"); // repeated: listed once
-            Assert.Eq(3, o.MimesOf(1).Count, "mimes");
-            Assert.Eq(0, o.Selection(1).Count, "nothing superseded");
-            Assert.Eq((nint)1, o.Current, "current");
+            var one = o.Introduced(1);
+            SelectionOffers.MimeOffered(one, "text/html");
+            SelectionOffers.MimeOffered(one, "text/plain");
+            SelectionOffers.MimeOffered(one, "TEXT/PLAIN;CHARSET=UTF-8");
+            SelectionOffers.MimeOffered(one, "text/plain"); // listed again, and worse: the best stays
+            o.Selection(one);
+            Assert.Eq("", Dead(o), "nothing superseded");
+            Assert.True(ReferenceEquals(one, o.Current), "current");
             Assert.Eq("TEXT/PLAIN;CHARSET=UTF-8", o.PasteMime(), "utf-8 first");
 
-            o.Introduced(2);
-            o.MimeOffered(2, "UTF8_STRING");
-            o.MimeOffered(2, "text/plain");
-            o.Selection(2);
+            var two = o.Introduced(2);
+            SelectionOffers.MimeOffered(two, "UTF8_STRING");
+            SelectionOffers.MimeOffered(two, "text/plain");
+            o.Selection(two);
             Assert.Eq("UTF8_STRING", o.PasteMime(), "UTF8_STRING over text/plain");
         });
 
         t.Run("clipboard offers: a new selection supersedes the old; empty selection pastes nothing", () =>
         {
             var o = new SelectionOffers();
-            o.Introduced(1); o.MimeOffered(1, "text/plain"); o.Selection(1);
-            o.Introduced(2); o.MimeOffered(2, "image/png");
-            Assert.Eq("1", string.Join(",", o.Selection(2)), "the old selection is destroyed");
+            var one = o.Introduced(1); SelectionOffers.MimeOffered(one, "text/plain"); o.Selection(one);
+            var two = o.Introduced(2); SelectionOffers.MimeOffered(two, "image/png");
+            o.Selection(two);
+            Assert.Eq("1", Dead(o), "the old selection is destroyed");
             Assert.True(o.PasteMime() == "", "no text in an image-only offer");
-            Assert.Eq("2", string.Join(",", o.Selection(0)), "an empty selection supersedes too");
-            Assert.Eq((nint)0, o.Current, "empty");
+            o.Selection(null);
+            Assert.Eq("2", Dead(o), "an empty selection supersedes too");
+            Assert.True(o.Current is null, "empty");
             Assert.True(o.PasteMime() == "", "nothing to paste");
-            Assert.Eq(0, o.Count, "no offer left alive");
-            o.Selection(99);
-            Assert.Eq((nint)0, o.Current, "an offer never introduced is not selectable");
+            Assert.True(o.AliveFirst is null, "no offer left alive");
         });
 
         t.Run("clipboard offers: a drag's offer survives a selection and dies on leave", () =>
         {
             var o = new SelectionOffers();
-            o.Introduced(5); o.MimeOffered(5, "text/plain");
-            Assert.Eq(0, o.Enter(5).Count, "enter");
-            o.Introduced(6); o.MimeOffered(6, "text/plain");
-            Assert.Eq(0, o.Selection(6).Count, "the drag offer is not superseded by a selection");
-            Assert.Eq((nint)6, o.Current, "selection");
-            Assert.Eq("5", string.Join(",", o.Leave()), "leave destroys the drag's offer");
-            Assert.Eq(1, o.Count, "the selection lives on");
-            o.Introduced(7);
-            o.Enter(7);
-            o.Introduced(8);
-            Assert.Eq("7", string.Join(",", o.Enter(8)), "a second enter replaces the first drag");
-            Assert.Eq("6,8", string.Join(",", o.Clear().Order()), "teardown returns every live offer");
+            var five = o.Introduced(5); SelectionOffers.MimeOffered(five, "text/plain");
+            o.Enter(five);
+            Assert.Eq("", Dead(o), "enter");
+            var six = o.Introduced(6); SelectionOffers.MimeOffered(six, "text/plain");
+            o.Selection(six);
+            Assert.Eq("", Dead(o), "the drag offer is not superseded by a selection");
+            Assert.True(ReferenceEquals(six, o.Current), "selection");
+            o.Leave();
+            Assert.Eq("5", Dead(o), "leave destroys the drag's offer");
+            Assert.True(ReferenceEquals(six, o.AliveFirst) && o.AliveFirst == o.AliveLast, "the selection lives on");
+            var seven = o.Introduced(7);
+            o.Enter(seven);
+            var eight = o.Introduced(8);
+            o.Enter(eight);
+            Assert.Eq("7", Dead(o), "a second enter replaces the first drag");
+            o.Clear();
+            Assert.Eq("6,8", Dead(o), "teardown destroys every live offer");
+        });
+
+        t.Run("clipboard offers: a dead offer's node is reused for the next", () =>
+        {
+            var o = new SelectionOffers();
+            var one = o.Introduced(1);
+            SelectionOffers.MimeOffered(one, "text/plain");
+            o.Selection(null);
+            Sll.Push(ref o.Unused, Sll.Pop(ref o.Dead)!); // destroyed, as the clipboard does
+            var two = o.Introduced(2);
+            Assert.True(ReferenceEquals(one, two) && two.Handle == 2 && two.PasteMime == "", "the same node, as new");
         });
 
         // ── The pipe ─────────────────────────────────────────────────────────
@@ -278,8 +315,8 @@ internal static unsafe class ClipboardTests
             var c = wire.Clipboard();
             c.SetText("ünïcode ✓", 1u);
             // The compositor announces our own source back to us as an offer.
-            Offer(c, 0x50, SelectionOffers.TextMimes);
-            c.OnSelection(0x50);
+            var offer0x50 = Offer(c, 0x50, SelectionOffers.TextMimes);
+            c.OnSelection(offer0x50);
             Assert.Eq("ünïcode ✓", c.GetText(), "own text");
             Assert.Eq(0, wire.Receives, "no receive");
         });
@@ -333,8 +370,8 @@ internal static unsafe class ClipboardTests
                 Write(fd, "irs");
                 close(fd);
             }).Start();
-            Offer(c, 0x60, "text/html", "text/plain", "UTF8_STRING");
-            c.OnSelection(0x60);
+            var offer0x60 = Offer(c, 0x60, "text/html", "text/plain", "UTF8_STRING");
+            c.OnSelection(offer0x60);
             Assert.Eq("theirs", c.GetText(), "pasted");
             Assert.Eq("receive 60 UTF8_STRING", wire.Log[^1], "asked for the best text mime");
             Assert.True(wire.Dispatches > 0, "dispatched while waiting");
@@ -345,8 +382,8 @@ internal static unsafe class ClipboardTests
             var held = new List<int>();
             var wire = new FakeWire { Remote = (_, fd) => held.Add(fd) };
             var c = new WaylandClipboard(wire.Hooks, wire.Ready) { PasteTimeout = TimeSpan.FromMilliseconds(120) };
-            Offer(c, 0x70, "text/plain");
-            c.OnSelection(0x70);
+            var offer0x70 = Offer(c, 0x70, "text/plain");
+            c.OnSelection(offer0x70);
             var sw = Stopwatch.StartNew();
             Assert.True(c.GetText() == "", "null");
             Assert.True(sw.ElapsedMilliseconds is >= 110 and < 1000, $"after {sw.ElapsedMilliseconds} ms");
@@ -358,8 +395,8 @@ internal static unsafe class ClipboardTests
             var wire = new FakeWire();
             var c = wire.Clipboard();
             Assert.True(c.GetText() == "", "empty selection");
-            Offer(c, 0x80, "image/png");
-            c.OnSelection(0x80);
+            var offer0x80 = Offer(c, 0x80, "image/png");
+            c.OnSelection(offer0x80);
             Assert.True(c.GetText() == "", "image only");
             Assert.Eq(0, wire.Receives, "no receive");
         });
@@ -371,9 +408,9 @@ internal static unsafe class ClipboardTests
             c.SetText("local", null);
             Assert.Eq(0, wire.Log.Count, "nothing sent to the compositor");
             Assert.Eq("local", c.GetText(), "pasted in-process");
-            Offer(c, 0x90, "text/plain");
+            var offer0x90 = Offer(c, 0x90, "text/plain");
             wire.Remote = (_, fd) => { Write(fd, "session"); close(fd); };
-            c.OnSelection(0x90);
+            c.OnSelection(offer0x90);
             Assert.Eq("session", c.GetText(), "the session's selection wins once it changes");
         });
 
@@ -395,8 +432,8 @@ internal static unsafe class ClipboardTests
             c.SetText("b", 3u);
             Assert.Eq("1000", string.Join(",", wire.DestroyedSources.Select(s => s.ToString("x"))), "first source");
             Assert.Eq("b", c.GetText(), "latest");
-            Offer(c, 0xa0, "text/plain");
-            c.OnSelection(0xa0);
+            var offer0xa0 = Offer(c, 0xa0, "text/plain");
+            c.OnSelection(offer0xa0);
             c.Destroy();
             Assert.Eq("1000,1001", string.Join(",", wire.DestroyedSources.Select(s => s.ToString("x"))), "both sources");
             Assert.Eq("a0", string.Join(",", wire.DestroyedOffers.Select(s => s.ToString("x"))), "the offer");

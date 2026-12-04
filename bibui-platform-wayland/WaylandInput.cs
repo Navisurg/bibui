@@ -61,7 +61,6 @@ internal sealed unsafe class WaylandInput(List<WindowEvent> events, WaylandScale
     private WlPointer _pointer;
     private WlKeyboard _keyboard;
     private XkbKeyboard? _xkb;
-    private bool _xkbUnavailable;
     private bool _keyboardFocused;
     private int _timerFd = -1;
 
@@ -148,8 +147,8 @@ internal sealed unsafe class WaylandInput(List<WindowEvent> events, WaylandScale
         if (pointer && _pointer.IsNull)
         {
             _pointer = _seat.GetPointer();
-            _pointer.AddListener(PointerListener, Data);
-            _frame.Framed = _pointer.Version >= WlPointer.Listener.FrameSince;
+            // Before version 5 there is no wl_pointer.frame: every event is a frame of its own.
+            _pointer.AddListener(_pointer.Version >= WlPointer.Listener.FrameSince ? PointerListener : UnframedPointerListener, Data);
             _cursor?.AttachPointer(_pointer);
         }
         else if (!pointer) DropPointer();
@@ -202,13 +201,8 @@ internal sealed unsafe class WaylandInput(List<WindowEvent> events, WaylandScale
         }
     }
 
-    /// <summary>The xkb keyboard, made on first use; null on a machine without libxkbcommon, where keys still report but type nothing.</summary>
-    private XkbKeyboard? Xkb()
-    {
-        if (_xkb is not null || _xkbUnavailable) return _xkb;
-        if (!XkbNative.IsAvailable) { _xkbUnavailable = true; return null; }
-        return _xkb = XkbKeyboard.Create();
-    }
+    /// <summary>The xkb keyboard, made on the first keymap; null on a machine without libxkbcommon, where keys still report but type nothing.</summary>
+    private XkbKeyboard? Xkb() => _xkb ??= XkbNative.IsAvailable ? XkbKeyboard.Create() : null;
 
     internal void OnKeyboardEnter()
     {
@@ -352,6 +346,12 @@ internal sealed unsafe class WaylandInput(List<WindowEvent> events, WaylandScale
         Axis = &OnPointerAxis, Frame = &OnPointerFrame, AxisDiscrete = &OnPointerAxisDiscrete, AxisValue120 = &OnPointerAxisValue120,
     });
 
+    private static readonly WlPointer.Listener* UnframedPointerListener = WlPointer.Listener.Create(new()
+    {
+        Enter = &OnUnframedPointerEnter, Leave = &OnPointerLeave, Motion = &OnUnframedPointerMotion,
+        Button = &OnUnframedPointerButton, Axis = &OnUnframedPointerAxis,
+    });
+
     private static readonly WlKeyboard.Listener* KeyboardListener = WlKeyboard.Listener.Create(new()
     {
         Keymap = &OnKeyboardKeymap, Enter = &OnKeyboardEnter, Leave = &OnKeyboardLeave, Key = &OnKeyboardKey,
@@ -369,7 +369,7 @@ internal sealed unsafe class WaylandInput(List<WindowEvent> events, WaylandScale
     private static void OnPointerEnter(void* data, WlPointer pointer, uint serial, WlSurface surface, WlFixed x, WlFixed y)
     {
         var s = Self(data);
-        s._frame.Enter((float)x.ToDouble(), (float)y.ToDouble(), s.HeldModifiers);
+        s._frame.Enter((float)x.ToDouble(), (float)y.ToDouble());
         try { s._cursor?.OnPointerEnter(serial); }
         catch (Exception e) { Trace.TraceError($"[wayland input] pointer enter: {e}"); }
     }
@@ -386,8 +386,7 @@ internal sealed unsafe class WaylandInput(List<WindowEvent> events, WaylandScale
     [UnmanagedCallersOnly]
     private static void OnPointerMotion(void* data, WlPointer pointer, uint time, WlFixed x, WlFixed y)
     {
-        var s = Self(data);
-        s._frame.Motion((float)x.ToDouble(), (float)y.ToDouble(), s.HeldModifiers);
+        Self(data)._frame.Motion((float)x.ToDouble(), (float)y.ToDouble());
     }
 
     [UnmanagedCallersOnly]
@@ -395,14 +394,13 @@ internal sealed unsafe class WaylandInput(List<WindowEvent> events, WaylandScale
     {
         var s = Self(data);
         s.LastSerial = serial;
-        s._frame.Button(button, state == WlPointer.ButtonState.Pressed, s.HeldModifiers);
+        s._frame.Button(button, state == WlPointer.ButtonState.Pressed);
     }
 
     [UnmanagedCallersOnly]
     private static void OnPointerAxis(void* data, WlPointer pointer, uint time, WlPointer.Axis axis, WlFixed value)
     {
-        var s = Self(data);
-        s._frame.AxisValue(axis == WlPointer.Axis.HorizontalScroll, (float)value.ToDouble(), s.HeldModifiers);
+        Self(data)._frame.AxisValue(axis == WlPointer.Axis.HorizontalScroll, (float)value.ToDouble());
     }
 
     [UnmanagedCallersOnly]
@@ -417,6 +415,43 @@ internal sealed unsafe class WaylandInput(List<WindowEvent> events, WaylandScale
     private static void OnPointerFrame(void* data, WlPointer pointer)
     {
         var s = Self(data);
+        s._frame.Frame(s.HeldModifiers);
+    }
+
+    // A pointer before version 5: each event, then its frame.
+
+    [UnmanagedCallersOnly]
+    private static void OnUnframedPointerEnter(void* data, WlPointer pointer, uint serial, WlSurface surface, WlFixed x, WlFixed y)
+    {
+        var s = Self(data);
+        s._frame.Enter((float)x.ToDouble(), (float)y.ToDouble());
+        s._frame.Frame(s.HeldModifiers);
+        try { s._cursor?.OnPointerEnter(serial); }
+        catch (Exception e) { Trace.TraceError($"[wayland input] pointer enter: {e}"); }
+    }
+
+    [UnmanagedCallersOnly]
+    private static void OnUnframedPointerMotion(void* data, WlPointer pointer, uint time, WlFixed x, WlFixed y)
+    {
+        var s = Self(data);
+        s._frame.Motion((float)x.ToDouble(), (float)y.ToDouble());
+        s._frame.Frame(s.HeldModifiers);
+    }
+
+    [UnmanagedCallersOnly]
+    private static void OnUnframedPointerButton(void* data, WlPointer pointer, uint serial, uint time, uint button, WlPointer.ButtonState state)
+    {
+        var s = Self(data);
+        s.LastSerial = serial;
+        s._frame.Button(button, state == WlPointer.ButtonState.Pressed);
+        s._frame.Frame(s.HeldModifiers);
+    }
+
+    [UnmanagedCallersOnly]
+    private static void OnUnframedPointerAxis(void* data, WlPointer pointer, uint time, WlPointer.Axis axis, WlFixed value)
+    {
+        var s = Self(data);
+        s._frame.AxisValue(axis == WlPointer.Axis.HorizontalScroll, (float)value.ToDouble());
         s._frame.Frame(s.HeldModifiers);
     }
 

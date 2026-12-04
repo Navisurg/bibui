@@ -69,14 +69,17 @@ internal static unsafe class ScaleTests
         {
             var s = new ScaleState();
             Assert.Eq(120u, s.Wanted120, "nothing known");
-            s.OnOutputScale(1, 2);
+            var one = s.AddOutput(default, 1);
+            ScaleState.OnOutputScale(one, 2);
             Assert.Eq(120u, s.Wanted120, "an output the surface is not on");
-            s.OnEnter(1);
-            Assert.Eq(240u, s.Wanted120, "the output it is on");
-            s.OnOutputScale(2, 3);
-            s.OnEnter(2);
+            s.OnEnter(one);
+            s.OnEnter(one);
+            Assert.Eq(240u, s.Wanted120, "the output it is on (entered twice is once)");
+            var two = s.AddOutput(default, 2);
+            ScaleState.OnOutputScale(two, 3);
+            s.OnEnter(two);
             Assert.Eq(360u, s.Wanted120, "the largest of two");
-            s.OnLeave(2);
+            s.OnLeave(two);
             Assert.Eq(240u, s.Wanted120, "left one");
             s.OnPreferredBufferScale(1);
             Assert.Eq(120u, s.Wanted120, "preferred_buffer_scale overrides outputs");
@@ -86,28 +89,33 @@ internal static unsafe class ScaleTests
             s.OnFractional(0);
             s.OnPreferredBufferScale(0);
             Assert.Eq(240u, s.Wanted120, "nonsense falls back");
-            s.OnOutputGone(1);
+            Assert.True(ReferenceEquals(one, s.OutputNamed(1)), "found by its registry name");
+            s.OnOutputGone(one);
             Assert.Eq(120u, s.Wanted120, "unplugged");
+            Assert.True(s.OutputNamed(1) is null, "and gone");
         });
 
         t.Run("refresh: the current mode of the outputs the surface is on, fastest first", () =>
         {
             var s = new ScaleState();
             Assert.Eq(0f, s.RefreshHz, "nothing known");
-            s.OnOutputMode(1, current: true, 60000);
+            var one = s.AddOutput(default, 1);
+            ScaleState.OnOutputMode(one, current: true, 60000);
             Assert.Eq(0f, s.RefreshHz, "an output the surface is not on");
-            s.OnEnter(1);
+            s.OnEnter(one);
             Assert.Eq(60f, s.RefreshHz, "the output it is on");
-            s.OnOutputMode(1, current: false, 144000);
+            ScaleState.OnOutputMode(one, current: false, 144000);
             Assert.Eq(60f, s.RefreshHz, "a mode the output is not in");
-            s.OnOutputMode(2, current: true, 119880);
-            s.OnEnter(2);
+            var two = s.AddOutput(default, 2);
+            ScaleState.OnOutputMode(two, current: true, 119880);
+            s.OnEnter(two);
             Assert.Eq(119.88f, s.RefreshHz, "the faster of two");
-            s.OnLeave(2);
-            Assert.Eq(60f, s.RefreshHz, "left the faster one");
-            s.OnOutputMode(1, current: true, 120000);
+            s.OnLeave(two);
+            s.OnLeave(two);
+            Assert.Eq(60f, s.RefreshHz, "left the faster one (left twice is once)");
+            ScaleState.OnOutputMode(one, current: true, 120000);
             Assert.Eq(120f, s.RefreshHz, "the output changed mode");
-            s.OnOutputGone(1);
+            s.OnOutputGone(one);
             Assert.Eq(0f, s.RefreshHz, "unplugged");
         });
 
@@ -116,15 +124,14 @@ internal static unsafe class ScaleTests
             var a = new FakeBuffers();
             var pool = new BufferPool(depth: 2);
             var (w1, h1) = WaylandWindow.FramebufferSize(801, 601, 120);
-            var shown = a.Take(pool, w1, h1)!.Value;
-            pool.Submitted(shown.Wl);
-            var spare = a.Take(pool, w1, h1)!.Value;
+            var shown = a.Show(pool, w1, h1);
+            var spare = a.Take(pool, w1, h1)!;
             Assert.Eq(2, a.Live.Count, "two at scale 1");
 
             // Moved to the 1.25× monitor: same window, new buffer size.
             var (w2, h2) = WaylandWindow.FramebufferSize(801, 601, 150);
             Assert.Eq((1001, 751), (w2, h2), "1001.25 → 1001, 751.25 → 751");
-            var next = a.Take(pool, w2, h2)!.Value;
+            var next = a.Take(pool, w2, h2)!;
             Assert.Eq((1001, 751), (next.Width, next.Height), "drawn at the new size");
             Assert.True(a.WasDestroyed(spare), "the free old-size buffer went at once");
             Assert.True(!a.WasDestroyed(shown), "the one on screen waits for its release");
@@ -133,10 +140,10 @@ internal static unsafe class ScaleTests
             Assert.True(a.Live.All(b => (b.Width, b.Height) == (1001, 751)), "only new-size buffers left");
 
             // And back: a full new set at scale 1.
-            pool.Submitted(next.Wl);
-            var back = a.Take(pool, w1, h1)!.Value;
+            pool.Submit(next);
+            var back = a.Take(pool, w1, h1)!;
             Assert.Eq((w1, h1), (back.Width, back.Height), "back at scale 1");
-            Assert.Eq(1, pool.RetiredCount, "the 1.25 buffer on screen is retired");
+            Assert.Eq(1, FakeBuffers.Retired(pool), "the 1.25 buffer on screen is retired");
         });
 
         // ── Cursor ───────────────────────────────────────────────────────────
@@ -220,7 +227,6 @@ internal static unsafe class ScaleTests
         var display = WaylandNative.wl_display_connect(null);
         Assert.True(display != 0, "connect");
         var registryListener = WlRegistry.Listener.Create(new() { Global = &OnGlobal });
-        var bufferListener = WlBuffer.Listener.Create(default);
         ShmBuffer? made = null;
         try
         {
@@ -257,7 +263,8 @@ internal static unsafe class ScaleTests
                 return box;
             }, new WindowFrame(physW, physH, SurfaceScale.ToFactor(scale120), 60f)); // as the host hands it
 
-            var buffer = ShmBuffer.FromShm(_shm, physW, physH, bufferListener, null);
+            var buffer = new ShmBuffer { Width = physW, Height = physH }; // on no pool: its release goes nowhere
+            ShmBuffer.Make(buffer, _shm);
             made = buffer;
             runtime.Step();
             skia.Draw(runtime.DrawList, buffer.Pixels);
@@ -310,7 +317,6 @@ internal static unsafe class ScaleTests
             if (made is { } b) ShmBuffer.Destroy(b);
             WaylandNative.wl_display_disconnect(display);
             WlRegistry.Listener.Free(registryListener);
-            WlBuffer.Listener.Free(bufferListener);
         }
     }
 }

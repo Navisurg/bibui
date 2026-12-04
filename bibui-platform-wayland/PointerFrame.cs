@@ -13,7 +13,8 @@ namespace Bibui.Platform.Wayland;
 /// <see cref="WindowEventKind.Scroll"/> carrying both axes.
 ///
 /// <para>A pointer older than version 5 has no frame event; every event is
-/// then a frame of its own (<see cref="Framed"/> false).</para>
+/// then a frame of its own, which the input's listener table for such a
+/// pointer says by calling <see cref="Frame"/> after each.</para>
 ///
 /// <para><b>Scroll units</b> are the Silk host's: GLFW's sign (positive Y is
 /// the wheel turned away from the user — up; positive X is left) and one wheel
@@ -26,9 +27,10 @@ namespace Bibui.Platform.Wayland;
 /// <para>Positions are surface-local, which is logical window coordinates —
 /// what the Silk host reports too. The scale does not change them.</para>
 ///
-/// <para>What it reports goes into <c>events</c>, the host's queue. Each call
-/// that can report takes the modifiers held now, which it stamps on what it
-/// reports; none when it is not given them.</para>
+/// <para>What it reports goes into <c>events</c>, the host's queue. The calls
+/// that report (<see cref="Frame"/>, <see cref="Leave"/>, <see cref="ReleaseAll"/>)
+/// take the modifiers held now, which they stamp on what they report; none when
+/// not given them.</para>
 /// </summary>
 internal sealed class PointerFrame(List<WindowEvent> events)
 {
@@ -39,9 +41,6 @@ internal sealed class PointerFrame(List<WindowEvent> events)
     public const float Value120PerNotch = 120f;
 
     private readonly List<WindowEvent> _events = events;
-
-    /// <summary>True when the pointer sends wl_pointer.frame (version 5 and later).</summary>
-    public bool Framed { get; set; } = true;
 
     /// <summary>Where the pointer is, in surface coordinates. Kept after it leaves.</summary>
     public float X { get; private set; }
@@ -73,12 +72,11 @@ internal sealed class PointerFrame(List<WindowEvent> events)
             : 0f;
     }
 
-    public void Enter(float x, float y, KeyModifiers modifiers = KeyModifiers.None)
+    public void Enter(float x, float y)
     {
         Inside = true;
         X = x; Y = y;
         _moved = true;
-        EndUnframed(modifiers);
     }
 
     /// <summary>
@@ -94,28 +92,25 @@ internal sealed class PointerFrame(List<WindowEvent> events)
         ReleaseAll(modifiers);
     }
 
-    public void Motion(float x, float y, KeyModifiers modifiers = KeyModifiers.None)
+    public void Motion(float x, float y)
     {
         X = x; Y = y;
         _moved = true;
-        EndUnframed(modifiers);
     }
 
-    public void Button(uint code, bool pressed, KeyModifiers modifiers = KeyModifiers.None)
+    public void Button(uint code, bool pressed)
     {
         var b = KeyTable.Button(code);
         if (b == MouseButton.Unknown) return;
         _buttons.Add((b, pressed));
-        EndUnframed(modifiers);
     }
 
     /// <summary>wl_pointer.axis: <paramref name="horizontal"/> is axis 1; the value is in surface pixels.</summary>
-    public void AxisValue(bool horizontal, float value, KeyModifiers modifiers = KeyModifiers.None)
+    public void AxisValue(bool horizontal, float value)
     {
         ref var a = ref horizontal ? ref _horizontal : ref _vertical;
         a.Value += value;
         a.HasValue = true;
-        EndUnframed(modifiers);
     }
 
     /// <summary>wl_pointer.axis_discrete (versions 5–7): whole wheel steps.</summary>
@@ -167,10 +162,5 @@ internal sealed class PointerFrame(List<WindowEvent> events)
     {
         foreach (var b in _held) _events.Add(WindowEvent.Mouse(WindowEventKind.MouseUp, X, Y, b, modifiers));
         _held.Clear();
-    }
-
-    private void EndUnframed(KeyModifiers modifiers)
-    {
-        if (!Framed) Frame(modifiers);
     }
 }

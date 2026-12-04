@@ -7,9 +7,34 @@ using Bibui.Stdlib;
 namespace Bibui.Platform.Wayland;
 
 /// <summary>
-/// The offers the compositor has introduced on our data device, the mime types
-/// each advertises, and which one is the selection now. Pure bookkeeping over
-/// proxy handles: what to destroy is returned, never done here.
+/// An offer the compositor introduced on our data device: its proxy, and the
+/// best text mime type it has listed so far (empty: none). A node of
+/// <see cref="SelectionOffers"/>; which of its lists it is on is its state.
+/// </summary>
+internal sealed class SelectionOffer : IDllClassNode<SelectionOffer>
+{
+    public SelectionOffer? Next { get; set; }
+    public SelectionOffer? Prev { get; set; }
+
+    public nint Handle;
+
+    /// <summary>The mime type to paste it as, as the offer spelled it; empty while it lists no text.</summary>
+    public string PasteMime = "";
+
+    // Where PasteMime is in SelectionOffers.TextMimes: a later mime replaces it only when better.
+    public int PasteRank;
+
+    // This node, as its wl_data_offer listener's data, so its events name it
+    // without a search. Made once per node, freed with the clipboard.
+    public GCHandle Self;
+}
+
+/// <summary>
+/// The offers the compositor has introduced on our data device, and which is
+/// the selection now. An offer is on the <b>alive</b> list from
+/// <c>data_offer</c> until it is superseded, then on <b>dead</b> until the
+/// clipboard destroys it, then <b>unused</b>, to be reused. Pure bookkeeping:
+/// destroying is the caller's.
 ///
 /// <para>The protocol introduces an offer (<c>data_offer</c>), lists its mime
 /// types (<c>offer</c>), then names it the selection or a drag's
@@ -22,73 +47,75 @@ internal sealed class SelectionOffers
     /// <summary>The mime types we paste, best first. Matched without regard to case.</summary>
     public static readonly string[] TextMimes = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
 
-    private readonly Dictionary<nint, List<string>> _mimes = [];
+    public SelectionOffer? AliveFirst, AliveLast;
+    public SelectionOffer? Dead;
+    public SelectionOffer? Unused;
 
-    /// <summary>The selection's offer, or 0 when the selection is empty.</summary>
-    public nint Current { get; private set; }
+    /// <summary>The selection's offer, or null when the selection is empty.</summary>
+    public SelectionOffer? Current;
 
-    /// <summary>The drag-and-drop offer, or 0. Never pasted from.</summary>
-    public nint Drag { get; private set; }
+    /// <summary>The drag-and-drop offer, or null. Never pasted from.</summary>
+    public SelectionOffer? Drag;
 
-    /// <summary>How many offers are alive (introduced and not yet given back to destroy).</summary>
-    public int Count => _mimes.Count;
-
-    public void Introduced(nint offer) => _mimes[offer] = [];
-
-    public void MimeOffered(nint offer, string mime)
+    /// <summary>A new offer, alive, listing nothing yet.</summary>
+    public SelectionOffer Introduced(nint handle)
     {
-        if (_mimes.TryGetValue(offer, out var list) && !list.Contains(mime)) list.Add(mime);
+        var offer = Sll.NodeFromFreeList(ref Unused);
+        offer.Handle = handle;
+        offer.PasteMime = "";
+        offer.PasteRank = TextMimes.Length;
+        Dll.PushBack(ref AliveFirst, ref AliveLast, offer);
+        return offer;
     }
 
-    public IReadOnlyList<string> MimesOf(nint offer) => _mimes.TryGetValue(offer, out var l) ? l : [];
-
-    /// <summary>The selection is now <paramref name="offer"/> (0: empty). Returns the offers to destroy.</summary>
-    public List<nint> Selection(nint offer)
+    /// <summary>The offer lists <paramref name="mime"/>: kept when it is a text type better than the best so far.</summary>
+    public static void MimeOffered(SelectionOffer offer, string mime)
     {
-        var dead = new List<nint>();
-        foreach (var o in _mimes.Keys)
-            if (o != offer && o != Drag) dead.Add(o);
-        foreach (var o in dead) _mimes.Remove(o);
-        // An offer never introduced is not ours to read.
-        Current = offer != 0 && _mimes.ContainsKey(offer) ? offer : 0;
-        return dead;
+        for (int rank = 0; rank < offer.PasteRank; rank++)
+            if (string.Equals(mime, TextMimes[rank], StringComparison.OrdinalIgnoreCase))
+            {
+                offer.PasteMime = mime;
+                offer.PasteRank = rank;
+                return;
+            }
     }
 
-    /// <summary>A drag entered with <paramref name="offer"/>. Returns the offers to destroy.</summary>
-    public List<nint> Enter(nint offer)
+    /// <summary>The selection is now <paramref name="offer"/> (null: empty). Every other alive offer but the drag's dies.</summary>
+    public void Selection(SelectionOffer? offer)
     {
-        var dead = Leave();
-        Drag = offer != 0 && _mimes.ContainsKey(offer) ? offer : 0;
-        return dead;
+        foreach (var o in Sll.Each(AliveFirst))
+            if (o != offer && o != Drag) Die(o);
+        Current = offer;
     }
 
-    /// <summary>The drag left. Returns the offers to destroy.</summary>
-    public List<nint> Leave()
+    /// <summary>A drag entered with <paramref name="offer"/>: the last drag's offer dies.</summary>
+    public void Enter(SelectionOffer? offer)
     {
-        var dead = new List<nint>();
-        if (Drag != 0 && Drag != Current && _mimes.Remove(Drag)) dead.Add(Drag);
-        Drag = 0;
-        return dead;
+        Leave();
+        Drag = offer;
     }
 
-    /// <summary>Every offer still alive, for teardown; forgets them all.</summary>
-    public List<nint> Clear()
+    /// <summary>The drag left: its offer dies, unless it is the selection too.</summary>
+    public void Leave()
     {
-        var all = _mimes.Keys.ToList();
-        _mimes.Clear();
-        Current = Drag = 0;
-        return all;
+        if (Drag is { } drag && drag != Current) Die(drag);
+        Drag = null;
     }
 
-    /// <summary>The selection's best text mime type, as the offer spelled it; empty when it offers no text (or there is none).</summary>
-    public string PasteMime()
+    /// <summary>Every offer dies: teardown.</summary>
+    public void Clear()
     {
-        if (Current == 0) return "";
-        var offered = _mimes[Current];
-        foreach (var want in TextMimes)
-            foreach (var m in offered)
-                if (string.Equals(m, want, StringComparison.OrdinalIgnoreCase)) return m;
-        return "";
+        while (AliveFirst is { } o) Die(o);
+        Current = Drag = null;
+    }
+
+    /// <summary>The selection's best text mime type; empty when it offers no text, or there is none.</summary>
+    public string PasteMime() => Current?.PasteMime ?? "";
+
+    private void Die(SelectionOffer offer)
+    {
+        Dll.Remove(ref AliveFirst, ref AliveLast, offer);
+        Sll.Push(ref Dead, offer);
     }
 }
 
@@ -176,7 +203,10 @@ internal sealed unsafe class WaylandClipboard
     private string? _ownText;
     private byte[]? _ownBytes;
     private nint _ownSource;
-    private bool _ownIsLocal;
+
+    // Text kept in-process: ours, but never sent to the session (no serial,
+    // or no device). It stands until the session's selection changes.
+    private bool OwnIsLocal => _ownText is not null && _ownSource == 0;
 
     // The live protocol objects: the manager, a wl_seat proxy of the
     // clipboard's own (a second proxy for the seat input binds is fine), and
@@ -249,12 +279,10 @@ internal sealed unsafe class WaylandClipboard
             DropOwn();
             _ownText = text;
             _ownBytes = Encoding.UTF8.GetBytes(text);
-            _ownIsLocal = true;
             if (!HasDevice || serial is not uint s) return;
 
             _ownSource = Wire.CreateSource?.Invoke(SelectionOffers.TextMimes) ?? 0;
             Wire.SetSelection?.Invoke(_ownSource, s);
-            _ownIsLocal = false;
             Wire.Flush?.Invoke();
         }
         catch (Exception e)
@@ -265,13 +293,12 @@ internal sealed unsafe class WaylandClipboard
 
     private string Receive()
     {
-        nint offer = _offers.Current;
-        var mime = _offers.PasteMime();
-        if (mime.Length == 0) return "";
+        if (_offers.Current is not { PasteMime.Length: > 0 } offer) return "";
+        var mime = offer.PasteMime;
         if (!ClipboardPipe.TryCreate(out int readFd, out int writeFd)) return "";
         try
         {
-            Wire.Receive?.Invoke(offer, mime, writeFd);
+            Wire.Receive?.Invoke(offer.Handle, mime, writeFd);
             Wire.Flush?.Invoke();
             // libwayland has sent a duplicate; ours must close, or the read never sees end of file.
             ClipboardPipe.Close(writeFd);
@@ -279,11 +306,12 @@ internal sealed unsafe class WaylandClipboard
 
             // The text's bytes live on the scratch arena until they are a string.
             using var scratch = Scratch.Begin();
-            var read = ClipboardPipe.BeginRead(readFd, PasteTimeout,
-                (int)Math.Min(ClipboardPipe.DefaultMaxBytes, scratch.Arena.Capacity - scratch.Arena.Pos));
+            // The limit leaves the chunks' own room (under 1%) and a chunk's slack free.
+            long room = (long)(scratch.Arena.Capacity - scratch.Arena.Pos);
+            var read = ClipboardPipe.BeginRead(readFd, PasteTimeout, (int)Math.Clamp(room - room / 64 - (1 << 15), 0, ClipboardPipe.DefaultMaxBytes));
             PipeStatus status;
             while ((status = ClipboardPipe.Read(ref read, scratch.Arena)) == PipeStatus.Waiting) Wire.Dispatch?.Invoke();
-            return status == PipeStatus.Done ? Encoding.UTF8.GetString(ClipboardPipe.Bytes(read)) : "";
+            return status == PipeStatus.Done ? ClipboardPipe.TextFrom(read, scratch.Arena) : "";
         }
         finally
         {
@@ -298,30 +326,42 @@ internal sealed unsafe class WaylandClipboard
         _ownSource = 0;
         _ownText = null;
         _ownBytes = null;
-        _ownIsLocal = false;
     }
 
     // ── Events, by handle (the listeners below, or a test) ───────────────────
 
-    internal void OnDataOffer(nint offer) => _offers.Introduced(offer);
+    internal SelectionOffer OnDataOffer(nint offer) => _offers.Introduced(offer);
 
-    internal void OnOfferMime(nint offer, string mime) => _offers.MimeOffered(offer, mime);
+    internal static void OnOfferMime(SelectionOffer offer, string mime) => SelectionOffers.MimeOffered(offer, mime);
 
-    internal void OnSelection(nint offer)
+    internal void OnSelection(SelectionOffer? offer)
     {
-        foreach (var dead in _offers.Selection(offer)) Wire.DestroyOffer?.Invoke(dead);
+        _offers.Selection(offer);
+        DestroyDeadOffers();
         // Text kept in-process stands until the session's selection changes.
-        if (_ownIsLocal) DropOwn();
+        if (OwnIsLocal) DropOwn();
     }
 
-    internal void OnEnter(nint offer)
+    internal void OnEnter(SelectionOffer? offer)
     {
-        foreach (var dead in _offers.Enter(offer)) Wire.DestroyOffer?.Invoke(dead);
+        _offers.Enter(offer);
+        DestroyDeadOffers();
     }
 
     internal void OnLeave()
     {
-        foreach (var dead in _offers.Leave()) Wire.DestroyOffer?.Invoke(dead);
+        _offers.Leave();
+        DestroyDeadOffers();
+    }
+
+    private void DestroyDeadOffers()
+    {
+        while (Sll.Pop(ref _offers.Dead) is { } dead)
+        {
+            Wire.DestroyOffer?.Invoke(dead.Handle);
+            dead.Handle = 0;
+            Sll.Push(ref _offers.Unused, dead);
+        }
     }
 
     /// <summary>
@@ -406,12 +446,15 @@ internal sealed unsafe class WaylandClipboard
     /// <summary>Destroys every offer and source, and whatever it bound; copes with having bound nothing.</summary>
     public void Destroy()
     {
-        foreach (var o in _offers.Clear()) Wire.DestroyOffer?.Invoke(o);
+        _offers.Clear();
+        DestroyDeadOffers();
+        foreach (var o in Sll.Each(_offers.Unused))
+            if (o.Self.IsAllocated) o.Self.Free();
+        _offers.Unused = null;
         if (_ownSource != 0) Wire.DestroySource?.Invoke(_ownSource);
         _ownSource = 0;
         _ownText = null;
         _ownBytes = null;
-        _ownIsLocal = false;
 
         if (!_device.IsNull)
         {
@@ -462,14 +505,27 @@ internal sealed unsafe class WaylandClipboard
     private static readonly WlDataSource.Listener* SourceListener =
         WlDataSource.Listener.Create(new() { Send = &OnSourceSend, Cancelled = &OnSourceCancelled });
 
+    // The node an offer's events name: its listener's data. Null for a null
+    // offer (an empty selection), and for one never introduced, which is not ours to read.
+    private static SelectionOffer? OfferOf(WlDataOffer offer)
+    {
+        if (offer.IsNull) return null;
+        var data = WaylandNative.wl_proxy_get_user_data(offer.Handle);
+        return data == null ? null : GCHandle.FromIntPtr((nint)data).Target as SelectionOffer;
+    }
+
     private static void Failed(Exception e) => Debug.WriteLine($"bibui: clipboard event failed: {e}");
 
     [UnmanagedCallersOnly]
     private static void OnDeviceDataOffer(void* data, WlDataDevice device, WlDataOffer offer)
     {
-        // Listened on at once: its mime types follow straight after.
-        offer.AddListener(OfferListener, data);
-        try { Of(data).OnDataOffer(offer.Handle); }
+        // Listened on at once, with its node as the data: its mime types follow straight after.
+        try
+        {
+            var node = Of(data).OnDataOffer(offer.Handle);
+            if (!node.Self.IsAllocated) node.Self = GCHandle.Alloc(node);
+            offer.AddListener(OfferListener, (void*)GCHandle.ToIntPtr(node.Self));
+        }
         catch (Exception e) { Failed(e); }
     }
 
@@ -478,21 +534,21 @@ internal sealed unsafe class WaylandClipboard
     {
         var m = WlUtf8.Read(mime);
         if (m is null) return;
-        try { Of(data).OnOfferMime(offer.Handle, m); }
+        try { OnOfferMime((SelectionOffer)GCHandle.FromIntPtr((nint)data).Target!, m); }
         catch (Exception e) { Failed(e); }
     }
 
     [UnmanagedCallersOnly]
     private static void OnDeviceSelection(void* data, WlDataDevice device, WlDataOffer offer)
     {
-        try { Of(data).OnSelection(offer.Handle); }
+        try { Of(data).OnSelection(OfferOf(offer)); }
         catch (Exception e) { Failed(e); }
     }
 
     [UnmanagedCallersOnly]
     private static void OnDeviceEnter(void* data, WlDataDevice device, uint serial, WlSurface surface, WlFixed x, WlFixed y, WlDataOffer offer)
     {
-        try { Of(data).OnEnter(offer.Handle); }
+        try { Of(data).OnEnter(OfferOf(offer)); }
         catch (Exception e) { Failed(e); }
     }
 

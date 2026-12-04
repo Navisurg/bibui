@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Bibui.Stdlib;
 using Bibui.Core;
 using Bibui.Platform.Wayland;
 using Bibui.Platform.Wayland.Protocol;
@@ -25,8 +26,8 @@ internal static unsafe class HostTests
         {
             var a = new FakeBuffers();
             var pool = new BufferPool(depth: 3);
-            var b0 = a.Take(pool, 100, 50)!.Value;
-            Assert.True(b0.Wl == a.Take(pool, 100, 50)!.Value.Wl, "same buffer while it is free");
+            var b0 = a.Take(pool, 100, 50)!;
+            Assert.True(ReferenceEquals(b0, a.Take(pool, 100, 50)), "same buffer while it is free");
             Assert.Eq(1, a.Live.Count, "allocated");
         });
 
@@ -34,8 +35,8 @@ internal static unsafe class HostTests
         {
             var a = new FakeBuffers();
             var pool = new BufferPool(depth: 3);
-            for (int i = 0; i < 3; i++) pool.Submitted(a.Take(pool, 100, 50)!.Value.Wl);
-            Assert.Eq(3, pool.BusyCount, "busy");
+            for (int i = 0; i < 3; i++) a.Show(pool, 100, 50);
+            Assert.Eq(3, FakeBuffers.Count(pool.BusyFirst), "busy");
             Assert.True(a.Take(pool, 100, 50) is null, "none free at depth 3");
             Assert.Eq(3, a.Live.Count, "never more than depth");
         });
@@ -44,53 +45,53 @@ internal static unsafe class HostTests
         {
             var a = new FakeBuffers();
             var pool = new BufferPool(depth: 2);
-            var first = a.Take(pool, 10, 10)!.Value; pool.Submitted(first.Wl);
-            var second = a.Take(pool, 10, 10)!.Value; pool.Submitted(second.Wl);
-            Assert.True(first.Wl != second.Wl, "two buffers");
+            var first = a.Show(pool, 10, 10);
+            var second = a.Show(pool, 10, 10);
+            Assert.True(!ReferenceEquals(first, second), "two buffers");
             Assert.True(a.Take(pool, 10, 10) is null, "both held");
-            Assert.True(a.Released(pool, first), "release");
-            Assert.True(first.Wl == a.Take(pool, 10, 10)!.Value.Wl, "the released one comes back");
+            a.Released(pool, first);
+            Assert.True(ReferenceEquals(first, a.Take(pool, 10, 10)), "the released one comes back");
         });
 
         t.Run("pool: extra buffers only when asked, up to the cap", () =>
         {
             var a = new FakeBuffers();
             var pool = new BufferPool(depth: 2, maxExtra: 1);
-            pool.Submitted(a.Take(pool, 10, 10)!.Value.Wl);
-            pool.Submitted(a.Take(pool, 10, 10)!.Value.Wl);
-            var extra = a.Take(pool, 10, 10, allowExtra: true);
+            a.Show(pool, 10, 10);
+            a.Show(pool, 10, 10);
+            var extra = a.Take(pool, 10, 10, most: pool.Depth + pool.MaxExtra);
             Assert.True(extra is not null, "one extra");
-            pool.Submitted(extra!.Value.Wl);
-            Assert.True(a.Take(pool, 10, 10, allowExtra: true) is null, "cap reached");
+            pool.Submit(extra!);
+            Assert.True(a.Take(pool, 10, 10, most: pool.Depth + pool.MaxExtra) is null, "cap reached");
         });
 
         t.Run("pool: a resize destroys free buffers now and busy ones on release", () =>
         {
             var a = new FakeBuffers();
             var pool = new BufferPool(depth: 2);
-            var busy = a.Take(pool, 100, 50)!.Value; pool.Submitted(busy.Wl);
-            var free = a.Take(pool, 100, 50)!.Value;
-            Assert.True(busy.Wl != free.Wl, "two buffers");
+            var busy = a.Show(pool, 100, 50);
+            var free = a.Take(pool, 100, 50)!;
+            Assert.True(!ReferenceEquals(busy, free), "two buffers");
 
-            var resized = a.Take(pool, 200, 80)!.Value;
+            var resized = a.Take(pool, 200, 80)!;
             Assert.Eq(200, resized.Width, "new size");
             Assert.True(a.WasDestroyed(free), "the free old buffer went at once");
             Assert.True(!a.WasDestroyed(busy), "the busy one waits for its release");
-            Assert.Eq(1, pool.RetiredCount, "retired");
+            Assert.Eq(1, FakeBuffers.Retired(pool), "retired");
 
-            Assert.True(a.Released(pool, busy), "release of the retired buffer");
+            a.Released(pool, busy);
             Assert.True(a.WasDestroyed(busy), "destroyed on release");
-            Assert.Eq(0, pool.RetiredCount, "nothing retired");
-            Assert.Eq(1, pool.Count, "only the new-size buffer is left");
+            Assert.Eq(0, FakeBuffers.Retired(pool), "nothing retired");
+            Assert.Eq(1, a.Live.Count, "only the new-size buffer is left");
         });
 
         t.Run("pool: retired buffers do not count against the new size's depth", () =>
         {
             var a = new FakeBuffers();
             var pool = new BufferPool(depth: 2);
-            pool.Submitted(a.Take(pool, 10, 10)!.Value.Wl);
-            pool.Submitted(a.Take(pool, 10, 10)!.Value.Wl);
-            var n1 = a.Take(pool, 20, 20)!.Value; pool.Submitted(n1.Wl);
+            a.Show(pool, 10, 10);
+            a.Show(pool, 10, 10);
+            a.Show(pool, 20, 20);
             var n2 = a.Take(pool, 20, 20);
             Assert.True(n2 is not null, "a second buffer at the new size although two old ones are held");
         });
@@ -99,38 +100,47 @@ internal static unsafe class HostTests
         {
             var a = new FakeBuffers();
             var pool = new BufferPool(depth: 2);
-            var held = a.Take(pool, 10, 10)!.Value; pool.Submitted(held.Wl);
+            var held = a.Show(pool, 10, 10);
             a.Take(pool, 20, 20);
-            Assert.Eq(1, pool.RetiredCount, "retired by the resize");
+            Assert.Eq(1, FakeBuffers.Retired(pool), "retired by the resize");
             a.Take(pool, 10, 10);
-            Assert.Eq(0, pool.RetiredCount, "back in rotation");
+            Assert.Eq(0, FakeBuffers.Retired(pool), "back in rotation: its size matches again");
             a.Released(pool, held);
             Assert.True(!a.WasDestroyed(held), "kept, not destroyed");
+            Assert.True(Contains(pool.FreeFirst, held), "and free to draw into");
         });
 
-        t.Run("pool: a release for an unknown buffer is ignored; clear destroys all", () =>
+        t.Run("pool: clear destroys every buffer, busy or not", () =>
         {
             var a = new FakeBuffers();
             var pool = new BufferPool(depth: 3);
-            var b = a.Take(pool, 10, 10)!.Value; pool.Submitted(b.Wl);
+            a.Show(pool, 10, 10);
             a.Take(pool, 10, 10);
-            Assert.True(!pool.Released(new WlBuffer(99)), "unknown");
             pool.Clear();
             a.DestroyDead(pool);
             Assert.Eq(0, a.Live.Count, "everything destroyed, busy or not");
-            Assert.Eq(0, pool.Count, "empty");
+            Assert.True(pool.FreeFirst is null && pool.BusyFirst is null, "empty");
         });
 
         t.Run("pool: it makes nothing and destroys nothing itself", () =>
         {
             var pool = new BufferPool(depth: 2);
-            Assert.Eq(BufferPool.Allocate, pool.Acquire(10, 10), "asks for a buffer");
-            int slot = pool.Add(new ShmBuffer { Wl = new WlBuffer(1), Width = 10, Height = 10 });
-            Assert.Eq(slot, pool.Acquire(10, 10), "the added buffer is free");
-            Assert.Eq(BufferPool.Allocate, pool.Acquire(20, 20), "a new size asks again");
-            var dead = pool.TakeDead();
-            Assert.Eq(1, dead.Length, "the old size's free buffer is handed back to destroy");
-            Assert.Eq(0, pool.TakeDead().Length, "once");
+            var made = pool.Acquire(10, 10, pool.Depth)!;
+            Assert.True(made.Wl.IsNull && made.Width == 10 && made.Height == 10, "handed out unmade, at the size asked");
+            Assert.True(ReferenceEquals(made, pool.Acquire(10, 10, pool.Depth)), "free until submitted, made or not");
+            pool.Acquire(20, 20, pool.Depth);
+            Assert.True(ReferenceEquals(made, pool.Dead), "a new size hands the old free one back to destroy");
+        });
+
+        t.Run("pool: a dead buffer's node is reused for the next one", () =>
+        {
+            var pool = new BufferPool(depth: 2);
+            var first = pool.Acquire(10, 10, pool.Depth)!;
+            pool.Acquire(20, 20, pool.Depth); // first is dead now
+            var dead = Sll.Pop(ref pool.Dead)!;
+            Sll.Push(ref pool.Unused, dead); // destroyed, as ShmBuffer.DestroyDead does
+            var next = pool.Acquire(30, 30, pool.Depth)!;
+            Assert.True(ReferenceEquals(first, next) && next.Width == 30, "the same node, at the new size");
         });
 
         // ── Configure handshake ──────────────────────────────────────────────
@@ -224,6 +234,12 @@ internal static unsafe class HostTests
         });
     }
 
+    private static bool Contains(ShmBuffer? first, ShmBuffer node)
+    {
+        foreach (var b in Sll.Each(first)) if (ReferenceEquals(b, node)) return true;
+        return false;
+    }
+
     // ── The probe ───────────────────────────────────────────────────────────
 
     private static WlShm _shm;
@@ -247,7 +263,6 @@ internal static unsafe class HostTests
         Assert.True(display != 0, "connect");
         var registryListener = WlRegistry.Listener.Create(new() { Global = &OnGlobal });
         var shmListener = WlShm.Listener.Create(new() { Format = &OnFormat });
-        var bufferListener = WlBuffer.Listener.Create(default);
         ShmBuffer? made = null;
         try
         {
@@ -272,7 +287,8 @@ internal static unsafe class HostTests
                     return box;
                 },
                 new WindowFrame(64, 48, 1f, 60f));
-            var buffer = ShmBuffer.FromShm(_shm, 64, 48, bufferListener, null);
+            var buffer = new ShmBuffer { Width = 64, Height = 48 }; // on no pool: its release goes nowhere
+            ShmBuffer.Make(buffer, _shm);
             made = buffer;
             runtime.Step();
             skia.Draw(runtime.DrawList, buffer.Pixels);
@@ -293,7 +309,6 @@ internal static unsafe class HostTests
             WaylandNative.wl_display_disconnect(display);
             WlRegistry.Listener.Free(registryListener);
             WlShm.Listener.Free(shmListener);
-            WlBuffer.Listener.Free(bufferListener);
         }
     }
 }

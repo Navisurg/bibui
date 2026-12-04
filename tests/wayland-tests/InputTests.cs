@@ -449,12 +449,12 @@ internal static unsafe class InputTests
 
         t.Run("pointer: before version 5 every event is its own frame", () =>
         {
+            // As the listener table for an old pointer calls it: each event, then its frame.
             var (f, ev) = Pointer();
-            f.Framed = false;
-            f.Enter(1, 2);
-            f.Motion(3, 4);
-            f.Button(BTN_LEFT, true);
-            f.AxisValue(false, 10f);
+            f.Enter(1, 2); f.Frame();
+            f.Motion(3, 4); f.Frame();
+            f.Button(BTN_LEFT, true); f.Frame();
+            f.AxisValue(false, 10f); f.Frame();
             Assert.Eq("MouseMove 1,2; MouseMove 3,4; MouseDown Left 3,4; Scroll 0,-1 @3,4", Describe(ev));
         });
     }

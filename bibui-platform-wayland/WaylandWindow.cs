@@ -106,9 +106,9 @@ public sealed unsafe class WaylandWindow : IDisposable
     /// </summary>
     public Bibui.Core.Draw.CpuTarget Cpu { get; } = new();
 
-    // The buffer Cpu points at, between BeginDraw and EndDraw, when it took one.
-    private ShmBuffer _buffer;
-    private bool _hasBuffer;
+    // The buffer Cpu points at, between BeginDraw and EndDraw; null when every
+    // buffer was the compositor's and Cpu points at memory nothing shows.
+    private ShmBuffer? _drawing;
 
     /// <summary>
     /// What the keyboard and mouse did since the last frame, in order, handed over
@@ -136,7 +136,7 @@ public sealed unsafe class WaylandWindow : IDisposable
     // What the compositor asked for, and what is drawn.
     private ToplevelConfigure _configure = new();
     private uint? _ackSerial;
-    private int _logicalW, _logicalH, _fbW, _fbH;
+    private int _logicalW, _logicalH;
 
     // A frame the window owes: a configure to answer, a new size or scale, a
     // frame that found no buffer free. OnRefresh is called for it from GetEvents.
@@ -210,10 +210,10 @@ public sealed unsafe class WaylandWindow : IDisposable
         && WaylandNative.IsAvailable;
 
     /// <summary>Framebuffer size in physical px.</summary>
-    public int FramebufferWidth => _fbW;
+    public int FramebufferWidth => SurfaceScale.Physical(_logicalW, _scale120);
 
     /// <inheritdoc cref="FramebufferWidth"/>
-    public int FramebufferHeight => _fbH;
+    public int FramebufferHeight => SurfaceScale.Physical(_logicalH, _scale120);
 
     /// <summary>Physical px per logical px: the scale the frame is drawn at.</summary>
     public float Scale => SurfaceScale.ToFactor(_scale120);
@@ -222,7 +222,7 @@ public sealed unsafe class WaylandWindow : IDisposable
     public float RefreshRate => _scale.RefreshHz is > 0f and var hz ? hz : 60f;
 
     /// <summary>This frame's window, for <c>runtime.BeginBuild(window.Frame, window.Events)</c>.</summary>
-    public WindowFrame Frame => new(Math.Max(1, _fbW), Math.Max(1, _fbH), Scale, RefreshRate);
+    public WindowFrame Frame => new(Math.Max(1, FramebufferWidth), Math.Max(1, FramebufferHeight), Scale, RefreshRate);
 
     /// <summary>
     /// True: <see cref="GetEvents"/> without waiting waits for the compositor's
@@ -260,7 +260,6 @@ public sealed unsafe class WaylandWindow : IDisposable
         _closing = false;
         _listenerError = null;
         _configure = new ToplevelConfigure();
-        _fbW = _fbH = 0;
         _scale120 = SurfaceScale.One;
         _queue.Clear();
         _self = GCHandle.Alloc(this);
@@ -304,6 +303,7 @@ public sealed unsafe class WaylandWindow : IDisposable
         // otherwise, and a zero in the configure means "keep this".
         _logicalW = Math.Max(options.Width, _options.MinWidth);
         _logicalH = Math.Max(options.Height, _options.MinHeight);
+        _scale.SurfaceSized(_logicalW, _logicalH, _scale120); // the viewport's destination, before the first configure
         _open = true;
 
         // The initial commit, with no buffer, asks for the first configure;
@@ -327,8 +327,12 @@ public sealed unsafe class WaylandWindow : IDisposable
         {
             if (_display != 0)
             {
-                _pool?.Clear();
-                DestroyDeadBuffers();
+                if (_pool is not null)
+                {
+                    _pool.Clear();
+                    ShmBuffer.DestroyDead(_pool);
+                    ShmBuffer.FreeNodes(_pool);
+                }
                 if (!_frameCallback.IsNull) _frameCallback.DestroyProxy();
                 if (!_decoration.IsNull) _decoration.Destroy();
                 if (!_toplevel.IsNull) _toplevel.Destroy();
@@ -350,6 +354,7 @@ public sealed unsafe class WaylandWindow : IDisposable
         {
             _display = 0;
             _pool = null;
+            _drawing = null;
             _frameCallback = default; _decoration = default; _toplevel = default; _xdgSurface = default; _surface = default;
             _decorationManager = default; _wmBase = default; _shm = default; _compositor = default; _registry = default;
             _ackSerial = null;
@@ -440,39 +445,31 @@ public sealed unsafe class WaylandWindow : IDisposable
     /// </summary>
     internal void AcquireBuffer()
     {
-        int slot = _pool is null || _closing ? BufferPool.None : AcquireSlot(allowExtra: false);
-        if (slot == BufferPool.None && _pool is not null && !_closing)
+        _drawing = _pool is null || _closing ? null : Acquire(_pool, _pool.Depth);
+        if (_drawing is null && _pool is not null && !_closing)
         {
             WaitFor(Until.FreeBuffer);
-            slot = AcquireSlot(allowExtra: true);
+            _drawing = Acquire(_pool, _pool.Depth + _pool.MaxExtra);
         }
-        if (slot == BufferPool.None || _closing)
+        if (_closing) _drawing = null;
+        if (_drawing is null)
         {
-            _hasBuffer = false;
-            Cpu.Pixels = Unshown(_fbW, _fbH);
+            Cpu.Pixels = Unshown(FramebufferWidth, FramebufferHeight);
             _redraw = true;
             return;
         }
-        _buffer = _pool!.BufferAt(slot);
-        _hasBuffer = true;
-        Cpu.Pixels = _buffer.Pixels;
+        Cpu.Pixels = _drawing.Pixels;
     }
 
-    // A free buffer of the framebuffer's size, made when the pool says to; the
+    // A buffer of the framebuffer's size from the pool, made if the pool hands
+    // it out unmade, while fewer than `most` of that size are busy. The
     // buffers a resize retired are destroyed first.
-    private int AcquireSlot(bool allowExtra)
+    private ShmBuffer? Acquire(BufferPool pool, int most)
     {
-        int slot = _pool!.Acquire(_fbW, _fbH, allowExtra);
-        DestroyDeadBuffers();
-        if (slot == BufferPool.Allocate)
-            slot = _pool.Add(ShmBuffer.FromShm(_shm, _fbW, _fbH, BufferListener, (void*)GCHandle.ToIntPtr(_self)));
-        return slot;
-    }
-
-    private void DestroyDeadBuffers()
-    {
-        if (_pool is null) return;
-        foreach (ref readonly var dead in _pool.TakeDead()) ShmBuffer.Destroy(dead);
+        var buffer = pool.Acquire(FramebufferWidth, FramebufferHeight, most);
+        ShmBuffer.DestroyDead(pool);
+        if (buffer is { Wl.IsNull: true }) ShmBuffer.Make(buffer, _shm);
+        return buffer;
     }
 
     // Memory the size of a frame that is drawn into and not shown: what a renderer
@@ -507,9 +504,8 @@ public sealed unsafe class WaylandWindow : IDisposable
     /// <summary>Shows the buffer <see cref="AcquireBuffer"/> took: acks a configure, attaches, damages and commits. Nothing when it took none.</summary>
     internal void Commit()
     {
-        if (!_hasBuffer || _display == 0 || _pool is null) return;
-        var buffer = _buffer;
-        _hasBuffer = false;
+        if (_drawing is not { } buffer || _display == 0 || _pool is null) return;
+        _drawing = null;
         if (_ackSerial is uint serial)
         {
             _xdgSurface.AckConfigure(serial);
@@ -522,9 +518,8 @@ public sealed unsafe class WaylandWindow : IDisposable
         else _surface.Damage(0, 0, _logicalW, _logicalH);
         _frameCallback = _surface.Frame();
         _frameCallback.AddListener(FrameListener, (void*)GCHandle.ToIntPtr(_self));
-        _scale.BeforeCommit(_logicalW, _logicalH, _scale120); // viewport destination / buffer scale
         _surface.Commit();
-        _pool.Submitted(buffer.Wl);
+        _pool.Submit(buffer);
         WaylandNative.wl_display_flush(_display);
     }
 
@@ -541,19 +536,21 @@ public sealed unsafe class WaylandWindow : IDisposable
         if (!_configure.HasPending) return;
         var c = _configure.Take(_logicalW, _logicalH, _options.MinWidth, _options.MinHeight);
         _ackSerial = c.Serial;
+        bool resized = c.Width != _logicalW || c.Height != _logicalH;
         _logicalW = c.Width;
         _logicalH = c.Height;
-        ApplySize();
+        if (resized || ScaleChanged) ApplySize();
         _redraw = true;
     }
 
     // ── Buffer size and scale ─────────────────────────────────────────────────
     // The one place the framebuffer is sized. Logical size from the configure,
     // scale from WaylandScaleAndCursor (fractional, else integer, else 1); the
-    // buffer is round(logical × scale) (FramebufferSize), drawn at that size and
-    // scale (Frame), and presented at the logical size through the viewport
-    // (BeforeCommit in Commit). A change of either owes a frame, and the pool
-    // retires the old size's buffers as the compositor releases them.
+    // buffer is round(logical × scale) (FramebufferWidth, derived from the two),
+    // drawn at that size and scale (Frame), and presented at the logical size
+    // through the viewport, which is told on every change of either and takes
+    // it with the next commit. A change owes a frame, and the pool retires the
+    // old size's buffers as the compositor releases them.
 
     private uint _scale120 = SurfaceScale.One;
 
@@ -563,16 +560,12 @@ public sealed unsafe class WaylandWindow : IDisposable
     internal static (int W, int H) FramebufferSize(int logicalW, int logicalH, uint scale120) =>
         (SurfaceScale.Physical(logicalW, scale120), SurfaceScale.Physical(logicalH, scale120));
 
-    /// <summary>Takes a new buffer size or scale, and owes a frame for it.</summary>
+    /// <summary>The logical size or the wanted scale changed: takes the scale, tells the surface how its buffer maps onto it, and owes a frame.</summary>
     private void ApplySize()
     {
-        uint scale120 = _scale.Wanted120;
-        var (fbW, fbH) = FramebufferSize(_logicalW, _logicalH, scale120);
-        if (fbW == _fbW && fbH == _fbH && scale120 == _scale120) return;
-        bool scaleChanged = scale120 != _scale120;
-        _fbW = fbW;
-        _fbH = fbH;
-        _scale120 = scale120;
+        bool scaleChanged = ScaleChanged;
+        _scale120 = _scale.Wanted120;
+        _scale.SurfaceSized(_logicalW, _logicalH, _scale120);
         if (scaleChanged) _scale.OnScaleApplied();
         _redraw = true;
     }
@@ -632,7 +625,7 @@ public sealed unsafe class WaylandWindow : IDisposable
     private bool Reached(Until until) => _closing || until switch
     {
         Until.FrameCallback => _frameCallback.IsNull || _configure.HasPending,
-        _ => _pool is null || _pool.BusyCount < _pool.Count,
+        _ => _pool is null || _pool.FreeFirst is not null,
     };
 
     /// <summary>Dispatches until <paramref name="until"/> is reached or <see cref="WaylandHostOptions.FrameWait"/> has passed.</summary>
@@ -674,8 +667,6 @@ public sealed unsafe class WaylandWindow : IDisposable
         XdgToplevel.Listener.Create(new() { Configure = &OnToplevelConfigure, Close = &OnClose, ConfigureBounds = &OnConfigureBounds });
     private static readonly WlCallback.Listener* FrameListener =
         WlCallback.Listener.Create(new() { Done = &OnFrameDone });
-    private static readonly WlBuffer.Listener* BufferListener =
-        WlBuffer.Listener.Create(new() { Release = &OnBufferRelease });
 
     [UnmanagedCallersOnly]
     private static void OnGlobal(void* data, WlRegistry registry, uint name, byte* ifacePtr, uint version)
@@ -745,14 +736,6 @@ public sealed unsafe class WaylandWindow : IDisposable
         var h = Host(data);
         if (h._frameCallback == callback) h._frameCallback = default;
         callback.DestroyProxy(); // done is a destructor event
-    }
-
-    [UnmanagedCallersOnly]
-    private static void OnBufferRelease(void* data, WlBuffer buffer)
-    {
-        var h = Host(data);
-        if (h._pool is null || !h._pool.Released(buffer)) return;
-        h.DestroyDeadBuffers(); // a retired buffer dies on its release
     }
 
     // ── The module: open, then bracket every frame's drawing ────────────────

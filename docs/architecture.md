@@ -227,15 +227,23 @@ itself, so it has two:
     key events through libxkbcommon (`XkbKeyboard`), become `WindowEvent`s on
     the queue; key repeat is a schedule (`KeyRepeat`) timed by a timerfd.
   - The xdg configure handshake (`ToplevelConfigure`) and the preferred scale
-    (`ScaleState`) become the frame's size and scale, and so its buffer size.
-  - The buffer pool (`BufferPool`) answers which `wl_shm` buffer to draw into,
-    and hands back the buffers to make or destroy as data; the window does
-    both, then attaches, damages and commits.
+    (`ScaleState`) become the window's logical size and scale; the buffer
+    size is derived from the two. Each output is a node whose list says
+    whether the surface is on it (entered or elsewhere), and the scale and
+    refresh rate are derived from the entered list.
+  - Buffers (`ShmBuffer`) are nodes, and a buffer's state is the list of the
+    `BufferPool` it is on: free, busy (the compositor's until it releases
+    it), dead (to destroy), unused (to reuse). A buffer of another size than
+    the window's is retired by that fact alone. The pool hands out a buffer
+    unmade for the window to make, and the window destroys the dead ones; a
+    release's listener data is its node.
   - The wanted cursor (`CursorState`) becomes what to show (`CursorShow`),
     sent by cursor-shape-v1 or an XCursor theme, chosen by an enum.
-  - The clipboard's offers (`SelectionOffers`) become what to paste; its
-    requests go through one hook struct (`ClipboardWire`), which tests fill
-    with a fake, and a paste is read onto the scratch arena.
+  - The clipboard's offers are nodes too (`SelectionOffers`: alive, dead,
+    unused), each holding the best text type it lists; the selection's
+    becomes what to paste. The clipboard's requests go through one hook
+    struct (`ClipboardWire`), which tests fill with a fake, and a paste is
+    read onto the scratch arena in chunks.
 
   Each of those is tested without a compositor in `tests/wayland-tests`.
 

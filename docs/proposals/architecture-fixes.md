@@ -38,8 +38,9 @@ used to say what something *is* or *can do*: no `IDrawable`, `IKeyboard`,
 
 F4 is its own PR (managed rasteriser). F2 and F3, the Wayland platform's
 interfaces, are fixed: its parts (input, clipboard, scale and cursor) are
-fields of the window, called directly; the buffer pool hands back what to make
-and destroy as data; the cursor's route is an enum; and the clipboard's
+fields of the window, called directly; buffers are nodes whose state is the
+list of the pool they are on, and the window makes and destroys them; the
+cursor's route is an enum; and the clipboard's
 requests are a hook struct (`ClipboardWire`), which the tests fill with a fake.
 `IWlProxy<TSelf>` in the generated bindings stays: it is a type constraint.
 
