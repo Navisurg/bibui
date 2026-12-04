@@ -2,7 +2,8 @@ using System.Diagnostics;
 
 namespace Bibui.Stdlib;
 
-// Intrusive lists over indices. Nodes are structs in one span (an arena slice,
+// Intrusive lists over indices (class nodes linked by reference are in
+// ClassLists.cs). Nodes are structs in one span (an arena slice,
 // an array), and a node's links are int indices into that span. Index 0 is
 // nil, "no node": slot 0 of the span is a nil node that stays zeroed and is
 // never on a list. So a link of 0 ends a list, a list whose first is 0 is
@@ -46,7 +47,7 @@ public interface IDllNode<T> : ISllNode<T> where T : struct, IDllNode<T>
 }
 
 /// <summary>A singly linked stack, by its first node: what a free list is.</summary>
-public static class Sll
+public static partial class Sll
 {
     /// <summary>Puts node <paramref name="node"/> in front of <paramref name="first"/>.</summary>
     public static void Push<T>(Span<T> nodes, ref int first, int node) where T : struct, ISllNode<T>
@@ -101,7 +102,7 @@ public static class Sll
 }
 
 /// <summary>A doubly linked list, by its first and last nodes.</summary>
-public static class Dll
+public static partial class Dll
 {
     /// <summary>Appends node <paramref name="node"/> after <paramref name="last"/>.</summary>
     public static void PushBack<T>(Span<T> nodes, ref int first, ref int last, int node) where T : struct, IDllNode<T>

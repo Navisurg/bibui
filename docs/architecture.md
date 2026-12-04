@@ -543,7 +543,13 @@ The arena, the scratch arena and the few functions intrusive lists need live in
   on a list, so `default` is an empty list and nothing checks for null. A node
   type names its links through `ISllNode<T>` / `IDllNode<T>`, and `Sll` and
   `Dll` push, pop, remove and walk; `Sll.NodeFromFreeList` reuses a freed node
-  before taking a new slot.
+  before taking a new slot. These are for memory on an arena and for native
+  interop.
+- Class nodes are fine when they are `sealed` and reused through a free list.
+  Their links are references (`null` for none), as auto-properties named
+  through `ISllClassNode<T>` / `IDllClassNode<T>`, so `node.Next.Next` reads
+  directly; the same `Sll` and `Dll` functions take them, and
+  `Sll.NodeFromFreeList` allocates only when the free list is empty.
 
 None of it needs `unsafe` from the caller (rule M6).
 

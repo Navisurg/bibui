@@ -1,6 +1,6 @@
 // Tests of bibui-stdlib: the arena (push, slices, pop, alignment, capacity,
-// the zero arena), scratch scopes, and the intrusive lists over indices (push,
-// pop, remove, iterate, reuse through a free list). Run with:
+// the zero arena), scratch scopes, and the intrusive lists, over indices and
+// of class nodes (push, pop, remove, iterate, reuse through a free list). Run with:
 // dotnet run --project tests/stdlib-tests
 //
 // Prints what failed and exits non-zero. The tests use the safe API only,
@@ -470,6 +470,152 @@ Run("nodes on an arena, kept by a slice across scopes", () =>
     arena.Release();
 });
 
+// ---- Class lists ------------------------------------------------------------
+
+Console.WriteLine("Class lists");
+
+string Names(Box? first)
+{
+    var s = "";
+    foreach (Box node in Sll.Each(first)) s += (s.Length == 0 ? "" : ",") + node.Value;
+    return s;
+}
+
+string NamesBackward(Box? last)
+{
+    var s = "";
+    for (Box? node = last; node is not null; node = node.Prev) s += (s.Length == 0 ? "" : ",") + node.Value;
+    return s;
+}
+
+Box[] MakeBoxes(int n)
+{
+    var boxes = new Box[n];
+    for (int i = 0; i < n; i++) boxes[i] = new Box { Value = i + 1 };
+    return boxes;
+}
+
+Run("the empty class list is null", () =>
+{
+    Box? first = null;
+    Eq("", Names(first), "Each over null");
+    True(Sll.Pop(ref first) is null, "Pop of an empty stack returned a node");
+});
+
+Run("Dll.PushBack appends class nodes, and Next.Next reads directly", () =>
+{
+    Box? first = null, last = null;
+    foreach (var box in MakeBoxes(4)) Dll.PushBack(ref first, ref last, box);
+    Eq("1,2,3,4", Names(first), "forward");
+    Eq("4,3,2,1", NamesBackward(last), "backward");
+    Eq(3, first?.Next?.Next?.Value ?? 0, "first.Next.Next");
+    True(first!.Prev is null && last!.Next is null, "the ends are not null");
+});
+
+Run("Dll.Remove unlinks the first, a middle, the last and the only class node", () =>
+{
+    Box? first = null, last = null;
+    var boxes = MakeBoxes(5);
+    foreach (var box in boxes) Dll.PushBack(ref first, ref last, box);
+
+    Dll.Remove(ref first, ref last, boxes[2]);
+    Eq("1,2,4,5", Names(first), "after removing a middle node");
+    Eq("5,4,2,1", NamesBackward(last), "backward after removing a middle node");
+    True(boxes[2].Next is null && boxes[2].Prev is null, "a removed node kept its links");
+
+    Dll.Remove(ref first, ref last, boxes[0]);
+    Eq("2,4,5", Names(first), "after removing the first");
+    True(first == boxes[1], "first");
+
+    Dll.Remove(ref first, ref last, boxes[4]);
+    Eq("2,4", Names(first), "after removing the last");
+    True(last == boxes[3], "last");
+    Eq("4,2", NamesBackward(last), "backward after removing the last");
+
+    Dll.Remove(ref first, ref last, boxes[1]);
+    Dll.Remove(ref first, ref last, boxes[3]);
+    True(first is null && last is null, "the list is not empty after removing every node");
+});
+
+Run("Sll.Push and Sll.Pop of class nodes are last in, first out", () =>
+{
+    Box? stack = null;
+    foreach (var box in MakeBoxes(3)) Sll.Push(ref stack, box);
+    Eq("3,2,1", Names(stack), "the stack");
+    Box? popped = Sll.Pop(ref stack);
+    Eq(3, popped?.Value ?? 0, "the popped node");
+    True(popped!.Next is null, "a popped node kept its Next");
+    Eq("2,1", Names(stack), "the stack after a pop");
+});
+
+Run("Each lets the loop move the class node it is on to another list", () =>
+{
+    Box? first = null, last = null, free = null;
+    foreach (var box in MakeBoxes(4)) Dll.PushBack(ref first, ref last, box);
+    foreach (Box node in Sll.Each(first))
+    {
+        if (node.Value % 2 == 0)
+        {
+            Dll.Remove(ref first, ref last, node);
+            Sll.Push(ref free, node);
+        }
+    }
+    Eq("1,3", Names(first), "the live list");
+    Eq("4,2", Names(free), "the free list");
+});
+
+Run("a class node from the free list is the freed one; a new one only when it is empty", () =>
+{
+    Box? first = null, last = null, free = null;
+    Box a = Sll.NodeFromFreeList(ref free);
+    a.Value = 1;
+    Dll.PushBack(ref first, ref last, a);
+    Box b = Sll.NodeFromFreeList(ref free);
+    Dll.PushBack(ref first, ref last, b);
+    True(a != b, "two nodes from an empty free list are the same");
+
+    Dll.Remove(ref first, ref last, a);
+    Sll.Push(ref free, a);
+    Box reused = Sll.NodeFromFreeList(ref free);
+    True(reused == a, "the node from the free list is not the freed one");
+    True(reused.Next is null && reused.Prev is null, "the reused node kept links");
+    True(free is null, "the free list is not empty");
+    True(Sll.NodeFromFreeList(ref free) != a, "an empty free list handed out a live node");
+});
+
+Run("class-list push, pop, remove, iterate and reuse allocate no managed memory", () =>
+{
+    Box? first = null, last = null, free = null;
+    foreach (var box in MakeBoxes(100)) Sll.Push(ref free, box);
+
+    void Work()
+    {
+        for (int i = 0; i < 100; i++)
+        {
+            Box node = Sll.NodeFromFreeList(ref free);
+            node.Value = i;
+            Dll.PushBack(ref first, ref last, node);
+        }
+        int sum = 0;
+        foreach (Box node in Sll.Each(first)) sum += node.Value;
+        while (first is not null)
+        {
+            Box node = first;
+            Dll.Remove(ref first, ref last, node);
+            Sll.Push(ref free, node);
+        }
+        Box? stack = null;
+        Sll.Push(ref stack, Sll.Pop(ref free)!);
+        Sll.Push(ref free, Sll.Pop(ref stack)!);
+        if (sum != 4950) throw new Exception($"sum {sum}");
+    }
+
+    Work();
+    long before = GC.GetAllocatedBytesForCurrentThread();
+    for (int i = 0; i < 10; i++) Work();
+    Eq(0L, GC.GetAllocatedBytesForCurrentThread() - before, "bytes allocated");
+});
+
 // ---- No garbage -------------------------------------------------------------
 
 Console.WriteLine("Allocation");
@@ -530,6 +676,14 @@ record struct Item : IDllNode<Item>
 
     public static ref int NextOf(ref Item node) => ref node.Next;
     public static ref int PrevOf(ref Item node) => ref node.Prev;
+}
+
+/// <summary>A class node, as TextureNode would declare itself: sealed, links as auto-properties, null for none.</summary>
+sealed class Box : IDllClassNode<Box>
+{
+    public Box? Next { get; set; }
+    public Box? Prev { get; set; }
+    public int Value;
 }
 
 /// <summary>A struct aligned to 8 whose fields do not add up to a multiple of 8.</summary>

@@ -210,9 +210,11 @@ native code comes from an arena, not from an allocation per call.
 **M5. Prefer nodes that carry their own links over collections that wrap
 them.** A node type has its `Next` (and `Prev` where needed); a list is its
 first and last node. Then it is plain which arena a node lives on, which list
-it is in, and a freed node goes on a free list to be reused.
+it is in, and a freed node goes on a free list to be reused. Class nodes are
+fine when they are `sealed` and reused through a free list; struct nodes with
+index links are for memory on an arena and for native interop.
 - *Breaks it:* a `List<T>` of nodes that already form a list; a node allocated
-  again instead of reused from a free list.
+  again instead of reused from a free list; a class node that is not sealed.
 - *Advice.* → [Don't Rely on the GC](architecture.md#dont-rely-on-the-gc)
 
 **M6. Unsafe calls and native resources are fine inside bibui, but the
