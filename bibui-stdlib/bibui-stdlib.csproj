@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- bibui-stdlib: the bottom layer. C-style helpers several bibui projects
+       want: the arena, the scratch arena, and the functions intrusive lists
+       need. Depends on nothing in bibui and nothing outside .NET, so any
+       project may reference it. Not a package yet: it becomes one with the
+       first package that references it (the Wayland platform). -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>Bibui.Stdlib</AssemblyName>
+    <RootNamespace>Bibui.Stdlib</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IsAotCompatible>true</IsAotCompatible>
+    <!-- The arena hands out native memory by pointer; list nodes link by pointer. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+</Project>

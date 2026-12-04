@@ -100,7 +100,7 @@ bibui-apps               the loop that joins one platform and one renderer,
                          chosen at compile time
 
 bibui-stdlib             below every layer: arenas, intrusive lists and other
-                         C-style helpers any project may use (target: #139)
+                         C-style helpers any project may use
 ```
 
 Arrows point from a layer to the layers below it. Input comes back up as data
@@ -530,7 +530,8 @@ which arena a node lives on, which list it is in, and what happens when it is
 freed: it goes on a free list and the next node of its kind reuses it.
 
 The arena, the scratch arena and the few functions intrusive lists need live in
-`bibui-stdlib`, at the bottom of the layers (target: #139).
+`bibui-stdlib`, at the bottom of the layers: `Arena`, `Scratch`, and `Sll` and
+`Dll` over node types that declare their links (`ISllNode`, `IDllNode`).
 
 ## Code Style
 
