@@ -349,8 +349,11 @@ public static class Scanner
         if (m.Since > 1)
             w.Line($"if (v < {m.Since}) throw WaylandNative.TooOld(\"{i.Name}.{m.Name}\", {m.Since}, v);");
         w.Line($"WlArgument* a = stackalloc WlArgument[{Math.Max(slot, 1)}];");
-        foreach (var s in strings) w.Line($"byte* {s}Utf8 = WlUtf8.Alloc({s});");
-        if (strings.Count > 0) { w.Line("try"); w.Open(); }
+        // A string argument is UTF-8 on the thread's scratch arena for the
+        // length of the call (rule M4): nothing is allocated per request.
+        if (strings.Count > 0) w.Line("using var scratch = global::Bibui.Stdlib.Scratch.Begin();");
+        foreach (var s in strings) w.Line($"fixed (byte* {s}Utf8 = WlUtf8.Push(scratch.Arena, {s}))");
+        if (strings.Count > 0) w.Open();
         foreach (var f in fills) w.Line(f);
 
         string iface = untypedNewId ? "T.Interface" : newId?.Interface is { } t ? $"WaylandInterfaces.{t}" : "null";
@@ -362,14 +365,7 @@ public static class Scanner
         else if (returnProxy is not null) w.Line($"return new {returnProxy}({call});");
         else w.Line($"{call};");
 
-        if (strings.Count > 0)
-        {
-            w.Close();
-            w.Line("finally");
-            w.Open();
-            foreach (var s in strings) w.Line($"WlUtf8.Free({s}Utf8);");
-            w.Close();
-        }
+        if (strings.Count > 0) w.Close();
         w.Close();
     }
 

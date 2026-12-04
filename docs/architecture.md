@@ -203,9 +203,42 @@ platform or build a new one that fits the platform.
 
 #### Layers
 
-Each platform simply has a single layer that translates platform events into bibui events.
-The implementation is different for each platform, and the details don't matter.
-    
+A platform translates the OS's events into `WindowEvent`s and the window's
+state into a `WindowFrame`; how it is built inside differs from platform to
+platform. The Silk platform is one layer over GLFW. The Wayland platform
+([bibui-platform-wayland](../bibui-platform-wayland)) talks to the compositor
+itself, so it has two:
+
+- **Protocol**: typed proxies and listener tables generated from the protocol
+  XML (`tools/wayland-scanner`), over libwayland-client. A request's string
+  argument is UTF-8 on the thread's scratch arena for the length of the call,
+  and the interface tables are pushed once on an arena that lives as long as
+  the process (both from `bibui-stdlib`).
+- **The window** (`WaylandWindow`): one class that holds the connection, the
+  surface and the queue of `WindowEvent`s, with its parts as fields, each
+  binding its own globals: input (`WaylandInput`), the clipboard
+  (`WaylandClipboard`), and scale and the cursor (`WaylandScaleAndCursor`).
+  Listeners record what the compositor said into plain state, and send only
+  what the protocol wants at once (a pong, the cursor on a pointer enter,
+  destroying a released old buffer or a superseded offer). That state is
+  turned into what bibui and the compositor take, input as its events arrive
+  and the rest by the loop, never by a call into the runtime:
+  - wl_pointer events, gathered per `wl_pointer.frame` (`PointerFrame`), and
+    key events through libxkbcommon (`XkbKeyboard`), become `WindowEvent`s on
+    the queue; key repeat is a schedule (`KeyRepeat`) timed by a timerfd.
+  - The xdg configure handshake (`ToplevelConfigure`) and the preferred scale
+    (`ScaleState`) become the frame's size and scale, and so its buffer size.
+  - The buffer pool (`BufferPool`) answers which `wl_shm` buffer to draw into,
+    and hands back the buffers to make or destroy as data; the window does
+    both, then attaches, damages and commits.
+  - The wanted cursor (`CursorState`) becomes what to show (`CursorShow`),
+    sent by cursor-shape-v1 or an XCursor theme, chosen by an enum.
+  - The clipboard's offers (`SelectionOffers`) become what to paste; its
+    requests go through one hook struct (`ClipboardWire`), which tests fill
+    with a fake, and a paste is read onto the scratch arena.
+
+  Each of those is tested without a compositor in `tests/wayland-tests`.
+
 #### What crosses its boundaries
 
 - **Out, to core:** `WindowEvent`s for what happened, and the `WindowFrame`

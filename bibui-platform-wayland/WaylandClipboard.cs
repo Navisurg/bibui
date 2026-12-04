@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using Bibui.Platform.Wayland.Protocol;
+using Bibui.Stdlib;
 
 namespace Bibui.Platform.Wayland;
 
@@ -79,60 +80,67 @@ internal sealed class SelectionOffers
         return all;
     }
 
-    /// <summary>The selection's best text mime type, or null when it offers no text (or there is none).</summary>
-    public string? PasteMime()
+    /// <summary>The selection's best text mime type, as the offer spelled it; empty when it offers no text (or there is none).</summary>
+    public string PasteMime()
     {
-        if (Current == 0) return null;
+        if (Current == 0) return "";
         var offered = _mimes[Current];
         foreach (var want in TextMimes)
             foreach (var m in offered)
                 if (string.Equals(m, want, StringComparison.OrdinalIgnoreCase)) return m;
-        return null;
+        return "";
     }
 }
 
+// What the clipboard asks of the protocol, by proxy handle. Each is a hook in
+// ClipboardWire.
+internal delegate nint CreateSourceHook(ReadOnlySpan<string> mimes);
+internal delegate void SetSelectionHook(nint source, uint serial);
+internal delegate void DestroySourceHook(nint source);
+internal delegate void ReceiveHook(nint offer, string mime, int fd);
+internal delegate void DestroyOfferHook(nint offer);
+internal delegate void FlushHook();
+internal delegate void DispatchHook();
+
 /// <summary>
-/// What <see cref="WaylandClipboard"/> asks of the protocol, by proxy handle.
-/// The live one speaks wl_data_device; tests give it a fake, so nothing they
-/// do reaches the session's real selection.
+/// The requests <see cref="WaylandClipboard"/> sends, as hooks set up once. The
+/// live ones speak wl_data_device (the clipboard's own, and the window's flush
+/// and dispatch); a test sets its own, so nothing it does reaches the session's
+/// real selection. A hook left null does nothing: a create without one makes no
+/// source (0).
 /// </summary>
-internal interface IClipboardWire
+internal struct ClipboardWire
 {
-    /// <summary>True once a data device exists (a manager and a seat were bound).</summary>
-    bool Ready { get; }
+    /// <summary>A new wl_data_source offering the mimes, listened on.</summary>
+    public CreateSourceHook? CreateSource;
+    public SetSelectionHook? SetSelection;
+    public DestroySourceHook? DestroySource;
 
-    /// <summary>A new wl_data_source offering <paramref name="mimes"/>, listened on.</summary>
-    nint CreateSource(IReadOnlyList<string> mimes);
-
-    void SetSelection(nint source, uint serial);
-    void DestroySource(nint source);
-
-    /// <summary>wl_data_offer.receive: asks the offer's owner to write <paramref name="mime"/> into <paramref name="fd"/>.</summary>
-    void Receive(nint offer, string mime, int fd);
-
-    void DestroyOffer(nint offer);
+    /// <summary>wl_data_offer.receive: asks the offer's owner to write the mime into the fd.</summary>
+    public ReceiveHook? Receive;
+    public DestroyOfferHook? DestroyOffer;
 
     /// <summary>Sends what is queued to the compositor.</summary>
-    void Flush();
+    public FlushHook? Flush;
 
     /// <summary>Dispatches what has arrived, without waiting: a paste's wait keeps answering pings.</summary>
-    void Dispatch();
+    public DispatchHook? Dispatch;
 }
 
 /// <summary>
-/// The session clipboard, through wl_data_device_manager and
-/// wl_data_device, as an <see cref="IWaylandFeature"/>.
+/// The session clipboard, through wl_data_device_manager and wl_data_device.
 ///
 /// <list type="bullet">
 /// <item><b>Copy</b> creates a wl_data_source offering
 /// <see cref="SelectionOffers.TextMimes"/> and sets it as the selection with
-/// the latest input serial (<see cref="WaylandWindow.LastInputSerial"/>,
-/// which the input feature sets). Each <c>send</c> is served on a thread of
-/// its own, through a non-blocking fd with a stall bound, so a slow or absent
-/// reader never touches the frame loop. The text is encoded once, at copy.</item>
+/// the latest input serial, which the caller passes (the window's input keeps
+/// it). Each <c>send</c> is served on a thread of its own, through a
+/// non-blocking fd with a stall bound, so a slow or absent reader never
+/// touches the frame loop. The text is encoded once, at copy.</item>
 /// <item><b>Paste</b> reads the current selection's offer through a pipe:
-/// <c>receive</c>, flush, then read with <see cref="PasteTimeout"/>, dispatching
-/// the display between waits. The API is synchronous; this is the bound.</item>
+/// <c>receive</c>, flush, then read onto the scratch arena with
+/// <see cref="PasteTimeout"/>, dispatching the display between waits. The API
+/// is synchronous; this is the bound.</item>
 /// <item><b>Our own selection</b>: while our source is the selection (not yet
 /// <c>cancelled</c>), paste returns the text we copied without asking the
 /// compositor — no round trip through ourselves. <c>cancelled</c> (another
@@ -145,7 +153,7 @@ internal interface IClipboardWire
 /// <para>Primary selection (middle-click) is not here; see the follow-up on
 /// the board. Drag-and-drop offers are tracked only to be destroyed.</para>
 /// </summary>
-internal sealed unsafe class WaylandClipboard : IWaylandFeature
+internal sealed unsafe class WaylandClipboard
 {
     /// <summary>How long a paste waits for another client's text.</summary>
     public TimeSpan PasteTimeout { get; init; } = TimeSpan.FromMilliseconds(500);
@@ -153,61 +161,88 @@ internal sealed unsafe class WaylandClipboard : IWaylandFeature
     /// <summary>How long a copy's writer waits for a reader that has taken nothing.</summary>
     public TimeSpan SendStall { get; init; } = TimeSpan.FromSeconds(5);
 
-    private readonly Func<uint?> _serial;
-    private readonly IClipboardWire _wire;
+    /// <summary>The requests, set up once: the live ones by the window, a fake by a test.</summary>
+    public ClipboardWire Wire;
+
+    /// <summary>True once a data device exists to copy and paste through.</summary>
+    public bool HasDevice;
+
     private readonly SelectionOffers _offers = new();
 
     // Ours: the text we copied, its bytes, and the source that serves it (0
     // when the text never reached the session: no serial, or no device).
+    // NOTE: the bytes are a managed array, not arena memory: the threads
+    // serving sends keep them past a new copy, which drops ours.
     private string? _ownText;
     private byte[]? _ownBytes;
     private nint _ownSource;
     private bool _ownIsLocal;
 
+    // The live protocol objects: the manager, a wl_seat proxy of the
+    // clipboard's own (a second proxy for the seat input binds is fine), and
+    // the data device on them.
+    private WlDataDeviceManager _manager;
+    private WlSeat _seat;
+    private uint _seatName;
+    private WlDataDevice _device;
+    private GCHandle _self;
+
     /// <summary>Writers still running (for tests: a send finishes on its own thread).</summary>
     private int _sending;
     public int SendsInFlight => Volatile.Read(ref _sending);
 
-    /// <summary>The host's: binds wl_data_device_manager and a wl_seat of its own.</summary>
-    public WaylandClipboard(Func<uint?> lastInputSerial, Action dispatch, Action flush)
+    /// <summary>
+    /// The live clipboard: binds wl_data_device_manager and a wl_seat of its
+    /// own, and sends its requests on them. The window adds its flush and dispatch.
+    /// </summary>
+    public WaylandClipboard()
     {
-        _serial = lastInputSerial;
-        _wire = new WaylandWire(this, dispatch, flush);
+        Wire = new ClipboardWire
+        {
+            CreateSource = CreateLiveSource,
+            SetSelection = SetLiveSelection,
+            DestroySource = DestroyLiveSource,
+            Receive = ReceiveLive,
+            DestroyOffer = DestroyLiveOffer,
+        };
     }
 
-    /// <summary>Tests': over a fake wire.</summary>
-    internal WaylandClipboard(IClipboardWire wire, Func<uint?> lastInputSerial)
+    /// <summary>Tests': over a fake wire, with or without a device.</summary>
+    internal WaylandClipboard(ClipboardWire wire, bool hasDevice = true)
     {
-        _serial = lastInputSerial;
-        _wire = wire;
+        Wire = wire;
+        HasDevice = hasDevice;
     }
 
     internal SelectionOffers Offers => _offers;
-
-    /// <summary>True once a data device exists to copy and paste through.</summary>
-    public bool HasDevice => _wire.Ready;
 
     /// <summary>True while the selection is the text we copied.</summary>
     public bool OwnsSelection => _ownText is not null;
 
     // ── The window's side ────────────────────────────────────────────────────
 
-    public string? GetText()
+    /// <summary>The selection's text now; empty when it holds none, no text, or the read failed.</summary>
+    public string GetText()
     {
         try
         {
             if (_ownText is not null) return _ownText;
-            if (!_wire.Ready) return null;
+            if (!HasDevice) return "";
             return Receive();
         }
         catch (Exception e)
         {
             Debug.WriteLine($"bibui: clipboard read failed: {e.Message}");
-            return null;
+            return "";
         }
     }
 
-    public void SetText(string text)
+    /// <summary>
+    /// Takes the selection with <paramref name="text"/>, quoting
+    /// <paramref name="serial"/>, the latest input event's (null before any:
+    /// the text stays in-process).
+    /// </summary>
+    public void SetText(string text, uint? serial)
     {
         try
         {
@@ -215,12 +250,12 @@ internal sealed unsafe class WaylandClipboard : IWaylandFeature
             _ownText = text;
             _ownBytes = Encoding.UTF8.GetBytes(text);
             _ownIsLocal = true;
-            if (!_wire.Ready || _serial() is not uint serial) return;
+            if (!HasDevice || serial is not uint s) return;
 
-            _ownSource = _wire.CreateSource(SelectionOffers.TextMimes);
-            _wire.SetSelection(_ownSource, serial);
+            _ownSource = Wire.CreateSource?.Invoke(SelectionOffers.TextMimes) ?? 0;
+            Wire.SetSelection?.Invoke(_ownSource, s);
             _ownIsLocal = false;
-            _wire.Flush();
+            Wire.Flush?.Invoke();
         }
         catch (Exception e)
         {
@@ -228,20 +263,27 @@ internal sealed unsafe class WaylandClipboard : IWaylandFeature
         }
     }
 
-    private string? Receive()
+    private string Receive()
     {
         nint offer = _offers.Current;
-        if (_offers.PasteMime() is not { } mime) return null;
-        if (!ClipboardPipe.TryCreate(out int readFd, out int writeFd)) return null;
+        var mime = _offers.PasteMime();
+        if (mime.Length == 0) return "";
+        if (!ClipboardPipe.TryCreate(out int readFd, out int writeFd)) return "";
         try
         {
-            _wire.Receive(offer, mime, writeFd);
-            _wire.Flush();
+            Wire.Receive?.Invoke(offer, mime, writeFd);
+            Wire.Flush?.Invoke();
             // libwayland has sent a duplicate; ours must close, or the read never sees end of file.
             ClipboardPipe.Close(writeFd);
             writeFd = -1;
-            var bytes = ClipboardPipe.ReadAll(readFd, PasteTimeout, whileWaiting: _wire.Dispatch);
-            return bytes is null ? null : Encoding.UTF8.GetString(bytes);
+
+            // The text's bytes live on the scratch arena until they are a string.
+            using var scratch = Scratch.Begin();
+            var read = ClipboardPipe.BeginRead(readFd, PasteTimeout,
+                (int)Math.Min(ClipboardPipe.DefaultMaxBytes, scratch.Arena.Capacity - scratch.Arena.Pos));
+            PipeStatus status;
+            while ((status = ClipboardPipe.Read(ref read, scratch.Arena)) == PipeStatus.Waiting) Wire.Dispatch?.Invoke();
+            return status == PipeStatus.Done ? Encoding.UTF8.GetString(ClipboardPipe.Bytes(read)) : "";
         }
         finally
         {
@@ -252,7 +294,7 @@ internal sealed unsafe class WaylandClipboard : IWaylandFeature
 
     private void DropOwn()
     {
-        if (_ownSource != 0) _wire.DestroySource(_ownSource);
+        if (_ownSource != 0) Wire.DestroySource?.Invoke(_ownSource);
         _ownSource = 0;
         _ownText = null;
         _ownBytes = null;
@@ -267,19 +309,19 @@ internal sealed unsafe class WaylandClipboard : IWaylandFeature
 
     internal void OnSelection(nint offer)
     {
-        foreach (var dead in _offers.Selection(offer)) _wire.DestroyOffer(dead);
+        foreach (var dead in _offers.Selection(offer)) Wire.DestroyOffer?.Invoke(dead);
         // Text kept in-process stands until the session's selection changes.
         if (_ownIsLocal) DropOwn();
     }
 
     internal void OnEnter(nint offer)
     {
-        foreach (var dead in _offers.Enter(offer)) _wire.DestroyOffer(dead);
+        foreach (var dead in _offers.Enter(offer)) Wire.DestroyOffer?.Invoke(dead);
     }
 
     internal void OnLeave()
     {
-        foreach (var dead in _offers.Leave()) _wire.DestroyOffer(dead);
+        foreach (var dead in _offers.Leave()) Wire.DestroyOffer?.Invoke(dead);
     }
 
     /// <summary>
@@ -317,115 +359,97 @@ internal sealed unsafe class WaylandClipboard : IWaylandFeature
             _ownSource = 0; // destroyed just below, not again by DropOwn
             DropOwn();
         }
-        _wire.DestroySource(source);
+        Wire.DestroySource?.Invoke(source);
     }
 
-    // ── IWaylandFeature ──────────────────────────────────────────────────────
+    // ── Globals ──────────────────────────────────────────────────────────────
 
-    public bool TryBind(WlRegistry registry, uint name, string iface, uint version) =>
-        _wire is WaylandWire w && w.TryBind(registry, name, iface, version);
+    /// <summary>
+    /// Binds wl_data_device_manager, and a wl_seat proxy of its own, and makes
+    /// the data device once it has both. True when it bound a global that is
+    /// the clipboard's alone: the seat is input's too, so it binds its own
+    /// proxy of it and passes it on.
+    /// </summary>
+    public bool TryBind(WlRegistry registry, uint name, string iface, uint version)
+    {
+        switch (iface)
+        {
+            case WlDataDeviceManager.InterfaceName when _manager.IsNull:
+                // 3: the drag actions; nothing here needs 4's release.
+                _manager = registry.Bind<WlDataDeviceManager>(name, Math.Min(version, 3u));
+                break;
+            case WlSeat.InterfaceName when _seat.IsNull:
+                // Version 1, no listener: only a handle for get_data_device.
+                // Its events (capabilities) are dropped by libwayland.
+                _seat = registry.Bind<WlSeat>(name, 1);
+                _seatName = name;
+                break;
+            default:
+                return false;
+        }
+        if (!_manager.IsNull && !_seat.IsNull && _device.IsNull)
+        {
+            if (!_self.IsAllocated) _self = GCHandle.Alloc(this);
+            _device = _manager.GetDataDevice(_seat);
+            _device.AddListener(DeviceListener, (void*)GCHandle.ToIntPtr(_self));
+            HasDevice = true;
+        }
+        return iface != WlSeat.InterfaceName;
+    }
 
+    /// <summary>A global went away: when it is our seat, the clipboard goes with it.</summary>
     public void OnGlobalRemove(uint name)
     {
-        if (_wire is WaylandWire w && w.SeatName == name) Destroy();
+        if (!_seat.IsNull && _seatName == name) Destroy();
     }
 
+    /// <summary>Destroys every offer and source, and whatever it bound; copes with having bound nothing.</summary>
     public void Destroy()
     {
-        foreach (var o in _offers.Clear()) _wire.DestroyOffer(o);
-        if (_ownSource != 0) _wire.DestroySource(_ownSource);
+        foreach (var o in _offers.Clear()) Wire.DestroyOffer?.Invoke(o);
+        if (_ownSource != 0) Wire.DestroySource?.Invoke(_ownSource);
         _ownSource = 0;
         _ownText = null;
         _ownBytes = null;
         _ownIsLocal = false;
-        if (_wire is WaylandWire w) w.Destroy();
+
+        if (!_device.IsNull)
+        {
+            if (_device.Version >= WlDataDevice.ReleaseSince) _device.Release();
+            else _device.DestroyProxy();
+            HasDevice = false;
+        }
+        if (!_manager.IsNull) _manager.DestroyProxy();
+        if (!_seat.IsNull) _seat.DestroyProxy();
+        _device = default;
+        _manager = default;
+        _seat = default;
+        _seatName = 0;
+        if (_self.IsAllocated) _self.Free();
     }
 
     // ── The live wire ────────────────────────────────────────────────────────
 
-    /// <summary>
-    /// wl_data_device_manager, a wl_seat of the clipboard's own (a second proxy
-    /// for the seat input binds is fine), and the data device on them. Its
-    /// listeners queue nothing for the runtime: they update the bookkeeping
-    /// and serve sends, which is all the protocol needs of them.
-    /// </summary>
-    private sealed class WaylandWire(WaylandClipboard owner, Action dispatch, Action flush) : IClipboardWire
+    private nint CreateLiveSource(ReadOnlySpan<string> mimes)
     {
-        private WlDataDeviceManager _manager;
-        private WlSeat _seat;
-        private WlDataDevice _device;
-        private GCHandle _self;
-
-        public uint SeatName { get; private set; }
-
-        public bool Ready => !_device.IsNull;
-
-        public bool TryBind(WlRegistry registry, uint name, string iface, uint version)
-        {
-            switch (iface)
-            {
-                case WlDataDeviceManager.InterfaceName when _manager.IsNull:
-                    // 3: the drag actions; nothing here needs 4's release.
-                    _manager = registry.Bind<WlDataDeviceManager>(name, Math.Min(version, 3u));
-                    break;
-                case WlSeat.InterfaceName when _seat.IsNull:
-                    // Version 1, no listener: only a handle for get_data_device.
-                    // Its events (capabilities) are dropped by libwayland.
-                    _seat = registry.Bind<WlSeat>(name, 1);
-                    SeatName = name;
-                    break;
-                default:
-                    return false;
-            }
-            if (!_manager.IsNull && !_seat.IsNull && _device.IsNull)
-            {
-                if (!_self.IsAllocated) _self = GCHandle.Alloc(owner);
-                _device = _manager.GetDataDevice(_seat);
-                _device.AddListener(DeviceListener, (void*)GCHandle.ToIntPtr(_self));
-            }
-            // The seat is input's too: claim it only so far as binding our own proxy.
-            return iface != WlSeat.InterfaceName;
-        }
-
-        public nint CreateSource(IReadOnlyList<string> mimes)
-        {
-            var source = _manager.CreateDataSource();
-            source.AddListener(SourceListener, (void*)GCHandle.ToIntPtr(_self));
-            foreach (var m in mimes) source.Offer(m);
-            return source.Handle;
-        }
-
-        public void SetSelection(nint source, uint serial) => _device.SetSelection(new WlDataSource(source), serial);
-
-        public void DestroySource(nint source) => new WlDataSource(source).Destroy();
-
-        public void Receive(nint offer, string mime, int fd) => new WlDataOffer(offer).Receive(mime, fd);
-
-        public void DestroyOffer(nint offer) => new WlDataOffer(offer).Destroy();
-
-        public void Flush() => flush();
-
-        public void Dispatch() => dispatch();
-
-        public void Destroy()
-        {
-            if (!_device.IsNull)
-            {
-                if (_device.Version >= WlDataDevice.ReleaseSince) _device.Release();
-                else _device.DestroyProxy();
-            }
-            if (!_manager.IsNull) _manager.DestroyProxy();
-            if (!_seat.IsNull) _seat.DestroyProxy();
-            _device = default;
-            _manager = default;
-            _seat = default;
-            SeatName = 0;
-            if (_self.IsAllocated) _self.Free();
-        }
+        var source = _manager.CreateDataSource();
+        source.AddListener(SourceListener, (void*)GCHandle.ToIntPtr(_self));
+        foreach (var m in mimes) source.Offer(m);
+        return source.Handle;
     }
 
+    private void SetLiveSelection(nint source, uint serial) => _device.SetSelection(new WlDataSource(source), serial);
+
+    private void DestroyLiveSource(nint source) => new WlDataSource(source).Destroy();
+
+    private void ReceiveLive(nint offer, string mime, int fd) => new WlDataOffer(offer).Receive(mime, fd);
+
+    private void DestroyLiveOffer(nint offer) => new WlDataOffer(offer).Destroy();
+
     // ── Listeners ────────────────────────────────────────────────────────────
-    // The data pointer is a GCHandle to the clipboard. A failure here is the
+    // The data pointer is a GCHandle to the clipboard. Its listeners queue
+    // nothing for the runtime: they update the bookkeeping and serve sends,
+    // which is all the protocol needs of them. A failure here is the
     // clipboard's alone: it is swallowed rather than taking the window down.
 
     private static WaylandClipboard Of(void* data) => (WaylandClipboard)GCHandle.FromIntPtr((nint)data).Target!;
@@ -438,64 +462,63 @@ internal sealed unsafe class WaylandClipboard : IWaylandFeature
     private static readonly WlDataSource.Listener* SourceListener =
         WlDataSource.Listener.Create(new() { Send = &OnSourceSend, Cancelled = &OnSourceCancelled });
 
-    private static void Guard(Action a)
-    {
-        try { a(); }
-        catch (Exception e) { Debug.WriteLine($"bibui: clipboard event failed: {e}"); }
-    }
+    private static void Failed(Exception e) => Debug.WriteLine($"bibui: clipboard event failed: {e}");
 
     [UnmanagedCallersOnly]
     private static void OnDeviceDataOffer(void* data, WlDataDevice device, WlDataOffer offer)
     {
         // Listened on at once: its mime types follow straight after.
         offer.AddListener(OfferListener, data);
-        var c = Of(data);
-        Guard(() => c.OnDataOffer(offer.Handle));
+        try { Of(data).OnDataOffer(offer.Handle); }
+        catch (Exception e) { Failed(e); }
     }
 
     [UnmanagedCallersOnly]
     private static void OnOfferOffer(void* data, WlDataOffer offer, byte* mime)
     {
-        var c = Of(data);
         var m = WlUtf8.Read(mime);
-        if (m is not null) Guard(() => c.OnOfferMime(offer.Handle, m));
+        if (m is null) return;
+        try { Of(data).OnOfferMime(offer.Handle, m); }
+        catch (Exception e) { Failed(e); }
     }
 
     [UnmanagedCallersOnly]
     private static void OnDeviceSelection(void* data, WlDataDevice device, WlDataOffer offer)
     {
-        var c = Of(data);
-        Guard(() => c.OnSelection(offer.Handle));
+        try { Of(data).OnSelection(offer.Handle); }
+        catch (Exception e) { Failed(e); }
     }
 
     [UnmanagedCallersOnly]
     private static void OnDeviceEnter(void* data, WlDataDevice device, uint serial, WlSurface surface, WlFixed x, WlFixed y, WlDataOffer offer)
     {
-        var c = Of(data);
-        Guard(() => c.OnEnter(offer.Handle));
+        try { Of(data).OnEnter(offer.Handle); }
+        catch (Exception e) { Failed(e); }
     }
 
     [UnmanagedCallersOnly]
     private static void OnDeviceLeave(void* data, WlDataDevice device)
     {
-        var c = Of(data);
-        Guard(c.OnLeave);
+        try { Of(data).OnLeave(); }
+        catch (Exception e) { Failed(e); }
     }
 
     [UnmanagedCallersOnly]
     private static void OnSourceSend(void* data, WlDataSource source, byte* mime, int fd)
     {
-        var c = Of(data);
         var m = WlUtf8.Read(mime) ?? "";
-        bool served = false;
-        Guard(() => { c.OnSend(source.Handle, m, fd); served = true; });
-        if (!served) ClipboardPipe.Close(fd);
+        try { Of(data).OnSend(source.Handle, m, fd); }
+        catch (Exception e)
+        {
+            Failed(e);
+            ClipboardPipe.Close(fd);
+        }
     }
 
     [UnmanagedCallersOnly]
     private static void OnSourceCancelled(void* data, WlDataSource source)
     {
-        var c = Of(data);
-        Guard(() => c.OnCancelled(source.Handle));
+        try { Of(data).OnCancelled(source.Handle); }
+        catch (Exception e) { Failed(e); }
     }
 }

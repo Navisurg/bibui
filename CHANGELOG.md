@@ -8,6 +8,11 @@ All notable changes to bibui are recorded here. The format is based on
 
 ### Added
 
+- **`Bibui.Stdlib`**, a package of its own: the arena (`Arena`, `ArenaSlice<T>`),
+  the thread's scratch arena (`Scratch`), and the functions intrusive lists
+  need (`Sll`, `Dll`, over struct nodes linked by index and sealed class nodes
+  linked by reference). It depends on nothing. `Bibui.Platform.Wayland` now
+  depends on it, so an app on the Wayland window gets it with that package.
 - **`runtime.StyleRunsFromRanges` and `StyleRunRoomFromRanges`:** the
   `StyleRun`s a `StyledTextField` breaks and measures its text with, from its
   `TextStyleRange`s, public. An app can lay out, count or measure the field's
@@ -67,6 +72,13 @@ All notable changes to bibui are recorded here. The format is based on
   `PasteData`); the caller that holds the clipboard reads it and calls
   `ev.Paste(text)`, as the runtime does with `OS.GetClipboardText`. A caller
   that passed a clipboard as the fourth argument now does that itself.
+- `Bibui.Platform.Wayland` inside, with no change to its public API or to what
+  a window does: its parts (input, clipboard, scale and cursor) are fields of
+  the window rather than features behind an interface, and it has no
+  interfaces left but the generated bindings' type constraint. The memory it
+  hands to native code comes from `Bibui.Stdlib`'s arenas instead of an
+  allocation per call, and a steady frame allocates no managed memory in the
+  platform (a closure per frame and one per buffer release are gone).
 
 ### Removed
 
