@@ -4,7 +4,7 @@
 
 ## Fit
 
-<!-- Rules N1 and N2. What did you try in app code, by composing bibui's API or with the app's own functions and data structures, and why does it fall short? "Not applicable" for a bug fix. -->
+<!-- Rules N1 and N2. What did you try in app code, by composing bibui's API or with the app's own functions and data structures, and why does it fall short? If the change adds a capability, name the smallest primitive it needs (rule N6), and say whether the PR adds more than that. "Not applicable" for a bug fix. -->
 
 ## Rules
 

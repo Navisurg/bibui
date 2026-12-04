@@ -58,6 +58,12 @@ child (`BibuiRuntime.DropDowns.cs:213-219`), only so that it is painted on top.
 | I1 | Paint order is tree order, input order is ask order | `Painter.cs`, `BibuiRuntime.Interactions.cs` | Derive from state you already have: z-order is decided once, by asking, and painting should follow it rather than keep its own order | Paint in reverse ask order: a box that asked earlier is painted later, so what takes the input is what is seen on top | Pixels may change where a tree relied on tree order |
 | I2 | `Select`, `Menu` and `Dialog` are built into floating roots linked last | `BibuiRuntime.DropDowns.cs` | Roots are only for what truly is a root | With I1, a select's list stays in the tree where it is built. A root is kept only for what has no place in the tree | Possibly: `BeginDropDown` returns a box in place |
 
+An example of what I1 allows: a 3D view's camera control becomes a plain box,
+built and asked before the geometry's box. It takes the drag and is painted on
+top. The app holds the camera's state; the runtime keeps nothing for it by id.
+Interaction state (hot, active) stays the runtime's; a camera the user drags
+is the app's (M3).
+
 Open questions for the design, before I1 is built:
 
 - **Boxes that never ask.** Pooled boxes, `Text` and icons have no place in ask
@@ -77,6 +83,12 @@ Open questions for the design, before I1 is built:
 
 The pixel fixtures show exactly which pictures I1 changes; each change is
 either intended or a tree that must ask in a different order.
+
+### J. A widget's data transformations are public
+
+| # | Today | Where | Rule it breaks | Fix | Breaks API |
+|---|---|---|---|---|---|
+| J1 | `StyledTextField` turns `TextStyleRange`s into `StyleRun`s in a private function, so an app cannot lay out or count the field's lines as the field does | `StyledTextField.cs:376` (`StyledText.Runs`) | E7: a data transformation a widget builds on is a primitive | Make it public, as `StyleRunsFromRanges`. It resolves fonts through the runtime and takes core's `TextStyleRange`, so it stays in core unless those inputs become text-layer types | No: an addition |
 
 ## The document says something false or unfinished (fix in step 3)
 

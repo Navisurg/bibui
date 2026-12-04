@@ -15,6 +15,10 @@ desktop services), except groups K and T, which are for one project each.
 A rule may have exceptions. A PR that deviates from a rule says so and why, and
 a reviewer pays close attention to it.
 
+Sometimes following one rule means breaking another, or a rule seems not to
+fit. That is allowed, but the PR names the rules involved and why it chose as
+it did, so a reviewer can decide.
+
 ## N. Fit
 
 This section covers a set of rule to determine whether a change fits for Bibui
@@ -63,6 +67,23 @@ target moves it, unchanged, to another platform or renderer.
 - *Breaks it:* a platform or renderer type in an app-facing API; app code that
   must change to switch target.
 - *Blocking.* → [A typical bibui application](architecture.md#a-typical-bibui-application)
+
+**N6. When a feature cannot be built on bibui, add the smallest missing
+primitive, not the feature.** Name the primitive that would let the feature be
+built in the app, or in a project above bibui. That primitive is the PR; the
+feature is app code, or a later PR in a project of its own. It is the split
+between `Box` and `Text` and the widgets built from them: the primitives are
+bibui, and a widget belongs in bibui only when it serves every app. A feature
+built from the primitives is a widget in that sense.
+- *Signs that a change is a feature, not a primitive:* the feature's own words
+  in core or a renderer; the same feature written once in every renderer; types
+  or parameters only this feature uses; a PR that grows by thousands of lines.
+- *Signs that it needs a new layer:* a concern with its own vocabulary that no
+  existing layer needs, called by app code and by nothing in bibui. It becomes
+  a project of its own that calls down into bibui; bibui knows nothing of it.
+- *Breaks it:* a feature that an app could build from bibui's public API, added
+  to bibui; a second route to a capability bibui already has.
+- *Blocking.* → [bibui and apps use the same primitives](architecture.md#bibui-and-apps-use-the-same-primitives)
 
 ## A. Layers and data across boundaries
 
@@ -313,9 +334,11 @@ stay private; the primitives may not.
 - *Breaks it:* a built-in widget that depends on a primitive an app cannot
   reach; a mid-level function changed to suit one use, so another use loses its
   level.
-- *To check:* whether `TextField`'s internal helpers (`HandlePointer`,
-  `ScrollToCaret`, …) are primitives an app needs to build its own text field,
-  or only implementation details.
+- *A primitive, not a detail:* a data transformation a widget builds on, such
+  as styling ranges into runs, or text into lines. It is public, so an app can
+  build the same widget or measure what it draws.
+- *Known debt:* `StyledTextField` turns its `TextStyleRange`s into `StyleRun`s
+  in a private function (`StyledText.Runs`).
 - *Blocking.* → (to write)
 
 **E8. Using one part does not require another.** Each part of bibui works on
