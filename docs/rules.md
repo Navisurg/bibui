@@ -263,7 +263,7 @@ what something is or can do.**
   make a test seam.
 - *Allowed:* an interface used only as a generic constraint over structs, to
   specialise a hot loop (`ICoverageSink`).
-- *Known debt:* the Wayland interfaces, `IPathStroker`, `IMaskBlur`.
+- *Known debt:* `IPathStroker`, `IMaskBlur`.
 - *Blocking.* → [Style of Data Structures](architecture.md#style-of-data-structures)
 
 **C3. Few fat types, with a kind and flags, over many small types and

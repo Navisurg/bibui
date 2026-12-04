@@ -2,6 +2,8 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Bibui.Core;
 using Bibui.Core.Runtime.Platform;
+using Bibui.Platform.Wayland.Protocol;
+using Bibui.Stdlib;
 
 namespace Bibui.Platform.Wayland;
 
@@ -12,7 +14,7 @@ namespace Bibui.Platform.Wayland;
 /// the assembly disables runtime marshalling, so this compiles the same under
 /// Native AOT.
 /// </summary>
-internal static unsafe class XkbNative
+internal static unsafe partial class XkbNative
 {
     public const string Library = "libxkbcommon.so.0";
 
@@ -39,7 +41,7 @@ internal static unsafe class XkbNative
     [DllImport(Library, ExactSpelling = true)] public static extern nint xkb_keymap_new_from_buffer(nint context, byte* buffer, nuint length, int format, int flags);
     [DllImport(Library, ExactSpelling = true)] public static extern nint xkb_keymap_new_from_names(nint context, RuleNames* names, int flags);
     [DllImport(Library, ExactSpelling = true)] public static extern void xkb_keymap_unref(nint keymap);
-    [DllImport(Library, ExactSpelling = true)] public static extern uint xkb_keymap_mod_get_index(nint keymap, byte* name);
+    [LibraryImport(Library)] public static partial uint xkb_keymap_mod_get_index(nint keymap, ReadOnlySpan<byte> name);
     [DllImport(Library, ExactSpelling = true)] public static extern int xkb_keymap_key_repeats(nint keymap, uint key);
     [DllImport(Library, ExactSpelling = true)] public static extern int xkb_keymap_key_get_syms_by_level(nint keymap, uint key, uint layout, uint level, uint** symsOut);
 
@@ -49,17 +51,17 @@ internal static unsafe class XkbNative
     [DllImport(Library, ExactSpelling = true)] public static extern int xkb_state_update_key(nint state, uint key, int direction);
     [DllImport(Library, ExactSpelling = true)] public static extern uint xkb_state_key_get_one_sym(nint state, uint key);
     [DllImport(Library, ExactSpelling = true)] public static extern uint xkb_state_key_get_layout(nint state, uint key);
-    [DllImport(Library, ExactSpelling = true)] public static extern int xkb_state_key_get_utf8(nint state, uint key, byte* buffer, nuint size);
+    [LibraryImport(Library)] public static partial int xkb_state_key_get_utf8(nint state, uint key, Span<byte> buffer, nuint size);
     [DllImport(Library, ExactSpelling = true)] public static extern int xkb_state_mod_index_is_active(nint state, uint index, int type);
 
-    [DllImport(Library, ExactSpelling = true)] public static extern nint xkb_compose_table_new_from_locale(nint context, byte* locale, int flags);
+    [LibraryImport(Library)] public static partial nint xkb_compose_table_new_from_locale(nint context, ReadOnlySpan<byte> locale, int flags);
     [DllImport(Library, ExactSpelling = true)] public static extern void xkb_compose_table_unref(nint table);
     [DllImport(Library, ExactSpelling = true)] public static extern nint xkb_compose_state_new(nint table, int flags);
     [DllImport(Library, ExactSpelling = true)] public static extern void xkb_compose_state_unref(nint state);
     [DllImport(Library, ExactSpelling = true)] public static extern int xkb_compose_state_feed(nint state, uint keysym);
     [DllImport(Library, ExactSpelling = true)] public static extern void xkb_compose_state_reset(nint state);
     [DllImport(Library, ExactSpelling = true)] public static extern int xkb_compose_state_get_status(nint state);
-    [DllImport(Library, ExactSpelling = true)] public static extern int xkb_compose_state_get_utf8(nint state, byte* buffer, nuint size);
+    [LibraryImport(Library)] public static partial int xkb_compose_state_get_utf8(nint state, Span<byte> buffer, nuint size);
 }
 
 /// <summary>
@@ -93,16 +95,20 @@ internal sealed unsafe class XkbKeyboard : IDisposable
     public static XkbKeyboard FromNames(string? layout, string? variant = null, string? options = null, string? composeLocale = null)
     {
         var kb = Create();
-        byte* l = WlUtf8Of(layout), v = WlUtf8Of(variant), o = WlUtf8Of(options);
-        try
+        nint keymap;
+        using (var scratch = Scratch.Begin())
         {
-            var names = new XkbNative.RuleNames { Layout = l, Variant = v, Options = o };
-            nint keymap = XkbNative.xkb_keymap_new_from_names(kb._context, &names, 0);
-            if (keymap == 0) { kb.Dispose(); throw new InvalidOperationException($"xkb could not compile layout '{layout}'"); }
-            kb.Adopt(keymap, composeLocale);
-            return kb;
+            fixed (byte* l = WlUtf8.Push(scratch.Arena, layout))
+            fixed (byte* v = WlUtf8.Push(scratch.Arena, variant))
+            fixed (byte* o = WlUtf8.Push(scratch.Arena, options))
+            {
+                var names = new XkbNative.RuleNames { Layout = l, Variant = v, Options = o };
+                keymap = XkbNative.xkb_keymap_new_from_names(kb._context, &names, 0);
+            }
         }
-        finally { Free(l); Free(v); Free(o); }
+        if (keymap == 0) { kb.Dispose(); throw new InvalidOperationException($"xkb could not compile layout '{layout}'"); }
+        kb.Adopt(keymap, composeLocale);
+        return kb;
     }
 
     /// <summary>True once a keymap has been loaded.</summary>
@@ -130,19 +136,18 @@ internal sealed unsafe class XkbKeyboard : IDisposable
         ReleaseKeymap();
         _keymap = keymap;
         _state = state;
-        _shift = ModIndex("Shift");
-        _ctrl = ModIndex("Control");
-        _alt = ModIndex("Mod1");
-        _super = ModIndex("Mod4");
+        _shift = XkbNative.xkb_keymap_mod_get_index(keymap, "Shift\0"u8);
+        _ctrl = XkbNative.xkb_keymap_mod_get_index(keymap, "Control\0"u8);
+        _alt = XkbNative.xkb_keymap_mod_get_index(keymap, "Mod1\0"u8);
+        _super = XkbNative.xkb_keymap_mod_get_index(keymap, "Mod4\0"u8);
 
         // The compose table is the locale's, not the keymap's, but it is
         // loaded with the first keymap so a keyboard that never gets one pays
         // nothing for it.
         if (_composeTable == 0)
         {
-            byte* loc = WlUtf8Of(composeLocale ?? Locale());
-            try { _composeTable = XkbNative.xkb_compose_table_new_from_locale(_context, loc, 0); }
-            finally { Free(loc); }
+            using var scratch = Scratch.Begin();
+            _composeTable = XkbNative.xkb_compose_table_new_from_locale(_context, WlUtf8.Push(scratch.Arena, composeLocale ?? Locale()), 0);
         }
         if (_composeTable != 0 && _compose == 0) _compose = XkbNative.xkb_compose_state_new(_composeTable, 0);
         else if (_compose != 0) XkbNative.xkb_compose_state_reset(_compose);
@@ -151,16 +156,9 @@ internal sealed unsafe class XkbKeyboard : IDisposable
     /// <summary>The locale whose Compose table applies: LC_ALL, LC_CTYPE, LANG, else C — as xkbcommon's own clients choose it.</summary>
     private static string Locale()
     {
-        foreach (var name in new[] { "LC_ALL", "LC_CTYPE", "LANG" })
+        foreach (var name in (ReadOnlySpan<string>)["LC_ALL", "LC_CTYPE", "LANG"])
             if (Environment.GetEnvironmentVariable(name) is { Length: > 0 } v) return v;
         return "C";
-    }
-
-    private uint ModIndex(string name)
-    {
-        byte* p = WlUtf8Of(name);
-        try { return XkbNative.xkb_keymap_mod_get_index(_keymap, p); }
-        finally { Free(p); }
     }
 
     /// <summary>wl_keyboard.modifiers: the compositor's word on what is depressed, latched, locked, and which layout.</summary>
@@ -242,15 +240,20 @@ internal sealed unsafe class XkbKeyboard : IDisposable
     /// <summary>Whether the keymap says this key repeats when held (letters do, modifiers do not).</summary>
     public bool Repeats(uint evdev) => _keymap != 0 && XkbNative.xkb_keymap_key_repeats(_keymap, evdev + 8) != 0;
 
+    /// <summary>The room <see cref="Press"/> and <see cref="Text"/> write a key's text into, in UTF-8 bytes.</summary>
+    public const int MaxText = 64;
+
     /// <summary>
-    /// The text a press of <paramref name="evdev"/> types, fed through Compose:
-    /// null while a dead key or sequence is pending, for a cancelled sequence,
-    /// for control characters (Enter, Tab, Backspace: those are keys, not
-    /// text) and while Ctrl or Alt is held.
+    /// Writes the text a press of <paramref name="evdev"/> types, fed through
+    /// Compose, into <paramref name="utf8"/> (at least <see cref="MaxText"/>
+    /// bytes) as UTF-8, and returns its length. 0 — no text — while a dead key
+    /// or sequence is pending, for a cancelled sequence, for control characters
+    /// (Enter, Tab, Backspace: those are keys, not text) and while Ctrl or Alt
+    /// is held.
     /// </summary>
-    public string? Press(uint evdev)
+    public int Press(uint evdev, Span<byte> utf8)
     {
-        if (_state == 0) return null;
+        if (_state == 0) return 0;
         if (_compose != 0)
         {
             uint sym = Keysym(evdev);
@@ -259,30 +262,32 @@ internal sealed unsafe class XkbKeyboard : IDisposable
                 switch (XkbNative.xkb_compose_state_get_status(_compose))
                 {
                     case XkbNative.XKB_COMPOSE_COMPOSING:
-                        return null;
+                        return 0;
                     case XkbNative.XKB_COMPOSE_CANCELLED:
                         XkbNative.xkb_compose_state_reset(_compose);
-                        return null;
+                        return 0;
                     case XkbNative.XKB_COMPOSE_COMPOSED:
                     {
-                        byte* buf = stackalloc byte[64];
-                        int n = XkbNative.xkb_compose_state_get_utf8(_compose, buf, 64);
+                        int n = XkbNative.xkb_compose_state_get_utf8(_compose, utf8, MaxText);
                         XkbNative.xkb_compose_state_reset(_compose);
-                        return SuppressesText ? null : Printable(buf, n);
+                        return SuppressesText ? 0 : Printable(utf8, n);
                     }
                 }
             }
         }
-        return Text(evdev);
+        return Text(evdev, utf8);
     }
 
-    /// <summary>The text the key types with the modifiers in effect, without Compose: what a repeat of it types.</summary>
-    public string? Text(uint evdev)
+    /// <summary>
+    /// Writes the text the key types with the modifiers in effect, without
+    /// Compose — what a repeat of it types — into <paramref name="utf8"/>, as
+    /// <see cref="Press"/> does, and returns its length.
+    /// </summary>
+    public int Text(uint evdev, Span<byte> utf8)
     {
-        if (_state == 0 || SuppressesText) return null;
-        byte* buf = stackalloc byte[64];
-        int n = XkbNative.xkb_state_key_get_utf8(_state, evdev + 8, buf, 64);
-        return Printable(buf, n);
+        if (_state == 0 || SuppressesText) return 0;
+        int n = XkbNative.xkb_state_key_get_utf8(_state, evdev + 8, utf8, MaxText);
+        return Printable(utf8, n);
     }
 
     /// <summary>Drops a half-typed Compose sequence (focus left the window).</summary>
@@ -291,13 +296,17 @@ internal sealed unsafe class XkbKeyboard : IDisposable
         if (_compose != 0) XkbNative.xkb_compose_state_reset(_compose);
     }
 
-    private static string? Printable(byte* buf, int n)
+    // n when the n bytes xkb wrote are text, 0 when they are none, too long or a control character.
+    private static int Printable(ReadOnlySpan<byte> utf8, int n)
     {
-        if (n <= 0 || n >= 64) return null;
-        var s = Encoding.UTF8.GetString(buf, n);
-        foreach (var c in s)
-            if (char.IsControl(c)) return null;
-        return s;
+        if (n <= 0 || n >= MaxText) return 0;
+        for (var rest = utf8[..n]; !rest.IsEmpty;)
+        {
+            Rune.DecodeFromUtf8(rest, out var r, out int used);
+            if (Rune.IsControl(r)) return 0;
+            rest = rest[used..];
+        }
+        return n;
     }
 
     private void ReleaseKeymap()
@@ -315,7 +324,4 @@ internal sealed unsafe class XkbKeyboard : IDisposable
         if (_context != 0) XkbNative.xkb_context_unref(_context);
         _compose = _composeTable = _context = 0;
     }
-
-    private static byte* WlUtf8Of(string? s) => Protocol.WlUtf8.Alloc(s);
-    private static void Free(byte* p) => Protocol.WlUtf8.Free(p);
 }

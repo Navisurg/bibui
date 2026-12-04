@@ -34,11 +34,14 @@ used to say what something *is* or *can do*: no `IDrawable`, `IKeyboard`,
 | # | Interface | Where | Kind | Fix |
 |---|---|---|---|---|
 | F1 | `ICoverageSink`, `IHairlineSink` | `bibui-raster-managed/src` | Generic constraint over structs: specialises the rasteriser's hot loops, with no virtual calls | **Allowed.** Nothing to fix |
-| F2 | `IClipboardWire`, `IBufferAllocator<T>`, `ICursorSink` | `bibui-platform-wayland` | Test seams: production code and fakes in `tests/wayland-tests` | Hook structs with named delegates |
-| F3 | `IWaylandFeature`, `IPointerCursorHooks` | `bibui-platform-wayland` | A list of features, and an interface with one implementation | Concrete types; the features as fields of the window |
 | F4 | `IPathStroker`, `IMaskBlur` (public) | `bibui-raster-managed/src/Paint.cs:99,114` | Public, one production implementation each (and one test stroker) | A named delegate in a struct, or the concrete type. Breaks `Bibui.Raster.Managed`'s API |
 
-F2 and F3 are one PR (Wayland); F4 is its own (managed rasteriser).
+F4 is its own PR (managed rasteriser). F2 and F3, the Wayland platform's
+interfaces, are fixed: its parts (input, clipboard, scale and cursor) are
+fields of the window, called directly; the buffer pool hands back what to make
+and destroy as data; the cursor's route is an enum; and the clipboard's
+requests are a hook struct (`ClipboardWire`), which the tests fill with a fake.
+`IWlProxy<TSelf>` in the generated bindings stays: it is a type constraint.
 
 The browser platform's async start-up (`BrowserWindow.OpenAsync`,
 `BrowserInterop.LoadAsync`) is not fixed: see deferred item H9.

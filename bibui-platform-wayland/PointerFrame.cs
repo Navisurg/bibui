@@ -25,8 +25,12 @@ namespace Bibui.Platform.Wayland;
 ///
 /// <para>Positions are surface-local, which is logical window coordinates —
 /// what the Silk host reports too. The scale does not change them.</para>
+///
+/// <para>What it reports goes into <c>events</c>, the host's queue. Each call
+/// that can report takes the modifiers held now, which it stamps on what it
+/// reports; none when it is not given them.</para>
 /// </summary>
-internal sealed class PointerFrame(Action<WindowEvent> emit, Func<KeyModifiers> modifiers)
+internal sealed class PointerFrame(List<WindowEvent> events)
 {
     /// <summary>Axis value per wheel notch for a continuous source: GLFW's divisor.</summary>
     public const float ContinuousPerNotch = 10f;
@@ -34,9 +38,7 @@ internal sealed class PointerFrame(Action<WindowEvent> emit, Func<KeyModifiers> 
     /// <summary>value120 per wheel notch.</summary>
     public const float Value120PerNotch = 120f;
 
-    private readonly Action<WindowEvent> _emit = emit;
-    // The modifiers held now, stamped on each event as it is reported.
-    private readonly Func<KeyModifiers> _modifiers = modifiers;
+    private readonly List<WindowEvent> _events = events;
 
     /// <summary>True when the pointer sends wl_pointer.frame (version 5 and later).</summary>
     public bool Framed { get; set; } = true;
@@ -71,12 +73,12 @@ internal sealed class PointerFrame(Action<WindowEvent> emit, Func<KeyModifiers> 
             : 0f;
     }
 
-    public void Enter(float x, float y)
+    public void Enter(float x, float y, KeyModifiers modifiers = KeyModifiers.None)
     {
         Inside = true;
         X = x; Y = y;
         _moved = true;
-        EndUnframed();
+        EndUnframed(modifiers);
     }
 
     /// <summary>
@@ -84,36 +86,36 @@ internal sealed class PointerFrame(Action<WindowEvent> emit, Func<KeyModifiers> 
     /// pointer was last seen: its release will go to whatever the pointer is
     /// over now, so without this a drag would never end.
     /// </summary>
-    public void Leave()
+    public void Leave(KeyModifiers modifiers = KeyModifiers.None)
     {
         Inside = false;
         _moved = false;
-        Frame();
-        ReleaseAll();
+        Frame(modifiers);
+        ReleaseAll(modifiers);
     }
 
-    public void Motion(float x, float y)
+    public void Motion(float x, float y, KeyModifiers modifiers = KeyModifiers.None)
     {
         X = x; Y = y;
         _moved = true;
-        EndUnframed();
+        EndUnframed(modifiers);
     }
 
-    public void Button(uint code, bool pressed)
+    public void Button(uint code, bool pressed, KeyModifiers modifiers = KeyModifiers.None)
     {
         var b = KeyTable.Button(code);
         if (b == MouseButton.Unknown) return;
         _buttons.Add((b, pressed));
-        EndUnframed();
+        EndUnframed(modifiers);
     }
 
     /// <summary>wl_pointer.axis: <paramref name="horizontal"/> is axis 1; the value is in surface pixels.</summary>
-    public void AxisValue(bool horizontal, float value)
+    public void AxisValue(bool horizontal, float value, KeyModifiers modifiers = KeyModifiers.None)
     {
         ref var a = ref horizontal ? ref _horizontal : ref _vertical;
         a.Value += value;
         a.HasValue = true;
-        EndUnframed();
+        EndUnframed(modifiers);
     }
 
     /// <summary>wl_pointer.axis_discrete (versions 5–7): whole wheel steps.</summary>
@@ -133,9 +135,9 @@ internal sealed class PointerFrame(Action<WindowEvent> emit, Func<KeyModifiers> 
     }
 
     /// <summary>wl_pointer.frame: everything gathered since the last one happened together. Reports it.</summary>
-    public void Frame()
+    public void Frame(KeyModifiers modifiers = KeyModifiers.None)
     {
-        if (_moved && Inside) _emit(WindowEvent.Mouse(WindowEventKind.MouseMove, X, Y, MouseButton.Unknown, _modifiers()));
+        if (_moved && Inside) _events.Add(WindowEvent.Mouse(WindowEventKind.MouseMove, X, Y, MouseButton.Unknown, modifiers));
         _moved = false;
 
         foreach (var (b, down) in _buttons)
@@ -144,31 +146,31 @@ internal sealed class PointerFrame(Action<WindowEvent> emit, Func<KeyModifiers> 
             {
                 if (_held.Contains(b)) continue; // a press the compositor repeated: one is enough
                 _held.Add(b);
-                _emit(WindowEvent.Mouse(WindowEventKind.MouseDown, X, Y, b, _modifiers()));
+                _events.Add(WindowEvent.Mouse(WindowEventKind.MouseDown, X, Y, b, modifiers));
             }
             else if (_held.Remove(b))
             {
-                _emit(WindowEvent.Mouse(WindowEventKind.MouseUp, X, Y, b, _modifiers()));
+                _events.Add(WindowEvent.Mouse(WindowEventKind.MouseUp, X, Y, b, modifiers));
             }
         }
         _buttons.Clear();
 
         // wl_pointer: positive is down or right. GLFW (and so the Silk host): positive is up or left.
         float sx = 0f - _horizontal.Notches, sy = 0f - _vertical.Notches; // 0f - x: no -0
-        if (sx != 0f || sy != 0f) _emit(WindowEvent.Wheel(X, Y, sx, sy, _modifiers()));
+        if (sx != 0f || sy != 0f) _events.Add(WindowEvent.Wheel(X, Y, sx, sy, modifiers));
         _horizontal = default;
         _vertical = default;
     }
 
     /// <summary>Releases every button still held, at the last position. Focus left, or the pointer did.</summary>
-    public void ReleaseAll()
+    public void ReleaseAll(KeyModifiers modifiers = KeyModifiers.None)
     {
-        foreach (var b in _held) _emit(WindowEvent.Mouse(WindowEventKind.MouseUp, X, Y, b, _modifiers()));
+        foreach (var b in _held) _events.Add(WindowEvent.Mouse(WindowEventKind.MouseUp, X, Y, b, modifiers));
         _held.Clear();
     }
 
-    private void EndUnframed()
+    private void EndUnframed(KeyModifiers modifiers)
     {
-        if (!Framed) Frame();
+        if (!Framed) Frame(modifiers);
     }
 }

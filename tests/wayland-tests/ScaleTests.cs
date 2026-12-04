@@ -16,25 +16,6 @@ namespace Bibui.WaylandTests;
 /// </summary>
 internal static unsafe class ScaleTests
 {
-    private sealed class Buf(int w, int h)
-    {
-        public readonly int W = w, H = h;
-    }
-
-    private sealed class Alloc : IBufferAllocator<Buf>
-    {
-        public readonly List<Buf> Live = [];
-        public readonly List<Buf> Destroyed = [];
-        public Buf Allocate(int width, int height) { var b = new Buf(width, height); Live.Add(b); return b; }
-        public void Destroy(Buf buffer) { Live.Remove(buffer); Destroyed.Add(buffer); }
-    }
-
-    private sealed class Sink : ICursorSink
-    {
-        public readonly List<(uint Serial, CursorShape Shape)> Shown = [];
-        public void Show(uint serial, CursorShape shape) => Shown.Add((serial, shape));
-    }
-
     public static void Register(Harness t)
     {
         // ── Arithmetic ───────────────────────────────────────────────────────
@@ -132,29 +113,29 @@ internal static unsafe class ScaleTests
 
         t.Run("scale: a change mid-run reallocates the pool at the new size", () =>
         {
-            var a = new Alloc();
-            var pool = new BufferPool<Buf>(a, depth: 2);
+            var a = new FakeBuffers();
+            var pool = new BufferPool(depth: 2);
             var (w1, h1) = WaylandWindow.FramebufferSize(801, 601, 120);
-            var shown = pool.TryAcquire(w1, h1)!;
-            pool.Submitted(shown);
-            var spare = pool.TryAcquire(w1, h1)!;
+            var shown = a.Take(pool, w1, h1)!.Value;
+            pool.Submitted(shown.Wl);
+            var spare = a.Take(pool, w1, h1)!.Value;
             Assert.Eq(2, a.Live.Count, "two at scale 1");
 
             // Moved to the 1.25× monitor: same window, new buffer size.
             var (w2, h2) = WaylandWindow.FramebufferSize(801, 601, 150);
             Assert.Eq((1001, 751), (w2, h2), "1001.25 → 1001, 751.25 → 751");
-            var next = pool.TryAcquire(w2, h2)!;
-            Assert.Eq((1001, 751), (next.W, next.H), "drawn at the new size");
-            Assert.True(a.Destroyed.Contains(spare), "the free old-size buffer went at once");
-            Assert.True(!a.Destroyed.Contains(shown), "the one on screen waits for its release");
-            pool.Released(shown);
-            Assert.True(a.Destroyed.Contains(shown), "and goes on release");
-            Assert.True(a.Live.All(b => (b.W, b.H) == (1001, 751)), "only new-size buffers left");
+            var next = a.Take(pool, w2, h2)!.Value;
+            Assert.Eq((1001, 751), (next.Width, next.Height), "drawn at the new size");
+            Assert.True(a.WasDestroyed(spare), "the free old-size buffer went at once");
+            Assert.True(!a.WasDestroyed(shown), "the one on screen waits for its release");
+            a.Released(pool, shown);
+            Assert.True(a.WasDestroyed(shown), "and goes on release");
+            Assert.True(a.Live.All(b => (b.Width, b.Height) == (1001, 751)), "only new-size buffers left");
 
             // And back: a full new set at scale 1.
-            pool.Submitted(next);
-            var back = pool.TryAcquire(w1, h1)!;
-            Assert.Eq((w1, h1), (back.W, back.H), "back at scale 1");
+            pool.Submitted(next.Wl);
+            var back = a.Take(pool, w1, h1)!.Value;
+            Assert.Eq((w1, h1), (back.Width, back.Height), "back at scale 1");
             Assert.Eq(1, pool.RetiredCount, "the 1.25 buffer on screen is retired");
         });
 
@@ -188,31 +169,27 @@ internal static unsafe class ScaleTests
 
         t.Run("cursor: set on every enter with its serial, re-set inside on change, never outside", () =>
         {
-            var sink = new Sink();
-            var c = new CursorState(sink);
-            c.Set(CursorShape.Text);
-            Assert.Eq(0, sink.Shown.Count, "outside: nothing sent");
-            c.Enter(7);
-            Assert.Eq((7u, CursorShape.Text), sink.Shown[^1], "enter shows the wanted shape with the enter serial");
-            c.Set(CursorShape.Text);
-            Assert.Eq(1, sink.Shown.Count, "same shape: not resent");
-            c.Set(CursorShape.Pointer);
-            Assert.Eq((7u, CursorShape.Pointer), sink.Shown[^1], "a change inside reuses the enter serial");
+            // What each change says to show; (0, Default) and Show false is nothing.
+            static (bool, uint, CursorShape) Of(CursorShow s) => (s.Show, s.Serial, s.Shape);
+            var c = new CursorState();
+            Assert.Eq((false, 0u, CursorShape.Default), Of(c.Set(CursorShape.Text)), "outside: nothing sent");
+            Assert.Eq((true, 7u, CursorShape.Text), Of(c.Enter(7)), "enter shows the wanted shape with the enter serial");
+            Assert.Eq(false, c.Set(CursorShape.Text).Show, "same shape: not resent");
+            Assert.Eq((true, 7u, CursorShape.Pointer), Of(c.Set(CursorShape.Pointer)), "a change inside reuses the enter serial");
             c.Leave();
-            c.Set(CursorShape.Default);
-            Assert.Eq(2, sink.Shown.Count, "left: nothing sent");
-            c.Enter(9);
-            Assert.Eq((9u, CursorShape.Default), sink.Shown[^1], "the next enter, its own serial");
+            Assert.Eq(false, c.Set(CursorShape.Default).Show, "left: nothing sent");
+            Assert.Eq(false, c.Reshow().Show, "left: nothing to show again");
+            Assert.Eq((true, 9u, CursorShape.Default), Of(c.Enter(9)), "the next enter, its own serial");
         });
 
-        t.Run("cursor: the feature takes SetCursor and pointer hooks with no pointer or connection", () =>
+        t.Run("cursor: the feature takes SetCursor and pointer calls with no pointer or connection", () =>
         {
             var f = new WaylandScaleAndCursor();
-            IPointerCursorHooks hooks = f;
             f.SetCursor(CursorShape.Text);
-            hooks.OnPointerEnter(3);
-            hooks.OnPointerLeave();
-            hooks.DetachPointer();
+            f.OnPointerEnter(3);
+            f.OnPointerLeave();
+            f.DetachPointer();
+            Assert.Eq(CursorRoute.None, f.Route, "no pointer: no route");
             Assert.Eq(CursorShape.Text, f.Cursor, "remembered for the next enter");
             Assert.Eq(120u, f.Wanted120, "scale 1 until the compositor says otherwise");
             f.Destroy();
@@ -244,7 +221,7 @@ internal static unsafe class ScaleTests
         Assert.True(display != 0, "connect");
         var registryListener = WlRegistry.Listener.Create(new() { Global = &OnGlobal });
         var bufferListener = WlBuffer.Listener.Create(default);
-        BufferPool<ShmBuffer>? pool = null;
+        ShmBuffer? made = null;
         try
         {
             _shm = default;
@@ -280,8 +257,8 @@ internal static unsafe class ScaleTests
                 return box;
             }, new WindowFrame(physW, physH, SurfaceScale.ToFactor(scale120), 60f)); // as the host hands it
 
-            pool = new BufferPool<ShmBuffer>(new ShmAllocator(_shm, bufferListener, null), depth: 2);
-            var buffer = pool.TryAcquire(physW, physH)!;
+            var buffer = ShmBuffer.FromShm(_shm, physW, physH, bufferListener, null);
+            made = buffer;
             runtime.Step();
             skia.Draw(runtime.DrawList, buffer.Pixels);
             var shmPixels = new ReadOnlySpan<byte>((void*)buffer.Map, physW * physH * 4).ToArray();
@@ -295,9 +272,9 @@ internal static unsafe class ScaleTests
 
             // The fallback cursor's theme: libwayland-cursor's structs as we
             // declare them, and every shape found under one of its names.
-            if (ThemeCursor.IsAvailable)
+            if (WaylandCursorNative.IsAvailable)
             {
-                nint theme = WaylandCursorNative.wl_cursor_theme_load(null, 24, _shm.Handle);
+                nint theme = WaylandCursorNative.wl_cursor_theme_load(default, 24, _shm.Handle);
                 Assert.True(theme != 0, "theme loaded");
                 try
                 {
@@ -307,9 +284,8 @@ internal static unsafe class ScaleTests
                         var (css, legacy) = CursorShapes.ThemeNames(shape);
                         foreach (var name in new[] { css, legacy })
                         {
-                            var p = WlUtf8.Alloc(name);
-                            var cursor = WaylandCursorNative.wl_cursor_theme_get_cursor(theme, p);
-                            WlUtf8.Free(p);
+                            using var scratch = Bibui.Stdlib.Scratch.Begin();
+                            var cursor = WaylandCursorNative.wl_cursor_theme_get_cursor(theme, WlUtf8.Push(scratch.Arena, name));
                             if (cursor == null) continue;
                             Assert.True(cursor->ImageCount > 0 && cursor->Images[0]->Width is > 0 and < 1024, $"{name}: sane image");
                             Assert.Eq(name, WlUtf8.Read(cursor->Name), "name read back through the struct");
@@ -323,15 +299,15 @@ internal static unsafe class ScaleTests
                 }
                 finally { WaylandCursorNative.wl_cursor_theme_destroy(theme); }
             }
-            pool.Clear();
-            pool = null;
+            ShmBuffer.Destroy(buffer);
+            made = null;
             _shm.DestroyProxy();
             registry.DestroyProxy();
             Assert.True(WaylandNative.wl_display_roundtrip(display) >= 0, "clean teardown");
         }
         finally
         {
-            pool?.Clear();
+            if (made is { } b) ShmBuffer.Destroy(b);
             WaylandNative.wl_display_disconnect(display);
             WlRegistry.Listener.Free(registryListener);
             WlBuffer.Listener.Free(bufferListener);

@@ -36,7 +36,7 @@ internal static unsafe class ClipboardTests
     /// plays the client that owns the selection: it gets a duplicate of the
     /// pipe's write end, as libwayland gives the compositor one.
     /// </summary>
-    private sealed class FakeWire : IClipboardWire
+    private sealed class FakeWire
     {
         public bool Ready { get; set; } = true;
         public readonly List<string> Log = [];
@@ -45,10 +45,20 @@ internal static unsafe class ClipboardTests
         public Action<string, int>? Remote; // (mime, fd it must close)
         private nint _next = 0x1000;
 
-        public nint CreateSource(IReadOnlyList<string> mimes)
+        /// <summary>The clipboard's hooks, bound to this fake.</summary>
+        public ClipboardWire Hooks => new()
+        {
+            CreateSource = CreateSource, SetSelection = SetSelection, DestroySource = DestroySource,
+            Receive = Receive, DestroyOffer = DestroyOffer, Flush = Flush, Dispatch = Dispatch,
+        };
+
+        /// <summary>A clipboard over this fake, with a data device unless <see cref="Ready"/> is false.</summary>
+        public WaylandClipboard Clipboard() => new(Hooks, Ready);
+
+        public nint CreateSource(ReadOnlySpan<string> mimes)
         {
             var s = _next++;
-            Log.Add($"source {s:x} [{string.Join(",", mimes)}]");
+            Log.Add($"source {s:x} [{string.Join(",", mimes.ToArray())}]");
             return s;
         }
 
@@ -72,6 +82,20 @@ internal static unsafe class ClipboardTests
     {
         c.OnDataOffer(offer);
         foreach (var m in mimes) c.OnOfferMime(offer, m);
+    }
+
+    /// <summary>
+    /// Reads <paramref name="fd"/> to end of file as the clipboard does, one
+    /// <see cref="ClipboardPipe.Read"/> at a time on the scratch arena, calling
+    /// <paramref name="whileWaiting"/> between waits; null when the read fails.
+    /// </summary>
+    private static byte[]? ReadAll(int fd, TimeSpan timeout, int maxBytes = ClipboardPipe.DefaultMaxBytes, Action? whileWaiting = null)
+    {
+        using var scratch = Bibui.Stdlib.Scratch.Begin();
+        var read = ClipboardPipe.BeginRead(fd, timeout, maxBytes);
+        PipeStatus status;
+        while ((status = ClipboardPipe.Read(ref read, scratch.Arena)) == PipeStatus.Waiting) whileWaiting?.Invoke();
+        return status == PipeStatus.Done ? ClipboardPipe.Bytes(read).ToArray() : null;
     }
 
     private static void WaitSends(WaylandClipboard c)
@@ -111,10 +135,10 @@ internal static unsafe class ClipboardTests
             o.Introduced(1); o.MimeOffered(1, "text/plain"); o.Selection(1);
             o.Introduced(2); o.MimeOffered(2, "image/png");
             Assert.Eq("1", string.Join(",", o.Selection(2)), "the old selection is destroyed");
-            Assert.True(o.PasteMime() is null, "no text in an image-only offer");
+            Assert.True(o.PasteMime() == "", "no text in an image-only offer");
             Assert.Eq("2", string.Join(",", o.Selection(0)), "an empty selection supersedes too");
             Assert.Eq((nint)0, o.Current, "empty");
-            Assert.True(o.PasteMime() is null, "nothing to paste");
+            Assert.True(o.PasteMime() == "", "nothing to paste");
             Assert.Eq(0, o.Count, "no offer left alive");
             o.Selection(99);
             Assert.Eq((nint)0, o.Current, "an offer never introduced is not selectable");
@@ -144,7 +168,7 @@ internal static unsafe class ClipboardTests
             var (r, w) = Pipe();
             Write(w, "hello");
             ClipboardPipe.Close(w);
-            var got = ClipboardPipe.ReadAll(r, TimeSpan.FromSeconds(1));
+            var got = ReadAll(r, TimeSpan.FromSeconds(1));
             ClipboardPipe.Close(r);
             Assert.Eq("hello", got is null ? null : Encoding.UTF8.GetString(got), "text");
         });
@@ -159,7 +183,7 @@ internal static unsafe class ClipboardTests
             });
             writer.Start();
             int waits = 0;
-            var got = ClipboardPipe.ReadAll(r, TimeSpan.FromSeconds(2), whileWaiting: () => waits++);
+            var got = ReadAll(r, TimeSpan.FromSeconds(2), whileWaiting: () => waits++);
             writer.Join();
             ClipboardPipe.Close(r);
             Assert.Eq("part0;part1;part2;part3;part4;part5;part6;part7;", Encoding.UTF8.GetString(got!), "joined");
@@ -170,7 +194,7 @@ internal static unsafe class ClipboardTests
         {
             var (r, w) = Pipe();
             var sw = Stopwatch.StartNew();
-            var got = ClipboardPipe.ReadAll(r, TimeSpan.FromMilliseconds(150));
+            var got = ReadAll(r, TimeSpan.FromMilliseconds(150));
             long ms = sw.ElapsedMilliseconds;
             ClipboardPipe.Close(w);
             ClipboardPipe.Close(r);
@@ -182,7 +206,7 @@ internal static unsafe class ClipboardTests
         {
             var (r, w) = Pipe();
             Write(w, "half");
-            var got = ClipboardPipe.ReadAll(r, TimeSpan.FromMilliseconds(100));
+            var got = ReadAll(r, TimeSpan.FromMilliseconds(100));
             ClipboardPipe.Close(w);
             ClipboardPipe.Close(r);
             Assert.True(got is null, "null");
@@ -199,7 +223,7 @@ internal static unsafe class ClipboardTests
             bool ok = false;
             var writer = new Thread(() => { ok = ClipboardPipe.WriteAll(w, bytes, TimeSpan.FromSeconds(5)); ClipboardPipe.Close(w); });
             writer.Start();
-            var got = ClipboardPipe.ReadAll(r, TimeSpan.FromSeconds(10));
+            var got = ReadAll(r, TimeSpan.FromSeconds(10));
             writer.Join();
             ClipboardPipe.Close(r);
             Assert.True(ok, "writer finished");
@@ -211,7 +235,7 @@ internal static unsafe class ClipboardTests
             var (r, w) = Pipe();
             var writer = new Thread(() => { ClipboardPipe.WriteAll(w, new byte[200_000], TimeSpan.FromSeconds(2)); ClipboardPipe.Close(w); });
             writer.Start();
-            var got = ClipboardPipe.ReadAll(r, TimeSpan.FromSeconds(2), maxBytes: 100_000);
+            var got = ReadAll(r, TimeSpan.FromSeconds(2), maxBytes: 100_000);
             ClipboardPipe.Close(r); // the writer sees EPIPE and stops
             writer.Join();
             Assert.True(got is null, "null over the limit");
@@ -241,8 +265,8 @@ internal static unsafe class ClipboardTests
         t.Run("clipboard: copy offers the text mimes and sets the selection with the input serial", () =>
         {
             var wire = new FakeWire();
-            var c = new WaylandClipboard(wire, () => 42u);
-            c.SetText("hi");
+            var c = wire.Clipboard();
+            c.SetText("hi", 42u);
             Assert.Eq("source 1000 [text/plain;charset=utf-8,UTF8_STRING,text/plain] | set_selection 1000 42",
                       string.Join(" | ", wire.Log), "requests");
             Assert.True(c.OwnsSelection, "owns");
@@ -251,8 +275,8 @@ internal static unsafe class ClipboardTests
         t.Run("clipboard: pasting our own selection returns the text with no receive", () =>
         {
             var wire = new FakeWire { Remote = (_, fd) => throw new Exception("received from ourselves") };
-            var c = new WaylandClipboard(wire, () => 1u);
-            c.SetText("ünïcode ✓");
+            var c = wire.Clipboard();
+            c.SetText("ünïcode ✓", 1u);
             // The compositor announces our own source back to us as an offer.
             Offer(c, 0x50, SelectionOffers.TextMimes);
             c.OnSelection(0x50);
@@ -263,18 +287,18 @@ internal static unsafe class ClipboardTests
         t.Run("clipboard: a send is served off the loop, in UTF-8, and its fd closed", () =>
         {
             var wire = new FakeWire();
-            var c = new WaylandClipboard(wire, () => 1u);
-            c.SetText("grüße");
+            var c = wire.Clipboard();
+            c.SetText("grüße", 1u);
             var (r, w) = Pipe();
             c.OnSend(0x1000, "text/plain;charset=utf-8", w); // the clipboard owns w now
-            var got = ClipboardPipe.ReadAll(r, TimeSpan.FromSeconds(2)); // end of file: the writer closed w
+            var got = ReadAll(r, TimeSpan.FromSeconds(2)); // end of file: the writer closed w
             ClipboardPipe.Close(r);
             WaitSends(c);
             Assert.Eq("grüße", got is null ? null : Encoding.UTF8.GetString(got), "sent");
 
             (r, w) = Pipe();
             c.OnSend(0x999, "text/plain", w); // a source that is not ours (any more)
-            got = ClipboardPipe.ReadAll(r, TimeSpan.FromSeconds(1));
+            got = ReadAll(r, TimeSpan.FromSeconds(1));
             ClipboardPipe.Close(r);
             Assert.Eq(0, got?.Length ?? -1, "closed at once, nothing written");
         });
@@ -282,8 +306,8 @@ internal static unsafe class ClipboardTests
         t.Run("clipboard: a reader that never reads stalls only its writer", () =>
         {
             var wire = new FakeWire();
-            var c = new WaylandClipboard(wire, () => 1u) { SendStall = TimeSpan.FromMilliseconds(100) };
-            c.SetText(new string('x', 1 << 20));
+            var c = new WaylandClipboard(wire.Hooks, wire.Ready) { SendStall = TimeSpan.FromMilliseconds(100) };
+            c.SetText(new string('x', 1 << 20), 1u);
             var (r, w) = Pipe();
             var sw = Stopwatch.StartNew();
             c.OnSend(0x1000, "text/plain", w);
@@ -295,8 +319,8 @@ internal static unsafe class ClipboardTests
         t.Run("clipboard: cancelled ends our selection, and paste then reads the other client", () =>
         {
             var wire = new FakeWire();
-            var c = new WaylandClipboard(wire, () => 1u);
-            c.SetText("ours");
+            var c = wire.Clipboard();
+            c.SetText("ours", 1u);
             c.OnCancelled(0x1000);
             Assert.True(!c.OwnsSelection, "no longer ours");
             Assert.Eq("1000", string.Join(",", wire.DestroyedSources.Select(s => s.ToString("x"))), "source destroyed once");
@@ -320,11 +344,11 @@ internal static unsafe class ClipboardTests
         {
             var held = new List<int>();
             var wire = new FakeWire { Remote = (_, fd) => held.Add(fd) };
-            var c = new WaylandClipboard(wire, () => null) { PasteTimeout = TimeSpan.FromMilliseconds(120) };
+            var c = new WaylandClipboard(wire.Hooks, wire.Ready) { PasteTimeout = TimeSpan.FromMilliseconds(120) };
             Offer(c, 0x70, "text/plain");
             c.OnSelection(0x70);
             var sw = Stopwatch.StartNew();
-            Assert.True(c.GetText() is null, "null");
+            Assert.True(c.GetText() == "", "null");
             Assert.True(sw.ElapsedMilliseconds is >= 110 and < 1000, $"after {sw.ElapsedMilliseconds} ms");
             foreach (var fd in held) close(fd);
         });
@@ -332,19 +356,19 @@ internal static unsafe class ClipboardTests
         t.Run("clipboard: no text offered, or nothing selected, pastes null without a receive", () =>
         {
             var wire = new FakeWire();
-            var c = new WaylandClipboard(wire, () => 1u);
-            Assert.True(c.GetText() is null, "empty selection");
+            var c = wire.Clipboard();
+            Assert.True(c.GetText() == "", "empty selection");
             Offer(c, 0x80, "image/png");
             c.OnSelection(0x80);
-            Assert.True(c.GetText() is null, "image only");
+            Assert.True(c.GetText() == "", "image only");
             Assert.Eq(0, wire.Receives, "no receive");
         });
 
         t.Run("clipboard: without a serial a copy stays in-process until the selection changes", () =>
         {
             var wire = new FakeWire();
-            var c = new WaylandClipboard(wire, () => null);
-            c.SetText("local");
+            var c = wire.Clipboard();
+            c.SetText("local", null);
             Assert.Eq(0, wire.Log.Count, "nothing sent to the compositor");
             Assert.Eq("local", c.GetText(), "pasted in-process");
             Offer(c, 0x90, "text/plain");
@@ -356,9 +380,9 @@ internal static unsafe class ClipboardTests
         t.Run("clipboard: before a data device, copy is in-process and paste of nothing is null", () =>
         {
             var wire = new FakeWire { Ready = false };
-            var c = new WaylandClipboard(wire, () => 5u);
-            Assert.True(c.GetText() is null, "null");
-            c.SetText("x");
+            var c = wire.Clipboard();
+            Assert.True(c.GetText() == "", "null");
+            c.SetText("x", 5u);
             Assert.Eq("x", c.GetText(), "in-process");
             Assert.Eq(0, wire.Log.Count, "no requests");
         });
@@ -366,9 +390,9 @@ internal static unsafe class ClipboardTests
         t.Run("clipboard: a second copy destroys the first source; teardown destroys what is left", () =>
         {
             var wire = new FakeWire();
-            var c = new WaylandClipboard(wire, () => 3u);
-            c.SetText("a");
-            c.SetText("b");
+            var c = wire.Clipboard();
+            c.SetText("a", 3u);
+            c.SetText("b", 3u);
             Assert.Eq("1000", string.Join(",", wire.DestroyedSources.Select(s => s.ToString("x"))), "first source");
             Assert.Eq("b", c.GetText(), "latest");
             Offer(c, 0xa0, "text/plain");
@@ -376,7 +400,7 @@ internal static unsafe class ClipboardTests
             c.Destroy();
             Assert.Eq("1000,1001", string.Join(",", wire.DestroyedSources.Select(s => s.ToString("x"))), "both sources");
             Assert.Eq("a0", string.Join(",", wire.DestroyedOffers.Select(s => s.ToString("x"))), "the offer");
-            Assert.True(c.GetText() is null && !c.OwnsSelection, "nothing left");
+            Assert.True(c.GetText() == "" && !c.OwnsSelection, "nothing left");
         });
 
         // ── Live, with no surface and no selection ───────────────────────────
@@ -409,10 +433,11 @@ internal static unsafe class ClipboardTests
         var listener = WlRegistry.Listener.Create(new() { Global = &OnGlobal });
         try
         {
-            // Serial null: a copy could not reach the session's selection even
-            // if this test made one, which it does not.
-            _probe = new WaylandClipboard(() => null, () => WaylandNative.wl_display_dispatch_pending(display),
-                                          () => WaylandNative.wl_display_flush(display));
+            // The live clipboard, with this probe's flush and dispatch. It
+            // copies nothing, so it never reaches the session's selection.
+            _probe = new WaylandClipboard();
+            _probe.Wire.Dispatch = () => WaylandNative.wl_display_dispatch_pending(display);
+            _probe.Wire.Flush = () => WaylandNative.wl_display_flush(display);
             _probeBound = 0;
             var registry = new WlDisplay(display).GetRegistry();
             registry.AddListener(listener);
