@@ -8,6 +8,14 @@ All notable changes to bibui are recorded here. The format is based on
 
 ### Added
 
+- **The test server's `tree` command:** the last frame's laid-out tree, so a
+  test or an agent can find what is on screen and where without knowing it in
+  advance. Each node has its `id`, `kind` (`box` or `text`), its rectangle in
+  logical px (`x`, `y`, `w`, `h`, as layout placed it), a text's `text` and a
+  box's `claims`. `{"cmd":"tree","id":"…"}` answers one subtree;
+  `"named":true` keeps only nodes with an id, and texts, each under its
+  nearest kept ancestor.
+
 - **`runtime.StyleRunsFromRanges` and `StyleRunRoomFromRanges`:** the
   `StyleRun`s a `StyledTextField` breaks and measures its text with, from its
   `TextStyleRange`s, public. An app can lay out, count or measure the field's

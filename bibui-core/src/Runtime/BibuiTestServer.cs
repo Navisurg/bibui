@@ -416,6 +416,7 @@ public sealed class BibuiTestServer : IDisposable
             "is_visible"      => Query(node, n => OkResult(n is not null)),
             "is_disabled"     => Query(node, n => OkResult(n is Box box && (box.Claims & InteractionKinds.Disabled) != 0)),
             "get_text"        => GetText(node),
+            "tree"            => Tree(node),
             "screenshot"      => Screenshot(node),
             "start_recording" => StartRecording(node),
             "stop_recording"  => StopRecording(),
@@ -669,6 +670,65 @@ public sealed class BibuiTestServer : IDisposable
             for (var c = n.FirstChild; c is not null; c = c.Next == c ? null : c.Next)
                 if (FirstText(c) is { } found) return found;
             return null;
+        }
+    }
+
+    // The laid-out tree as the last frame drew it, for a test or an agent to find
+    // what is on screen and where: each node's id, kind, rectangle (logical px, as
+    // layout placed it, before a transform), a text's words and a box's claims.
+    // "id" names the subtree to answer (default: the whole frame). "named": true
+    // keeps only nodes with an id, and texts, each under its nearest kept ancestor.
+    private IEnumerable<bool> Tree(JsonNode node)
+    {
+        var id = node["id"]?.GetValue<string>();
+        bool named = node["named"]?.GetValue<bool>() ?? false;
+        yield return true;
+        var root = id is null ? _runtime.LastTree : _runtime.FindById(id);
+        if (root is null)
+        {
+            _reply = Err(id is null ? "No frame has been built yet" : $"No node with id '{id}'");
+            yield break;
+        }
+        var buffer = new System.Buffers.ArrayBufferWriter<byte>();
+        using (var w = new Utf8JsonWriter(buffer))
+        {
+            w.WriteStartObject();
+            w.WriteBoolean("ok", true);
+            w.WritePropertyName("result");
+            WriteNode(w, root, named);
+            w.WriteEndObject();
+        }
+        _reply = Encoding.UTF8.GetString(buffer.WrittenSpan);
+
+        static void WriteNode(Utf8JsonWriter w, UiNode n, bool named)
+        {
+            w.WriteStartObject();
+            if (n.Id is not null) w.WriteString("id", n.Id);
+            w.WriteString("kind", n is Text ? "text" : n is Box ? "box" : n.GetType().Name);
+            w.WriteNumber("x", n.Rect.X);
+            w.WriteNumber("y", n.Rect.Y);
+            w.WriteNumber("w", n.Extent.X);
+            w.WriteNumber("h", n.Extent.Y);
+            if (n is Text t) w.WriteString("text", t.Content);
+            if (n is Box b && b.Claims != InteractionKinds.None) w.WriteString("claims", b.Claims.ToString());
+            if (n.FirstChild is not null)
+            {
+                w.WritePropertyName("children");
+                w.WriteStartArray();
+                WriteChildren(w, n, named);
+                w.WriteEndArray();
+            }
+            w.WriteEndObject();
+        }
+
+        // A child that is kept is written; one that is not passes its own children up.
+        static void WriteChildren(Utf8JsonWriter w, UiNode n, bool named)
+        {
+            for (var c = n.FirstChild; c is not null; c = c.Next == c ? null : c.Next)
+            {
+                if (!named || c.Id is not null || c is Text) WriteNode(w, c, named);
+                else WriteChildren(w, c, named);
+            }
         }
     }
 

@@ -3859,6 +3859,62 @@ Run("TestServer replies are byte-identical to the reflection-serialised format",
         Eq(Old(new { ok = false, error = "Unknown command: bogus" }), Send("{\"cmd\":\"bogus\"}"), "unknown command");
     }));
 
+Run("TestServer tree: ids, kinds, rectangles, texts and claims of the last frame", () =>
+{
+    var runtime = BibuiRuntime.Create();
+    runtime.SetBuild(() =>
+    {
+        var page = runtime.BoxFromId("page").Sized(Size.Px(200f), Size.Px(100f));
+        page.ChildLayoutAxis = LayoutAxis.Y;
+        runtime.BeginParent(page);
+        var group = runtime.BeginParent(runtime.Column().Sized(Size.Px(120f), Size.Px(60f)));   // no id
+        runtime.BoxFromId("ok", InteractionKinds.LeftPress).Sized(Size.Px(50f), Size.Px(20f));
+        runtime.Text("Hi").Sized(Size.Px(30f), Size.Px(16f));
+        runtime.EndParent(group);
+        runtime.EndParent(page);
+        return page;
+    }, TestBuild.Window(240, 120, 1f));
+    runtime.Step();
+    var port = nextTestPort++;
+    var server = NewTestServer(runtime, port);
+    server.Start();
+    try
+    {
+        using var client = new System.Net.Sockets.TcpClient("127.0.0.1", port);
+        using var stream = client.GetStream();
+        using var reader = new StreamReader(stream);
+        using var writer = new StreamWriter(stream) { AutoFlush = true };
+        System.Text.Json.Nodes.JsonNode Send(string line) { writer.WriteLine(Authorised(line)); return System.Text.Json.Nodes.JsonNode.Parse(reader.ReadLine()!)!; }
+
+        var all = Send("{\"cmd\":\"tree\",\"id\":\"page\"}");
+        Eq(true, (bool)all["ok"]!, "tree answers ok");
+        var page = all["result"]!;
+        Eq("page", (string?)page["id"], "the root is the node asked for");
+        Eq("box", (string?)page["kind"], "a box is a box");
+        Eq(240.0, (double)page["w"]!, "its width: the root is the window's");
+        Eq(120.0, (double)page["h"]!, "its height");
+        var group = page["children"]![0]!;
+        Eq(null, (string?)group["id"], "the unnamed column is there in the full tree");
+        var ok = group["children"]![0]!;
+        Eq("ok", (string?)ok["id"], "the named box under it");
+        Eq("LeftPress", (string?)ok["claims"], "with its claims");
+        Eq(50.0, (double)ok["w"]!, "and its laid-out width");
+        var hi = group["children"]![1]!;
+        Eq("text", (string?)hi["kind"], "a text is a text");
+        Eq("Hi", (string?)hi["text"], "with its words");
+        Eq(20.0, (double)hi["y"]!, "laid out under the box");
+
+        var named = Send("{\"cmd\":\"tree\",\"id\":\"page\",\"named\":true}")["result"]!;
+        Eq(2, named["children"]!.AsArray().Count, "named: the unnamed column gives its children to the page");
+        Eq("ok", (string?)named["children"]![0]!["id"], "the named box is a child of the page");
+        Eq("Hi", (string?)named["children"]![1]!["text"], "texts are kept");
+
+        Eq(false, (bool)Send("{\"cmd\":\"tree\",\"id\":\"nope\"}")["ok"]!, "an unknown id is an error");
+        Eq("page", (string?)Send("{\"cmd\":\"tree\"}")["result"]!["id"], "no id answers the whole frame, from its root");
+    }
+    finally { StopTestServer(server); }
+});
+
 Run("WorkflowClient round-trips against BibuiTestServer", () =>
     WithLabelServer(port =>
     {
