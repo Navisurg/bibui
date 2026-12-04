@@ -84,12 +84,6 @@ Open questions for the design, before I1 is built:
 The pixel fixtures show exactly which pictures I1 changes; each change is
 either intended or a tree that must ask in a different order.
 
-### J. A widget's data transformations are public
-
-| # | Today | Where | Rule it breaks | Fix | Breaks API |
-|---|---|---|---|---|---|
-| J1 | `StyledTextField` turns `TextStyleRange`s into `StyleRun`s in a private function, so an app cannot lay out or count the field's lines as the field does | `StyledTextField.cs:376` (`StyledText.Runs`) | E7: a data transformation a widget builds on is a primitive | Make it public, as `StyleRunsFromRanges`. It resolves fonts through the runtime and takes core's `TextStyleRange`, so it stays in core unless those inputs become text-layer types | No: an addition |
-
 ## The document says something false or unfinished (fix in step 3)
 
 | # | Where in `architecture.md` | Problem | Fix |

@@ -337,8 +337,6 @@ stay private; the primitives may not.
 - *A primitive, not a detail:* a data transformation a widget builds on, such
   as styling ranges into runs, or text into lines. It is public, so an app can
   build the same widget or measure what it draws.
-- *Known debt:* `StyledTextField` turns its `TextStyleRange`s into `StyleRun`s
-  in a private function (`StyledText.Runs`).
 - *Blocking.* → (to write)
 
 **E8. Using one part does not require another.** Each part of bibui works on

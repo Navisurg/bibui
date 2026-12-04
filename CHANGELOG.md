@@ -8,6 +8,11 @@ All notable changes to bibui are recorded here. The format is based on
 
 ### Added
 
+- **`runtime.StyleRunsFromRanges` and `StyleRunRoomFromRanges`:** the
+  `StyleRun`s a `StyledTextField` breaks and measures its text with, from its
+  `TextStyleRange`s, public. An app can lay out, count or measure the field's
+  lines as the field does, with `TextLayer.LinesFromText`, for example to size
+  the field to its lines.
 - **`Bibui.Platform.Portal`**, a package of its own: the desktop's own file
   chooser through xdg-desktop-portal's `org.freedesktop.portal.FileChooser`,
   for any bibui window. `FileChooser.OpenAsync(new FileChooserOptions { Title,
