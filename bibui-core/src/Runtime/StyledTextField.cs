@@ -39,9 +39,7 @@ public sealed class StyledTextState
     // field's, or none; Runs and Faces grown to hold them.
     internal int Room(ReadOnlySpan<TextStyleRange> ranges)
     {
-        int faced = 0;
-        foreach (ref readonly var range in ranges) if (range.Weight is not null) faced++;
-        int count = faced == 0 ? 0 : 2 * faced + 1;
+        int count = StyledTextFieldExtensions.StyleRunRoomFromRanges(ranges);
         if (count > Runs.Length)
         {
             int size = (int)BitOperations.RoundUpToPowerOf2((uint)count);
@@ -55,6 +53,68 @@ public sealed class StyledTextState
 /// <summary>The StyledTextField component, called on the runtime that builds it.</summary>
 public static class StyledTextFieldExtensions
 {
+    /// <summary>
+    /// How many <see cref="StyleRun"/>s <see cref="StyleRunsFromRanges"/> may
+    /// write for <paramref name="ranges"/>: two for each range that sets a
+    /// weight, and one more; 0 when none does.
+    /// </summary>
+    public static int StyleRunRoomFromRanges(ReadOnlySpan<TextStyleRange> ranges)
+    {
+        int faced = 0;
+        foreach (ref readonly var range in ranges) if (range.Weight is not null) faced++;
+        return faced == 0 ? 0 : 2 * faced + 1;
+    }
+
+    /// <summary>
+    /// The text layer's <see cref="StyleRun"/>s for <paramref name="ranges"/>,
+    /// as <see cref="StyledTextField"/> breaks and measures its text: the
+    /// <paramref name="font"/>'s style from 0, a run where each range that sets
+    /// a weight starts, and back to <paramref name="font"/>'s where it ends.
+    /// <paramref name="faces"/> gets the font of each run. Returns how many runs
+    /// it wrote, or 0 when every range is in <paramref name="font"/>'s style:
+    /// then the text is one style, for the text layer's one-style calls. Give
+    /// <paramref name="runs"/> and <paramref name="faces"/> room for
+    /// <see cref="StyleRunRoomFromRanges"/>. With these, an app lays out,
+    /// counts or measures the field's lines as the field does
+    /// (<see cref="TextLayer.LinesFromText(Fonts, ReadOnlySpan{char}, ReadOnlySpan{StyleRun}, float, float, TextWrap)"/>).
+    /// </summary>
+    public static int StyleRunsFromRanges(this BibuiRuntime runtime, Font font, ReadOnlySpan<TextStyleRange> ranges,
+        Span<StyleRun> runs, Span<Font> faces)
+    {
+        if (runs.IsEmpty) return 0;
+        var plain = TextLayer.StyleFromFont(runtime.Fonts, font, font.Scale);
+        runs[0] = new StyleRun(0, plain);
+        faces[0] = font;
+        int count = 1;
+        FontWeight? weight = null;
+        Font face = font;
+        FontStyle style = plain;
+        foreach (ref readonly var range in ranges)
+        {
+            if (range.Weight is not { } w) continue;
+            if (w != weight)
+            {
+                using (runtime.FontFace(weight: w)) face = runtime.FontInScope();
+                style = TextLayer.StyleFromFont(runtime.Fonts, face, face.Scale);
+                weight = w;
+            }
+            count = AddRun(runs, faces, count, new StyleRun(range.Start, style), face);
+            count = AddRun(runs, faces, count, new StyleRun(range.End, plain), font);
+        }
+        return count == 1 ? 0 : count;
+    }
+
+    // A run in the style of the one before it is not one, and an empty run
+    // gives way to the one after it.
+    private static int AddRun(Span<StyleRun> runs, Span<Font> faces, int count, StyleRun run, Font face)
+    {
+        if (runs[count - 1].Start == run.Start) count--;
+        if (count > 0 && runs[count - 1].Style == run.Style) return count;
+        runs[count] = run;
+        faces[count] = face;
+        return count + 1;
+    }
+
     /// <summary>
     /// <see cref="TextFieldExtensions.MultilineTextField"/> with
     /// <paramref name="ranges"/> of its text in colours and weights of their
@@ -305,7 +365,7 @@ internal readonly ref struct StyledText
         _text = text;
         _font = font;
         _ranges = ranges;
-        int count = Runs(runtime, font, ranges, runs, faces);
+        int count = runtime.StyleRunsFromRanges(font, ranges, runs, faces);
         _runs = runs[..count];
         _faces = faces[..count];
     }
@@ -368,45 +428,6 @@ internal readonly ref struct StyledText
             else hi = mid - 1;
         }
         return lo;
-    }
-
-    // The runs, and the font of each: the field's from 0, and a run at each
-    // range that sets a face, back to the field's at its end. A run in the
-    // style of the one before it is not one, and an empty run gives way to the
-    // one after it. None when every range is in the field's style. A face is
-    // resolved once for ranges of one weight in a row.
-    private static int Runs(BibuiRuntime runtime, Font font, ReadOnlySpan<TextStyleRange> ranges, Span<StyleRun> runs, Span<Font> faces)
-    {
-        if (runs.IsEmpty) return 0;
-        var plain = TextLayer.StyleFromFont(runtime.Fonts, font, font.Scale);
-        runs[0] = new StyleRun(0, plain);
-        faces[0] = font;
-        int count = 1;
-        FontWeight? weight = null;
-        Font face = font;
-        FontStyle style = plain;
-        foreach (ref readonly var range in ranges)
-        {
-            if (range.Weight is not { } w) continue;
-            if (w != weight)
-            {
-                using (runtime.FontFace(weight: w)) face = runtime.FontInScope();
-                style = TextLayer.StyleFromFont(runtime.Fonts, face, face.Scale);
-                weight = w;
-            }
-            count = Add(runs, faces, count, new StyleRun(range.Start, style), face);
-            count = Add(runs, faces, count, new StyleRun(range.End, plain), font);
-        }
-        return count == 1 ? 0 : count;
-    }
-
-    private static int Add(Span<StyleRun> runs, Span<Font> faces, int count, StyleRun run, Font face)
-    {
-        if (runs[count - 1].Start == run.Start) count--;
-        if (count > 0 && runs[count - 1].Style == run.Style) return count;
-        runs[count] = run;
-        faces[count] = face;
-        return count + 1;
     }
 
     /// <summary>
