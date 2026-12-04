@@ -220,6 +220,22 @@ retained boxes, caches) is the runtime's.
   object.
 - *Blocking.* → [Don't Rely on the GC](architecture.md#dont-rely-on-the-gc)
 
+**M4. Memory that shares a lifetime comes from an arena.** Things freed
+together are pushed on one arena and freed together by popping it; temporary
+memory comes from a scratch arena for the scope that needs it. Memory handed to
+native code comes from an arena, not from an allocation per call.
+- *Breaks it:* an allocation per item for things that die together; a buffer
+  allocated, or an array pinned, for each native call.
+- *Advice.* → [Don't Rely on the GC](architecture.md#dont-rely-on-the-gc)
+
+**M5. Prefer nodes that carry their own links over collections that wrap
+them.** A node type has its `Next` (and `Prev` where needed); a list is its
+first and last node. Then it is plain which arena a node lives on, which list
+it is in, and a freed node goes on a free list to be reused.
+- *Breaks it:* a `List<T>` of nodes that already form a list; a node allocated
+  again instead of reused from a free list.
+- *Advice.* → [Don't Rely on the GC](architecture.md#dont-rely-on-the-gc)
+
 ## C. Code style
 
 **C1. No async/await, and no `Task` in an API.**

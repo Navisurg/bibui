@@ -98,6 +98,9 @@ bibui-core               the UI: boxes and text, layout, interaction, the DrawLi
 
 bibui-apps               the loop that joins one platform and one renderer,
                          chosen at compile time
+
+bibui-stdlib             below every layer: arenas, intrusive lists and other
+                         C-style helpers any project may use (target: #139)
 ```
 
 Arrows point from a layer to the layers below it. Input comes back up as data
@@ -514,6 +517,20 @@ needs to be passed across and shared.
 
 Bibui tries to either use structs, or reuse class instances through pooling
 and free-lists.
+
+Memory is reasoned about by lifetime, not by object. Things that live and die
+together are pushed on one arena and freed together; temporary memory comes
+from a scratch arena that is popped when its scope ends. Memory passed to
+native code comes from an arena too, so a native call allocates nothing.
+
+Data structures are nodes that carry their own links. A node type has its
+`Next` (and `Prev` where it needs one), and a list is its first and last node,
+not a collection wrapped around the nodes. That makes three things easy to see:
+which arena a node lives on, which list it is in, and what happens when it is
+freed: it goes on a free list and the next node of its kind reuses it.
+
+The arena, the scratch arena and the few functions intrusive lists need live in
+`bibui-stdlib`, at the bottom of the layers (target: #139).
 
 ## Code Style
 
