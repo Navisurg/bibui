@@ -215,6 +215,15 @@ it is in, and a freed node goes on a free list to be reused.
   again instead of reused from a free list.
 - *Advice.* → [Don't Rely on the GC](architecture.md#dont-rely-on-the-gc)
 
+**M6. Unsafe calls and native resources are fine inside bibui, but the
+public primitives and calls you use when you use bibui have a safe API.** The
+pointer is made inside the call that needs it: memory crosses a public API as a
+span, a `ref` or a handle such as `ArenaSlice<T>`, and native calls take it the
+same way through `LibraryImport`.
+- *Breaks it:* a public member that takes or returns a pointer, or that needs
+  `unsafe` from the caller.
+- *Advice.* → [Don't Rely on the GC](architecture.md#dont-rely-on-the-gc)
+
 ## C. Code style
 
 **C1. No async/await, and no `Task` in an API.**
