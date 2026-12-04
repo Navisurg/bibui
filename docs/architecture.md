@@ -98,6 +98,9 @@ bibui-core               the UI: boxes and text, layout, interaction, the DrawLi
 
 bibui-apps               the loop that joins one platform and one renderer,
                          chosen at compile time
+
+bibui-stdlib             below every layer: arenas, intrusive lists and other
+                         C-style helpers any project may use
 ```
 
 Arrows point from a layer to the layers below it. Input comes back up as data
@@ -514,6 +517,41 @@ needs to be passed across and shared.
 
 Bibui tries to either use structs, or reuse class instances through pooling
 and free-lists.
+
+Memory is reasoned about by lifetime, not by object. Things that live and die
+together are pushed on one arena and freed together; temporary memory comes
+from a scratch arena that is popped when its scope ends. Memory passed to
+native code comes from an arena too, so a native call allocates nothing.
+
+Data structures are nodes that carry their own links. A node type has its
+`Next` (and `Prev` where it needs one), and a list is its first and last node,
+not a collection wrapped around the nodes. That makes three things easy to see:
+which arena a node lives on, which list it is in, and what happens when it is
+freed: it goes on a free list and the next node of its kind reuses it.
+
+The arena, the scratch arena and the few functions intrusive lists need live in
+`bibui-stdlib`, at the bottom of the layers:
+
+- `Arena` hands out native memory as spans: `Push<T>(count)` returns a
+  `Span<T>` to write into, and `PushSlice<T>(count)` an `ArenaSlice<T>` to keep
+  in a field and turn back into a span with `arena.Span(slice)`. A native call
+  takes the span, or a `ref T`, through `LibraryImport`, which pins nothing
+  (the memory never moves) and makes the pointer itself.
+- `Scratch` is a `using` scope on the thread's scratch arena.
+- Nodes are structs in one span (an arena slice, an array), and their links
+  are `int` indices into it. Index 0 is nil: slot 0 is a nil node that is never
+  on a list, so `default` is an empty list and nothing checks for null. A node
+  type names its links through `ISllNode<T>` / `IDllNode<T>`, and `Sll` and
+  `Dll` push, pop, remove and walk; `Sll.NodeFromFreeList` reuses a freed node
+  before taking a new slot. These are for memory on an arena and for native
+  interop.
+- Class nodes are fine when they are `sealed` and reused through a free list.
+  Their links are references (`null` for none), as auto-properties named
+  through `ISllClassNode<T>` / `IDllClassNode<T>`, so `node.Next.Next` reads
+  directly; the same `Sll` and `Dll` functions take them, and
+  `Sll.NodeFromFreeList` allocates only when the free list is empty.
+
+None of it needs `unsafe` from the caller (rule M6).
 
 ## Code Style
 
