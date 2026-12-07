@@ -526,6 +526,6 @@ platform or a renderer.** It reaches the OS only through `OSWindow`.
 
 ## T. bibui-text
 
-**T1. The text layer depends on no bibui project, never calls core, and draws
-nothing.**
+**T1. The text layer depends on no bibui project but `bibui-stdlib`, never
+calls core, and draws nothing.**
 - *Blocking.* → [bibui-text, Never](architecture.md#never-1)

@@ -16,8 +16,8 @@ public sealed class GlyphRun
     private float[] _xOffsets = new float[32];
     private float[] _yOffsets = new float[32];
 
-    /// <summary>The strike the glyph ids and advances belong to.</summary>
-    public FontStrike? Strike { get; internal set; }
+    /// <summary>The strike the glyph ids and advances belong to; the default handle when none has shaped into it.</summary>
+    public FontStrike Strike { get; internal set; }
 
     public int Count { get; private set; }
 
@@ -32,7 +32,7 @@ public sealed class GlyphRun
     public void Clear()
     {
         Count = 0;
-        Strike = null;
+        Strike = default;
     }
 
     internal void Reserve(int n)

@@ -28,7 +28,8 @@ Both projects and layers must only point downwards for their dependencies.
 At the bottom, we have leaf level projects/layers such as `bibui-gl`
 which sets up OpenGL for rendering, but know nothing about bibui apps.
 Similarly, bibui-text exists to answer questions about text such as sizing,
-fonts, grapheme clusters and more. It also depends on nothing.
+fonts, grapheme clusters and more. It depends only on `bibui-stdlib`, the
+bottom layer, for its arenas, lists and hash table.
 Both contain just one layer - the project itself.
 
 On the other hand, bibui-core is a project with multiple layers to define
@@ -1172,7 +1173,7 @@ State in a bibui app falls into three kinds, and only one of them is the app's.
 
 The line wrap cache is the third kind. `TextLayer.LinesFromText`
 ([TextLayer.cs](../bibui-text/src/TextLayer.cs)) answers "what are this text's
-lines at this width?", and keeps the answer in `Fonts.Wraps`
+lines at this width?", and keeps the answer in `Fonts.WrapNodes`
 ([Fonts.cs](../bibui-text/src/Fonts.cs)). The key is a hash of everything that
 can move a line break: the characters, the width, the style, the scale and the
 wrap mode. A changed input is therefore a different key, never a stale entry,
@@ -1215,9 +1216,15 @@ where its lines break at a given width.
 ### Owns
 
 - Fonts and faces (`Fonts`, `FontFace`), and finding them on the system.
-- Glyph tables and advances for each face and size.
-- Shaping: each frame's runs, in a buffer emptied every frame.
-- The line wrap cache (`Fonts.Wraps`), a memo with nothing to invalidate.
+- Strikes: a face at a size, with its glyph tables and advances. Each is a
+  node on an arena, found by its font and size in a `NodeHashTable`, and freed
+  after 600 frames unused; a handle to one (`FontStrike`) carries a
+  generation, so one kept past that is known to be stale and the strike is
+  made again.
+- Shaping: each frame's runs, in a buffer emptied every frame, and the shapes
+  of grapheme clusters, kept by a hash of their chars and style.
+- The line wrap cache (`Fonts.WrapNodes`, found through `Fonts.WrapTable`), a
+  memo with nothing to invalidate.
 
 ### Never
 
@@ -1227,7 +1234,7 @@ where its lines break at a given width.
 
 ### Depends on
 
-No bibui project. Natively, FreeType and HarfBuzz.
+`bibui-stdlib` only. Natively, FreeType and HarfBuzz.
 
 ### Text Layer and Text Rendering
 

@@ -70,6 +70,7 @@ public static unsafe partial class FT
     [LibraryImport(Lib)] public static partial int FT_New_Memory_Face(IntPtr library, byte* data, nint size, nint faceIndex, out IntPtr face);
     [LibraryImport(Lib)] public static partial int FT_Done_Face(IntPtr face);
     [LibraryImport(Lib)] public static partial int FT_New_Size(IntPtr face, out IntPtr size);
+    [LibraryImport(Lib)] public static partial int FT_Done_Size(IntPtr size);
     [LibraryImport(Lib)] public static partial int FT_Activate_Size(IntPtr size);
     [LibraryImport(Lib)] public static partial int FT_Set_Char_Size(IntPtr face, nint charWidth, nint charHeight, uint hres, uint vres);
     [LibraryImport(Lib)] public static partial int FT_Select_Size(IntPtr face, int strikeIndex);

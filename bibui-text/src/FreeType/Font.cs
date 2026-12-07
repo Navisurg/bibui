@@ -5,7 +5,7 @@ namespace Bibui.Text.FreeType;
 /// <summary>
 /// One <see cref="FontData"/> opened in one <see cref="TextEngine"/>: the size-free
 /// part of a face, i.e. its character map, design metrics and HarfBuzz face. Sized
-/// work happens on a <see cref="FontStrike"/>, from <see cref="TextEngine.Strike(Font, float)"/>.
+/// work happens on a strike (<see cref="FontStrike"/>), from <see cref="TextEngine.Strike(Font, float)"/>.
 ///
 /// <para>Owned by its engine and confined to the engine's thread.</para>
 /// </summary>
@@ -27,6 +27,9 @@ public sealed unsafe class Font
     /// <summary>The FT_Size currently active on <see cref="FtFace"/>; strikes switch it before loading.</summary>
     internal IntPtr ActiveSize { get; set; }
     internal TextEngine Engine { get; }
+
+    /// <summary>Its place in its engine's fonts (<see cref="TextEngine.FontsByIndex"/>): how a strike names it.</summary>
+    internal int Index;
 
     /// <summary>The bytes this font reads.</summary>
     public FontData Data { get; }

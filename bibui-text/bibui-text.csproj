@@ -22,6 +22,12 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- The bottom layer: the strikes' arenas, their lists, and the hash table
+         strikes, cluster shapes and wraps are found by. -->
+    <ProjectReference Include="../bibui-stdlib/bibui-stdlib.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- WrapKey hashes a wrap's text and settings. -->
     <PackageReference Include="System.IO.Hashing" Version="10.0.9" />
   </ItemGroup>

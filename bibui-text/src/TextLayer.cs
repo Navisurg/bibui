@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Globalization;
 using System.Text;
+using Bibui.Stdlib;
+using Bibui.Text.FreeType;
 
 namespace Bibui.Text;
 
@@ -17,8 +19,12 @@ public static class TextLayer
 {
     // ── Frame ────────────────────────────────────────────────────────────────
 
-    /// <summary>Once a frame, with the renderer's own caches: the wraps unasked for too long go back.</summary>
-    internal static void FontsEndFrame(Fonts f) => WrapsEvict(f);
+    /// <summary>Once a frame, with the renderer's own caches: the wraps unasked for too long go back, and the strikes unused too long are freed.</summary>
+    internal static void FontsEndFrame(Fonts f)
+    {
+        WrapsEvict(f);
+        TextEngine.StrikesEndFrame(f.Engine);
+    }
 
     // ── Faces ────────────────────────────────────────────────────────────────
 
@@ -55,6 +61,43 @@ public static class TextLayer
             };
         }
         return f.LastStyle = style;
+    }
+
+    /// <summary>
+    /// The node of <paramref name="style"/>'s strike, used this frame: the one its
+    /// handle names, or, when the engine has freed that, the strike made again
+    /// and the style's handle renewed. What every function here that measures
+    /// or shapes in a style reads the strike through.
+    /// </summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal static ref StrikeNode StrikeOfStyle(Fonts f, FontStyle style)
+    {
+        var engine = f.Engine;
+        // A style's handle always names a node the engine handed out: nodes are never taken back.
+        ref var node = ref TextEngine.StrikeNodes(engine)[style.Strike.Node];
+        if (node.Gen == style.Strike.Gen)
+        {
+            if (node.LastFrame != engine.StrikeFrame) TextEngine.StrikeTouch(engine, style.Strike.Node);
+            return ref node;
+        }
+        return ref StrikeRenewed(f, style);
+    }
+
+    // StrikeOfStyle's rare path, kept out of the inlined check: the style's
+    // strike made again, and its handle renewed.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static ref StrikeNode StrikeRenewed(Fonts f, FontStyle style)
+    {
+        style.Strike = f.Engine.Strike(style.Face.FreeType, style.Strike.Size);
+        return ref TextEngine.StrikeNodes(f.Engine)[style.Strike.Node];
+    }
+
+    // The direct table of style's strike (StrikeOfStyle): what the fast paths read.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static Span<DirectGlyph> DirectOfStyle(Fonts f, FontStyle style)
+    {
+        ref var strike = ref StrikeOfStyle(f, style);
+        return strike.Arena.Span(strike.Direct);
     }
 
     /// <summary>
@@ -161,7 +204,7 @@ public static class TextLayer
     /// </summary>
     public static float WidthFromChars(Fonts f, ReadOnlySpan<char> chars, FontStyle style, float scale)
     {
-        var direct = style.Strike.Direct;
+        var direct = DirectOfStyle(f, style);
         float pen = 0f;
         int i = 0;
         for (; i < chars.Length && GlyphDirect(direct, chars[i], out _, out float advance); i++) pen += advance;
@@ -181,13 +224,21 @@ public static class TextLayer
     /// its entry is filled; false for any other char, which <see cref="GlyphNext"/>
     /// measures (and fills the entry of, for a char below 256).
     /// </summary>
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static bool GlyphDirect(Bibui.Text.FreeType.FontStrike strike, char c, out ushort glyph, out float advance)
-        => GlyphDirect(strike.Direct, c, out glyph, out advance);
+    /// <remarks>False as well for a strike its engine has freed (<see cref="FontStrike"/>):
+    /// GlyphNext measures it, in a style, which makes the strike again.</remarks>
+    public static bool GlyphDirect(FontStrike strike, char c, out ushort glyph, out float advance)
+    {
+        (glyph, advance) = (0, 0f);
+        if (strike.Font is null || c >= 256) return false;
+        var nodes = TextEngine.StrikeNodes(strike.Font.Engine);
+        if (strike.Node <= 0 || strike.Node >= nodes.Length || nodes[strike.Node].Gen != strike.Gen) return false;
+        ref var node = ref nodes[strike.Node];
+        return GlyphDirect(node.Arena.Span(node.Direct), c, out glyph, out advance);
+    }
 
     // The same, on the strike's table read once by a loop that asks it of many chars.
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    internal static bool GlyphDirect(Bibui.Text.FreeType.FontStrike.DirectGlyph[] direct, char c, out ushort glyph, out float advance)
+    internal static bool GlyphDirect(ReadOnlySpan<DirectGlyph> direct, char c, out ushort glyph, out float advance)
     {
         if (c < 256 && direct[c].Filled)
         {
@@ -219,7 +270,7 @@ public static class TextLayer
                 return new GlyphStep(s, e, clusterAdvance, clusterStyle, clusterFace: true, glyph: 0, slot);
             }
         }
-        var (glyph, advance, next) = style.Strike.Next(chars, i);
+        var (glyph, advance, next) = TextEngine.StrikeNext(f.Engine, ref StrikeOfStyle(f, style), chars, i);
         return new GlyphStep(i, next, advance, style, clusterFace: false, glyph, slot: 0);
     }
 
@@ -263,7 +314,7 @@ public static class TextLayer
         if (delta == 0 || i >= chars.Length) return i;
 
         int end = i + 1;
-        if (!GlyphDirect(style.Strike, chars[i], out _, out advance))
+        if (!GlyphDirect(DirectOfStyle(f, style), chars[i], out _, out advance))
         {
             var first = GlyphNext(f, style, chars, i);
             (end, advance) = (first.Next, first.Advance);
@@ -337,7 +388,9 @@ public static class TextLayer
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static RunHandle RunsWalk(Fonts f, ReadOnlySpan<char> chars, FontStyle style)
     {
-        var strike = style.Strike;
+        // The strike's direct table, in the strike's own arena: it stays where
+        // it is while the walk makes other strikes (a cluster face's).
+        var direct = DirectOfStyle(f, style);
         RunsGlyphRoom(f, f.RunGlyphCount + chars.Length);
         Span<ushort> glyphs = f.RunGlyphs;
         Span<System.Numerics.Vector2> points = f.RunPoints;
@@ -353,10 +406,10 @@ public static class TextLayer
             if (runStyle == style)
             {
                 // In the text's face: the fast stretch from here, then the step it stops at.
-                (i, n, pen) = RunsFast(chars, i, strike.Direct, glyphs, points, n, pen);
+                (i, n, pen) = RunsFast(chars, i, direct, glyphs, points, n, pen);
                 if (i == chars.Length) break;
             }
-            else if (GlyphDirect(strike.Direct, chars[i], out _, out _))
+            else if (GlyphDirect(direct, chars[i], out _, out _))
             {
                 // After a cluster, a fast char goes back to the text's face: a run of its own.
                 RunPush(f, runStyle, runGlyph, n - runGlyph, x, pen);
@@ -403,7 +456,7 @@ public static class TextLayer
     // point written at n. A function of its own, with nothing else live in it, so
     // the JIT keeps the index, the count and the pen in registers.
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    private static (int I, int N, float Pen) RunsFast(ReadOnlySpan<char> chars, int i, Bibui.Text.FreeType.FontStrike.DirectGlyph[] direct,
+    private static (int I, int N, float Pen) RunsFast(ReadOnlySpan<char> chars, int i, ReadOnlySpan<DirectGlyph> direct,
         Span<ushort> glyphs, Span<System.Numerics.Vector2> points, int n, float pen)
     {
         for (; i < chars.Length && GlyphDirect(direct, chars[i], out ushort glyph, out float advance); i++, n++)
@@ -476,7 +529,8 @@ public static class TextLayer
     private static int ClusterSlotOf(Fonts f, FontStyle clusterStyle, ReadOnlySpan<char> cluster, out float advance)
     {
         ulong hash = System.IO.Hashing.XxHash3.HashToUInt64(MemoryMarshal.AsBytes(cluster), unchecked((long)clusterStyle.Key));
-        if (f.ClusterSlots.TryGetValue(hash, out int slot))
+        int slot = NodeHashTable.NodeFromKey(f.ClusterTable, hash);
+        if (slot != 0)
         {
             ClusterLruUnlink(f, slot);
             ClusterLruPushFront(f, slot);
@@ -484,8 +538,10 @@ public static class TextLayer
             return slot;
         }
 
-        var run = clusterStyle.Strike.Font.Engine.ScratchRun;
-        clusterStyle.Strike.Shape(cluster, run);
+        var run = f.Engine.ScratchRun;
+        run.Clear();
+        TextEngine.StrikeShape(f.Engine, ref StrikeOfStyle(f, clusterStyle), cluster, run);
+        run.Strike = clusterStyle.Strike;
         advance = 0f;
         if (run.Count > 8)
         {
@@ -507,10 +563,10 @@ public static class TextLayer
         {
             slot = f.Clusters[0].PrevLru;
             ClusterLruUnlink(f, slot);
-            f.ClusterSlots.Remove(f.Clusters[slot].Hash);
+            NodeHashTable.Remove(ref f.ClusterTable, f.Clusters[slot].Hash);
         }
         f.Clusters[slot] = shape;
-        f.ClusterSlots[hash] = slot;
+        NodeHashTable.Set(ref f.ClusterTable, hash, slot);
         ClusterLruPushFront(f, slot);
         return slot;
     }
@@ -521,7 +577,7 @@ public static class TextLayer
     private static int ClusterPlace(Fonts f, in GlyphStep step, int n, ref float pen)
     {
         if (step.Slot > 0) return ClusterCopy(f, ref f.Clusters[step.Slot], n, ref pen);
-        var run = step.Style.Strike.Font.Engine.ScratchRun;
+        var run = f.Engine.ScratchRun;
         RunsGlyphRoom(f, n + run.Count);
         float at = 0f;
         for (int k = 0; k < run.Count; k++, n++)
@@ -579,39 +635,78 @@ public static class TextLayer
         // The key says everything that moves a line break, so a changed input is a
         // different key rather than a stale one.
         var key = WrapKey.For(chars, width, style.Key, scale, wrap);
-        ref var node = ref CollectionsMarshal.GetValueRefOrAddDefault(f.Wraps, key, out bool found);
+        int node = WrapFromKey(f, key, out bool found);
         if (!found)
         {
-            node = f.FirstFreeWrap ?? new WrapNode();
-            f.FirstFreeWrap = node.NextFree;
-            node.NextFree = null;
             int n = 0;
             for (int at = 0; ; )
             {
                 var line = LineFromText(f, chars, style, scale, width, wrap, at);
-                if (n == node.Lines.Length) Array.Resize(ref node.Lines, n * 2);
-                node.Lines[n++] = line;
+                WrapLinePush(f, node, n++, line);
                 if (line.End == chars.Length) break;
                 at = line.Next;
             }
-            node.Count = n;
+            f.WrapNodes[node].Count = n;
         }
-        node!.Touched = f.WrapFrame;
-        return node.Lines.AsSpan(0, node.Count);
+        return f.WrapNodes[node].Lines.AsSpan(0, f.WrapNodes[node].Count);
+    }
+
+    // The kept wrap for key, asked this frame: found, or a node for the caller
+    // to fill, put under the key (a freed node, its array kept, or a new one).
+    // A node under the key's low 64 bits whose whole key differs is a miss: the
+    // new node takes the key, and the other stays on the LRU until it is
+    // evicted, since its lines may have been handed out this frame (S5).
+    internal static int WrapFromKey(Fonts f, WrapKey key, out bool found)
+    {
+        ulong low = (ulong)key.Hash;
+        int node = NodeHashTable.NodeFromKey(f.WrapTable, low);
+        found = node != 0 && f.WrapNodes[node].Key == key;
+        if (found)
+        {
+            ref var kept = ref f.WrapNodes[node];
+            if (kept.Touched != f.WrapFrame)
+            {
+                kept.Touched = f.WrapFrame;
+                Dll.Remove(f.WrapNodes.AsSpan(), ref f.WrapFirst, ref f.WrapLast, node);
+                Dll.PushBack(f.WrapNodes.AsSpan(), ref f.WrapFirst, ref f.WrapLast, node);
+            }
+            return node;
+        }
+
+        node = Sll.Pop(f.WrapNodes.AsSpan(), ref f.WrapFree);
+        if (node == 0)
+        {
+            if (f.WrapUsed + 1 == f.WrapNodes.Length) Array.Resize(ref f.WrapNodes, f.WrapNodes.Length * 2);
+            node = ++f.WrapUsed;
+            f.WrapNodes[node].Lines = new TextLine[64];
+        }
+        ref var made = ref f.WrapNodes[node];
+        (made.Key, made.Touched, made.Count) = (key, f.WrapFrame, 0);
+        Dll.PushBack(f.WrapNodes.AsSpan(), ref f.WrapFirst, ref f.WrapLast, node);
+        NodeHashTable.Set(ref f.WrapTable, low, node);
+        return node;
+    }
+
+    // Line n of a wrap being filled: its array grown when full.
+    private static void WrapLinePush(Fonts f, int node, int n, TextLine line)
+    {
+        ref var wrap = ref f.WrapNodes[node];
+        if (n == wrap.Lines.Length) Array.Resize(ref wrap.Lines, n * 2);
+        wrap.Lines[n] = line;
     }
 
     /// <summary>Once a frame: the wraps unasked for too long go on the free list, their arrays with them.</summary>
     internal static void WrapsEvict(Fonts f)
     {
-        foreach (var (key, node) in f.Wraps)
-            if (f.WrapFrame - node.Touched > Fonts.KeepWrapFrames) f.StaleWraps.Add(key);
-        foreach (var key in f.StaleWraps)
+        var nodes = f.WrapNodes.AsSpan();
+        while (f.WrapFirst != 0 && f.WrapFrame - nodes[f.WrapFirst].Touched > Fonts.KeepWrapFrames)
         {
-            f.Wraps.Remove(key, out var node);
-            node!.NextFree = f.FirstFreeWrap;
-            f.FirstFreeWrap = node;
+            int node = f.WrapFirst;
+            Dll.Remove(nodes, ref f.WrapFirst, ref f.WrapLast, node);
+            ulong low = (ulong)nodes[node].Key.Hash;
+            if (NodeHashTable.NodeFromKey(f.WrapTable, low) == node) NodeHashTable.Remove(ref f.WrapTable, low);
+            Sll.Push(nodes, ref f.WrapFree, node);
         }
-        f.StaleWraps.Clear();
         f.WrapFrame++;
     }
 
@@ -655,7 +750,7 @@ public static class TextLayer
         // (WordFast), a word the fast path does not take whole walked. Widths in
         // physical px; whole 64ths, so a line's sum of words and spaces is what
         // measuring the line gives.
-        var direct = style.Strike.Direct;
+        var direct = DirectOfStyle(f, style);
         if (!GlyphDirect(direct, ' ', out _, out float space)) space = WidthOfRuns(f, RunsFromChars(f, " ", style), 1f);
         int textStart = -1;    // the line's first word with text, none yet
         int lastEnd = at;      // the end of the last word that fit
@@ -694,7 +789,7 @@ public static class TextLayer
     // table takes, its advance added to width. A function of its own, so the loop's
     // values stay in registers, as RunsFast's do.
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    private static int WordFast(ReadOnlySpan<char> chars, int i, int end, Bibui.Text.FreeType.FontStrike.DirectGlyph[] direct, ref float width)
+    private static int WordFast(ReadOnlySpan<char> chars, int i, int end, ReadOnlySpan<DirectGlyph> direct, ref float width)
     {
         float pen = width;
         for (char c; i < end && (c = chars[i]) != ' ' && GlyphDirect(direct, c, out _, out float advance); i++) pen += advance;
@@ -745,25 +840,20 @@ public static class TextLayer
         float width, TextWrap wrap)
     {
         var key = WrapKey.For(chars, width, RunsKey(styles), scale, wrap);
-        ref var node = ref CollectionsMarshal.GetValueRefOrAddDefault(f.Wraps, key, out bool found);
+        int node = WrapFromKey(f, key, out bool found);
         if (!found)
         {
-            node = f.FirstFreeWrap ?? new WrapNode();
-            f.FirstFreeWrap = node.NextFree;
-            node.NextFree = null;
             int n = 0, run = 0;
             for (int at = 0; ; )
             {
                 var line = LineOfRuns(f, chars, styles, scale, width, wrap, at, ref run);
-                if (n == node.Lines.Length) Array.Resize(ref node.Lines, n * 2);
-                node.Lines[n++] = line;
+                WrapLinePush(f, node, n++, line);
                 if (line.End == chars.Length) break;
                 at = line.Next;
             }
-            node.Count = n;
+            f.WrapNodes[node].Count = n;
         }
-        node!.Touched = f.WrapFrame;
-        return node.Lines.AsSpan(0, node.Count);
+        return f.WrapNodes[node].Lines.AsSpan(0, f.WrapNodes[node].Count);
     }
 
     /// <summary>
@@ -877,7 +967,7 @@ public static class TextLayer
     {
         int start = i;
         float word = 0f;
-        i = WordFast(chars, i, limit, style.Strike.Direct, ref word);
+        i = WordFast(chars, i, limit, DirectOfStyle(f, style), ref word);
         if (i < limit && chars[i] != ' ')
         {
             int s = chars[i..limit].IndexOf(' ');
@@ -889,7 +979,7 @@ public static class TextLayer
 
     // A space's width in a style, physical px, as LineFromText measures one.
     private static float SpaceInStyle(Fonts f, FontStyle style)
-        => GlyphDirect(style.Strike.Direct, ' ', out _, out float space) ? space : WidthOfRuns(f, RunsFromChars(f, " ", style), 1f);
+        => GlyphDirect(DirectOfStyle(f, style), ' ', out _, out float space) ? space : WidthOfRuns(f, RunsFromChars(f, " ", style), 1f);
 
     // Where a run that starts at `at` takes over, no further than `end`: at, or
     // the end of the cluster that crosses it, measured in `style`, the run's

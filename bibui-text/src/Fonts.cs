@@ -1,3 +1,4 @@
+using Bibui.Stdlib;
 using Bibui.Text.FreeType;
 
 namespace Bibui.Text;
@@ -29,12 +30,20 @@ public sealed class Fonts : IDisposable
     internal readonly TextEngine Engine = new();
     internal readonly FontProvider Provider;
 
+    // Where the tables below keep their slots (ClusterTable, WrapTable),
+    // committed as they grow: 16 MiB holds tables for about 100,000 wraps
+    // asked within KeepWrapFrames. Released with the Fonts.
+    internal const nuint ArenaCapacity = 16 << 20;
+    internal readonly Arena Arena = Arena.Create(ArenaCapacity);
+
     // ── Styles ───────────────────────────────────────────────────────────────
 
     // A face at a physical size, with what text asks of it. Found by the face's
     // id and the size's bits in one 64-bit key, so a lookup hashes no name.
-    // Never evicted: an app sets text in a handful, and their strikes are kept
-    // by the engine for its life anyway.
+    // Never evicted: a style is a name others hold (StyleRun, a run's Style)
+    // and holds no FreeType or HarfBuzz object. Its strike is the engine's,
+    // which frees it when unused; the style's handle is renewed when it is
+    // next asked for (TextLayer.StrikeOfStyle).
     internal readonly Dictionary<ulong, FontStyle> Styles = new();
 
     // The style asked for last: a text asks for its style up to five times (its
@@ -79,9 +88,10 @@ public sealed class Fonts : IDisposable
     // made once: slots are handed out in order (ClusterUsed) until all are,
     // then the least recently used is recycled and its key removed. Clusters[0]
     // is the sentinel of the LRU ring: its NextLru the most recent, its PrevLru
-    // the least. ClusterSlots is made at the capacity, so it never grows.
+    // the least. ClusterTable holds at most ClusterCapacity keys, so once it
+    // has grown to hold them it pushes nothing more.
     internal const int ClusterCapacity = 1024;
-    internal readonly Dictionary<ulong, int> ClusterSlots = new(ClusterCapacity);
+    internal NodeHashTable ClusterTable;
     internal readonly ClusterShape[] Clusters = new ClusterShape[ClusterCapacity + 1];
     internal int ClusterUsed;
 
@@ -90,25 +100,32 @@ public sealed class Fonts : IDisposable
     // A text's lines at a width (TextLayer.LinesFromText), kept until they go
     // KeepWrapFrames frames unasked; then the node goes on the free list, its
     // lines' array with it, and the next miss fills it, so once the free nodes
-    // cover the working set a wrap allocates nothing.
+    // cover the working set a wrap allocates nothing. Found by the low 64 bits
+    // of its key in WrapTable; the node holds the whole key, and a node whose
+    // key differs is a miss.
     // NOTE(k): lines handed out are good until the frame ends (WrapsEvict); held
     // past that, they may be some other wrap's.
     internal const ulong KeepWrapFrames = 60;
-    internal readonly Dictionary<WrapKey, WrapNode> Wraps = [];
-    internal readonly List<WrapKey> StaleWraps = [];   // TextLayer.WrapsEvict's scratch
+    internal NodeHashTable WrapTable;
+    internal WrapNode[] WrapNodes = new WrapNode[64];  // by index, [0] nil: grown by doubling, never shrunk
+    internal int WrapUsed;                             // nodes handed out after the nil node
+    internal int WrapFirst, WrapLast;                  // the kept wraps, least recently asked first
+    internal int WrapFree;                             // evicted nodes, their arrays kept, linked by Next
     internal ulong WrapFrame;
-    internal WrapNode? FirstFreeWrap;                  // evicted nodes, their arrays kept, linked by NextFree
 
     /// <summary>Fonts on a text engine of their own, which the renderer owns with them.</summary>
     internal Fonts()
     {
         Provider = new FontProvider(Engine);
         ClusterFace = TextLayer.FaceBuiltIn(this, 400);
+        ClusterTable = NodeHashTable.Create(Arena);
+        WrapTable = NodeHashTable.Create(Arena);
     }
 
     public void Dispose()
     {
         Engine.Dispose();
+        Arena.Release();
     }
 
     // ── Public: setting up ───────────────────────────────────────────────────
@@ -198,7 +215,7 @@ public sealed class FontStyle
 {
     public ulong Key;              // the face's id << 32 | the size's bits: what a cache key under this style holds of it
     public FontFace Face = null!;
-    public FontStrike Strike = null!;
+    public FontStrike Strike;      // the engine's handle to its strike: renewed when the engine has freed it (TextLayer.StrikeOfStyle)
     public TextMetrics Metrics;
 }
 
@@ -239,7 +256,7 @@ public readonly struct RunHandle
 /// </summary>
 internal struct ClusterShape
 {
-    public ulong Hash;              // its key, to remove it from Fonts.ClusterSlots when its slot is recycled
+    public ulong Hash;              // its key, to remove it from Fonts.ClusterTable when its slot is recycled
     public int NextLru, PrevLru;    // its neighbours in the LRU ring
     public int GlyphCount;
     public ClusterGlyphs Glyphs;
@@ -283,16 +300,20 @@ public readonly struct GlyphStep
 }
 
 /// <summary>
-/// A kept wrap: a text's lines at a width, and when they were last asked for. In
-/// Fonts.Wraps while kept; on Fonts' free list, by NextFree, once evicted, its
-/// array kept for the next miss.
+/// A kept wrap: a text's lines at a width, and when they were last asked for.
+/// <see cref="Fonts.WrapNodes"/>[index], index 0 nil. On Fonts' LRU while kept;
+/// on its free list once evicted, its array kept for the next miss.
 /// </summary>
-internal sealed class WrapNode
+internal struct WrapNode : IDllNode<WrapNode>
 {
-    public TextLine[] Lines = new TextLine[64];   // [0, Count) are the wrap's: grown, never shrunk
+    public int Next, Prev;          // the LRU while kept, least recently asked first; the free list (Next) while free
+    public WrapKey Key;             // the whole key; Fonts.WrapTable holds its low 64 bits
+    public ulong Touched;           // the Fonts.WrapFrame it was last asked for
+    public TextLine[] Lines;        // [0, Count) are the wrap's: made at the node's first use, grown, never shrunk
     public int Count;
-    public ulong Touched;                         // the Fonts.WrapFrame it was last asked for
-    public WrapNode? NextFree;                    // the next free node, while this one is free
+
+    public static ref int NextOf(ref WrapNode node) => ref node.Next;
+    public static ref int PrevOf(ref WrapNode node) => ref node.Prev;
 }
 
 /// <summary>

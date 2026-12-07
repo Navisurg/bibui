@@ -60,6 +60,17 @@ All notable changes to bibui are recorded here. The format is based on
 
 ### Changed
 
+- **Breaking: `FontStrike` is a handle** (`Bibui.Text`), a struct, where it was
+  a class kept for the engine's life. The strike it names is a node of its
+  engine's, on an arena, and a strike nobody asks for in 600 frames is freed
+  (#144): a zoom or an animated font size no longer grows memory without
+  bound. A handle kept past that is stale; what it carries (`Font`, `Size`,
+  `Metrics`) stays true, and what it asks of the strike (`Activate`,
+  `Advance`, `Shape`) makes the strike again first. Two handles are equal when
+  they name the same font at the same size. `default(FontStrike)` is no
+  strike, and `GlyphRun.Strike` is that until a run is shaped into it.
+  `TextLayer.GlyphDirect(strike, …)` answers false for a stale handle.
+  `Bibui.Text` now depends on `Bibui.Stdlib`.
 - **Breaking: the Wayland window presents through EGL and OpenGL**, always;
   its `wl_shm` buffers are gone. `WaylandWindow.Open` makes an EGL display on
   the compositor's connection, a desktop GL 3.3 core context and a window

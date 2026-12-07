@@ -40,7 +40,7 @@ public sealed class FontFace
     /// <summary>The FreeType face, for a raster backend that draws with its glyph masks.</summary>
     public FtFont FreeType { get; }
 
-    /// <summary>The face at <paramref name="sizePx"/> physical px per em, made once and kept.</summary>
+    /// <summary>The face at <paramref name="sizePx"/> physical px per em: its engine's strike, made when it has none (<see cref="Bibui.Text.FreeType.TextEngine.Strike"/>).</summary>
     public FtStrike Strike(float sizePx) => FreeType.Engine.Strike(FreeType, sizePx);
 
     public override string ToString() => FreeType.ToString();
