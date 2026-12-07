@@ -10,7 +10,7 @@ namespace Bibui.Platform.Wayland;
 /// <summary>
 /// The listener data of the window and of its parts: a handle to each, so a
 /// listener's <c>void*</c> finds the object it was set for. One per object,
-/// not per node (nodes are named by <see cref="ListenerData"/>). The window's:
+/// not per node (a node's listener data is its own address). The window's:
 /// made once by <c>Open</c>, before the first listener is set, and freed once
 /// by <c>Dispose</c>, after the connection is gone and no listener can run.
 /// </summary>
@@ -174,11 +174,11 @@ public sealed unsafe class WaylandWindow : IDisposable
     private ZxdgToplevelDecorationV1 _decoration;
     private WlCallback _frameCallback;
 
-    // The nodes native code names (buffers, outputs, offers) live in stores on
-    // this arena, from connecting to Dispose, and so do their ListenerData
-    // records: each node's listener data, naming its store and its index.
-    private Arena _nodes;
-    private BufferPool* _pool;
+    // Every Wayland object the platform tracks (buffers, outputs, offers, our
+    // source) is a node on this arena, from connecting to Dispose; its
+    // listener data is its node's address. Null without a connection.
+    private NodeArena<WaylandUserData>? _nodes;
+    private BufferPool _pool;
 
     // The platform's worker: serves the clipboard's sends off this loop. Made
     // when the window connects, stopped by Dispose.
@@ -339,10 +339,11 @@ public sealed unsafe class WaylandWindow : IDisposable
         }
 
         // The stores, before the registry announces outputs; the worker, before a copy can reach the session.
-        _nodes = Arena.Create(1 << 20); // about 30 KiB used; pages are committed as touched
-        _pool = BufferPool.Push(_nodes, _options.Buffers);
-        _scale.State = ScaleState.Push(_nodes);
-        _clipboard.Offers = SelectionOffers.Push(_nodes);
+        // 64 MiB of address space, a few KiB touched: only touched pages are committed.
+        _nodes = new NodeArena<WaylandUserData>(64 << 20);
+        _pool = new BufferPool { Depth = _options.Buffers, MaxExtra = 2 };
+        _scale.Nodes = _nodes;
+        _clipboard.Nodes = _nodes;
         _worker = WaylandWorker.Make();
         WaylandWorker.Start(_worker);
         _clipboard.Worker = _worker;
@@ -396,10 +397,11 @@ public sealed unsafe class WaylandWindow : IDisposable
         {
             if (_display != 0)
             {
-                if (_pool != null)
+                // Every buffer goes, busy or not: the surface is going away.
+                for (int b; _nodes is not null && (b = _pool.First) != 0;)
                 {
-                    BufferPool.Clear(ref *_pool);
-                    ShmBuffer.DestroyDead(ref *_pool);
+                    Dll.Remove(_nodes.Nodes, ref _pool.First, ref _pool.Last, b);
+                    ShmBuffer.Destroy(ref _nodes.Nodes[b]);
                 }
                 if (!_frameCallback.IsNull) _frameCallback.DestroyProxy();
                 if (!_decoration.IsNull) _decoration.Destroy();
@@ -426,11 +428,11 @@ public sealed unsafe class WaylandWindow : IDisposable
             _clipboard.Disown();
             if (_worker is not null) WaylandWorker.Stop(_worker);
             _clipboard.Worker = _worker = null;
-            _clipboard.Offers = null;
-            _scale.State = null;
-            _pool = null;
-            _nodes.Release();
-            _nodes = default;
+            _clipboard.Nodes = null;
+            _scale.Nodes = null;
+            _pool = default;
+            _nodes?.Release();
+            _nodes = null;
             _frameCallback = default; _decoration = default; _toplevel = default; _xdgSurface = default; _surface = default;
             _decorationManager = default; _wmBase = default; _shm = default; _compositor = default; _registry = default;
             _ackSerial = null;
@@ -498,7 +500,7 @@ public sealed unsafe class WaylandWindow : IDisposable
     /// </summary>
     private void WaitForCompositor()
     {
-        if (_display == 0 || _closing || _pool is null || !_configure.EverConfigured) return;
+        if (_display == 0 || _closing || _nodes is null || !_configure.EverConfigured) return;
 
         // Pace: draw when the compositor wants a frame. A configure waiting to
         // be acked does not wait — the new size should appear at once.
@@ -525,11 +527,11 @@ public sealed unsafe class WaylandWindow : IDisposable
     /// </summary>
     internal void AcquireBuffer()
     {
-        _drawing = _pool == null || _closing ? 0 : Acquire(_pool, _pool->Depth);
-        if (_drawing == 0 && _pool != null && !_closing)
+        _drawing = _nodes is null || _closing ? 0 : Acquire(_pool.Depth);
+        if (_drawing == 0 && _nodes is not null && !_closing)
         {
             WaitFor(Until.FreeBuffer);
-            _drawing = Acquire(_pool, _pool->Depth + _pool->MaxExtra);
+            _drawing = Acquire(_pool.Depth + _pool.MaxExtra);
         }
         if (_closing) _drawing = 0;
         if (_drawing == 0)
@@ -538,18 +540,27 @@ public sealed unsafe class WaylandWindow : IDisposable
             _redraw = true;
             return;
         }
-        Cpu.Pixels = ((Span<ShmBuffer>)_pool->Nodes)[_drawing].Pixels;
+        Cpu.Pixels = ShmBuffer.Pixels(_nodes!.Nodes[_drawing]);
     }
 
-    private int Acquire(BufferPool* pool, int most)
+    // A free buffer of the frame's size; else, while fewer than most of that
+    // size are busy, a new one; else 0. Retired buffers the compositor has let
+    // go of are destroyed on the way.
+    private int Acquire(int most)
     {
-        int buffer = BufferPool.Acquire(ref *pool, FramebufferWidth, FramebufferHeight, most);
-        ShmBuffer.DestroyDead(ref *pool);
-        if (buffer == 0 || !((Span<ShmBuffer>)pool->Nodes)[buffer].Wl.IsNull) return buffer; // a free one, or none
-        // An unused node, on no list: made, then free. A failure puts it back.
-        try { ShmBuffer.Make(pool, buffer, _shm); }
-        catch { Sll.Push<ShmBuffer>(pool->Nodes, ref pool->Unused, buffer); throw; }
-        BufferPool.Made(ref *pool, buffer);
+        var nodes = _nodes!;
+        int buffer = BufferPool.Acquire(ref _pool, nodes.Nodes, FramebufferWidth, FramebufferHeight);
+        for (int retired; (retired = BufferPool.TakeRetired(ref _pool, nodes.Nodes)) != 0;)
+        {
+            ShmBuffer.Destroy(ref nodes.Nodes[retired]);
+            nodes.Delete(retired);
+        }
+        if (buffer != 0 || !BufferPool.MayMake(ref _pool, nodes.Nodes, most)) return buffer;
+        buffer = nodes.New();
+        (nodes.Nodes[buffer].Width, nodes.Nodes[buffer].Height) = (_pool.Width, _pool.Height);
+        try { ShmBuffer.Make(nodes, buffer, _shm); }
+        catch { nodes.Delete(buffer); throw; }
+        BufferPool.Made(ref _pool, nodes.Nodes, buffer);
         return buffer;
     }
 
@@ -585,15 +596,15 @@ public sealed unsafe class WaylandWindow : IDisposable
     internal void Commit()
     {
         int drawn = _drawing;
-        if (drawn == 0 || _display == 0 || _pool == null) return;
+        if (drawn == 0 || _display == 0 || _nodes is null) return;
         _drawing = 0;
-        ref var buffer = ref ((Span<ShmBuffer>)_pool->Nodes)[drawn];
+        ref var buffer = ref _nodes.Nodes[drawn];
         if (_ackSerial is uint serial)
         {
             _xdgSurface.AckConfigure(serial);
             _ackSerial = null;
         }
-        _surface.Attach(buffer.Wl, 0, 0);
+        _surface.Attach(new WlBuffer(buffer.Proxy), 0, 0);
         // The whole buffer is damaged on every commit. The compositor's copy
         // of it costs less than finding which pixels changed would.
         if (_surface.Version >= WlSurface.DamageBufferSince) _surface.DamageBuffer(0, 0, buffer.Width, buffer.Height);
@@ -601,7 +612,7 @@ public sealed unsafe class WaylandWindow : IDisposable
         _frameCallback = _surface.Frame();
         _frameCallback.AddListener(FrameListener, PartHandles.Data(_handles.Window));
         _surface.Commit();
-        BufferPool.Submit(ref *_pool, drawn);
+        BufferPool.Submit(ref _pool, _nodes.Nodes, drawn);
         WaylandNative.wl_display_flush(_display);
     }
 
@@ -682,6 +693,7 @@ public sealed unsafe class WaylandWindow : IDisposable
             Libc.read(_wakeFd, &drained, sizeof(ulong));
         }
         Check(WaylandNative.wl_display_dispatch_pending(_display));
+        _clipboard.TakeSourceEvents(); // what our source's callbacks wrote: sends to the worker, a cancel
         if (n > 0 && (fds[2].Revents & Libc.POLLIN) != 0) _input.OnRepeatTimer();
 
         if (_listenerError is { } e)
@@ -697,7 +709,7 @@ public sealed unsafe class WaylandWindow : IDisposable
     private bool Reached(Until until) => _closing || until switch
     {
         Until.FrameCallback => _frameCallback.IsNull || _configure.HasPending,
-        _ => _pool == null || _pool->FreeFirst != 0,
+        _ => _nodes is null || BufferPool.Acquire(ref _pool, _nodes.Nodes, FramebufferWidth, FramebufferHeight) != 0,
     };
 
     /// <summary>Dispatches until <paramref name="until"/> is reached or <see cref="WaylandHostOptions.FrameWait"/> has passed.</summary>

@@ -67,70 +67,87 @@ internal static unsafe class ScaleTests
 
         t.Run("scale: fractional beats preferred_buffer_scale beats outputs beats 1", () =>
         {
-            ref var s = ref *ScaleState.Push(TestNodes.Arena);
-            Span<Output> nodes = s.Nodes;
-            Assert.Eq(120u, ScaleState.Wanted120(ref s), "nothing known");
-            int one = ScaleState.AddOutput(ref s, default, 1);
-            ScaleState.OnOutputScale(ref nodes[one], 2);
-            Assert.Eq(120u, ScaleState.Wanted120(ref s), "an output the surface is not on");
-            ScaleState.OnEnter(ref s, one);
-            ScaleState.OnEnter(ref s, one);
-            Assert.Eq(240u, ScaleState.Wanted120(ref s), "the output it is on (entered twice is once)");
-            int two = ScaleState.AddOutput(ref s, default, 2);
-            ScaleState.OnOutputScale(ref nodes[two], 3);
-            ScaleState.OnEnter(ref s, two);
-            Assert.Eq(360u, ScaleState.Wanted120(ref s), "the largest of two");
-            ScaleState.OnLeave(ref s, two);
-            Assert.Eq(240u, ScaleState.Wanted120(ref s), "left one");
+            var nodes = new NodeArena<WaylandUserData>(1 << 20);
+            var s = new ScaleState();
+            Assert.Eq(120u, ScaleState.Wanted120(ref s, nodes.Nodes), "nothing known");
+            int one = ScaleState.AddOutput(ref s, nodes, 0, 1);
+            ScaleState.OnOutputScale(ref nodes.Nodes[one], 2);
+            Assert.Eq(120u, ScaleState.Wanted120(ref s, nodes.Nodes), "an output the surface is not on");
+            ScaleState.OnEnter(ref nodes.Nodes[one]);
+            ScaleState.OnEnter(ref nodes.Nodes[one]);
+            Assert.Eq(240u, ScaleState.Wanted120(ref s, nodes.Nodes), "the output it is on (entered twice is once)");
+            int two = ScaleState.AddOutput(ref s, nodes, 0, 2);
+            ScaleState.OnOutputScale(ref nodes.Nodes[two], 3);
+            ScaleState.OnEnter(ref nodes.Nodes[two]);
+            Assert.Eq(360u, ScaleState.Wanted120(ref s, nodes.Nodes), "the largest of two");
+            ScaleState.OnLeave(ref nodes.Nodes[two]);
+            Assert.Eq(240u, ScaleState.Wanted120(ref s, nodes.Nodes), "left one");
             ScaleState.OnPreferredBufferScale(ref s, 1);
-            Assert.Eq(120u, ScaleState.Wanted120(ref s), "preferred_buffer_scale overrides outputs");
+            Assert.Eq(120u, ScaleState.Wanted120(ref s, nodes.Nodes), "preferred_buffer_scale overrides outputs");
             ScaleState.OnFractional(ref s, 150);
-            Assert.Eq(150u, ScaleState.Wanted120(ref s), "fractional overrides both");
+            Assert.Eq(150u, ScaleState.Wanted120(ref s, nodes.Nodes), "fractional overrides both");
             ScaleState.OnFractional(ref s, 0);
             ScaleState.OnPreferredBufferScale(ref s, 0);
-            Assert.Eq(240u, ScaleState.Wanted120(ref s), "nonsense falls back");
-            Assert.Eq(one, ScaleState.OutputNamed(ref s, 1), "found by its registry name");
-            ScaleState.OnOutputGone(ref s, one);
-            Assert.Eq(120u, ScaleState.Wanted120(ref s), "unplugged");
-            Assert.Eq(0, ScaleState.OutputNamed(ref s, 1), "and gone");
+            Assert.Eq(240u, ScaleState.Wanted120(ref s, nodes.Nodes), "nonsense falls back");
+            Assert.Eq(one, ScaleState.OutputNamed(ref s, nodes.Nodes, 1), "found by its registry name");
+            ScaleState.OnOutputGone(ref s, nodes, one);
+            Assert.Eq(120u, ScaleState.Wanted120(ref s, nodes.Nodes), "unplugged");
+            Assert.Eq(0, ScaleState.OutputNamed(ref s, nodes.Nodes, 1), "and gone");
+            nodes.Release();
+        });
+
+        t.Run("scale: entered is derived from the enter and leave generations", () =>
+        {
+            var o = new WaylandUserData();
+            Assert.True(!ScaleState.Entered(o), "neither: not on it");
+            ScaleState.OnEnter(ref o);
+            ScaleState.OnEnter(ref o);
+            Assert.True(ScaleState.Entered(o), "entered, twice is once");
+            ScaleState.OnLeave(ref o);
+            Assert.True(!ScaleState.Entered(o), "left");
+            ScaleState.OnLeave(ref o);
+            ScaleState.OnEnter(ref o);
+            Assert.True(ScaleState.Entered(o), "left twice, then entered: on it");
         });
 
         t.Run("scale: an unplugged output's node is reused for the next, as new", () =>
         {
-            ref var s = ref *ScaleState.Push(TestNodes.Arena);
-            Span<Output> nodes = s.Nodes;
-            int one = ScaleState.AddOutput(ref s, default, 1);
-            ScaleState.OnOutputScale(ref nodes[one], 2);
-            ScaleState.OnEnter(ref s, one);
-            ScaleState.OnOutputGone(ref s, one);
-            int two = ScaleState.AddOutput(ref s, default, 2);
-            Assert.True(two == one && nodes[two].Name == 2 && nodes[two].Scale == 0, "the same node, as new");
-            Assert.Eq(120u, ScaleState.Wanted120(ref s), "elsewhere until entered");
+            var nodes = new NodeArena<WaylandUserData>(1 << 20);
+            var s = new ScaleState();
+            int one = ScaleState.AddOutput(ref s, nodes, 0, 1);
+            ScaleState.OnOutputScale(ref nodes.Nodes[one], 2);
+            ScaleState.OnEnter(ref nodes.Nodes[one]);
+            ScaleState.OnOutputGone(ref s, nodes, one);
+            int two = ScaleState.AddOutput(ref s, nodes, 0, 2);
+            Assert.True(two == one && nodes.Nodes[two].Name == 2 && nodes.Nodes[two].Scale == 0, "the same node, as new");
+            Assert.Eq(120u, ScaleState.Wanted120(ref s, nodes.Nodes), "not on it until entered");
+            nodes.Release();
         });
 
         t.Run("refresh: the current mode of the outputs the surface is on, fastest first", () =>
         {
-            ref var s = ref *ScaleState.Push(TestNodes.Arena);
-            Span<Output> nodes = s.Nodes;
-            Assert.Eq(0f, ScaleState.RefreshHz(ref s), "nothing known");
-            int one = ScaleState.AddOutput(ref s, default, 1);
-            ScaleState.OnOutputMode(ref nodes[one], current: true, 60000);
-            Assert.Eq(0f, ScaleState.RefreshHz(ref s), "an output the surface is not on");
-            ScaleState.OnEnter(ref s, one);
-            Assert.Eq(60f, ScaleState.RefreshHz(ref s), "the output it is on");
-            ScaleState.OnOutputMode(ref nodes[one], current: false, 144000);
-            Assert.Eq(60f, ScaleState.RefreshHz(ref s), "a mode the output is not in");
-            int two = ScaleState.AddOutput(ref s, default, 2);
-            ScaleState.OnOutputMode(ref nodes[two], current: true, 119880);
-            ScaleState.OnEnter(ref s, two);
-            Assert.Eq(119.88f, ScaleState.RefreshHz(ref s), "the faster of two");
-            ScaleState.OnLeave(ref s, two);
-            ScaleState.OnLeave(ref s, two);
-            Assert.Eq(60f, ScaleState.RefreshHz(ref s), "left the faster one (left twice is once)");
-            ScaleState.OnOutputMode(ref nodes[one], current: true, 120000);
-            Assert.Eq(120f, ScaleState.RefreshHz(ref s), "the output changed mode");
-            ScaleState.OnOutputGone(ref s, one);
-            Assert.Eq(0f, ScaleState.RefreshHz(ref s), "unplugged");
+            var nodes = new NodeArena<WaylandUserData>(1 << 20);
+            var s = new ScaleState();
+            Assert.Eq(0f, ScaleState.RefreshHz(ref s, nodes.Nodes), "nothing known");
+            int one = ScaleState.AddOutput(ref s, nodes, 0, 1);
+            ScaleState.OnOutputMode(ref nodes.Nodes[one], current: true, 60000);
+            Assert.Eq(0f, ScaleState.RefreshHz(ref s, nodes.Nodes), "an output the surface is not on");
+            ScaleState.OnEnter(ref nodes.Nodes[one]);
+            Assert.Eq(60f, ScaleState.RefreshHz(ref s, nodes.Nodes), "the output it is on");
+            ScaleState.OnOutputMode(ref nodes.Nodes[one], current: false, 144000);
+            Assert.Eq(60f, ScaleState.RefreshHz(ref s, nodes.Nodes), "a mode the output is not in");
+            int two = ScaleState.AddOutput(ref s, nodes, 0, 2);
+            ScaleState.OnOutputMode(ref nodes.Nodes[two], current: true, 119880);
+            ScaleState.OnEnter(ref nodes.Nodes[two]);
+            Assert.Eq(119.88f, ScaleState.RefreshHz(ref s, nodes.Nodes), "the faster of two");
+            ScaleState.OnLeave(ref nodes.Nodes[two]);
+            ScaleState.OnLeave(ref nodes.Nodes[two]);
+            Assert.Eq(60f, ScaleState.RefreshHz(ref s, nodes.Nodes), "left the faster one (left twice is once)");
+            ScaleState.OnOutputMode(ref nodes.Nodes[one], current: true, 120000);
+            Assert.Eq(120f, ScaleState.RefreshHz(ref s, nodes.Nodes), "the output changed mode");
+            ScaleState.OnOutputGone(ref s, nodes, one);
+            Assert.Eq(0f, ScaleState.RefreshHz(ref s, nodes.Nodes), "unplugged");
+            nodes.Release();
         });
 
         t.Run("scale: a change mid-run reallocates the pool at the new size", () =>
@@ -153,7 +170,7 @@ internal static unsafe class ScaleTests
             foreach (int b in a.Live) Assert.Eq((1001, 751), (a[b].Width, a[b].Height), "only new-size buffers left");
 
             // And back: a full new set at scale 1.
-            BufferPool.Submit(ref *a.Pool, next);
+            BufferPool.Submit(ref a.Pool, a.Nodes.Nodes, next);
             int back = a.Take(w1, h1);
             Assert.Eq((w1, h1), (a[back].Width, a[back].Height), "back at scale 1");
             Assert.Eq(1, a.Retired(), "the 1.25 buffer on screen is retired");
@@ -247,7 +264,7 @@ internal static unsafe class ScaleTests
         var display = WaylandNative.wl_display_connect(null);
         Assert.True(display != 0, "connect");
         var registryListener = WlRegistry.Listener.Create(new() { Global = &OnGlobal });
-        BufferPool* pool = null;
+        var nodes = new NodeArena<WaylandUserData>(1 << 20);
         int made = 0;
         try
         {
@@ -284,12 +301,12 @@ internal static unsafe class ScaleTests
                 return box;
             }, new WindowFrame(physW, physH, SurfaceScale.ToFactor(scale120), 60f)); // as the host hands it
 
-            pool = TestNodes.Pool(depth: 2);
-            made = BufferPool.Acquire(ref *pool, physW, physH, pool->Depth);
-            ShmBuffer.Make(pool, made, _shm);
-            ref var buffer = ref ((Span<ShmBuffer>)pool->Nodes)[made];
+            made = nodes.New();
+            (nodes.Nodes[made].Width, nodes.Nodes[made].Height) = (physW, physH);
+            ShmBuffer.Make(nodes, made, _shm);
+            ref var buffer = ref nodes.Nodes[made];
             runtime.Step();
-            skia.Draw(runtime.DrawList, buffer.Pixels);
+            skia.Draw(runtime.DrawList, ShmBuffer.Pixels(buffer));
             var shmPixels = new ReadOnlySpan<byte>((void*)buffer.Map, physW * physH * 4).ToArray();
             Assert.Eq((physW, physH), (WindowFrame.PhysicalSize(runtime.SurfaceWidth, runtime.ScaleFactor),
                 WindowFrame.PhysicalSize(runtime.SurfaceHeight, runtime.ScaleFactor)), "the frame at the buffer's physical size");
@@ -336,7 +353,8 @@ internal static unsafe class ScaleTests
         }
         finally
         {
-            if (made != 0) ShmBuffer.Destroy(ref ((Span<ShmBuffer>)pool->Nodes)[made]);
+            if (made != 0) ShmBuffer.Destroy(ref nodes.Nodes[made]);
+            nodes.Release();
             WaylandNative.wl_display_disconnect(display);
             WlRegistry.Listener.Free(registryListener);
         }

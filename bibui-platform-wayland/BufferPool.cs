@@ -1,53 +1,22 @@
-using System.Runtime.CompilerServices;
 using Bibui.Stdlib;
 
 namespace Bibui.Platform.Wayland;
 
-/// <summary>The pool's nodes; slot 0 is the nil node, so it holds <see cref="BufferPool.Capacity"/> − 1 buffers.</summary>
-[InlineArray(BufferPool.Capacity)]
-internal struct BufferNodes
-{
-    private ShmBuffer _node;
-}
-
 /// <summary>
-/// The buffers a surface is presented from, as struct nodes in the pool
-/// itself, on the window's arena; a buffer's release names it through its
-/// <see cref="ListenerData"/> record. Temporary: the pool goes with EGL
-/// rendering (#141), where the driver owns the buffers. A buffer is named by
-/// its index, and its state is the list it is on:
-/// <list type="bullet">
-/// <item><b>free</b>: the window's size, ready to draw into;</item>
-/// <item><b>busy</b>: attached and committed, the compositor's until its
-/// <c>wl_buffer.release</c>;</item>
-/// <item><b>dead</b>: to destroy;</item>
-/// <item><b>unused</b>: a node with nothing in it, to reuse (rule M5). Every
-/// node starts here, so the pool never allocates.</item>
-/// </list>
-/// A buffer of another size than <see cref="Width"/> × <see cref="Height"/> is
-/// retired: a free one dies at once, a busy one when it is released, since
-/// destroying a buffer the compositor may still be reading is undefined.
-/// Nothing records that a buffer is retired; its size says so.
+/// The buffers a surface is presented from: <see cref="WaylandUserData"/>
+/// nodes of kind <see cref="UserDataKind.Buffer"/> on the window's node
+/// arena, on one list, the least recently submitted first. Temporary: the
+/// pool goes with EGL rendering (#141), where the driver owns the buffers.
 ///
-/// <para>The pool makes and destroys nothing: when no free buffer is left it
-/// hands out an unused node, on no list, which the caller makes
-/// (<see cref="ShmBuffer.Make"/>) and gives back with <see cref="Made"/>; and
-/// the caller destroys the dead (<see cref="ShmBuffer.DestroyDead"/>). So every
-/// buffer on free or busy is made, and the pool is tested without a
-/// compositor. Loop thread only.</para>
+/// <para>A buffer's state is derived, not stored: it is <b>busy</b> (the
+/// compositor's) while its submitted and released generations differ, and
+/// <b>retired</b> when its size is not the window's. A retired buffer that is
+/// not busy is destroyed; destroying one the compositor may still be reading
+/// is undefined. The pool makes and destroys nothing itself: the window does,
+/// as it says. Loop thread only.</para>
 /// </summary>
-internal unsafe struct BufferPool
+internal struct BufferPool
 {
-    /// <summary>
-    /// Room for 63 buffers of every size at once. The most there are is
-    /// <see cref="Depth"/> + <see cref="MaxExtra"/> (6 at most) of the window's
-    /// size, plus the retired ones the compositor still holds after resizes,
-    /// which it releases as it shows newer ones: a few per size it has not let
-    /// go of yet. Past the room a frame gets no buffer (0), as when the
-    /// compositor holds them all.
-    /// </summary>
-    public const int Capacity = 64;
-
     /// <summary>Buffers of the current size kept in rotation: 2 is double buffering, 3 triple.</summary>
     public int Depth;
 
@@ -57,91 +26,56 @@ internal unsafe struct BufferPool
     /// <summary>The size buffers are drawn at now, as last asked for by <see cref="Acquire"/>.</summary>
     public int Width, Height;
 
-    // Free and busy are doubly linked, since a submit or a release takes a
-    // given buffer out; dead and unused are stacks.
-    public int FreeFirst, FreeLast;
-    public int BusyFirst, BusyLast;
-    public int Dead;
-    public int Unused;
+    /// <summary>The made buffers, the least recently submitted first.</summary>
+    public int First, Last;
 
-    public BufferNodes Nodes;
-
-    /// <summary>One per node, beside the pool on its arena: a made buffer's listener data.</summary>
-    public ListenerData* Listeners;
-
-    public static BufferPool* Push(Arena arena, int depth, int maxExtra = 2)
-    {
-        if (depth < 1 || depth + maxExtra >= Capacity) throw new ArgumentOutOfRangeException(nameof(depth));
-        var pool = ListenerData.PushStore<BufferPool>(arena);
-        pool->Listeners = ListenerData.Push(arena, pool, Capacity);
-        pool->Depth = depth;
-        pool->MaxExtra = maxExtra;
-        Span<ShmBuffer> nodes = pool->Nodes;
-        for (int i = Capacity - 1; i > 0; i--) Sll.Push(nodes, ref pool->Unused, i);
-        return pool;
-    }
+    public static bool Busy(in WaylandUserData buffer) => buffer.SubmittedGen != buffer.ReleasedGen;
 
     /// <summary>
-    /// A buffer of <paramref name="width"/> × <paramref name="height"/> to draw
-    /// into, which stays free until <see cref="Submit"/>: the one freed last;
-    /// else, while fewer than <paramref name="most"/> of that size are busy, an
-    /// unused node of that size, on no list, for the caller to make and hand
-    /// to <see cref="Made"/>; else 0.
+    /// A buffer of <paramref name="width"/> × <paramref name="height"/> that is
+    /// not busy, to draw into: the one submitted last, whose memory is still in
+    /// the CPU's cache (cycling through them costs the renderer about 300 µs a
+    /// frame); 0 when there is none. The window's size is now that.
     /// </summary>
-    public static int Acquire(ref BufferPool pool, int width, int height, int most)
+    public static int Acquire(ref BufferPool pool, Span<WaylandUserData> nodes, int width, int height)
     {
-        Span<ShmBuffer> nodes = pool.Nodes;
-        if (width != pool.Width || height != pool.Height)
-        {
-            pool.Width = width;
-            pool.Height = height;
-            while (pool.FreeFirst != 0) Die(ref pool, nodes, ref pool.FreeFirst, ref pool.FreeLast, pool.FreeFirst);
-        }
-        // The one freed last: its memory is still in the CPU's cache. Cycling
-        // through all of them costs the renderer about 300 µs a frame.
-        if (pool.FreeLast != 0) return pool.FreeLast;
+        pool.Width = width;
+        pool.Height = height;
+        int free = 0;
+        foreach (int b in Sll.Each(nodes, pool.First))
+            if (!Busy(nodes[b]) && nodes[b].Width == width && nodes[b].Height == height) free = b;
+        return free;
+    }
 
+    /// <summary>Whether another buffer of the window's size may be made: fewer than <paramref name="most"/> of that size are busy.</summary>
+    public static bool MayMake(ref BufferPool pool, Span<WaylandUserData> nodes, int most)
+    {
         int busy = 0;
-        foreach (int b in Sll.Each(nodes, pool.BusyFirst))
-            if (nodes[b].Width == width && nodes[b].Height == height) busy++;
-        if (busy >= most) return 0;
-
-        int made = Sll.Pop(nodes, ref pool.Unused); // 0: every node is in use
-        if (made != 0) (nodes[made].Width, nodes[made].Height) = (width, height);
-        return made;
+        foreach (int b in Sll.Each(nodes, pool.First))
+            if (Busy(nodes[b]) && nodes[b].Width == pool.Width && nodes[b].Height == pool.Height) busy++;
+        return busy < most;
     }
 
-    /// <summary>A node <see cref="Acquire"/> handed out was made: it is free, to draw into.</summary>
-    public static void Made(ref BufferPool pool, int buffer) => Dll.PushBack<ShmBuffer>(pool.Nodes, ref pool.FreeFirst, ref pool.FreeLast, buffer);
-
-    /// <summary>The buffer was attached and committed: the compositor's until it releases it.</summary>
-    public static void Submit(ref BufferPool pool, int buffer)
+    /// <summary>A retired buffer the compositor no longer reads, taken off the list for the window to destroy; 0 when there is none.</summary>
+    public static int TakeRetired(ref BufferPool pool, Span<WaylandUserData> nodes)
     {
-        Span<ShmBuffer> nodes = pool.Nodes;
-        Dll.Remove(nodes, ref pool.FreeFirst, ref pool.FreeLast, buffer);
-        Dll.PushBack(nodes, ref pool.BusyFirst, ref pool.BusyLast, buffer);
+        foreach (int b in Sll.Each(nodes, pool.First))
+            if (!Busy(nodes[b]) && (nodes[b].Width != pool.Width || nodes[b].Height != pool.Height))
+            {
+                Dll.Remove(nodes, ref pool.First, ref pool.Last, b);
+                return b;
+            }
+        return 0;
     }
 
-    public static void Release(ref BufferPool pool, int buffer)
-    {
-        Span<ShmBuffer> nodes = pool.Nodes;
-        Dll.Remove(nodes, ref pool.BusyFirst, ref pool.BusyLast, buffer);
-        if (nodes[buffer].Width == pool.Width && nodes[buffer].Height == pool.Height) Dll.PushBack(nodes, ref pool.FreeFirst, ref pool.FreeLast, buffer);
-        else Sll.Push(nodes, ref pool.Dead, buffer);
-    }
+    /// <summary>A buffer the window made: on the list, to draw into.</summary>
+    public static void Made(ref BufferPool pool, Span<WaylandUserData> nodes, int buffer) => Dll.PushBack(nodes, ref pool.First, ref pool.Last, buffer);
 
-    /// <summary>Every buffer dies, busy or not: the surface is going away.</summary>
-    public static void Clear(ref BufferPool pool)
+    /// <summary>The buffer was attached and committed: the compositor's until it releases it, and the one submitted last.</summary>
+    public static void Submit(ref BufferPool pool, Span<WaylandUserData> nodes, int buffer)
     {
-        Span<ShmBuffer> nodes = pool.Nodes;
-        while (pool.FreeFirst != 0) Die(ref pool, nodes, ref pool.FreeFirst, ref pool.FreeLast, pool.FreeFirst);
-        while (pool.BusyFirst != 0) Die(ref pool, nodes, ref pool.BusyFirst, ref pool.BusyLast, pool.BusyFirst);
-        pool.Width = pool.Height = 0;
-    }
-
-    private static void Die(ref BufferPool pool, Span<ShmBuffer> nodes, ref int first, ref int last, int buffer)
-    {
-        Dll.Remove(nodes, ref first, ref last, buffer);
-        Sll.Push(nodes, ref pool.Dead, buffer);
+        nodes[buffer].SubmittedGen++;
+        Dll.Remove(nodes, ref pool.First, ref pool.Last, buffer);
+        Dll.PushBack(nodes, ref pool.First, ref pool.Last, buffer);
     }
 }

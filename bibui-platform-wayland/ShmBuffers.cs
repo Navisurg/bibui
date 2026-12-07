@@ -1,48 +1,33 @@
 using System.Runtime.InteropServices;
 using Bibui.Platform.Wayland.Protocol;
 using Bibui.Core.Draw;
-using Bibui.Stdlib;
 
 namespace Bibui.Platform.Wayland;
 
 /// <summary>
-/// One wl_shm buffer: shared memory the compositor reads, drawn into where it
+/// wl_shm buffers: shared memory the compositor reads, drawn into where it
 /// lies, so a frame is drawn where it is presented from — no copy. BGRA8888
-/// premultiplied is wl_shm's ARGB8888 on a little-endian machine.
-///
-/// <para>A node of a <see cref="BufferPool"/>, whose list is its state. The
-/// pool gives it its size; <see cref="Make"/> gives it a memfd of its own,
-/// shared as a one-buffer wl_shm_pool, so a buffer retired by a resize frees
-/// its memory on its own release without moving any other.</para>
+/// premultiplied is wl_shm's ARGB8888 on a little-endian machine. Each is a
+/// <see cref="WaylandUserData"/> node of a <see cref="BufferPool"/> with a
+/// memfd of its own, shared as a one-buffer wl_shm_pool, so a buffer retired
+/// by a resize frees its memory without moving any other.
 /// </summary>
-internal unsafe struct ShmBuffer : IDllNode<ShmBuffer>
+internal static unsafe class ShmBuffer
 {
-    public int Next, Prev;
+    public static nuint Size(in WaylandUserData buffer) => (nuint)buffer.Width * (nuint)buffer.Height * 4;
 
-    public int Width, Height;
-
-    /// <summary>Null and 0 until <see cref="Make"/>, and again after <see cref="Destroy"/>.</summary>
-    public WlBuffer Wl;
-    public nint Map;
-
-    public static ref int NextOf(ref ShmBuffer node) => ref node.Next;
-    public static ref int PrevOf(ref ShmBuffer node) => ref node.Prev;
-
-    public readonly nuint Size => (nuint)Width * (nuint)Height * 4;
-
-    public readonly RasterPixels Pixels => new(Map, Width, Height, Width * 4);
+    public static RasterPixels Pixels(in WaylandUserData buffer) => new(buffer.Map, buffer.Width, buffer.Height, buffer.Width * 4);
 
     /// <summary>
-    /// Makes node <paramref name="buffer"/> of <paramref name="pool"/>, at the
-    /// size the pool gave it. Its release names it by its pool and index
-    /// (<see cref="ListenerData"/>). Throws when the OS refuses the memory: a
+    /// Makes node <paramref name="buffer"/> a wl_shm buffer of its size; its
+    /// release is written into it. Throws when the OS refuses the memory: a
     /// failure at the process's boundary.
     /// </summary>
-    public static void Make(BufferPool* pool, int buffer, WlShm shm)
+    public static void Make(NodeArena<WaylandUserData> nodes, int buffer, WlShm shm)
     {
-        ref var node = ref ((Span<ShmBuffer>)pool->Nodes)[buffer];
+        ref var node = ref nodes.Nodes[buffer];
         int stride = node.Width * 4;
-        nuint size = node.Size;
+        nuint size = Size(node);
 
         int fd = Libc.memfd_create("bibui-wl-shm\0"u8, Libc.MFD_CLOEXEC);
         if (fd < 0) throw new InvalidOperationException($"memfd_create failed: errno {Libc.Errno}");
@@ -57,8 +42,9 @@ internal unsafe struct ShmBuffer : IDllNode<ShmBuffer>
             var shmPool = shm.CreatePool(fd, (int)size);
             var wl = shmPool.CreateBuffer(0, node.Width, node.Height, stride, WlShm.Format.Argb8888);
             shmPool.Destroy(); // the buffer keeps the memory; the pool object is done
-            wl.AddListener(ReleaseListener, &pool->Listeners[buffer]);
-            node.Wl = wl;
+            wl.AddListener(ReleaseListener, nodes.At(buffer));
+            node.Kind = UserDataKind.Buffer;
+            node.Proxy = wl.Handle;
             node.Map = map;
         }
         catch
@@ -72,35 +58,17 @@ internal unsafe struct ShmBuffer : IDllNode<ShmBuffer>
         }
     }
 
-    public static void Destroy(ref ShmBuffer buffer)
+    public static void Destroy(ref WaylandUserData buffer)
     {
-        if (!buffer.Wl.IsNull) buffer.Wl.Destroy();
-        if (buffer.Map != 0) Libc.munmap(buffer.Map, buffer.Size);
-        buffer.Wl = default;
+        if (buffer.Proxy != 0) new WlBuffer(buffer.Proxy).Destroy();
+        if (buffer.Map != 0) Libc.munmap(buffer.Map, Size(buffer));
+        buffer.Proxy = 0;
         buffer.Map = 0;
     }
 
-    public static void DestroyDead(ref BufferPool pool)
-    {
-        Span<ShmBuffer> nodes = pool.Nodes;
-        for (int dead; (dead = Sll.Pop(nodes, ref pool.Dead)) != 0;)
-        {
-            Destroy(ref nodes[dead]);
-            Sll.Push(nodes, ref pool.Unused, dead);
-        }
-    }
-
-    // A retired buffer dies on its release, at once: the compositor has just
-    // said it no longer reads it.
-
     private static readonly WlBuffer.Listener* ReleaseListener = WlBuffer.Listener.Create(new() { Release = &OnRelease });
 
+    // What happened, into its own node: the loop sees the buffer is no longer busy.
     [UnmanagedCallersOnly]
-    private static void OnRelease(void* data, WlBuffer wl)
-    {
-        // Only a made buffer has a listener, and only its pool's Acquire hands one out to make.
-        ref var pool = ref *ListenerData.StoreOf<BufferPool>(data);
-        BufferPool.Release(ref pool, ListenerData.IndexOf(data));
-        DestroyDead(ref pool);
-    }
+    private static void OnRelease(void* data, WlBuffer wl) => ((WaylandUserData*)data)->ReleasedGen++;
 }

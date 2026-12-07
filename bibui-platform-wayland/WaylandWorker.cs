@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Bibui.Stdlib;
 
 namespace Bibui.Platform.Wayland;
@@ -34,9 +35,9 @@ internal struct Work
 
 /// <summary>
 /// A send in flight: a reader's fd, how much of its text is written, and
-/// until when the reader may take nothing before the send gives up. A node of
-/// <see cref="WorkerState"/>, on the in-flight list from its <c>send</c> to its
-/// last byte or its failure, then on the free list.
+/// until when the reader may take nothing before the send gives up. A node on
+/// the worker's own <see cref="NodeArena{T}"/>, on the in-flight list from its
+/// <c>send</c> to its last byte or its failure, then freed for reuse.
 /// </summary>
 internal struct Send : IDllNode<Send>
 {
@@ -63,19 +64,13 @@ internal enum SendStatus
     Failed,
 }
 
-[InlineArray(WaylandWorker.MaxSends)]
-internal struct SendNodes
-{
-    private Send _node;
-}
-
 [InlineArray(WaylandWorker.QueueLength)]
 internal struct WorkQueue
 {
     private Work _work;
 }
 
-/// <summary>The worker's data: one block on its arena.</summary>
+/// <summary>The worker's data, beside its sends: one block on its arena.</summary>
 internal struct WorkerState
 {
     // ── The queue: single producer (the window's loop), single consumer (the worker) ──
@@ -99,8 +94,6 @@ internal struct WorkerState
     public Arena Current;
 
     public int InFlightFirst, InFlightLast;
-    public int Free;
-    public SendNodes Sends;
 }
 
 /// <summary>
@@ -116,8 +109,9 @@ internal struct WorkerState
 /// its own send, for <see cref="SendStall"/>, never the worker or the
 /// window.</para>
 ///
-/// <para>Its memory is its own: the state, the queue and the send nodes are one
-/// block on its arena. The bytes a send writes are its copied text's, kept
+/// <para>Its memory is its own: the state and the queue are one block on its
+/// arena, and the sends are nodes on a node arena of its own, which grows to
+/// as many as are ever in flight at once and reuses them. The bytes a send writes are its copied text's, kept
 /// once: the loop makes the text's arena when the person copies and hands it
 /// over, reading it only until it hands over a newer one; the worker releases
 /// it once it is replaced and no send in flight writes it. So a text outlives
@@ -127,17 +121,10 @@ internal struct WorkerState
 internal sealed unsafe class WaylandWorker
 {
     /// <summary>
-    /// Sends in flight at once, the nil node included: one per paste of our
-    /// text another client has not finished reading, which is rarely more
-    /// than one. Past 255 a send is closed unwritten, and the reader gets
-    /// nothing.
-    /// </summary>
-    public const int MaxSends = 256;
-
-    /// <summary>
-    /// Pieces of work handed over and not yet taken; a power of two. The
-    /// worker takes them all whenever it wakes, so a few are ever waiting.
-    /// When it is full a send's fd is closed and a copy stays in-process.
+    /// Pieces of work handed over and not yet taken: the queue is a ring, so
+    /// its length is fixed (a power of two). The worker takes them all
+    /// whenever it wakes, so a few are ever waiting; when it is full, a send's
+    /// fd is closed and a copy stays in-process.
     /// </summary>
     public const int QueueLength = 1024;
 
@@ -151,6 +138,9 @@ internal sealed unsafe class WaylandWorker
 
     public WorkerState* State;
 
+    /// <summary>The sends: the worker's, made by Make and released by Stop.</summary>
+    public NodeArena<Send> Sends = null!;
+
     // Wakes the worker's poll: written by Push (the loop) and Stop, drained by the worker.
     private int _wakeFd = -1;
 
@@ -163,13 +153,13 @@ internal sealed unsafe class WaylandWorker
     public static WaylandWorker Make()
     {
         var w = new WaylandWorker { _arena = Arena.Create((nuint)sizeof(WorkerState) + 64) };
-        w.State = ListenerData.PushStore<WorkerState>(w._arena);
-        Span<Send> sends = w.State->Sends;
-        for (int i = MaxSends - 1; i > 0; i--) Sll.Push(sends, ref w.State->Free, i);
+        w.State = (WorkerState*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(w._arena.Push<WorkerState>(1)));
+        w.Sends = new NodeArena<Send>(16 << 20); // 16 MiB of address space; a send is 32 bytes
         w._wakeFd = Libc.eventfd(0, Libc.EFD_CLOEXEC | Libc.EFD_NONBLOCK);
         if (w._wakeFd < 0)
         {
             w._arena.Release();
+            w.Sends.Release();
             throw new InvalidOperationException($"eventfd failed: errno {Libc.Errno}");
         }
         return w;
@@ -202,13 +192,13 @@ internal sealed unsafe class WaylandWorker
         w._thread = null;
 
         ref var s = ref *w.State;
-        Span<Send> sends = s.Sends;
-        Take(ref s, sends, Stopwatch.GetTimestamp());
-        while (s.InFlightFirst != 0) End(ref s, sends, s.InFlightFirst);
+        Take(ref s, w.Sends, Stopwatch.GetTimestamp());
+        while (s.InFlightFirst != 0) End(ref s, w.Sends, s.InFlightFirst);
         s.Current.Release();
         Libc.close(w._wakeFd);
         w._wakeFd = -1;
         w._arena.Release();
+        w.Sends.Release();
         w.State = null;
     }
 
@@ -245,15 +235,18 @@ internal sealed unsafe class WaylandWorker
     public static void Tick(WaylandWorker w, int timeoutMs)
     {
         ref var s = ref *w.State;
-        Span<Send> sends = s.Sends;
 
         // ── Take what the loop handed over ──
-        Take(ref s, sends, Stopwatch.GetTimestamp());
+        Take(ref s, w.Sends, Stopwatch.GetTimestamp());
+        Span<Send> sends = w.Sends.Nodes;
 
         // ── Wait: the wake fd, then each send in flight, in list order ──
-        var fds = stackalloc Libc.PollFd[MaxSends];
-        fds[0] = new Libc.PollFd { Fd = w._wakeFd, Events = Libc.POLLIN };
         int count = 1;
+        foreach (int _ in Sll.Each(sends, s.InFlightFirst)) count++;
+        using var scratch = Scratch.Begin();
+        var fds = scratch.Arena.Push<Libc.PollFd>(count);
+        fds[0] = new Libc.PollFd { Fd = w._wakeFd, Events = Libc.POLLIN };
+        count = 1;
         long due = long.MaxValue;
         foreach (int i in Sll.Each(sends, s.InFlightFirst))
         {
@@ -266,7 +259,8 @@ internal sealed unsafe class WaylandWorker
             long untilDue = Math.Max(0, (due - Stopwatch.GetTimestamp()) * 1000 / Stopwatch.Frequency + 1);
             wait = (int)Math.Min(untilDue, wait < 0 ? int.MaxValue : wait);
         }
-        int ready = Libc.poll(fds, (nuint)count, wait);
+        int ready;
+        fixed (Libc.PollFd* p = fds) ready = Libc.poll(p, (nuint)count, wait);
         if (ready > 0 && (fds[0].Revents & Libc.POLLIN) != 0)
         {
             ulong drained;
@@ -281,7 +275,7 @@ internal sealed unsafe class WaylandWorker
             bool hasRoom = fds[fd++].Revents != 0 && ready > 0; // POLLERR or POLLHUP too: the write says EPIPE
             var status = hasRoom ? Write(ref sends[i], now) : SendStatus.Writing;
             if (status == SendStatus.Writing && now >= sends[i].Deadline) status = SendStatus.Failed;
-            if (status != SendStatus.Writing) End(ref s, sends, i);
+            if (status != SendStatus.Writing) End(ref s, w.Sends, i);
         }
     }
 
@@ -309,7 +303,7 @@ internal sealed unsafe class WaylandWorker
         return SendStatus.Done;
     }
 
-    private static void Take(ref WorkerState s, Span<Send> sends, long now)
+    private static void Take(ref WorkerState s, NodeArena<Send> sends, long now)
     {
         for (int written = Volatile.Read(ref s.Written); s.Taken != written;)
         {
@@ -319,30 +313,31 @@ internal sealed unsafe class WaylandWorker
             {
                 var replaced = s.Current;
                 s.Current = work.Text;
-                ReleaseUnlessWritten(ref s, sends, replaced);
+                ReleaseUnlessWritten(ref s, sends.Nodes, replaced);
             }
             else if (work.Kind == WorkKind.Send)
             {
-                // No room for another send, or an fd that will not go non-blocking: the reader gets nothing.
-                int send = s.Free != 0 && ClipboardPipe.SetNonBlocking(work.Fd) ? Sll.Pop(sends, ref s.Free) : 0;
-                if (send == 0)
+                // An fd that will not go non-blocking: the reader gets nothing.
+                if (!ClipboardPipe.SetNonBlocking(work.Fd))
                 {
                     Libc.close(work.Fd);
                     continue;
                 }
-                sends[send] = new Send { Fd = work.Fd, Text = s.Current, Deadline = now + StallTicks };
-                Dll.PushBack(sends, ref s.InFlightFirst, ref s.InFlightLast, send);
+                int send = sends.New();
+                sends.Nodes[send] = new Send { Fd = work.Fd, Text = s.Current, Deadline = now + StallTicks };
+                Dll.PushBack(sends.Nodes, ref s.InFlightFirst, ref s.InFlightLast, send);
             }
         }
     }
 
     // A send is over, written or not: its fd closes, its node is free, and its text goes if nothing needs it now.
-    private static void End(ref WorkerState s, Span<Send> sends, int send)
+    private static void End(ref WorkerState s, NodeArena<Send> sends, int send)
     {
-        Libc.close(sends[send].Fd);
-        Dll.Remove(sends, ref s.InFlightFirst, ref s.InFlightLast, send);
-        Sll.Push(sends, ref s.Free, send);
-        ReleaseUnlessWritten(ref s, sends, sends[send].Text);
+        Libc.close(sends.Nodes[send].Fd);
+        Dll.Remove(sends.Nodes, ref s.InFlightFirst, ref s.InFlightLast, send);
+        var text = sends.Nodes[send].Text;
+        sends.Delete(send);
+        ReleaseUnlessWritten(ref s, sends.Nodes, text);
     }
 
     // A text is released when it is not the current one and no send in flight writes it: derived from the lists, not counted.

@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Bibui.Core;
 using Bibui.Platform.Wayland.Protocol;
@@ -35,33 +34,6 @@ internal static class SurfaceScale
 }
 
 /// <summary>
-/// An output (a monitor) the compositor announced: its scale and refresh rate
-/// as it last said (0: not said yet). A node of <see cref="ScaleState"/>:
-/// whether the window's surface is on it is which list it is on.
-/// </summary>
-internal struct Output : IDllNode<Output>
-{
-    public int Next, Prev;
-
-    public WlOutput Wl;
-
-    public uint Name; // the registry's, which a global's removal names
-
-    public int Scale;
-    public int RefreshMilliHz;
-
-    public static ref int NextOf(ref Output node) => ref node.Next;
-    public static ref int PrevOf(ref Output node) => ref node.Prev;
-}
-
-/// <summary>The outputs' nodes; slot 0 is the nil node.</summary>
-[InlineArray(ScaleState.Capacity)]
-internal struct OutputNodes
-{
-    private Output _node;
-}
-
-/// <summary>
 /// Which scale the surface wants, from whatever the compositor offers, best first:
 /// <list type="number">
 /// <item>wp_fractional_scale_v1.preferred_scale (needs wp_viewporter to present it);</item>
@@ -72,116 +44,74 @@ internal struct OutputNodes
 /// And the refresh rate of those outputs (<see cref="RefreshHz"/>), which the
 /// compositor's frame callbacks pace the window at.
 ///
-/// <para>The outputs are struct nodes in the state itself, on the window's
-/// arena, on one of two lists: <b>entered</b>, the ones the surface is on, and
-/// <b>elsewhere</b>; a removed one goes on <b>unused</b>, to be reused. An
-/// output's listener data is its node's <see cref="ListenerData"/> record. The wanted
-/// scale and the refresh rate are derived from the entered list each time they
-/// are asked. Pure state: the listeners feed it, the host reads
-/// <see cref="Wanted120"/> and <see cref="RefreshHz"/>.</para>
+/// <para>Each output is a <see cref="WaylandUserData"/> node of kind
+/// <see cref="UserDataKind.Output"/> on the window's node arena, on the list
+/// of bound outputs. Its callbacks write its scale and refresh rate into it,
+/// and the surface's enter and leave its generations: the surface is on it
+/// while they differ, derived, not a list. The wanted scale and the refresh
+/// rate are derived from the outputs each time they are asked.</para>
 /// </summary>
-internal unsafe struct ScaleState
+internal struct ScaleState
 {
-    /// <summary>
-    /// Room for 63 outputs at once: monitors plugged in now (an unplugged one's
-    /// node is reused). Past that an output is not bound, and the scale
-    /// ignores it.
-    /// </summary>
-    public const int Capacity = 64;
-
-    // What the compositor prefers; 0 while it has said nothing (or nonsense).
+    // What the compositor prefers; 0 while it has said nothing (or nonsense). The surface's callbacks write them.
     public uint Fractional;
     public int PreferredBuffer;
 
-    public int EnteredFirst, EnteredLast;
-    public int ElsewhereFirst, ElsewhereLast;
-    public int Unused;
-
-    public OutputNodes Nodes;
-
-    /// <summary>One per node, beside the state on its arena: a bound output's listener data.</summary>
-    public ListenerData* Listeners;
-
-    public static ScaleState* Push(Arena arena)
-    {
-        var state = ListenerData.PushStore<ScaleState>(arena);
-        state->Listeners = ListenerData.Push(arena, state, Capacity);
-        Span<Output> nodes = state->Nodes;
-        for (int i = Capacity - 1; i > 0; i--) Sll.Push(nodes, ref state->Unused, i);
-        return state;
-    }
+    /// <summary>The bound outputs: the loop's (the registry's callbacks).</summary>
+    public int First, Last;
 
     public static void OnFractional(ref ScaleState s, uint scale120) => s.Fractional = scale120;
     public static void OnPreferredBufferScale(ref ScaleState s, int factor) => s.PreferredBuffer = Math.Max(0, factor);
 
-    /// <summary>A node for a new output, elsewhere; 0 when there is no room.</summary>
-    public static int AddOutput(ref ScaleState s, WlOutput wl, uint name)
+    /// <summary>A node for a new output, which the surface is not on.</summary>
+    public static int AddOutput(ref ScaleState s, NodeArena<WaylandUserData> nodes, nint wl, uint name)
     {
-        Span<Output> nodes = s.Nodes;
-        int output = Sll.Pop(nodes, ref s.Unused);
-        if (output == 0) return 0;
-        nodes[output] = new Output { Wl = wl, Name = name };
-        Dll.PushBack(nodes, ref s.ElsewhereFirst, ref s.ElsewhereLast, output);
+        int output = nodes.New();
+        Span<WaylandUserData> n = nodes.Nodes;
+        n[output].Kind = UserDataKind.Output;
+        n[output].Proxy = wl;
+        n[output].Name = name;
+        Dll.PushBack(n, ref s.First, ref s.Last, output);
         return output;
     }
 
-    public static void OnOutputScale(ref Output output, int factor) => output.Scale = Math.Max(1, factor);
+    // What the output's and the surface's callbacks write into the output's node.
+    public static void OnOutputScale(ref WaylandUserData output, int factor) => output.Scale = Math.Max(1, factor);
 
     /// <summary>wl_output.mode: only the current mode says what the output runs at.</summary>
-    public static void OnOutputMode(ref Output output, bool current, int refreshMilliHz)
+    public static void OnOutputMode(ref WaylandUserData output, bool current, int refreshMilliHz)
     {
         if (current && refreshMilliHz > 0) output.RefreshMilliHz = refreshMilliHz;
     }
 
-    /// <summary>The surface entered <paramref name="output"/>. Again is nothing.</summary>
-    public static void OnEnter(ref ScaleState s, int output)
-    {
-        if (IsEntered(ref s, output)) return;
-        Span<Output> nodes = s.Nodes;
-        Dll.Remove(nodes, ref s.ElsewhereFirst, ref s.ElsewhereLast, output);
-        Dll.PushBack(nodes, ref s.EnteredFirst, ref s.EnteredLast, output);
-    }
+    /// <summary>The surface entered the output. Again is nothing: the generations differ by one.</summary>
+    public static void OnEnter(ref WaylandUserData output) => output.EnterGen = output.LeaveGen + 1;
 
-    /// <summary>The surface left <paramref name="output"/>. Leaving one it is not on is nothing.</summary>
-    public static void OnLeave(ref ScaleState s, int output)
-    {
-        if (!IsEntered(ref s, output)) return;
-        Span<Output> nodes = s.Nodes;
-        Dll.Remove(nodes, ref s.EnteredFirst, ref s.EnteredLast, output);
-        Dll.PushBack(nodes, ref s.ElsewhereFirst, ref s.ElsewhereLast, output);
-    }
+    /// <summary>The surface left the output. Leaving one it is not on is nothing.</summary>
+    public static void OnLeave(ref WaylandUserData output) => output.LeaveGen = output.EnterGen;
 
-    /// <summary>The output was unplugged: off its list, its node kept for reuse.</summary>
-    public static void OnOutputGone(ref ScaleState s, int output)
+    public static bool Entered(in WaylandUserData output) => output.EnterGen != output.LeaveGen;
+
+    /// <summary>The output was unplugged: off the list, its node freed for reuse.</summary>
+    public static void OnOutputGone(ref ScaleState s, NodeArena<WaylandUserData> nodes, int output)
     {
-        Span<Output> nodes = s.Nodes;
-        if (IsEntered(ref s, output)) Dll.Remove(nodes, ref s.EnteredFirst, ref s.EnteredLast, output);
-        else Dll.Remove(nodes, ref s.ElsewhereFirst, ref s.ElsewhereLast, output);
-        Sll.Push(nodes, ref s.Unused, output);
+        Dll.Remove(nodes.Nodes, ref s.First, ref s.Last, output);
+        nodes.Delete(output);
     }
 
     /// <summary>The output the registry calls <paramref name="name"/>; 0 when none is.</summary>
-    public static int OutputNamed(ref ScaleState s, uint name)
+    public static int OutputNamed(ref ScaleState s, Span<WaylandUserData> nodes, uint name)
     {
-        Span<Output> nodes = s.Nodes;
-        foreach (int o in Sll.Each(nodes, s.EnteredFirst)) if (nodes[o].Name == name) return o;
-        foreach (int o in Sll.Each(nodes, s.ElsewhereFirst)) if (nodes[o].Name == name) return o;
+        foreach (int o in Sll.Each(nodes, s.First)) if (nodes[o].Name == name) return o;
         return 0;
     }
 
-    private static bool IsEntered(ref ScaleState s, int output)
-    {
-        foreach (int o in Sll.Each<Output>(s.Nodes, s.EnteredFirst)) if (o == output) return true;
-        return false;
-    }
-
-    public static uint Wanted120(ref ScaleState s)
+    public static uint Wanted120(ref ScaleState s, Span<WaylandUserData> nodes)
     {
         if (s.Fractional > 0) return s.Fractional;
         if (s.PreferredBuffer > 0) return (uint)s.PreferredBuffer * SurfaceScale.One;
         int max = 0;
-        Span<Output> nodes = s.Nodes;
-        foreach (int o in Sll.Each(nodes, s.EnteredFirst)) max = Math.Max(max, nodes[o].Scale);
+        foreach (int o in Sll.Each(nodes, s.First)) if (Entered(nodes[o])) max = Math.Max(max, nodes[o].Scale);
         return max > 0 ? (uint)max * SurfaceScale.One : SurfaceScale.One;
     }
 
@@ -189,11 +119,10 @@ internal unsafe struct ScaleState
     /// The fastest refresh rate among the outputs the surface is on, in Hz; 0
     /// while none is known (not shown yet, or the compositor sent no mode).
     /// </summary>
-    public static float RefreshHz(ref ScaleState s)
+    public static float RefreshHz(ref ScaleState s, Span<WaylandUserData> nodes)
     {
         int max = 0;
-        Span<Output> nodes = s.Nodes;
-        foreach (int o in Sll.Each(nodes, s.EnteredFirst)) max = Math.Max(max, nodes[o].RefreshMilliHz);
+        foreach (int o in Sll.Each(nodes, s.First)) if (Entered(nodes[o])) max = Math.Max(max, nodes[o].RefreshMilliHz);
         return max / 1000f;
     }
 }
@@ -368,23 +297,26 @@ internal sealed unsafe class WaylandScaleAndCursor
     /// <summary>Listener data naming this part: the window's handle to it (<see cref="PartHandles"/>), set before it binds.</summary>
     public void* Data;
 
+    /// <summary>The preferred scales and the bound outputs.</summary>
+    public ScaleState State;
+
     /// <summary>
-    /// The outputs and the preferred scales, on the window's arena: set by the
-    /// window when it connects, before the registry announces any output, and
-    /// null again when it disconnects. Null while there is no connection, when
-    /// there is nothing to know.
+    /// The window's node arena, where the outputs are: set by the window when
+    /// it connects, before the registry announces any output, and null again
+    /// when it disconnects. Null while there is no connection, when there is
+    /// nothing to know.
     /// </summary>
-    public ScaleState* State;
+    public NodeArena<WaylandUserData>? Nodes;
 
     /// <summary>
     /// The scale the surface wants now, in 120ths; 1× with no connection.
     /// Fractional only when it can be presented: the fractional-scale object is
     /// created only beside a viewport.
     /// </summary>
-    public uint Wanted120 => State == null ? SurfaceScale.One : ScaleState.Wanted120(ref *State);
+    public uint Wanted120 => Nodes is null ? SurfaceScale.One : ScaleState.Wanted120(ref State, Nodes.Nodes);
 
     /// <summary>The refresh rate of the outputs the surface is on, in Hz; 0 while unknown.</summary>
-    public float RefreshHz => State == null ? 0f : ScaleState.RefreshHz(ref *State);
+    public float RefreshHz => Nodes is null ? 0f : ScaleState.RefreshHz(ref State, Nodes.Nodes);
 
     /// <summary>The cursor shape asked for last.</summary>
     public CursorShape Cursor => _cursor.Wanted;
@@ -410,10 +342,8 @@ internal sealed unsafe class WaylandScaleAndCursor
                 _cursorShapeManager = registry.Bind<WpCursorShapeManagerV1>(name, 1);
                 return true;
             case WlOutput.InterfaceName when version >= WlOutput.Listener.ScaleSince:
-                // No room for another output: it is not bound, and the scale ignores it.
-                if (State->Unused == 0) return true;
                 var wl = registry.Bind<WlOutput>(name, Math.Min(version, 4u));
-                wl.AddListener(OutputListener, &State->Listeners[ScaleState.AddOutput(ref *State, wl, name)]);
+                wl.AddListener(OutputListener, Nodes!.At(ScaleState.AddOutput(ref State, Nodes, wl.Handle, name)));
                 return true;
         }
         return false;
@@ -421,10 +351,10 @@ internal sealed unsafe class WaylandScaleAndCursor
 
     public void OnGlobalRemove(uint name)
     {
-        int output = ScaleState.OutputNamed(ref *State, name);
+        int output = ScaleState.OutputNamed(ref State, Nodes!.Nodes, name);
         if (output == 0) return;
-        ReleaseOutput(((Span<Output>)State->Nodes)[output].Wl);
-        ScaleState.OnOutputGone(ref *State, output);
+        ReleaseOutput(new WlOutput(Nodes.Nodes[output].Proxy));
+        ScaleState.OnOutputGone(ref State, Nodes, output);
     }
 
     /// <summary>
@@ -567,16 +497,14 @@ internal sealed unsafe class WaylandScaleAndCursor
         _surface = default;
         _compositor = default;
         _shm = default;
-        // Every output goes; the window drops the state with its arena.
-        if (State != null)
-        {
-            Span<Output> nodes = State->Nodes;
-            for (int o; (o = State->EnteredFirst != 0 ? State->EnteredFirst : State->ElsewhereFirst) != 0;)
+        // Every output goes; the window releases their nodes with its arena.
+        if (Nodes is not null)
+            while (State.First != 0)
             {
-                ReleaseOutput(nodes[o].Wl);
-                ScaleState.OnOutputGone(ref *State, o);
+                ReleaseOutput(new WlOutput(Nodes.Nodes[State.First].Proxy));
+                ScaleState.OnOutputGone(ref State, Nodes, State.First);
             }
-        }
+        State = default;
         if (!_cursorShapeManager.IsNull) _cursorShapeManager.Destroy();
         if (!_viewporter.IsNull) _viewporter.Destroy();
         if (!_fractionalManager.IsNull) _fractionalManager.Destroy();
@@ -603,33 +531,32 @@ internal sealed unsafe class WaylandScaleAndCursor
         WlOutput.Listener.Create(new() { Mode = &OnOutputMode, Scale = &OnOutputScale });
 
     [UnmanagedCallersOnly]
-    private static void OnPreferredScale(void* data, WpFractionalScaleV1 self, uint scale) => ScaleState.OnFractional(ref *Self(data).State, scale);
+    private static void OnPreferredScale(void* data, WpFractionalScaleV1 self, uint scale) => ScaleState.OnFractional(ref Self(data).State, scale);
 
     [UnmanagedCallersOnly]
-    private static void OnPreferredBufferScale(void* data, WlSurface self, int factor) => ScaleState.OnPreferredBufferScale(ref *Self(data).State, factor);
+    private static void OnPreferredBufferScale(void* data, WlSurface self, int factor) => ScaleState.OnPreferredBufferScale(ref Self(data).State, factor);
 
+    // The surface's enter and leave write into the output's node: the output's
+    // listener data is its node. Null for an output we did not bind (too old to listen on).
     [UnmanagedCallersOnly]
     private static void OnSurfaceEnter(void* data, WlSurface self, WlOutput output)
     {
-        if (OutputOf(output) is var o and > 0) ScaleState.OnEnter(ref *Self(data).State, o);
+        if (OutputOf(output) is var o && o != null) ScaleState.OnEnter(ref *o);
     }
 
     [UnmanagedCallersOnly]
     private static void OnSurfaceLeave(void* data, WlSurface self, WlOutput output)
     {
-        if (OutputOf(output) is var o and > 0) ScaleState.OnLeave(ref *Self(data).State, o);
+        if (OutputOf(output) is var o && o != null) ScaleState.OnLeave(ref *o);
     }
 
-    // The node an output's listener data names; 0 for one we did not bind (too old to listen on).
-    private static int OutputOf(WlOutput output) =>
-        output.IsNull ? 0 : ListenerData.IndexOf(WaylandNative.wl_proxy_get_user_data(output.Handle));
-
-    private static ref Output Node(void* data) => ref ((Span<Output>)ListenerData.StoreOf<ScaleState>(data)->Nodes)[ListenerData.IndexOf(data)];
+    private static WaylandUserData* OutputOf(WlOutput output) =>
+        output.IsNull ? null : (WaylandUserData*)WaylandNative.wl_proxy_get_user_data(output.Handle);
 
     [UnmanagedCallersOnly]
     private static void OnOutputMode(void* data, WlOutput output, WlOutput.Mode flags, int width, int height, int refresh) =>
-        ScaleState.OnOutputMode(ref Node(data), (flags & WlOutput.Mode.Current) != 0, refresh);
+        ScaleState.OnOutputMode(ref *(WaylandUserData*)data, (flags & WlOutput.Mode.Current) != 0, refresh);
 
     [UnmanagedCallersOnly]
-    private static void OnOutputScale(void* data, WlOutput output, int factor) => ScaleState.OnOutputScale(ref Node(data), factor);
+    private static void OnOutputScale(void* data, WlOutput output, int factor) => ScaleState.OnOutputScale(ref *(WaylandUserData*)data, factor);
 }
