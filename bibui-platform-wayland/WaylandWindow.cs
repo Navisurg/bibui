@@ -60,15 +60,73 @@ public sealed record WaylandHostOptions
 
     /// <summary>Minimum logical height the compositor may give the window.</summary>
     public int MinHeight { get; init; } = 160;
+}
+
+/// <summary>What the loop does about a frame (<see cref="WaylandWindow.FrameStepFor"/>).</summary>
+internal enum FrameStep
+{
+    /// <summary>No reason to draw: wait for anything, draw nothing.</summary>
+    Idle,
+
+    /// <summary>A reason, but the compositor has not answered every swap: dispatch and wait, draw nothing.</summary>
+    Wait,
+
+    /// <summary>A reason, and the window is ready: draw one frame.</summary>
+    Draw,
+}
+
+/// <summary>
+/// The window's frame callbacks, as two generations (rule S6). The window is
+/// ready when they are equal: every swap has been answered.
+///
+/// <para><b>Who writes what.</b> <see cref="SwapGen"/>: the loop, in
+/// <c>Present</c>, after a swap that succeeded and asked for its
+/// <c>wl_surface.frame</c> callback (<see cref="AfterSwap"/>).
+/// <see cref="FrameDoneGen"/>: that callback's <c>done</c> listener
+/// (<see cref="Answered"/>, P15: its data is the window); or the loop, in the
+/// one place a pending callback is dropped (<see cref="Answered"/> too). Both
+/// run on the loop's thread, inside dispatch or beside it.</para>
+///
+/// <para><b>The guarantees that keep them in step.</b> At most one callback is
+/// pending at a time. (1) A callback is asked for only in <c>Present</c>, for
+/// the commit its swap makes, and <see cref="SwapGen"/> counts it only when
+/// that swap succeeded; a failed swap counts nothing, and its request, never
+/// committed, is destroyed. (2) A pending callback the window drops (a frame
+/// drawn for a configure before the last was answered, or <c>Dispose</c>)
+/// counts as answered then, so the window never waits for an answer that
+/// cannot come. So <see cref="FrameDoneGen"/> never passes
+/// <see cref="SwapGen"/>, and is at most one behind.</para>
+/// </summary>
+internal struct FramePacing
+{
+    public uint SwapGen;      // the loop's (Present)
+    public uint FrameDoneGen; // the done listener's, or the loop's when it drops the pending callback
+
+    /// <summary>Whether a callback is pending: a swap not yet answered.</summary>
+    public static bool Pending(in FramePacing p) => p.SwapGen != p.FrameDoneGen;
 
     /// <summary>
-    /// How long <see cref="WaylandWindow.GetEvents"/> waits for the compositor's
-    /// frame callback before drawing anyway. A
-    /// compositor sends no frame callbacks to a window it is not showing
-    /// (another workspace); the bound keeps the loop from stalling on one, at
-    /// the cost of drawing a hidden window this often while it animates.
+    /// Counts the swap <c>Present</c> made: only when it succeeded, having asked
+    /// for its callback. Nothing may be pending then (the pending callback, if
+    /// any, was dropped first).
     /// </summary>
-    public TimeSpan FrameWait { get; init; } = TimeSpan.FromMilliseconds(100);
+    public static void AfterSwap(ref FramePacing p, bool succeeded)
+    {
+        if (!succeeded) return;
+        Debug.Assert(!Pending(p), "a swap with a frame callback still pending: two would be pending");
+        p.SwapGen++;
+    }
+
+    /// <summary>
+    /// The pending callback is answered (<c>done</c>) or dropped. Never past
+    /// <see cref="SwapGen"/>: an answer with nothing pending breaks a
+    /// guarantee, is asserted, and counts nothing.
+    /// </summary>
+    public static void Answered(ref FramePacing p)
+    {
+        Debug.Assert(Pending(p), "a frame callback answered with none pending");
+        if (Pending(p)) p.FrameDoneGen++;
+    }
 }
 
 /// <summary>
@@ -89,12 +147,15 @@ public sealed record WaylandHostOptions
 /// renderer that draws on the CPU draws into <c>Bibui.Gl</c>'s
 /// <c>GlCpuFramebuffer</c>, which shows its memory on <see cref="Gl"/> as one
 /// texture.</item>
-/// <item><b>Pacing</b>: <see cref="GetEvents"/> without waiting waits for the
-/// previous frame's callback, so the compositor sets the frame rate, as vsync
-/// would (<see cref="PacesFrames"/>). The swap interval is 0, so the swap
-/// itself never waits. A pending configure skips the wait: a resize is drawn
-/// at once. <see cref="Frame"/>'s refresh rate is the output's the window is
-/// on.</item>
+/// <item><b>Pacing</b>: a frame is drawn when there is a reason and the window
+/// is ready (<see cref="FrameStepFor"/>): every swap has had its
+/// <c>wl_surface.frame</c> callback, or a configure waits to be acked.
+/// <see cref="GetEvents"/> without waiting dispatches until then, answering
+/// pings and gathering input, so the compositor sets the frame rate, as vsync
+/// would (<see cref="PacesFrames"/>), and nothing blocks: the swap interval is
+/// 0. A hidden window gets no callbacks and draws nothing; requests made
+/// meanwhile become one frame when it is shown. <see cref="Frame"/>'s refresh
+/// rate is the output's the window is on.</item>
 /// <item><b>Configure</b>: the xdg handshake is state
 /// (<see cref="ToplevelConfigure"/>); the new size is in <see cref="Frame"/>,
 /// <see cref="OnRefresh"/> draws it, and the serial is acked just before the
@@ -124,6 +185,7 @@ public sealed record WaylandHostOptions
 ///     bool idle = runtime.FramesRequested == 0 &amp;&amp; window.Events.Count == 0;
 ///     var events = window.GetEvents(wait: idle);
 ///     if (runtime.FramesRequested == 0 &amp;&amp; events.Count == 0) continue;
+///     if (idle) continue;   // a reason came while idle: the next GetEvents(wait: false) waits until ready
 ///     runtime.ConsumeFrame();
 ///     runtime.BeginBuild(window.Frame, events);
 ///     // ... build ...
@@ -268,17 +330,19 @@ public sealed unsafe class WaylandWindow : IDisposable
     public WindowFrame Frame => new(Math.Max(1, FramebufferWidth), Math.Max(1, FramebufferHeight), Scale, RefreshRate);
 
     /// <summary>
-    /// True: <see cref="GetEvents"/> without waiting waits for the compositor's
-    /// frame callback, which paces the loop as vsync would, so the loop needs no
-    /// sleep of its own.
+    /// True: <see cref="GetEvents"/> without waiting returns only once the
+    /// window is ready for a frame (the compositor has answered every swap), which
+    /// paces the loop as vsync would, so the loop needs no sleep of its own. A
+    /// reason to draw that arrives in a waiting <see cref="GetEvents"/> is drawn
+    /// after a call without waiting.
     /// </summary>
     public bool PacesFrames => true;
 
     /// <summary>
     /// Called from <see cref="GetEvents"/> when the window must be drawn without
-    /// input asking: a configure to answer, a new size or scale. The app's
-    /// frame, or a request for one
-    /// (<c>runtime.RequestFrame</c>).
+    /// input asking: a configure to answer, a new size or scale. On Wayland it
+    /// is a request for a frame (<c>runtime.RequestFrame</c>), which the loop
+    /// draws once the window is ready; the window never draws a frame itself.
     /// </summary>
     public Action? OnRefresh { get; set; }
 
@@ -414,7 +478,7 @@ public sealed unsafe class WaylandWindow : IDisposable
                 // EGL goes before the surface it is on. Whatever was made on its
                 // context (a renderer's textures) went before the window did.
                 EglWindow.Destroy(ref _egl);
-                if (!_frameCallback.IsNull) _frameCallback.DestroyProxy();
+                if (FramePacing.Pending(_pacing)) DropPendingCallback();
                 if (!_decoration.IsNull) _decoration.Destroy();
                 if (!_toplevel.IsNull) _toplevel.Destroy();
                 if (!_xdgSurface.IsNull) _xdgSurface.Destroy();
@@ -435,6 +499,7 @@ public sealed unsafe class WaylandWindow : IDisposable
             _display = 0;
             _egl = default;
             _swapError = 0;
+            _pacing = default;
             (Gl.GetProcAddress, Gl.Width, Gl.Height) = (0, 0, 0);
             // Text copied without a connection is the clipboard's; with one, the worker's until it stops.
             _clipboard.Disown();
@@ -461,10 +526,13 @@ public sealed unsafe class WaylandWindow : IDisposable
     /// them. With <paramref name="wait"/>, for when nothing else is happening, it
     /// first waits until something does: input, a configure, a
     /// <see cref="Wake"/> (from any thread), or the window closing. Without, a
-    /// frame is wanted: it waits until the compositor wants one too (the last
-    /// frame's callback), and takes a configure that came meanwhile, so the frame
-    /// is built at the size it will be shown at. A resize is not an event: it is
-    /// in <see cref="Frame"/>, and <see cref="OnRefresh"/> is called for it.
+    /// frame is wanted: it dispatches until the window is ready
+    /// (<see cref="FrameStepFor"/>), with no time limit, answering pings and
+    /// gathering input meanwhile; a <see cref="Wake"/> does not end that wait,
+    /// a configure or the window closing does. It takes a configure that came
+    /// meanwhile, so the frame is built at the size it will be shown at. A
+    /// resize is not an event: it is in <see cref="Frame"/>, and
+    /// <see cref="OnRefresh"/> is called for it.
     /// </summary>
     public List<WindowEvent> GetEvents(bool wait)
     {
@@ -480,7 +548,7 @@ public sealed unsafe class WaylandWindow : IDisposable
         Pump(haveWork ? 0 : -1);
         ApplyConfigure();
         if (ScaleChanged && _configure.EverConfigured) ApplySize(); // moved to an output of another scale
-        if (!wait) WaitForCompositor();
+        if (!wait) WaitUntilReady();
         Events.AddRange(_queue);
         _queue.Clear();
         if (_redraw)
@@ -509,28 +577,39 @@ public sealed unsafe class WaylandWindow : IDisposable
 
     // ── A frame ──────────────────────────────────────────────────────────────
 
-    /// <summary>
-    /// Waits until the compositor wants a frame, and takes a configure that came
-    /// meanwhile, so the frame is built at the size it will be shown at. Nothing
-    /// to wait for when there is nothing to draw into (closing, not configured yet).
-    /// </summary>
-    private void WaitForCompositor()
-    {
-        if (_display == 0 || _closing || !_configure.EverConfigured) return;
+    // ── When a frame is drawn ───────────────────────────────────────────────
 
-        // Pace: draw when the compositor wants a frame. A configure waiting to
-        // be acked does not wait — the new size should appear at once.
-        if (!_frameCallback.IsNull && _ackSerial is null)
+    // The frame callbacks as two generations; see FramePacing for who writes
+    // each and the guarantees that keep them in step. _frameCallback is the one
+    // pending callback's proxy (null when none is), kept so it can be dropped.
+    private FramePacing _pacing;
+
+    /// <summary>
+    /// What the loop does about a frame, from the reason to draw (a frame
+    /// requested or input waiting), the two generations, and whether a configure
+    /// waits to be acked. A configure is answered at once: the frame after it
+    /// is drawn whether or not the last swap has been answered. Many reasons
+    /// while not ready are one frame once ready; ready with no reason is idle,
+    /// and asks for nothing.
+    /// </summary>
+    internal static FrameStep FrameStepFor(bool reason, uint swapGen, uint frameDoneGen, bool configureToAck) =>
+        !reason ? FrameStep.Idle
+        : configureToAck || swapGen == frameDoneGen ? FrameStep.Draw
+        : FrameStep.Wait;
+
+    /// <summary>
+    /// Dispatches until a frame may be drawn: the compositor has answered every
+    /// swap, a configure waits to be acked, or the window is closing. No time
+    /// limit: a hidden window waits here, answering pings, until it is shown.
+    /// </summary>
+    private void WaitUntilReady()
+    {
+        if (_display == 0 || !_configure.EverConfigured) return;
+        while (!_closing && FrameStepFor(reason: true, _pacing.SwapGen, _pacing.FrameDoneGen, _ackSerial is not null) == FrameStep.Wait)
         {
-            WaitFor();
+            Pump(-1);
             ApplyConfigure();
-            if (!_frameCallback.IsNull)
-            {
-                // Not shown (another workspace), or the compositor is slow:
-                // stop waiting for this callback and draw anyway.
-                _frameCallback.DestroyProxy();
-                _frameCallback = default;
-            }
+            if (ScaleChanged) ApplySize();
         }
     }
 
@@ -549,18 +628,33 @@ public sealed unsafe class WaylandWindow : IDisposable
             _xdgSurface.AckConfigure(serial);
             _ackSerial = null;
         }
-        _frameCallback = _surface.Frame();
-        _frameCallback.AddListener(FrameListener, PartHandles.Data(_handles.Window));
+        // At most one pending callback: a frame drawn for a configure before
+        // the last was answered drops that one first, counted as answered.
+        if (FramePacing.Pending(_pacing)) DropPendingCallback();
+        // The one place a frame callback is asked for: for the commit this swap makes.
+        var callback = _surface.Frame();
+        callback.AddListener(FrameListener, PartHandles.Data(_handles.Window));
         int error = EglWindow.Swap(_egl);
-        if (error != Egl.EGL_SUCCESS)
+        bool swapped = error == Egl.EGL_SUCCESS;
+        if (swapped) _frameCallback = callback;
+        else
         {
-            // Nothing was committed, so the callback will never come: drop it
-            // rather than wait FrameWait for it. GetEvents throws the error.
+            // Nothing was committed, so this request will never be answered: it
+            // is destroyed and counts nothing. GetEvents throws the error.
             _swapError = error;
-            _frameCallback.DestroyProxy();
-            _frameCallback = default;
+            callback.DestroyProxy();
         }
+        FramePacing.AfterSwap(ref _pacing, swapped);
         WaylandNative.wl_display_flush(_display);
+    }
+
+    // The one place a pending frame callback is dropped: destroyed, and counted
+    // as answered, so nothing waits for it.
+    private void DropPendingCallback()
+    {
+        if (!_frameCallback.IsNull) _frameCallback.DestroyProxy();
+        _frameCallback = default;
+        FramePacing.Answered(ref _pacing);
     }
 
     // The EGL error of the last swap, 0 when it showed the frame. Written by
@@ -660,17 +754,6 @@ public sealed unsafe class WaylandWindow : IDisposable
         }
     }
 
-    /// <summary>Dispatches until the frame callback is done, a configure is pending or the window closes, or <see cref="WaylandHostOptions.FrameWait"/> has passed.</summary>
-    private void WaitFor()
-    {
-        long deadline = Stopwatch.GetTimestamp() + (long)(_options.FrameWait.TotalSeconds * Stopwatch.Frequency);
-        while (!_closing && !_frameCallback.IsNull && !_configure.HasPending)
-        {
-            long left = (deadline - Stopwatch.GetTimestamp()) * 1000 / Stopwatch.Frequency;
-            if (left <= 0) return;
-            Pump((int)Math.Min(left, int.MaxValue));
-        }
-    }
 
     private void Roundtrip() => Check(WaylandNative.wl_display_roundtrip(_display));
 
@@ -763,7 +846,12 @@ public sealed unsafe class WaylandWindow : IDisposable
     private static void OnFrameDone(void* data, WlCallback callback, uint time)
     {
         var h = Host(data);
-        if (h._frameCallback == callback) h._frameCallback = default;
+        // Only the pending callback is alive: one the window dropped was destroyed and gets no done.
+        if (h._frameCallback == callback)
+        {
+            h._frameCallback = default;
+            FramePacing.Answered(ref h._pacing);
+        }
         callback.DestroyProxy(); // done is a destructor event
     }
 

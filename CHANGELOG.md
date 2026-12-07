@@ -64,7 +64,15 @@ All notable changes to bibui are recorded here. The format is based on
   window's size or scale changes; `EndDraw` swaps, and a failed swap is
   thrown by the next `GetEvents`. The swap interval is 0 and frames are still paced
   on the compositor's frame callbacks, so a hidden window still answers the
-  compositor's pings. `window.Cpu` and `WaylandHostOptions.Buffers` are
+  compositor's pings.
+- **Breaking: the Wayland window draws only when there is a reason and it is
+  ready**: every swap has had its `wl_surface.frame` callback, or a configure
+  waits to be acked. `GetEvents(wait: false)` dispatches until then, with no
+  time limit, answering pings and gathering input. A hidden window draws
+  nothing (it used to draw 10 frames a second), and requests made while hidden
+  become one frame when it is shown. `WaylandHostOptions.FrameWait` is
+  removed. `BibuiApp` never hands its `Frame` to the Wayland window: a
+  configure asks the loop for a frame. Silk's loop is unchanged. `window.Cpu` and `WaylandHostOptions.Buffers` are
   removed: a renderer that draws on the CPU draws into a `GlCpuFramebuffer`
   on `window.Gl` (`new ManagedRenderer(shown.Cpu)`). The window needs
   `libwayland-egl` and `libEGL` at run time, and `WaylandWindow.IsSupported`

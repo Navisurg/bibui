@@ -13,10 +13,11 @@ using var managed = new ManagedRenderer(shown.Cpu);    // Bibui.Raster.Managed.B
 
 Most apps take it through `Bibui.App.Wayland`, which runs the loop. Written
 out ([as for any window](https://github.com/Navisurg/bibui/blob/main/docs/app-packages.md#writing-the-loop-yourself)),
-the Wayland window paces it: with a frame owed, `GetEvents(wait: false)` waits
-for the compositor's frame callback, as vsync would. The swap interval is 0,
-so the swap itself never waits, and a hidden window still answers the
-compositor's pings. `window.Frame` is the framebuffer's size, the scale and
+the Wayland window paces it: with a frame owed, `GetEvents(wait: false)`
+returns once the compositor has answered the last frame's callback, as vsync
+would, and answers the compositor meanwhile. The swap interval is 0, so the
+swap itself never waits. A hidden window draws nothing and still answers the
+compositor's pings; what was asked meanwhile is one frame when it is shown. `window.Frame` is the framebuffer's size, the scale and
 the output's refresh rate.
 
 `window.Gl` is the window's GL framebuffer (a `GlTarget`): between
