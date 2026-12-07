@@ -71,7 +71,8 @@ internal sealed unsafe class WaylandInput(List<WindowEvent> events, WaylandScale
     private readonly KeyRepeat _repeat = new();
     private readonly HashSet<uint> _keysDown = [];
 
-    private GCHandle _self;
+    /// <summary>Listener data naming this part: the window's handle to it (<see cref="PartHandles"/>), set before it binds.</summary>
+    public void* Data;
     private uint _seatName;
     private WlSeat _seat;
     private WlPointer _pointer;
@@ -119,7 +120,6 @@ internal sealed unsafe class WaylandInput(List<WindowEvent> events, WaylandScale
     public bool TryBind(WlRegistry registry, uint name, string iface, uint version)
     {
         if (iface != WlSeat.InterfaceName || !_seat.IsNull) return false; // the first seat only
-        if (!_self.IsAllocated) _self = GCHandle.Alloc(this);
         _seatName = name;
         _seat = registry.Bind<WlSeat>(name, SeatVersionFor(version));
         _seat.AddListener(SeatListener, Data);
@@ -144,10 +144,7 @@ internal sealed unsafe class WaylandInput(List<WindowEvent> events, WaylandScale
         _xkb = null;
         if (_timerFd >= 0) Libc.close(_timerFd);
         _timerFd = -1;
-        if (_self.IsAllocated) _self.Free();
     }
-
-    private void* Data => (void*)GCHandle.ToIntPtr(_self);
 
     private void ReleaseSeat()
     {

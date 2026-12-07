@@ -46,7 +46,7 @@ internal struct OfferNodes
 /// <summary>
 /// The offers the compositor has introduced on our data device, and which is
 /// the selection now: struct nodes in the store itself, on the window's arena,
-/// each offer's listener data naming its node (<see cref="NodeData"/>). An
+/// each offer's listener data its node's <see cref="ListenerData"/> record. An
 /// offer is on the <b>alive</b> list from <c>data_offer</c> until it is
 /// superseded, then on <b>dead</b> until the clipboard destroys it, then
 /// <b>unused</b>, to be reused. Pure bookkeeping: destroying is the caller's.
@@ -57,10 +57,15 @@ internal struct OfferNodes
 /// but the drag's; a drag's offer lives until <c>leave</c> or the next
 /// <c>enter</c>.</para>
 /// </summary>
-internal struct SelectionOffers
+internal unsafe struct SelectionOffers
 {
-    /// <summary>Room for 31 offers alive at once; one past that is destroyed as it is introduced.</summary>
-    public const int Capacity = 32;
+    /// <summary>
+    /// Room for 255 offers alive at once. Alive are the selection's, a drag's,
+    /// and any introduced but not yet named, which the next selection or
+    /// enter supersedes: a handful. Past that an offer is destroyed as it is
+    /// introduced.
+    /// </summary>
+    public const int Capacity = 256;
 
     /// <summary>The mime types we paste, best first. Matched without regard to case.</summary>
     public static readonly string[] TextMimes = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
@@ -77,9 +82,13 @@ internal struct SelectionOffers
 
     public OfferNodes Nodes;
 
-    public static unsafe SelectionOffers* Push(Arena arena)
+    /// <summary>One per node, beside the store on its arena: an introduced offer's listener data.</summary>
+    public ListenerData* Listeners;
+
+    public static SelectionOffers* Push(Arena arena)
     {
-        var offers = NodeData.Push<SelectionOffers>(arena);
+        var offers = ListenerData.PushStore<SelectionOffers>(arena);
+        offers->Listeners = ListenerData.Push(arena, offers, Capacity);
         Span<SelectionOffer> nodes = offers->Nodes;
         for (int i = Capacity - 1; i > 0; i--) Sll.Push(nodes, ref offers->Unused, i);
         return offers;
@@ -250,7 +259,9 @@ internal sealed unsafe class WaylandClipboard
     // The live protocol objects: the manager, and the data device on input's seat.
     private WlDataDeviceManager _manager;
     private WlDataDevice _device;
-    private GCHandle _self;
+
+    /// <summary>Listener data naming this part, for its device and sources: the window's handle to it (<see cref="PartHandles"/>), set before it binds.</summary>
+    public void* Data;
 
     /// <summary>True once a data device exists to copy and paste through.</summary>
     public bool HasDevice => !_device.IsNull;
@@ -307,7 +318,7 @@ internal sealed unsafe class WaylandClipboard
 
             if (!HasDevice || serial == 0 || Worker is null) return;
             var source = _manager.CreateDataSource();
-            source.AddListener(SourceListener, (void*)GCHandle.ToIntPtr(_self));
+            source.AddListener(SourceListener, Data);
             foreach (var m in SelectionOffers.TextMimes) source.Offer(m);
             _device.SetSelection(source, serial);
             // From here the text is the worker's; a full queue keeps it in-process.
@@ -422,9 +433,8 @@ internal sealed unsafe class WaylandClipboard
     public void MakeDevice(WlSeat seat)
     {
         if (_manager.IsNull || seat.IsNull || !_device.IsNull) return;
-        if (!_self.IsAllocated) _self = GCHandle.Alloc(this);
         _device = _manager.GetDataDevice(seat);
-        _device.AddListener(DeviceListener, (void*)GCHandle.ToIntPtr(_self));
+        _device.AddListener(DeviceListener, Data);
     }
 
     /// <summary>The seat is going: every offer and source goes, and the device; the manager stays for the next seat.</summary>
@@ -448,7 +458,6 @@ internal sealed unsafe class WaylandClipboard
         DropDevice();
         if (!_manager.IsNull) _manager.DestroyProxy();
         _manager = default;
-        if (_self.IsAllocated) _self.Free();
     }
 
     // ── Listeners ────────────────────────────────────────────────────────────
@@ -470,7 +479,7 @@ internal sealed unsafe class WaylandClipboard
     // The node an offer's events name: its listener's data. 0 for a null
     // offer (an empty selection), and for one never introduced, which is not ours to read.
     private static int OfferOf(WlDataOffer offer) =>
-        offer.IsNull ? 0 : NodeData.Index(WaylandNative.wl_proxy_get_user_data(offer.Handle));
+        offer.IsNull ? 0 : ListenerData.IndexOf(WaylandNative.wl_proxy_get_user_data(offer.Handle));
 
     // A failure here is the clipboard's alone: it is traced, not thrown into
     // libwayland. The bodies are static lambdas given their arguments, so
@@ -489,14 +498,14 @@ internal sealed unsafe class WaylandClipboard
         {
             int node = SelectionOffers.Introduced(ref *c.Offers, offer.Handle);
             if (node == 0) offer.Destroy();
-            else offer.AddListener(OfferListener, NodeData.From(c.Offers, node));
+            else offer.AddListener(OfferListener, &c.Offers->Listeners[node]);
         });
 
     // Its data is the offer's node, not the clipboard; nothing here throws.
     [UnmanagedCallersOnly]
     private static void OnOfferOffer(void* data, WlDataOffer offer, byte* mime) =>
         SelectionOffers.MimeOffered(
-            ref ((Span<SelectionOffer>)NodeData.Store<SelectionOffers>(data)->Nodes)[NodeData.Index(data)],
+            ref ((Span<SelectionOffer>)ListenerData.StoreOf<SelectionOffers>(data)->Nodes)[ListenerData.IndexOf(data)],
             MemoryMarshal.CreateReadOnlySpanFromNullTerminated(mime));
 
     [UnmanagedCallersOnly]

@@ -7,6 +7,47 @@ using Bibui.Stdlib;
 
 namespace Bibui.Platform.Wayland;
 
+/// <summary>
+/// The listener data of the window and of its parts: a handle to each, so a
+/// listener's <c>void*</c> finds the object it was set for. One per object,
+/// not per node (nodes are named by <see cref="ListenerData"/>). The window's:
+/// made once by <c>Open</c>, before the first listener is set, and freed once
+/// by <c>Dispose</c>, after the connection is gone and no listener can run.
+/// </summary>
+internal unsafe struct PartHandles
+{
+    public GCHandle Window, Input, Clipboard, Scale;
+
+    public static void* Data(GCHandle handle) => (void*)GCHandle.ToIntPtr(handle);
+
+    /// <summary>A handle to the window and to each part, and each part told its own.</summary>
+    public static PartHandles Alloc(WaylandWindow window, WaylandInput input, WaylandClipboard clipboard, WaylandScaleAndCursor scale)
+    {
+        var h = new PartHandles
+        {
+            Window = GCHandle.Alloc(window),
+            Input = GCHandle.Alloc(input),
+            Clipboard = GCHandle.Alloc(clipboard),
+            Scale = GCHandle.Alloc(scale),
+        };
+        input.Data = Data(h.Input);
+        clipboard.Data = Data(h.Clipboard);
+        scale.Data = Data(h.Scale);
+        return h;
+    }
+
+    /// <summary>Frees what <see cref="Alloc"/> made; nothing when it made nothing.</summary>
+    public static void Free(ref PartHandles h)
+    {
+        if (!h.Window.IsAllocated) return;
+        h.Window.Free();
+        h.Input.Free();
+        h.Clipboard.Free();
+        h.Scale.Free();
+        h = default;
+    }
+}
+
 /// <summary>How a <see cref="WaylandWindow"/> is set up, beyond its title and size.</summary>
 public sealed record WaylandHostOptions
 {
@@ -134,8 +175,8 @@ public sealed unsafe class WaylandWindow : IDisposable
     private WlCallback _frameCallback;
 
     // The nodes native code names (buffers, outputs, offers) live in stores on
-    // this arena, from connecting to Dispose; their listener data is their
-    // store's address and their index (NodeData).
+    // this arena, from connecting to Dispose, and so do their ListenerData
+    // records: each node's listener data, naming its store and its index.
     private Arena _nodes;
     private BufferPool* _pool;
 
@@ -151,7 +192,7 @@ public sealed unsafe class WaylandWindow : IDisposable
     // A frame the window owes: a configure to answer, a new size or scale, a
     // frame that found no buffer free. OnRefresh is called for it from GetEvents.
     private bool _redraw;
-    private GCHandle _self;
+    private PartHandles _handles;
     private int _wakeFd = -1;
     private volatile bool _open;
     private bool _closing;
@@ -283,8 +324,8 @@ public sealed unsafe class WaylandWindow : IDisposable
         _configure = new ToplevelConfigure();
         _scale120 = SurfaceScale.One;
         _queue.Clear();
-        _self = GCHandle.Alloc(this);
-        void* data = (void*)GCHandle.ToIntPtr(_self);
+        _handles = PartHandles.Alloc(this, _input, _clipboard, _scale);
+        void* data = PartHandles.Data(_handles.Window);
 
         _display = WaylandNative.wl_display_connect(null);
         if (_display == 0)
@@ -298,7 +339,7 @@ public sealed unsafe class WaylandWindow : IDisposable
         }
 
         // The stores, before the registry announces outputs; the worker, before a copy can reach the session.
-        _nodes = Arena.Create(16 << 10);
+        _nodes = Arena.Create(1 << 20); // about 30 KiB used; pages are committed as touched
         _pool = BufferPool.Push(_nodes, _options.Buffers);
         _scale.State = ScaleState.Push(_nodes);
         _clipboard.Offers = SelectionOffers.Push(_nodes);
@@ -396,7 +437,8 @@ public sealed unsafe class WaylandWindow : IDisposable
             UnmapUnshown();
             _clipboard.Arena.Release();
             _clipboard.Arena = default;
-            if (_self.IsAllocated) _self.Free();
+            PartHandles.Free(ref _handles);
+            _input.Data = _clipboard.Data = _scale.Data = null;
         }
     }
 
@@ -557,7 +599,7 @@ public sealed unsafe class WaylandWindow : IDisposable
         if (_surface.Version >= WlSurface.DamageBufferSince) _surface.DamageBuffer(0, 0, buffer.Width, buffer.Height);
         else _surface.Damage(0, 0, _logicalW, _logicalH);
         _frameCallback = _surface.Frame();
-        _frameCallback.AddListener(FrameListener, (void*)GCHandle.ToIntPtr(_self));
+        _frameCallback.AddListener(FrameListener, PartHandles.Data(_handles.Window));
         _surface.Commit();
         BufferPool.Submit(ref *_pool, drawn);
         WaylandNative.wl_display_flush(_display);

@@ -12,8 +12,10 @@ internal struct BufferNodes
 
 /// <summary>
 /// The buffers a surface is presented from, as struct nodes in the pool
-/// itself, on the window's arena (<see cref="NodeData.Push{T}"/>). A buffer is
-/// named by its index, and its state is the list it is on:
+/// itself, on the window's arena; a buffer's release names it through its
+/// <see cref="ListenerData"/> record. Temporary: the pool goes with EGL
+/// rendering (#141), where the driver owns the buffers. A buffer is named by
+/// its index, and its state is the list it is on:
 /// <list type="bullet">
 /// <item><b>free</b>: the window's size, ready to draw into;</item>
 /// <item><b>busy</b>: attached and committed, the compositor's until its
@@ -34,10 +36,17 @@ internal struct BufferNodes
 /// buffer on free or busy is made, and the pool is tested without a
 /// compositor. Loop thread only.</para>
 /// </summary>
-internal struct BufferPool
+internal unsafe struct BufferPool
 {
-    /// <summary>Room for 15 buffers of every size at once; past that a frame gets none, as when the compositor holds them all.</summary>
-    public const int Capacity = 16;
+    /// <summary>
+    /// Room for 63 buffers of every size at once. The most there are is
+    /// <see cref="Depth"/> + <see cref="MaxExtra"/> (6 at most) of the window's
+    /// size, plus the retired ones the compositor still holds after resizes,
+    /// which it releases as it shows newer ones: a few per size it has not let
+    /// go of yet. Past the room a frame gets no buffer (0), as when the
+    /// compositor holds them all.
+    /// </summary>
+    public const int Capacity = 64;
 
     /// <summary>Buffers of the current size kept in rotation: 2 is double buffering, 3 triple.</summary>
     public int Depth;
@@ -57,10 +66,14 @@ internal struct BufferPool
 
     public BufferNodes Nodes;
 
-    public static unsafe BufferPool* Push(Arena arena, int depth, int maxExtra = 2)
+    /// <summary>One per node, beside the pool on its arena: a made buffer's listener data.</summary>
+    public ListenerData* Listeners;
+
+    public static BufferPool* Push(Arena arena, int depth, int maxExtra = 2)
     {
         if (depth < 1 || depth + maxExtra >= Capacity) throw new ArgumentOutOfRangeException(nameof(depth));
-        var pool = NodeData.Push<BufferPool>(arena);
+        var pool = ListenerData.PushStore<BufferPool>(arena);
+        pool->Listeners = ListenerData.Push(arena, pool, Capacity);
         pool->Depth = depth;
         pool->MaxExtra = maxExtra;
         Span<ShmBuffer> nodes = pool->Nodes;

@@ -405,23 +405,22 @@ internal static unsafe class ClipboardTests
             }
         });
 
-        t.Run("worker: a full queue refuses; stopping closes every send and releases every text", () =>
+        t.Run("worker: sends past the free nodes are closed unwritten; stopping closes every send and releases every text", () =>
         {
             var w = WaylandWorker.Make();
             var readers = new List<int>();
             Hand(w, Text(new string('z', 1 << 20)));
-            for (int i = 1; i < WaylandWorker.QueueLength; i++)
+            for (int i = 0; i < WaylandWorker.MaxSends + 8; i++)
             {
                 var (r, fd) = Pipe();
                 readers.Add(r);
                 Send(w, fd);
             }
-            var (rx, fdx) = Pipe();
-            Assert.True(!WaylandWorker.Push(w, new Work { Kind = WorkKind.Send, Fd = fdx }), "full: refused, for the caller to close");
-            ClipboardPipe.Close(fdx);
-            ClipboardPipe.Close(rx);
             WaylandWorker.Tick(w, 0);
-            Assert.Eq(WaylandWorker.MaxSends - 1, InFlight(w), "as many in flight as there are nodes; the rest closed unwritten");
+            Assert.Eq(WaylandWorker.MaxSends - 1, InFlight(w), "as many in flight as there are nodes");
+            Span<byte> one = stackalloc byte[1];
+            for (int i = WaylandWorker.MaxSends - 1; i < readers.Count; i++)
+                Assert.Eq(0, ReadSome(readers[i], one), "the rest: closed unwritten, end of file at once");
             WaylandWorker.Stop(w);
             foreach (int r in readers)
             {
@@ -429,6 +428,21 @@ internal static unsafe class ClipboardTests
                 ClipboardPipe.Close(r);
             }
             Assert.True(w.State == null, "its memory is gone");
+        });
+
+        t.Run("worker: a full queue refuses, for the loop to decide", () =>
+        {
+            var w = WaylandWorker.Make();
+            try
+            {
+                // Sends of no fd: the worker closes nothing that is open when it takes them.
+                for (int i = 0; i < WaylandWorker.QueueLength; i++) Send(w, -1);
+                Assert.True(!WaylandWorker.Push(w, new Work { Kind = WorkKind.Send, Fd = -1 }), "full: refused");
+                WaylandWorker.Tick(w, 0);
+                Assert.True(WaylandWorker.Push(w, new Work { Kind = WorkKind.Text }), "taken: room again");
+                Assert.Eq(0, InFlight(w), "an fd that will not go non-blocking is no send");
+            }
+            finally { WaylandWorker.Stop(w); }
         });
 
         t.Run("worker: on its thread, a multi-MiB text reaches the reader byte for byte", () =>
@@ -526,10 +540,14 @@ internal static unsafe class ClipboardTests
         var display = WaylandNative.wl_display_connect(null);
         Assert.True(display != 0, "connect");
         var listener = WlRegistry.Listener.Create(new() { Global = &OnGlobal });
+        GCHandle handle = default;
         try
         {
             // The live clipboard. It copies nothing, so it never reaches the session's selection.
+            // Its listener data is a handle to it, as the window's PartHandles give it.
             _probe = new WaylandClipboard();
+            handle = GCHandle.Alloc(_probe);
+            _probe.Data = (void*)GCHandle.ToIntPtr(handle);
             _probeSeat = default;
             var registry = new WlDisplay(display).GetRegistry();
             registry.AddListener(listener);
@@ -548,6 +566,7 @@ internal static unsafe class ClipboardTests
             _probe = null;
             _probeSeat = default;
             WaylandNative.wl_display_disconnect(display);
+            if (handle.IsAllocated) handle.Free();
             WlRegistry.Listener.Free(listener);
         }
     }

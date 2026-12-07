@@ -219,10 +219,12 @@ itself, so it has two:
   binding its own globals: input (`WaylandInput`), the clipboard
   (`WaylandClipboard`), and scale and the cursor (`WaylandScaleAndCursor`).
   The nodes native code hands back (buffers, outputs, offers) are structs in
-  stores on an arena of the window's, from connecting to `Dispose`; a node's
-  listener data is its store's address with its index in the low bits
-  (`NodeData`), so a listener finds its node, and its node's lists, with no
-  handle and no search.
+  stores on an arena of the window's, from connecting to `Dispose`. Beside
+  each store are its `ListenerData` records, one per node, holding the
+  store's address and the node's index: a node's listener data is its
+  record, so a listener finds its node, and its node's lists, with no handle
+  and no search. The window and its parts are each named by one handle,
+  made once when the window opens and freed by `Dispose` (`PartHandles`).
   Listeners record what the compositor said into plain state, and send only
   what the protocol wants at once (a pong, the cursor on a pointer enter,
   destroying a released old buffer or a superseded offer). That state is

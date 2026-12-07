@@ -35,7 +35,7 @@ internal unsafe struct ShmBuffer : IDllNode<ShmBuffer>
     /// <summary>
     /// Makes node <paramref name="buffer"/> of <paramref name="pool"/>, at the
     /// size the pool gave it. Its release names it by its pool and index
-    /// (<see cref="NodeData"/>). Throws when the OS refuses the memory: a
+    /// (<see cref="ListenerData"/>). Throws when the OS refuses the memory: a
     /// failure at the process's boundary.
     /// </summary>
     public static void Make(BufferPool* pool, int buffer, WlShm shm)
@@ -57,7 +57,7 @@ internal unsafe struct ShmBuffer : IDllNode<ShmBuffer>
             var shmPool = shm.CreatePool(fd, (int)size);
             var wl = shmPool.CreateBuffer(0, node.Width, node.Height, stride, WlShm.Format.Argb8888);
             shmPool.Destroy(); // the buffer keeps the memory; the pool object is done
-            wl.AddListener(ReleaseListener, NodeData.From(pool, buffer));
+            wl.AddListener(ReleaseListener, &pool->Listeners[buffer]);
             node.Wl = wl;
             node.Map = map;
         }
@@ -99,8 +99,8 @@ internal unsafe struct ShmBuffer : IDllNode<ShmBuffer>
     private static void OnRelease(void* data, WlBuffer wl)
     {
         // Only a made buffer has a listener, and only its pool's Acquire hands one out to make.
-        ref var pool = ref *NodeData.Store<BufferPool>(data);
-        BufferPool.Release(ref pool, NodeData.Index(data));
+        ref var pool = ref *ListenerData.StoreOf<BufferPool>(data);
+        BufferPool.Release(ref pool, ListenerData.IndexOf(data));
         DestroyDead(ref pool);
     }
 }

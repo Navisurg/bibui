@@ -75,15 +75,19 @@ internal struct OutputNodes
 /// <para>The outputs are struct nodes in the state itself, on the window's
 /// arena, on one of two lists: <b>entered</b>, the ones the surface is on, and
 /// <b>elsewhere</b>; a removed one goes on <b>unused</b>, to be reused. An
-/// output's listener data names its node (<see cref="NodeData"/>). The wanted
+/// output's listener data is its node's <see cref="ListenerData"/> record. The wanted
 /// scale and the refresh rate are derived from the entered list each time they
 /// are asked. Pure state: the listeners feed it, the host reads
 /// <see cref="Wanted120"/> and <see cref="RefreshHz"/>.</para>
 /// </summary>
-internal struct ScaleState
+internal unsafe struct ScaleState
 {
-    /// <summary>Room for 15 outputs at once; one past that is not bound.</summary>
-    public const int Capacity = 16;
+    /// <summary>
+    /// Room for 63 outputs at once: monitors plugged in now (an unplugged one's
+    /// node is reused). Past that an output is not bound, and the scale
+    /// ignores it.
+    /// </summary>
+    public const int Capacity = 64;
 
     // What the compositor prefers; 0 while it has said nothing (or nonsense).
     public uint Fractional;
@@ -95,9 +99,13 @@ internal struct ScaleState
 
     public OutputNodes Nodes;
 
-    public static unsafe ScaleState* Push(Arena arena)
+    /// <summary>One per node, beside the state on its arena: a bound output's listener data.</summary>
+    public ListenerData* Listeners;
+
+    public static ScaleState* Push(Arena arena)
     {
-        var state = NodeData.Push<ScaleState>(arena);
+        var state = ListenerData.PushStore<ScaleState>(arena);
+        state->Listeners = ListenerData.Push(arena, state, Capacity);
         Span<Output> nodes = state->Nodes;
         for (int i = Capacity - 1; i > 0; i--) Sll.Push(nodes, ref state->Unused, i);
         return state;
@@ -357,7 +365,8 @@ internal sealed unsafe class WaylandScaleAndCursor
     private int _themeScale;
     private WlSurface _themeSurface;
 
-    private GCHandle _self;
+    /// <summary>Listener data naming this part: the window's handle to it (<see cref="PartHandles"/>), set before it binds.</summary>
+    public void* Data;
 
     /// <summary>
     /// The outputs and the preferred scales, on the window's arena: set by the
@@ -387,15 +396,6 @@ internal sealed unsafe class WaylandScaleAndCursor
         : WaylandCursorNative.IsAvailable && !_compositor.IsNull && !_shm.IsNull ? CursorRoute.Theme
         : CursorRoute.None;
 
-    private void* Data
-    {
-        get
-        {
-            if (!_self.IsAllocated) _self = GCHandle.Alloc(this);
-            return (void*)GCHandle.ToIntPtr(_self);
-        }
-    }
-
     public bool TryBind(WlRegistry registry, uint name, string iface, uint version)
     {
         switch (iface)
@@ -413,7 +413,7 @@ internal sealed unsafe class WaylandScaleAndCursor
                 // No room for another output: it is not bound, and the scale ignores it.
                 if (State->Unused == 0) return true;
                 var wl = registry.Bind<WlOutput>(name, Math.Min(version, 4u));
-                wl.AddListener(OutputListener, NodeData.From(State, ScaleState.AddOutput(ref *State, wl, name)));
+                wl.AddListener(OutputListener, &State->Listeners[ScaleState.AddOutput(ref *State, wl, name)]);
                 return true;
         }
         return false;
@@ -583,7 +583,6 @@ internal sealed unsafe class WaylandScaleAndCursor
         _cursorShapeManager = default;
         _viewporter = default;
         _fractionalManager = default;
-        if (_self.IsAllocated) _self.Free();
     }
 
     private static void ReleaseOutput(WlOutput output)
@@ -623,9 +622,9 @@ internal sealed unsafe class WaylandScaleAndCursor
 
     // The node an output's listener data names; 0 for one we did not bind (too old to listen on).
     private static int OutputOf(WlOutput output) =>
-        output.IsNull ? 0 : NodeData.Index(WaylandNative.wl_proxy_get_user_data(output.Handle));
+        output.IsNull ? 0 : ListenerData.IndexOf(WaylandNative.wl_proxy_get_user_data(output.Handle));
 
-    private static ref Output Node(void* data) => ref ((Span<Output>)NodeData.Store<ScaleState>(data)->Nodes)[NodeData.Index(data)];
+    private static ref Output Node(void* data) => ref ((Span<Output>)ListenerData.StoreOf<ScaleState>(data)->Nodes)[ListenerData.IndexOf(data)];
 
     [UnmanagedCallersOnly]
     private static void OnOutputMode(void* data, WlOutput output, WlOutput.Mode flags, int width, int height, int refresh) =>

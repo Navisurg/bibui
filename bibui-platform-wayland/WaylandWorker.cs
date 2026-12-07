@@ -126,11 +126,20 @@ internal struct WorkerState
 /// </summary>
 internal sealed unsafe class WaylandWorker
 {
-    /// <summary>Sends in flight at once, the nil node included; one past that is closed unwritten.</summary>
-    public const int MaxSends = 32;
+    /// <summary>
+    /// Sends in flight at once, the nil node included: one per paste of our
+    /// text another client has not finished reading, which is rarely more
+    /// than one. Past 255 a send is closed unwritten, and the reader gets
+    /// nothing.
+    /// </summary>
+    public const int MaxSends = 256;
 
-    /// <summary>Pieces of work handed over and not yet taken; a power of two.</summary>
-    public const int QueueLength = 64;
+    /// <summary>
+    /// Pieces of work handed over and not yet taken; a power of two. The
+    /// worker takes them all whenever it wakes, so a few are ever waiting.
+    /// When it is full a send's fd is closed and a copy stays in-process.
+    /// </summary>
+    public const int QueueLength = 1024;
 
     /// <summary>How long a send waits for a reader that takes nothing.</summary>
     public static readonly TimeSpan SendStall = TimeSpan.FromSeconds(5);
@@ -153,8 +162,8 @@ internal sealed unsafe class WaylandWorker
     /// <summary>A worker with nothing to do, and no thread yet (<see cref="Start"/>). Throws when the OS gives no eventfd.</summary>
     public static WaylandWorker Make()
     {
-        var w = new WaylandWorker { _arena = Arena.Create((nuint)(sizeof(WorkerState) + NodeData.Align)) };
-        w.State = NodeData.Push<WorkerState>(w._arena);
+        var w = new WaylandWorker { _arena = Arena.Create((nuint)sizeof(WorkerState) + 64) };
+        w.State = ListenerData.PushStore<WorkerState>(w._arena);
         Span<Send> sends = w.State->Sends;
         for (int i = MaxSends - 1; i > 0; i--) Sll.Push(sends, ref w.State->Free, i);
         w._wakeFd = Libc.eventfd(0, Libc.EFD_CLOEXEC | Libc.EFD_NONBLOCK);
