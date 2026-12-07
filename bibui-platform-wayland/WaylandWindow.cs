@@ -164,9 +164,6 @@ public sealed unsafe class WaylandWindow : IDisposable
         if (_options.Buffers is < 2 or > 4) throw new ArgumentOutOfRangeException(nameof(options), "Buffers must be 2, 3 or 4");
         // Input adds to the queue, and tells the cursor of its pointer's life and enters.
         _input = new WaylandInput(_queue, _scale);
-        // The clipboard sends through the display, and dispatches while a paste waits.
-        _clipboard.Wire.Flush = FlushDisplay;
-        _clipboard.Wire.Dispatch = DispatchWhilePasting;
         OS = new OSWindow
         {
             GetClipboardText = GetClipboardText,
@@ -182,7 +179,7 @@ public sealed unsafe class WaylandWindow : IDisposable
     /// </summary>
     public readonly OSWindow OS;
 
-    // ── Clipboard hook, for input ──────────────────────────────────────────────
+    // ── The clipboard ────────────────────────────────────────────────────────────
 
     /// <summary>
     /// The serial of the latest input event the seat delivered to this window
@@ -192,16 +189,6 @@ public sealed unsafe class WaylandWindow : IDisposable
     /// stays in-process.
     /// </summary>
     internal uint? LastInputSerial => _input.LastSerial;
-
-    private void FlushDisplay()
-    {
-        if (_display != 0) WaylandNative.wl_display_flush(_display);
-    }
-
-    private void DispatchWhilePasting()
-    {
-        if (_display != 0) Pump(0);
-    }
 
     /// <summary>True when this process can reach a Wayland compositor: libwayland-client loads and WAYLAND_DISPLAY is set.</summary>
     public static bool IsSupported =>
@@ -245,10 +232,41 @@ public sealed unsafe class WaylandWindow : IDisposable
     /// <summary>The modifiers held now, asked of the keyboard rather than accumulated.</summary>
     public KeyModifiers HeldModifiers => _input.HeldModifiers;
 
-    /// <summary>The selection's text now; empty when it holds none or no text.</summary>
-    public string GetClipboardText() => _clipboard.GetText();
+    /// <summary>
+    /// The selection's text now; empty when it holds none, no text, or the
+    /// read failed. Another client's text is read here, a step at a time,
+    /// pumping the display between steps so the compositor's pings are answered.
+    /// </summary>
+    public string GetClipboardText()
+    {
+        try
+        {
+            var paste = WaylandClipboard.PasteFromState(_clipboard.Own, _clipboard.HasDevice, _clipboard.Offers.Current);
+            if (paste.Kind == PasteKind.Own) return WaylandClipboard.TextFromUtf8(_clipboard.Own.Bytes);
+            if (paste.Kind == PasteKind.Nothing) return "";
+            var read = _clipboard.BeginReceive(paste);
+            if (read.Fd < 0) return "";
+            try
+            {
+                PipeStatus status;
+                while ((status = ClipboardPipe.Read(ref read, _clipboard.Arena)) == PipeStatus.Waiting) Pump(0);
+                return status == PipeStatus.Done ? WaylandClipboard.TextFromUtf8(_clipboard.Arena.Span(ClipboardPipe.Bytes(read, _clipboard.Arena))) : "";
+            }
+            finally { ClipboardPipe.Close(read.Fd); }
+        }
+        catch (Exception e)
+        {
+            Debug.WriteLine($"bibui: clipboard read failed: {e.Message}");
+            return "";
+        }
+    }
+
     /// <summary>Takes the selection with <paramref name="text"/>, offered as UTF-8 text.</summary>
-    public void SetClipboardText(ReadOnlySpan<char> text) => _clipboard.SetText(new string(text), LastInputSerial);
+    public void SetClipboardText(ReadOnlySpan<char> text)
+    {
+        _clipboard.SetText(text, LastInputSerial);
+        if (_display != 0) WaylandNative.wl_display_flush(_display);
+    }
     /// <summary>Shows <paramref name="shape"/> while the pointer is over the window.</summary>
     public void SetCursor(CursorShape shape) => _scale.SetCursor(shape);
 

@@ -162,7 +162,7 @@ bibui has 16 interfaces. What happens to each:
 | `IPlatformHost`, `ISkiaGpuPlatformHost` | Silk, Wayland, a test host | Go: hosts are modules that run their own loop |
 | `IBibuiPage` | `BibuiPage` | Goes: one implementation |
 | `IPathStroker`, `IMaskBlur` | one each, plus a test fake | Go, outside this rebuild: the managed rasterizer calls its stroker and blur directly instead of through optional properties |
-| `IWaylandFeature`, `IPointerCursorHooks`, `ICursorSink`, `IClipboardWire`, `IBufferAllocator` | Wayland's clipboard, input, cursor and buffers, plus test fakes | Gone, outside this rebuild: the parts are fields of the window called directly, the cursor's route is an enum, the buffer pool is tested over its lists of buffer nodes, and the clipboard's requests are a hook struct a test fills with a fake |
+| `IWaylandFeature`, `IPointerCursorHooks`, `ICursorSink`, `IClipboardWire`, `IBufferAllocator` | Wayland's clipboard, input, cursor and buffers, plus test fakes | Gone, outside this rebuild: the parts are fields of the window called directly, the cursor's route is an enum, the buffer pool is tested over its lists of buffer nodes, and the clipboard calls the protocol directly, its decisions tested as functions over its data |
 | `ICoverageSink`, `IHairlineSink` | the managed rasterizer's sinks | **Stay.** They're used only as generic constraints (`where TSink : struct, ICoverageSink`), so each sink gets its own inlined copy of the scanline loop with no virtual calls. That's compile-time specialization, not dispatch |
 
 ## Getting there without changing a pixel

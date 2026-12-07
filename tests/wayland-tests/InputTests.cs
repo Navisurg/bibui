@@ -180,7 +180,7 @@ internal static unsafe class InputTests
         t.Run("input: a press reports the key, then its text; a release the key", () =>
         {
             var events = new List<WindowEvent>();
-            var input = new WaylandInput(events);
+            var input = new WaylandInput(events, new WaylandScaleAndCursor());
             try
             {
                 input.UseKeyboard(Layout("us"));
@@ -195,7 +195,7 @@ internal static unsafe class InputTests
         t.Run("input: typed text is one KeyChar per character; an emoji is one, not two halves", () =>
         {
             var events = new List<WindowEvent>();
-            var input = new WaylandInput(events);
+            var input = new WaylandInput(events, new WaylandScaleAndCursor());
             try
             {
                 input.EmitText("a\U0001F600é"u8);
@@ -207,7 +207,7 @@ internal static unsafe class InputTests
         t.Run("input: keyboard leave releases held keys and buttons, then FocusLost", () =>
         {
             var events = new List<WindowEvent>();
-            var input = new WaylandInput(events);
+            var input = new WaylandInput(events, new WaylandScaleAndCursor());
             try
             {
                 var kb = Layout("us");
@@ -237,7 +237,7 @@ internal static unsafe class InputTests
         t.Run("input: a repeat sends the held key down again and types its text again, on the timerfd", () =>
         {
             var events = new List<WindowEvent>();
-            var input = new WaylandInput(events);
+            var input = new WaylandInput(events, new WaylandScaleAndCursor());
             try
             {
                 input.UseKeyboard(Layout("us"));
@@ -266,7 +266,7 @@ internal static unsafe class InputTests
         t.Run("input: a held Backspace repeats as key downs, with no text", () =>
         {
             var events = new List<WindowEvent>();
-            var input = new WaylandInput(events);
+            var input = new WaylandInput(events, new WaylandScaleAndCursor());
             try
             {
                 input.UseKeyboard(Layout("us"));
@@ -291,7 +291,7 @@ internal static unsafe class InputTests
         t.Run("input: a modifier pressed mid-repeat leaves the key repeating", () =>
         {
             var events = new List<WindowEvent>();
-            var input = new WaylandInput(events);
+            var input = new WaylandInput(events, new WaylandScaleAndCursor());
             try
             {
                 input.UseKeyboard(Layout("us"));
@@ -310,7 +310,7 @@ internal static unsafe class InputTests
         t.Run("input: no seat — nothing held, no timer, Destroy is safe", () =>
         {
             var events = new List<WindowEvent>();
-            var input = new WaylandInput(events);
+            var input = new WaylandInput(events, new WaylandScaleAndCursor());
             Assert.Eq(KeyModifiers.None, input.HeldModifiers);
             Assert.Eq(-1, input.RepeatFd);
             Assert.True(input.Pointer.IsNull, "no pointer");

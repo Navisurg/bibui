@@ -42,9 +42,9 @@ namespace Bibui.Platform.Wayland;
 /// <param name="events">Where events go: the host's queue.</param>
 /// <param name="cursor">
 /// The cursor: told when the pointer is made and released, and of every enter
-/// and leave — the shape is set per enter, quoting its serial. None in tests.
+/// and leave — the shape is set per enter, quoting its serial.
 /// </param>
-internal sealed unsafe class WaylandInput(List<WindowEvent> events, WaylandScaleAndCursor? cursor = null)
+internal sealed unsafe class WaylandInput(List<WindowEvent> events, WaylandScaleAndCursor cursor)
 {
     /// <summary>The highest wl_seat version asked for. 10 would let the compositor repeat keys itself; repeat stays the client's.</summary>
     public const uint SeatVersion = 9;
@@ -63,7 +63,7 @@ internal sealed unsafe class WaylandInput(List<WindowEvent> events, WaylandScale
             $"The compositor offers wl_seat version {offered}; bibui needs {MinSeatVersion} or later (wl_pointer.frame).");
 
     private readonly List<WindowEvent> _events = events;
-    private readonly WaylandScaleAndCursor? _cursor = cursor;
+    private readonly WaylandScaleAndCursor _cursor = cursor;
     private readonly PointerFrame _frame = new(events);
     private readonly KeyRepeat _repeat = new();
     private readonly HashSet<uint> _keysDown = [];
@@ -159,7 +159,7 @@ internal sealed unsafe class WaylandInput(List<WindowEvent> events, WaylandScale
         {
             _pointer = _seat.GetPointer();
             _pointer.AddListener(PointerListener, Data);
-            _cursor?.AttachPointer(_pointer);
+            _cursor.AttachPointer(_pointer);
         }
         else if (!pointer) DropPointer();
 
@@ -175,7 +175,7 @@ internal sealed unsafe class WaylandInput(List<WindowEvent> events, WaylandScale
     {
         if (_pointer.IsNull) return;
         _frame.Leave(HeldModifiers);
-        _cursor?.DetachPointer();
+        _cursor.DetachPointer();
         if (_pointer.Version >= WlPointer.ReleaseSince) _pointer.Release();
         else _pointer.DestroyProxy();
         _pointer = default;
@@ -377,7 +377,7 @@ internal sealed unsafe class WaylandInput(List<WindowEvent> events, WaylandScale
         Guard(data, (serial, x: (float)x.ToDouble(), y: (float)y.ToDouble()), static (s, a) =>
         {
             s._frame.Enter(a.x, a.y);
-            s._cursor?.OnPointerEnter(a.serial);
+            s._cursor.OnPointerEnter(a.serial);
         });
 
     [UnmanagedCallersOnly]
@@ -385,7 +385,7 @@ internal sealed unsafe class WaylandInput(List<WindowEvent> events, WaylandScale
         Guard(data, 0, static (s, _) =>
         {
             s._frame.Leave(s.HeldModifiers);
-            s._cursor?.OnPointerLeave();
+            s._cursor.OnPointerLeave();
         });
 
     [UnmanagedCallersOnly]

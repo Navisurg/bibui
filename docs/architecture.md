@@ -241,12 +241,17 @@ itself, so it has two:
     sent by cursor-shape-v1 or an XCursor theme, chosen by an enum.
   - The clipboard's offers are nodes too (`SelectionOffers`: alive, dead,
     unused), each holding the best text type it lists; the selection's
-    becomes what to paste. The clipboard's requests go through one hook
-    struct (`ClipboardWire`), which tests fill with a fake. A paste is read
-    onto an arena of the clipboard's own, a push per `read`, and is one run of
-    bytes (`Arena.BytesSince`); the arena is emptied as each frame begins.
+    becomes what to paste. The text we copied is kept once, as the UTF-8
+    bytes that serve each `send` (`OwnSelection`). What a paste, a copy, a
+    `send` and a selection change do is decided from that data by functions
+    (`PasteFromState`: our own text, receive this mime, or nothing), and a
+    thin step carries the decision out against the protocol directly. A paste
+    is read onto an arena of the clipboard's own, a push per `read`, and is
+    one run of bytes (`Arena.BytesSince`), which becomes text
+    (`TextFromUtf8`); the arena is emptied as each frame begins.
 
-  Each of those is tested without a compositor in `tests/wayland-tests`.
+  Each of those transformations is tested on data, without a compositor, in
+  `tests/wayland-tests`.
 
 #### What crosses its boundaries
 
@@ -975,7 +980,9 @@ was asked, so a test can check what bibui asked the OS to do. Together with
 `WindowEvent`s for input, a `WindowFrame` the test builds, and the managed
 renderer drawing into memory, a whole app runs headless, in tests and in CI.
 
-A platform's own OS code is tested separately, against a fake of its OS.
+A platform's own code is tested separately, on its transformations: tests give
+them the OS's data and check the bibui data that comes out (rule P14). The thin
+steps that carry a decision out against the OS are covered by live probes.
 
 ### What a PR for an integration shows
 
