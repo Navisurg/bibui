@@ -7,8 +7,8 @@ namespace Bibui.Platform.Wayland;
 
 /// <summary>
 /// libwayland-egl: the <c>wl_egl_window</c> an EGL window surface is made on,
-/// at the size the next buffer is drawn at. Not in Khronos' registry, so
-/// written here, beside libwayland-client's entry points.
+/// at the size the next buffer is drawn at. Written here, as
+/// <see cref="Egl"/> is, beside libwayland-client's entry points.
 /// </summary>
 internal static partial class WaylandEglNative
 {

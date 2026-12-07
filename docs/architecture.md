@@ -240,8 +240,8 @@ itself, so it has two:
   argument is UTF-8 on the thread's scratch arena for the length of the call,
   and the interface tables are pushed once on an arena that lives as long as
   the process (both from `bibui-stdlib`). Beside it, the EGL functions the
-  window presents with, generated from Khronos' `egl.xml` for only the
-  functions on a list (`tools/khronos-scanner`), and libwayland-egl's three.
+  window presents with, written by hand from Khronos' `EGL/egl.h` at a named
+  commit, one line each, and libwayland-egl's three.
 - **The window** (`WaylandWindow`): one class that holds the connection, the
   surface and the queue of `WindowEvent`s, with its parts as fields, each
   binding its own globals: input (`WaylandInput`), the clipboard

@@ -25,7 +25,6 @@ ClipboardTests.Register(t);
 InputTests.Register(t);
 ScaleTests.Register(t);
 EglTests.Register(t);
-KhronosScannerTests.Register(t);
 return t.Finish();
 
 namespace Bibui.WaylandTests

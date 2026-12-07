@@ -186,17 +186,19 @@ Licence:  SIL Open Font License 1.1. The full licence is in
 Source:   https://github.com/googlefonts/noto-emoji
 
 -------------------------------------------------------------------------------
-13. Khronos EGL and OpenGL API registries
+13. Khronos EGL and OpenGL API headers
 -------------------------------------------------------------------------------
-What:     the C# bindings generated from egl.xml and gl.xml, the Khronos API
-          registries, for the EGL and GL functions bibui calls. The
-          registries themselves are not redistributed: the generator fetches
-          them at the commits tools/khronos-scanner/registry/SOURCE pins.
-Where:    the generated bindings in bibui-platform-wayland/Egl/Egl.g.cs
-          (Bibui.Platform.Wayland) and bibui-gl/Generated/GlFunctions.g.cs
-          (Bibui.Gl).
-Licence:  Apache License 2.0 (the same text as LICENSE).
-          Copyright 2013-2026 The Khronos Group Inc.
+What:     the declarations of the EGL and GL functions and constants bibui
+          calls, written by hand from Khronos' C headers: EGL/egl.h and
+          EGL/eglext.h (EGL-Registry, commit
+          aa39a34729e6d20b0b982e279c351976a5c91075), and GL/glcorearb.h
+          (OpenGL-Registry, commit 6af574a14089ccfee87efe230ebcdd8742859813).
+          The headers themselves are not redistributed.
+Where:    bibui-platform-wayland/Egl/Egl.cs (Bibui.Platform.Wayland) and
+          bibui-gl/GlFunctions.cs (Bibui.Gl).
+Licence:  EGL headers: Apache License 2.0 (the same text as LICENSE).
+          GL/glcorearb.h: MIT.
+          Copyright 2007-2026 The Khronos Group Inc.
 Source:   https://github.com/KhronosGroup/EGL-Registry
           https://github.com/KhronosGroup/OpenGL-Registry
 

@@ -83,7 +83,6 @@ jobs:
             bibui-apps/wayland/bibui-app-wayland.csproj \
             bibui-all/bibui-all.csproj \
             tools/wayland-scanner/wayland-scanner.csproj \
-            tools/khronos-scanner/khronos-scanner.csproj \
             bibui-raster-managed/tests/Bibui.Raster.Managed.Tests.csproj \
             bibui-raster-managed/damage-tests/Bibui.Raster.Managed.DamageTests.csproj \
             tests/stdlib-tests/stdlib-tests.csproj \

@@ -29,6 +29,3 @@ samples/component-gallery/reference-seed/
 # test_all_pages.sh's screenshots and `component-gallery -- reference`'s pages.
 samples/component-gallery/gallery-test-screenshots/
 samples/component-gallery/reference/
-
-# khronos-scanner: the pinned Khronos registries, fetched on demand (tools/khronos-scanner/registry/SOURCE)
-tools/khronos-scanner/registry/.cache/
