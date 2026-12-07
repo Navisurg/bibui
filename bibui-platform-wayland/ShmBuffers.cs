@@ -15,10 +15,9 @@ namespace Bibui.Platform.Wayland;
 /// shared as a one-buffer wl_shm_pool, so a buffer retired by a resize frees
 /// its memory on its own release without moving any other.</para>
 /// </summary>
-internal sealed unsafe class ShmBuffer : IDllClassNode<ShmBuffer>
+internal unsafe struct ShmBuffer : IDllNode<ShmBuffer>
 {
-    public ShmBuffer? Next { get; set; }
-    public ShmBuffer? Prev { get; set; }
+    public int Next, Prev;
 
     public int Width, Height;
 
@@ -26,21 +25,24 @@ internal sealed unsafe class ShmBuffer : IDllClassNode<ShmBuffer>
     public WlBuffer Wl;
     public nint Map;
 
-    /// <summary>The pool whose node it is, set when the pool hands it out: where its release goes.</summary>
-    public BufferPool Pool = null!;
+    public static ref int NextOf(ref ShmBuffer node) => ref node.Next;
+    public static ref int PrevOf(ref ShmBuffer node) => ref node.Prev;
 
-    // The listener's data, so a release names its node. Freed with the pool (FreeNodes).
-    private GCHandle _self;
+    public readonly nuint Size => (nuint)Width * (nuint)Height * 4;
 
-    public nuint Size => (nuint)Width * (nuint)Height * 4;
+    public readonly RasterPixels Pixels => new(Map, Width, Height, Width * 4);
 
-    public RasterPixels Pixels => new(Map, Width, Height, Width * 4);
-
-    /// <summary>Throws when the OS refuses the memory: a failure at the process's boundary.</summary>
-    public static void Make(ShmBuffer buffer, WlShm shm)
+    /// <summary>
+    /// Makes node <paramref name="buffer"/> of <paramref name="pool"/>, at the
+    /// size the pool gave it. Its release names it by its pool and index
+    /// (<see cref="NodeData"/>). Throws when the OS refuses the memory: a
+    /// failure at the process's boundary.
+    /// </summary>
+    public static void Make(BufferPool* pool, int buffer, WlShm shm)
     {
-        int stride = buffer.Width * 4;
-        nuint size = buffer.Size;
+        ref var node = ref ((Span<ShmBuffer>)pool->Nodes)[buffer];
+        int stride = node.Width * 4;
+        nuint size = node.Size;
 
         int fd = Libc.memfd_create("bibui-wl-shm\0"u8, Libc.MFD_CLOEXEC);
         if (fd < 0) throw new InvalidOperationException($"memfd_create failed: errno {Libc.Errno}");
@@ -52,13 +54,12 @@ internal sealed unsafe class ShmBuffer : IDllClassNode<ShmBuffer>
             if (map == Libc.MAP_FAILED) { map = 0; throw new InvalidOperationException($"mmap failed: errno {Libc.Errno}"); }
 
             // libwayland dups the fd while marshalling create_pool, so ours closes below.
-            var pool = shm.CreatePool(fd, (int)size);
-            var wl = pool.CreateBuffer(0, buffer.Width, buffer.Height, stride, WlShm.Format.Argb8888);
-            pool.Destroy(); // the buffer keeps the memory; the pool object is done
-            if (!buffer._self.IsAllocated) buffer._self = GCHandle.Alloc(buffer);
-            wl.AddListener(ReleaseListener, (void*)GCHandle.ToIntPtr(buffer._self));
-            buffer.Wl = wl;
-            buffer.Map = map;
+            var shmPool = shm.CreatePool(fd, (int)size);
+            var wl = shmPool.CreateBuffer(0, node.Width, node.Height, stride, WlShm.Format.Argb8888);
+            shmPool.Destroy(); // the buffer keeps the memory; the pool object is done
+            wl.AddListener(ReleaseListener, NodeData.From(pool, buffer));
+            node.Wl = wl;
+            node.Map = map;
         }
         catch
         {
@@ -71,7 +72,7 @@ internal sealed unsafe class ShmBuffer : IDllClassNode<ShmBuffer>
         }
     }
 
-    public static void Destroy(ShmBuffer buffer)
+    public static void Destroy(ref ShmBuffer buffer)
     {
         if (!buffer.Wl.IsNull) buffer.Wl.Destroy();
         if (buffer.Map != 0) Libc.munmap(buffer.Map, buffer.Size);
@@ -79,21 +80,14 @@ internal sealed unsafe class ShmBuffer : IDllClassNode<ShmBuffer>
         buffer.Map = 0;
     }
 
-    public static void DestroyDead(BufferPool pool)
+    public static void DestroyDead(ref BufferPool pool)
     {
-        while (Sll.Pop(ref pool.Dead) is { } dead)
+        Span<ShmBuffer> nodes = pool.Nodes;
+        for (int dead; (dead = Sll.Pop(nodes, ref pool.Dead)) != 0;)
         {
-            Destroy(dead);
-            Sll.Push(ref pool.Unused, dead);
+            Destroy(ref nodes[dead]);
+            Sll.Push(nodes, ref pool.Unused, dead);
         }
-    }
-
-    /// <summary>The pool is going. After <see cref="BufferPool.Clear"/> and <see cref="DestroyDead"/>: every node is unused.</summary>
-    public static void FreeNodes(BufferPool pool)
-    {
-        foreach (var node in Sll.Each(pool.Unused))
-            if (node._self.IsAllocated) node._self.Free();
-        pool.Unused = null;
     }
 
     // A retired buffer dies on its release, at once: the compositor has just
@@ -104,9 +98,9 @@ internal sealed unsafe class ShmBuffer : IDllClassNode<ShmBuffer>
     [UnmanagedCallersOnly]
     private static void OnRelease(void* data, WlBuffer wl)
     {
-        // Only a made buffer has a listener, and only the pool's Acquire hands one out to make.
-        var buffer = (ShmBuffer)GCHandle.FromIntPtr((nint)data).Target!;
-        BufferPool.Release(buffer.Pool, buffer);
-        DestroyDead(buffer.Pool);
+        // Only a made buffer has a listener, and only its pool's Acquire hands one out to make.
+        ref var pool = ref *NodeData.Store<BufferPool>(data);
+        BufferPool.Release(ref pool, NodeData.Index(data));
+        DestroyDead(ref pool);
     }
 }

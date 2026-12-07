@@ -33,11 +33,10 @@ internal struct PipeRead
 }
 
 /// <summary>
-/// The two ends of a clipboard transfer, on plain fds: reading what another
-/// client sends through a pipe we created (paste), and writing our text into
-/// the fd a reader handed the compositor (copy). Neither blocks without a
-/// bound: a reader that never reads, or a source that never writes, costs a
-/// timeout, never the loop.
+/// A paste's end of a clipboard transfer, on plain fds: reading what another
+/// client sends through a pipe we created. It never blocks without a bound: a
+/// source that never writes costs a timeout, never the loop. The copy's end,
+/// writing our text to readers, is the worker's (<see cref="WaylandWorker"/>).
 ///
 /// <para>A read is a step function (<see cref="Read"/>) the caller loops on,
 /// doing its own waiting work (the window dispatches its display) between
@@ -52,11 +51,9 @@ internal static unsafe partial class ClipboardPipe
     // is what it receives on every Linux ABI .NET runs on.
     [DllImport(C, ExactSpelling = true)] private static extern int fcntl(int fd, int cmd, int arg);
     [LibraryImport(C, EntryPoint = "read")] private static partial nint ReadInto(int fd, Span<byte> buf, nuint count);
-    [LibraryImport(C, EntryPoint = "write")] private static partial nint WriteFrom(int fd, ReadOnlySpan<byte> buf, nuint count);
 
     private const int O_CLOEXEC = 0x80000, O_NONBLOCK = 0x800;
     private const int F_GETFL = 3, F_SETFL = 4;
-    private const short POLLERR = 8, POLLHUP = 0x10;
 
     /// <summary>The most a paste reads before giving up on it: 64 MiB.</summary>
     public const int DefaultMaxBytes = 64 << 20;
@@ -119,7 +116,7 @@ internal static unsafe partial class ClipboardPipe
                 if (Libc.Errno == Libc.EINTR) continue;
                 return PipeStatus.Failed;
             }
-            if (n == 0 || (pfd.Revents & (Libc.POLLIN | POLLHUP | POLLERR)) == 0) return PipeStatus.Waiting;
+            if (n == 0 || (pfd.Revents & (Libc.POLLIN | Libc.POLLHUP | Libc.POLLERR)) == 0) return PipeStatus.Waiting;
 
             // Readable: a pipe's read returns what is there without blocking.
             // Room for it is pushed, and what the read leaves unfilled popped
@@ -142,37 +139,4 @@ internal static unsafe partial class ClipboardPipe
     }
 
     public static ArenaSlice<byte> Bytes(in PipeRead read, Arena arena) => arena.BytesSince(read.Start);
-
-    /// <summary>
-    /// Writes all of <paramref name="data"/> to <paramref name="fd"/>, which is
-    /// made non-blocking. Gives up (false) when the reader has gone (EPIPE) or
-    /// has taken nothing for <paramref name="stall"/>. Does not close
-    /// <paramref name="fd"/>.
-    /// </summary>
-    public static bool WriteAll(int fd, ReadOnlySpan<byte> data, TimeSpan stall)
-    {
-        if (!SetNonBlocking(fd)) return false;
-        int stallMs = (int)Math.Clamp(stall.TotalMilliseconds, 0, int.MaxValue);
-        int off = 0;
-        while (off < data.Length)
-        {
-            nint wrote = WriteFrom(fd, data[off..], (nuint)(data.Length - off));
-            if (wrote > 0)
-            {
-                off += (int)wrote;
-                continue;
-            }
-            int errno = Libc.Errno;
-            if (wrote < 0 && errno == Libc.EINTR) continue;
-            if (wrote < 0 && errno != Libc.EAGAIN) return false; // EPIPE: the reader closed its end
-
-            // Full: wait until the reader takes some, or until it has stalled too long.
-            var pfd = new Libc.PollFd { Fd = fd, Events = Libc.POLLOUT };
-            int n = Libc.poll(&pfd, 1, stallMs);
-            if (n < 0 && Libc.Errno == Libc.EINTR) continue;
-            if (n <= 0) return false;
-            if ((pfd.Revents & (POLLERR | POLLHUP)) != 0 && (pfd.Revents & Libc.POLLOUT) == 0) return false;
-        }
-        return true;
-    }
 }

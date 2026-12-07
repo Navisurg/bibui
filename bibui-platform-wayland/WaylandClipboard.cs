@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using Bibui.Platform.Wayland.Protocol;
@@ -6,32 +7,49 @@ using Bibui.Stdlib;
 
 namespace Bibui.Platform.Wayland;
 
+/// <summary>A mime type as an offer spelled it: room for the longest of <see cref="SelectionOffers.TextMimes"/>.</summary>
+[InlineArray(32)]
+internal struct MimeBytes
+{
+    private byte _byte;
+}
+
 /// <summary>
 /// An offer the compositor introduced on our data device: its proxy, and the
-/// best text mime type it has listed so far (empty: none). How good that is,
-/// is where it stands in <see cref="SelectionOffers.TextMimes"/>. A node of
+/// best text mime type it has listed so far, as it spelled it (length 0:
+/// none). How good that is, is where it stands in
+/// <see cref="SelectionOffers.TextMimes"/>. A node of
 /// <see cref="SelectionOffers"/>; which of its lists it is on is its state.
 /// </summary>
-internal sealed class SelectionOffer : IDllClassNode<SelectionOffer>
+internal struct SelectionOffer : IDllNode<SelectionOffer>
 {
-    public SelectionOffer? Next { get; set; }
-    public SelectionOffer? Prev { get; set; }
+    public int Next, Prev;
 
     public nint Handle;
 
-    /// <summary>The mime type to paste it as, as the offer spelled it; empty while it lists no text.</summary>
-    public string PasteMime = "";
+    public int MimeLength;
+    public MimeBytes Mime;
 
-    // The listener's data, so the offer's events name the node. Freed with the clipboard.
-    public GCHandle Self;
+    public static ref int NextOf(ref SelectionOffer node) => ref node.Next;
+    public static ref int PrevOf(ref SelectionOffer node) => ref node.Prev;
+
+    /// <summary>The mime type to paste it as, as the offer spelled it; empty while it lists no text.</summary>
+    public static ReadOnlySpan<byte> PasteMime(ref SelectionOffer offer) => ((ReadOnlySpan<byte>)offer.Mime)[..offer.MimeLength];
+}
+
+[InlineArray(SelectionOffers.Capacity)]
+internal struct OfferNodes
+{
+    private SelectionOffer _node;
 }
 
 /// <summary>
 /// The offers the compositor has introduced on our data device, and which is
-/// the selection now. An offer is on the <b>alive</b> list from
-/// <c>data_offer</c> until it is superseded, then on <b>dead</b> until the
-/// clipboard destroys it, then <b>unused</b>, to be reused. Pure bookkeeping:
-/// destroying is the caller's.
+/// the selection now: struct nodes in the store itself, on the window's arena,
+/// each offer's listener data naming its node (<see cref="NodeData"/>). An
+/// offer is on the <b>alive</b> list from <c>data_offer</c> until it is
+/// superseded, then on <b>dead</b> until the clipboard destroys it, then
+/// <b>unused</b>, to be reused. Pure bookkeeping: destroying is the caller's.
 ///
 /// <para>The protocol introduces an offer (<c>data_offer</c>), lists its mime
 /// types (<c>offer</c>), then names it the selection or a drag's
@@ -39,79 +57,94 @@ internal sealed class SelectionOffer : IDllClassNode<SelectionOffer>
 /// but the drag's; a drag's offer lives until <c>leave</c> or the next
 /// <c>enter</c>.</para>
 /// </summary>
-internal sealed class SelectionOffers
+internal struct SelectionOffers
 {
+    /// <summary>Room for 31 offers alive at once; one past that is destroyed as it is introduced.</summary>
+    public const int Capacity = 32;
+
     /// <summary>The mime types we paste, best first. Matched without regard to case.</summary>
     public static readonly string[] TextMimes = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
 
-    public SelectionOffer? AliveFirst, AliveLast;
-    public SelectionOffer? Dead;
-    public SelectionOffer? Unused;
+    public int AliveFirst, AliveLast;
+    public int Dead;
+    public int Unused;
 
-    /// <summary>The selection's offer, or null when the selection is empty.</summary>
-    public SelectionOffer? Current;
+    /// <summary>The selection's offer; 0 when the selection is empty, which names the nil node: no mime, nothing to paste.</summary>
+    public int Current;
 
-    /// <summary>The drag-and-drop offer, or null. Never pasted from.</summary>
-    public SelectionOffer? Drag;
+    /// <summary>The drag-and-drop offer; 0 for none. Never pasted from.</summary>
+    public int Drag;
 
-    public SelectionOffer Introduced(nint handle)
+    public OfferNodes Nodes;
+
+    public static unsafe SelectionOffers* Push(Arena arena)
     {
-        var offer = Sll.NodeFromFreeList(ref Unused);
-        offer.Handle = handle;
-        offer.PasteMime = "";
-        Dll.PushBack(ref AliveFirst, ref AliveLast, offer);
+        var offers = NodeData.Push<SelectionOffers>(arena);
+        Span<SelectionOffer> nodes = offers->Nodes;
+        for (int i = Capacity - 1; i > 0; i--) Sll.Push(nodes, ref offers->Unused, i);
+        return offers;
+    }
+
+    /// <summary>A node for a new offer, alive; 0 when there is no room.</summary>
+    public static int Introduced(ref SelectionOffers o, nint handle)
+    {
+        Span<SelectionOffer> nodes = o.Nodes;
+        int offer = Sll.Pop(nodes, ref o.Unused);
+        if (offer == 0) return 0;
+        nodes[offer] = new SelectionOffer { Handle = handle };
+        Dll.PushBack(nodes, ref o.AliveFirst, ref o.AliveLast, offer);
         return offer;
     }
 
     /// <summary>Where <paramref name="mime"/> stands among <see cref="TextMimes"/>, best first; their count for any other type, empty included.</summary>
-    public static int TextMimeRank(string mime)
+    public static int TextMimeRank(ReadOnlySpan<byte> mime)
     {
         for (int rank = 0; rank < TextMimes.Length; rank++)
-            if (string.Equals(mime, TextMimes[rank], StringComparison.OrdinalIgnoreCase)) return rank;
+            if (Ascii.EqualsIgnoreCase(mime, TextMimes[rank])) return rank;
         return TextMimes.Length;
     }
 
     /// <summary>The offer lists <paramref name="mime"/>: kept when it is a text type better than the best so far.</summary>
-    public static void MimeOffered(SelectionOffer offer, string mime)
+    public static void MimeOffered(ref SelectionOffer offer, ReadOnlySpan<byte> mime)
     {
-        if (TextMimeRank(mime) < TextMimeRank(offer.PasteMime)) offer.PasteMime = mime;
+        if (TextMimeRank(mime) >= TextMimeRank(SelectionOffer.PasteMime(ref offer))) return;
+        mime.CopyTo(offer.Mime); // a text mime fits: it is one of TextMimes, in another case
+        offer.MimeLength = mime.Length;
     }
 
-    /// <summary>The selection is now <paramref name="offer"/> (null: empty). Every other alive offer but the drag's dies.</summary>
-    public void Selection(SelectionOffer? offer)
+    /// <summary>The selection is now <paramref name="offer"/> (0: empty). Every other alive offer but the drag's dies.</summary>
+    public static void Selection(ref SelectionOffers o, int offer)
     {
-        foreach (var o in Sll.Each(AliveFirst))
-            if (o != offer && o != Drag) Die(o);
-        Current = offer;
+        foreach (int i in Sll.Each<SelectionOffer>(o.Nodes, o.AliveFirst))
+            if (i != offer && i != o.Drag) Die(ref o, i);
+        o.Current = offer;
     }
 
     /// <summary>A drag entered with <paramref name="offer"/>: the last drag's offer dies.</summary>
-    public void Enter(SelectionOffer? offer)
+    public static void Enter(ref SelectionOffers o, int offer)
     {
-        Leave();
-        Drag = offer;
+        Leave(ref o);
+        o.Drag = offer;
     }
 
     /// <summary>The drag left: its offer dies, unless it is the selection too.</summary>
-    public void Leave()
+    public static void Leave(ref SelectionOffers o)
     {
-        if (Drag is { } drag && drag != Current) Die(drag);
-        Drag = null;
+        if (o.Drag != 0 && o.Drag != o.Current) Die(ref o, o.Drag);
+        o.Drag = 0;
     }
 
-    public void Clear()
+    public static void Clear(ref SelectionOffers o)
     {
-        while (AliveFirst is { } o) Die(o);
-        Current = Drag = null;
+        while (o.AliveFirst != 0) Die(ref o, o.AliveFirst);
+        o.Current = o.Drag = 0;
     }
 
-    /// <summary>The selection's best text mime type; empty when it offers no text, or there is none.</summary>
-    public string PasteMime() => Current?.PasteMime ?? "";
-
-    private void Die(SelectionOffer offer)
+    private static void Die(ref SelectionOffers o, int offer)
     {
-        Dll.Remove(ref AliveFirst, ref AliveLast, offer);
-        Sll.Push(ref Dead, offer);
+        Span<SelectionOffer> nodes = o.Nodes;
+        Dll.Remove(nodes, ref o.AliveFirst, ref o.AliveLast, offer);
+        Sll.Push(nodes, ref o.Dead, offer);
     }
 }
 
@@ -121,16 +154,22 @@ internal sealed class SelectionOffers
 internal struct OwnSelection
 {
     /// <summary>
-    /// The text, in UTF-8; null when we hold none. The one form kept: on
-    /// Wayland the copying client serves every <c>send</c> itself, and a paste
-    /// of our own selection decodes it.
+    /// The text in UTF-8: everything pushed on this arena, which holds nothing
+    /// else; default when we hold none. The one form kept: on Wayland the
+    /// copying client serves every <c>send</c> itself, and a paste of our own
+    /// selection decodes it. Whose it is follows from <see cref="Source"/>:
+    /// with a source it was handed to the worker as it was made, and the
+    /// clipboard only reads it until it lets go; without one it is the
+    /// clipboard's to release.
     /// </summary>
-    // NOTE: a managed array, not arena memory: the threads serving sends keep
-    // it past a new copy, which drops ours.
-    public byte[]? Bytes;
+    public Arena Text;
 
     /// <summary>The wl_data_source serving it; 0 while it is kept in-process (no serial, or no device).</summary>
     public nint Source;
+
+    public static bool Holds(in OwnSelection own) => !own.Text.Is(default);
+
+    public static ReadOnlySpan<byte> Bytes(in OwnSelection own) => own.Text.Span(own.Text.BytesSince(0));
 }
 
 /// <summary>What a paste does: return our own text, receive an offer's, or nothing.</summary>
@@ -153,18 +192,19 @@ internal struct Paste
 
 /// <summary>
 /// The session clipboard, through wl_data_device_manager and wl_data_device.
-/// Its state is data (<see cref="SelectionOffers"/>, <see cref="Own"/>); what a
-/// paste, copy, send or selection change does is decided from it by the static
+/// Its state is data (<see cref="Offers"/>, <see cref="Own"/>); what a paste,
+/// copy, send or selection change does is decided from it by the static
 /// functions below, and carried out against the protocol by the thin steps
 /// after them.
 ///
 /// <list type="bullet">
-/// <item><b>Copy</b> keeps the text's bytes, and, with a device and an input
-/// serial to quote (which the caller passes), creates a wl_data_source offering
-/// <see cref="SelectionOffers.TextMimes"/> and sets it as the selection. Each
-/// <c>send</c> is served on a thread of its own, through a non-blocking fd
-/// with a stall bound, so a slow or absent reader never touches the frame
-/// loop.</item>
+/// <item><b>Copy</b> puts the text's bytes on an arena of their own, and, with
+/// a device and an input serial to quote (which the caller passes), creates a
+/// wl_data_source offering <see cref="SelectionOffers.TextMimes"/>, sets it as
+/// the selection and hands the text to the window's worker. Each <c>send</c>
+/// is handed to the worker as its fd (<see cref="WaylandWorker"/>), which
+/// writes it without blocking, so a slow or absent reader never touches the
+/// frame loop.</item>
 /// <item><b>Paste</b> of another client's text: <see cref="BeginReceive"/>
 /// asks the selection's offer to write into a pipe, which the window reads
 /// onto <see cref="Arena"/> with <see cref="PasteTimeout"/>, dispatching its
@@ -188,9 +228,6 @@ internal sealed unsafe class WaylandClipboard
     /// <summary>How long a paste waits for another client's text.</summary>
     public static readonly TimeSpan PasteTimeout = TimeSpan.FromMilliseconds(500);
 
-    /// <summary>How long a copy's writer waits for a reader that has taken nothing.</summary>
-    public static readonly TimeSpan SendStall = TimeSpan.FromSeconds(5);
-
     /// <summary>
     /// Where a paste's bytes are read to, one run, until they are a string:
     /// the clipboard's own, so nothing else pushes onto it during a read. Made
@@ -201,7 +238,11 @@ internal sealed unsafe class WaylandClipboard
     /// </summary>
     public Arena Arena;
 
-    public readonly SelectionOffers Offers = new();
+    /// <summary>The offers, on the window's arena: set by the window when it connects, null without a connection.</summary>
+    public SelectionOffers* Offers;
+
+    /// <summary>The window's worker, which serves sends: set by the window when it connects, null without a connection.</summary>
+    public WaylandWorker? Worker;
 
     /// <summary>Ours: written by copy, cancelled, a selection change and teardown; read by paste and send.</summary>
     public OwnSelection Own;
@@ -214,6 +255,9 @@ internal sealed unsafe class WaylandClipboard
     /// <summary>True once a data device exists to copy and paste through.</summary>
     public bool HasDevice => !_device.IsNull;
 
+    /// <summary>The selection's offer; the nil node's zero value when there is none, or no connection.</summary>
+    public SelectionOffer Selection => Offers == null ? default : ((Span<SelectionOffer>)Offers->Nodes)[Offers->Current];
+
     /// <summary>A frame begins: the last frame's pastes are strings by now, and their arena goes.</summary>
     public void BeginFrame()
     {
@@ -224,22 +268,21 @@ internal sealed unsafe class WaylandClipboard
     // ── Decisions: the clipboard's data → what to do ────────────────────────
 
     /// <summary>What a paste does now: our own text while we hold one; else the selection's best text mime, when there is a device to receive through.</summary>
-    public static Paste PasteFromState(in OwnSelection own, bool hasDevice, SelectionOffer? selection)
+    public static Paste PasteFromState(in OwnSelection own, bool hasDevice, SelectionOffer selection)
     {
-        if (own.Bytes is not null) return new Paste { Kind = PasteKind.Own, Mime = "" };
-        if (!hasDevice || selection is not { PasteMime.Length: > 0 } offer) return new Paste { Mime = "" };
-        return new Paste { Kind = PasteKind.Receive, Offer = offer.Handle, Mime = offer.PasteMime };
+        if (OwnSelection.Holds(own)) return new Paste { Kind = PasteKind.Own, Mime = "" };
+        if (!hasDevice || selection.MimeLength == 0) return new Paste { Mime = "" };
+        return new Paste { Kind = PasteKind.Receive, Offer = selection.Handle, Mime = Encoding.UTF8.GetString(SelectionOffer.PasteMime(ref selection)) };
     }
 
-    /// <summary>The bytes a <c>send</c> for <paramref name="source"/> writes; null when the source is not ours (any more): its fd is only closed.</summary>
-    public static byte[]? SendFromSource(in OwnSelection own, nint source) =>
-        source == own.Source ? own.Bytes : null;
+    /// <summary>Whether <paramref name="source"/> serves our text now: a <c>send</c> for it is written, a <c>cancelled</c> for it ends our selection.</summary>
+    public static bool IsOurs(in OwnSelection own, nint source) => source != 0 && source == own.Source;
 
     /// <summary>The session's selection changed: text kept in-process gives way to it; text the session holds as ours stands.</summary>
     public static OwnSelection OwnFromSelectionChange(OwnSelection own) => own.Source != 0 ? own : default;
 
     /// <summary>A source was cancelled: when it is ours, another client took the selection, and we hold nothing.</summary>
-    public static OwnSelection OwnFromCancelled(OwnSelection own, nint source) => source == own.Source ? default : own;
+    public static OwnSelection OwnFromCancelled(OwnSelection own, nint source) => IsOurs(own, source) ? default : own;
 
     /// <summary>Clipboard bytes as text: UTF-8, every mime we paste or offer; invalid sequences become U+FFFD.</summary>
     public static string TextFromUtf8(ReadOnlySpan<byte> utf8) => Encoding.UTF8.GetString(utf8);
@@ -249,29 +292,49 @@ internal sealed unsafe class WaylandClipboard
     /// <summary>
     /// Takes the selection with <paramref name="text"/>, quoting
     /// <paramref name="serial"/>, the latest input event's (0 before any: the
-    /// text stays in-process, as it does without a device). The caller flushes
-    /// the display.
+    /// text stays in-process, as it does without a device, and when the
+    /// worker's queue is full). The caller flushes the display.
     /// </summary>
     public void SetText(ReadOnlySpan<char> text, uint serial)
     {
         try
         {
-            if (Own.Source != 0) new WlDataSource(Own.Source).Destroy();
-            var bytes = new byte[Encoding.UTF8.GetByteCount(text)];
-            Encoding.UTF8.GetBytes(text, bytes);
-            Own = new OwnSelection { Bytes = bytes };
+            Disown();
+            int length = Encoding.UTF8.GetByteCount(text);
+            var bytes = Arena.Create((nuint)length);
+            Encoding.UTF8.GetBytes(text, bytes.Push<byte>(length));
+            Own = new OwnSelection { Text = bytes };
 
-            if (!HasDevice || serial == 0) return;
+            if (!HasDevice || serial == 0 || Worker is null) return;
             var source = _manager.CreateDataSource();
             source.AddListener(SourceListener, (void*)GCHandle.ToIntPtr(_self));
             foreach (var m in SelectionOffers.TextMimes) source.Offer(m);
             _device.SetSelection(source, serial);
-            Own.Source = source.Handle;
+            // From here the text is the worker's; a full queue keeps it in-process.
+            if (!WaylandWorker.Push(Worker, new Work { Kind = WorkKind.Text, Text = bytes })) source.Destroy();
+            else Own.Source = source.Handle;
         }
         catch (Exception e)
         {
             Debug.WriteLine($"bibui: clipboard write failed: {e.Message}");
         }
+    }
+
+    /// <summary>
+    /// We let go of our text (a newer copy, a cancel, the selection moving on,
+    /// teardown): a source's text is the worker's, told it is no longer
+    /// current; an in-process one is released here.
+    /// </summary>
+    public void Disown()
+    {
+        if (Own.Source != 0)
+        {
+            new WlDataSource(Own.Source).Destroy();
+            // A full queue: the worker keeps the text until the next one replaces it.
+            WaylandWorker.Push(Worker!, new Work { Kind = WorkKind.Text });
+        }
+        else Own.Text.Release();
+        Own = default;
     }
 
     /// <summary>
@@ -297,61 +360,51 @@ internal sealed unsafe class WaylandClipboard
 
     // ── Events (the listeners below) ─────────────────────────────────────────
 
-    internal void OnSelection(SelectionOffer? offer)
+    internal void OnSelection(int offer)
     {
-        Offers.Selection(offer);
+        SelectionOffers.Selection(ref *Offers, offer);
         DestroyDeadOffers();
-        Own = OwnFromSelectionChange(Own);
+        if (!OwnSelection.Holds(OwnFromSelectionChange(Own))) Disown();
     }
 
-    internal void OnEnter(SelectionOffer? offer)
+    internal void OnEnter(int offer)
     {
-        Offers.Enter(offer);
+        SelectionOffers.Enter(ref *Offers, offer);
         DestroyDeadOffers();
     }
 
     internal void OnLeave()
     {
-        Offers.Leave();
+        SelectionOffers.Leave(ref *Offers);
         DestroyDeadOffers();
     }
 
     private void DestroyDeadOffers()
     {
-        while (Sll.Pop(ref Offers.Dead) is { } dead)
+        Span<SelectionOffer> nodes = Offers->Nodes;
+        for (int dead; (dead = Sll.Pop(nodes, ref Offers->Dead)) != 0;)
         {
-            new WlDataOffer(dead.Handle).Destroy();
-            dead.Handle = 0;
-            Sll.Push(ref Offers.Unused, dead);
+            new WlDataOffer(nodes[dead].Handle).Destroy();
+            Sll.Push(nodes, ref Offers->Unused, dead);
         }
     }
 
     /// <summary>
     /// A reader wants our text in <paramref name="fd"/>, which is ours to
-    /// close. Served from a thread so a reader that is slow, or never reads,
-    /// stalls only that thread, and only for <see cref="SendStall"/>.
+    /// close: handed to the worker when <paramref name="source"/> serves our
+    /// text now, and closed at once when it does not or the worker's queue is
+    /// full (the reader gets nothing).
     /// </summary>
     internal void OnSend(nint source, int fd)
     {
-        if (SendFromSource(Own, source) is not { } bytes)
-        {
-            ClipboardPipe.Close(fd);
-            return;
-        }
-        var writer = new Thread(() =>
-        {
-            try { ClipboardPipe.WriteAll(fd, bytes, SendStall); }
-            finally { ClipboardPipe.Close(fd); }
-        })
-        { IsBackground = true, Name = "bibui clipboard send" };
-        writer.Start();
+        if (!IsOurs(Own, source) || !WaylandWorker.Push(Worker!, new Work { Kind = WorkKind.Send, Fd = fd })) ClipboardPipe.Close(fd);
     }
 
     /// <summary>A source of ours was cancelled: done with, whether or not it is still the one we hold.</summary>
     internal void OnCancelled(nint source)
     {
-        Own = OwnFromCancelled(Own, source);
-        new WlDataSource(source).Destroy();
+        if (IsOurs(Own, source)) Disown();
+        else new WlDataSource(source).Destroy();
     }
 
     // ── Globals ──────────────────────────────────────────────────────────────
@@ -377,10 +430,12 @@ internal sealed unsafe class WaylandClipboard
     /// <summary>The seat is going: every offer and source goes, and the device; the manager stays for the next seat.</summary>
     public void DropDevice()
     {
-        Offers.Clear();
-        DestroyDeadOffers();
-        if (Own.Source != 0) new WlDataSource(Own.Source).Destroy();
-        Own = default;
+        if (Offers != null)
+        {
+            SelectionOffers.Clear(ref *Offers);
+            DestroyDeadOffers();
+        }
+        Disown();
         if (_device.IsNull) return;
         if (_device.Version >= WlDataDevice.ReleaseSince) _device.Release();
         else _device.DestroyProxy();
@@ -391,19 +446,16 @@ internal sealed unsafe class WaylandClipboard
     public void Destroy()
     {
         DropDevice();
-        foreach (var o in Sll.Each(Offers.Unused))
-            if (o.Self.IsAllocated) o.Self.Free();
-        Offers.Unused = null;
         if (!_manager.IsNull) _manager.DestroyProxy();
         _manager = default;
         if (_self.IsAllocated) _self.Free();
     }
 
     // ── Listeners ────────────────────────────────────────────────────────────
-    // The data pointer is a GCHandle to the clipboard. Its listeners queue
-    // nothing for the runtime: they update the bookkeeping and serve sends,
-    // which is all the protocol needs of them. A failure here is the
-    // clipboard's alone: it is swallowed rather than taking the window down.
+    // The device's and the sources' data is a GCHandle to the clipboard; an
+    // offer's names its node. The listeners queue nothing for the runtime:
+    // they update the bookkeeping and hand sends to the worker, which is all
+    // the protocol needs of them.
 
     private static WaylandClipboard Of(void* data) => (WaylandClipboard)GCHandle.FromIntPtr((nint)data).Target!;
 
@@ -415,14 +467,10 @@ internal sealed unsafe class WaylandClipboard
     private static readonly WlDataSource.Listener* SourceListener =
         WlDataSource.Listener.Create(new() { Send = &OnSourceSend, Cancelled = &OnSourceCancelled });
 
-    // The node an offer's events name: its listener's data. Null for a null
+    // The node an offer's events name: its listener's data. 0 for a null
     // offer (an empty selection), and for one never introduced, which is not ours to read.
-    private static SelectionOffer? OfferOf(WlDataOffer offer)
-    {
-        if (offer.IsNull) return null;
-        var data = WaylandNative.wl_proxy_get_user_data(offer.Handle);
-        return data == null ? null : GCHandle.FromIntPtr((nint)data).Target as SelectionOffer;
-    }
+    private static int OfferOf(WlDataOffer offer) =>
+        offer.IsNull ? 0 : NodeData.Index(WaylandNative.wl_proxy_get_user_data(offer.Handle));
 
     // A failure here is the clipboard's alone: it is traced, not thrown into
     // libwayland. The bodies are static lambdas given their arguments, so
@@ -433,26 +481,23 @@ internal sealed unsafe class WaylandClipboard
         catch (Exception e) { Debug.WriteLine($"bibui: clipboard event failed: {e}"); }
     }
 
-    // An offer is listened on at once, with its node as the data: its mime types follow straight after.
+    // An offer is listened on at once, with its node as the data: its mime
+    // types follow straight after. With no room for it, it is destroyed unread.
     [UnmanagedCallersOnly]
     private static void OnDeviceDataOffer(void* data, WlDataDevice device, WlDataOffer offer) =>
         Guard(data, offer, static (c, offer) =>
         {
-            var node = c.Offers.Introduced(offer.Handle);
-            if (!node.Self.IsAllocated) node.Self = GCHandle.Alloc(node);
-            offer.AddListener(OfferListener, (void*)GCHandle.ToIntPtr(node.Self));
+            int node = SelectionOffers.Introduced(ref *c.Offers, offer.Handle);
+            if (node == 0) offer.Destroy();
+            else offer.AddListener(OfferListener, NodeData.From(c.Offers, node));
         });
 
-    // Its data is the offer's node, not the clipboard: guarded here.
+    // Its data is the offer's node, not the clipboard; nothing here throws.
     [UnmanagedCallersOnly]
-    private static void OnOfferOffer(void* data, WlDataOffer offer, byte* mime)
-    {
-        try
-        {
-            if (WlUtf8.Read(mime) is { } m) SelectionOffers.MimeOffered((SelectionOffer)GCHandle.FromIntPtr((nint)data).Target!, m);
-        }
-        catch (Exception e) { Debug.WriteLine($"bibui: clipboard event failed: {e}"); }
-    }
+    private static void OnOfferOffer(void* data, WlDataOffer offer, byte* mime) =>
+        SelectionOffers.MimeOffered(
+            ref ((Span<SelectionOffer>)NodeData.Store<SelectionOffers>(data)->Nodes)[NodeData.Index(data)],
+            MemoryMarshal.CreateReadOnlySpanFromNullTerminated(mime));
 
     [UnmanagedCallersOnly]
     private static void OnDeviceSelection(void* data, WlDataDevice device, WlDataOffer offer) =>
@@ -465,7 +510,7 @@ internal sealed unsafe class WaylandClipboard
     [UnmanagedCallersOnly]
     private static void OnDeviceLeave(void* data, WlDataDevice device) => Guard(data, 0, static (c, _) => c.OnLeave());
 
-    // The fd is ours: OnSend closes it, or hands it to the thread that does; on a failure it is closed here.
+    // The fd is ours: OnSend hands it to the worker or closes it; on a failure it is closed here.
     [UnmanagedCallersOnly]
     private static void OnSourceSend(void* data, WlDataSource source, byte* mime, int fd)
     {

@@ -218,6 +218,11 @@ itself, so it has two:
   surface and the queue of `WindowEvent`s, with its parts as fields, each
   binding its own globals: input (`WaylandInput`), the clipboard
   (`WaylandClipboard`), and scale and the cursor (`WaylandScaleAndCursor`).
+  The nodes native code hands back (buffers, outputs, offers) are structs in
+  stores on an arena of the window's, from connecting to `Dispose`; a node's
+  listener data is its store's address with its index in the low bits
+  (`NodeData`), so a listener finds its node, and its node's lists, with no
+  handle and no search.
   Listeners record what the compositor said into plain state, and send only
   what the protocol wants at once (a pong, the cursor on a pointer enter,
   destroying a released old buffer or a superseded offer). That state is
@@ -228,26 +233,27 @@ itself, so it has two:
     the queue; key repeat is a schedule (`KeyRepeat`) timed by a timerfd.
   - The xdg configure handshake (`ToplevelConfigure`) and the preferred scale
     (`ScaleState`) become the window's logical size and scale; the buffer
-    size is derived from the two. Each output is a node whose list says
-    whether the surface is on it (entered or elsewhere), and the scale and
-    refresh rate are derived from the entered list.
-  - Buffers (`ShmBuffer`) are nodes, and a buffer's state is the list of the
+    size is derived from the two. Each output is a struct node whose list
+    says whether the surface is on it (entered or elsewhere), and the scale
+    and refresh rate are derived from the entered list.
+  - Buffers (`ShmBuffer`) are struct nodes, and a buffer's state is the list of the
     `BufferPool` it is on: free, busy (the compositor's until it releases
     it), dead (to destroy), unused (to reuse). A buffer of another size than
     the window's is retired by that fact alone. When none is free, the pool
     hands out an unused node, on no list, for the window to make and give
-    back; the window destroys the dead ones; a release's listener data is its
-    node.
+    back; the window destroys the dead ones; a release's listener data names
+    its node. The nodes are all made with the pool: with none left, a frame
+    gets no buffer, as when the compositor holds them all.
   - The wanted cursor (`CursorState`) becomes what to show (`CursorShow`),
     sent by cursor-shape-v1 or an XCursor theme, chosen by an enum derived
     from what is bound. Whether the pointer is inside, and its enter's
     serial, are kept once, by the pointer's frame (`PointerFrame`), and the
     cursor is given them; so is the pointer, which input holds.
-  - The clipboard's offers are nodes too (`SelectionOffers`: alive, dead,
-    unused), each holding the best text type it lists; the selection's
-    becomes what to paste; the data device is made on input's seat. The text
-    we copied is kept once, as the UTF-8
-    bytes that serve each `send` (`OwnSelection`). What a paste, a copy, a
+  - The clipboard's offers are struct nodes too (`SelectionOffers`: alive,
+    dead, unused), each holding the best text type it lists, as the offer
+    spelled it; the selection's becomes what to paste; the data device is
+    made on input's seat. The text we copied is kept once, as UTF-8 on an
+    arena of its own, which serves each `send` (`OwnSelection`). What a paste, a copy, a
     `send` and a selection change do is decided from that data by functions
     (`PasteFromState`: our own text, receive this mime, or nothing), and a
     thin step carries the decision out against the protocol directly. A paste
@@ -255,6 +261,18 @@ itself, so it has two:
     one run of bytes (`Arena.BytesSince`), which becomes text
     (`TextFromUtf8`); the arena is made by a frame's first paste and released
     as the next frame begins.
+  - **The worker** (`WaylandWorker`): one thread of the platform's, made when
+    the window connects and stopped by `Dispose`, for OS work that must not
+    block the loop: today, writing our copied text to each client that pastes
+    it. The loop hands work over as data through a single-producer queue the
+    worker owns (the copied text when it changes, and each `send`'s fd). The
+    worker waits on every send in flight with one `poll` and writes to each
+    reader, without blocking, when it has room; a reader that never reads
+    stalls only its own send. A send is a struct node on the worker's arena,
+    in flight from its `send` to its last byte or its failure. The copied
+    text is the worker's once handed over: it is released when a newer one
+    has replaced it and no send in flight writes it, so it outlives a newer
+    copy exactly as long as its sends do.
 
   Each of those transformations is tested on data, without a compositor, in
   `tests/wayland-tests`.

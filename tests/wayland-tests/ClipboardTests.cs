@@ -10,14 +10,15 @@ namespace Bibui.WaylandTests;
 /// <summary>
 /// The clipboard without the session's selection, on its data: offers to the
 /// mime pasted, the clipboard's state to what a paste, copy, send or selection
-/// change does, and bytes to text; the pipe reader and writer, and a send's
-/// writer thread, on real pipes. One live probe binds wl_data_device_manager
-/// and a seat, makes the data device and tears it down; it sets no selection
-/// and reads none.
+/// change does, and bytes to text; the pipe reader, and the worker's sends,
+/// on real pipes. One live probe binds wl_data_device_manager and a seat,
+/// makes the data device and tears it down; it sets no selection and reads
+/// none.
 /// </summary>
 internal static unsafe class ClipboardTests
 {
     [DllImport("libc")] private static extern nint write(int fd, byte* buf, nuint count);
+    [DllImport("libc")] private static extern nint read(int fd, byte* buf, nuint count);
 
     private static void Write(int fd, string s)
     {
@@ -31,26 +32,47 @@ internal static unsafe class ClipboardTests
         return (r, w);
     }
 
+    private static SelectionOffers* Offers() => SelectionOffers.Push(TestNodes.Arena);
+
+    private static ref SelectionOffer Node(SelectionOffers* o, int offer) => ref ((Span<SelectionOffer>)o->Nodes)[offer];
+
+    private static void Mime(SelectionOffers* o, int offer, string mime) => SelectionOffers.MimeOffered(ref Node(o, offer), Encoding.UTF8.GetBytes(mime));
+
     /// <summary>An offer listing <paramref name="mimes"/>, as the compositor introduces one.</summary>
-    private static SelectionOffer Offer(SelectionOffers o, nint handle, params string[] mimes)
+    private static int Offer(SelectionOffers* o, nint handle, params string[] mimes)
     {
-        var offer = o.Introduced(handle);
-        foreach (var m in mimes) SelectionOffers.MimeOffered(offer, m);
+        int offer = SelectionOffers.Introduced(ref *o, handle);
+        foreach (var m in mimes) Mime(o, offer, m);
         return offer;
     }
 
-    private static OwnSelection Own(string text, nint source) => new() { Bytes = Encoding.UTF8.GetBytes(text), Source = source };
+    /// <summary>The selection's best text mime; empty when it offers no text, or there is none.</summary>
+    private static string PasteMime(SelectionOffers* o) => Encoding.UTF8.GetString(SelectionOffer.PasteMime(ref Node(o, o->Current)));
+
+    private static SelectionOffer Selection(SelectionOffers* o) => Node(o, o->Current);
+
+    /// <summary>A copied text on an arena of its own, as a copy makes it.</summary>
+    private static Arena Text(string text)
+    {
+        var bytes = Encoding.UTF8.GetBytes(text);
+        var arena = Arena.Create((nuint)bytes.Length);
+        bytes.CopyTo(arena.Push<byte>(bytes.Length));
+        return arena;
+    }
+
+    private static OwnSelection Own(string text, nint source) => new() { Text = Text(text), Source = source };
 
     private static string Describe(Paste p) => p.Kind == PasteKind.Receive ? $"receive {p.Offer:x} {p.Mime}" : p.Kind.ToString();
 
     /// <summary>The handles of the offers that died, in order, taken off the dead list.</summary>
-    private static string Dead(SelectionOffers o)
+    private static string Dead(SelectionOffers* o)
     {
         var handles = new List<nint>();
-        while (Sll.Pop(ref o.Dead) is { } dead)
+        Span<SelectionOffer> nodes = o->Nodes;
+        for (int dead; (dead = Sll.Pop(nodes, ref o->Dead)) != 0;)
         {
-            handles.Add(dead.Handle);
-            Sll.Push(ref o.Unused, dead);
+            handles.Add(nodes[dead].Handle);
+            Sll.Push(nodes, ref o->Unused, dead);
         }
         return string.Join(",", handles.Order());
     }
@@ -73,76 +95,106 @@ internal static unsafe class ClipboardTests
         finally { arena.Release(); }
     }
 
+    /// <summary>One read into <paramref name="into"/>: what has arrived; 0 at end of file, -1 when nothing has (a non-blocking fd).</summary>
+    private static int ReadSome(int fd, Span<byte> into)
+    {
+        fixed (byte* p = into) return (int)read(fd, p, (nuint)into.Length);
+    }
+
+    /// <summary>Reads a blocking fd to end of file, keeping nothing; how many bytes.</summary>
+    private static int Drain(int fd)
+    {
+        Span<byte> sink = stackalloc byte[4096];
+        int total = 0;
+        for (int n; (n = ReadSome(fd, sink)) > 0;) total += n;
+        return total;
+    }
+
+    private static int InFlight(WaylandWorker w)
+    {
+        int n = 0;
+        foreach (int _ in Sll.Each<Send>(w.State->Sends, w.State->InFlightFirst)) n++;
+        return n;
+    }
+
+    private static ref Send FirstInFlight(WaylandWorker w) => ref ((Span<Send>)w.State->Sends)[w.State->InFlightFirst];
+
+    private static void Hand(WaylandWorker w, Arena text) => Assert.True(WaylandWorker.Push(w, new Work { Kind = WorkKind.Text, Text = text }), "text handed over");
+
+    private static void Send(WaylandWorker w, int fd) => Assert.True(WaylandWorker.Push(w, new Work { Kind = WorkKind.Send, Fd = fd }), "send handed over");
+
     public static void Register(Harness t)
     {
         // ── Offers and mime types ────────────────────────────────────────────
 
         t.Run("clipboard offers: the best text mime is pasted, matched without case", () =>
         {
-            var o = new SelectionOffers();
-            var one = o.Introduced(1);
-            SelectionOffers.MimeOffered(one, "text/html");
-            SelectionOffers.MimeOffered(one, "text/plain");
-            SelectionOffers.MimeOffered(one, "TEXT/PLAIN;CHARSET=UTF-8");
-            SelectionOffers.MimeOffered(one, "text/plain"); // listed again, and worse: the best stays
-            o.Selection(one);
+            var o = Offers();
+            int one = SelectionOffers.Introduced(ref *o, 1);
+            Mime(o, one, "text/html");
+            Mime(o, one, "text/plain");
+            Mime(o, one, "TEXT/PLAIN;CHARSET=UTF-8");
+            Mime(o, one, "text/plain"); // listed again, and worse: the best stays
+            SelectionOffers.Selection(ref *o, one);
             Assert.Eq("", Dead(o), "nothing superseded");
-            Assert.True(ReferenceEquals(one, o.Current), "current");
-            Assert.Eq("TEXT/PLAIN;CHARSET=UTF-8", o.PasteMime(), "utf-8 first");
+            Assert.Eq(one, o->Current, "current");
+            Assert.Eq("TEXT/PLAIN;CHARSET=UTF-8", PasteMime(o), "utf-8 first");
 
-            var two = o.Introduced(2);
-            SelectionOffers.MimeOffered(two, "UTF8_STRING");
-            SelectionOffers.MimeOffered(two, "text/plain");
-            o.Selection(two);
-            Assert.Eq("UTF8_STRING", o.PasteMime(), "UTF8_STRING over text/plain");
+            int two = SelectionOffers.Introduced(ref *o, 2);
+            Mime(o, two, "UTF8_STRING");
+            Mime(o, two, "text/plain");
+            SelectionOffers.Selection(ref *o, two);
+            Assert.Eq("UTF8_STRING", PasteMime(o), "UTF8_STRING over text/plain");
         });
 
         t.Run("clipboard offers: a new selection supersedes the old; empty selection pastes nothing", () =>
         {
-            var o = new SelectionOffers();
-            var one = o.Introduced(1); SelectionOffers.MimeOffered(one, "text/plain"); o.Selection(one);
-            var two = o.Introduced(2); SelectionOffers.MimeOffered(two, "image/png");
-            o.Selection(two);
+            var o = Offers();
+            SelectionOffers.Selection(ref *o, Offer(o, 1, "text/plain"));
+            SelectionOffers.Selection(ref *o, Offer(o, 2, "image/png"));
             Assert.Eq("1", Dead(o), "the old selection is destroyed");
-            Assert.True(o.PasteMime() == "", "no text in an image-only offer");
-            o.Selection(null);
+            Assert.Eq("", PasteMime(o), "no text in an image-only offer");
+            SelectionOffers.Selection(ref *o, 0);
             Assert.Eq("2", Dead(o), "an empty selection supersedes too");
-            Assert.True(o.Current is null, "empty");
-            Assert.True(o.PasteMime() == "", "nothing to paste");
-            Assert.True(o.AliveFirst is null, "no offer left alive");
+            Assert.Eq(0, o->Current, "empty");
+            Assert.Eq("", PasteMime(o), "nothing to paste");
+            Assert.Eq(0, o->AliveFirst, "no offer left alive");
         });
 
         t.Run("clipboard offers: a drag's offer survives a selection and dies on leave", () =>
         {
-            var o = new SelectionOffers();
-            var five = o.Introduced(5); SelectionOffers.MimeOffered(five, "text/plain");
-            o.Enter(five);
+            var o = Offers();
+            SelectionOffers.Enter(ref *o, Offer(o, 5, "text/plain"));
             Assert.Eq("", Dead(o), "enter");
-            var six = o.Introduced(6); SelectionOffers.MimeOffered(six, "text/plain");
-            o.Selection(six);
+            int six = Offer(o, 6, "text/plain");
+            SelectionOffers.Selection(ref *o, six);
             Assert.Eq("", Dead(o), "the drag offer is not superseded by a selection");
-            Assert.True(ReferenceEquals(six, o.Current), "selection");
-            o.Leave();
+            Assert.Eq(six, o->Current, "selection");
+            SelectionOffers.Leave(ref *o);
             Assert.Eq("5", Dead(o), "leave destroys the drag's offer");
-            Assert.True(ReferenceEquals(six, o.AliveFirst) && o.AliveFirst == o.AliveLast, "the selection lives on");
-            var seven = o.Introduced(7);
-            o.Enter(seven);
-            var eight = o.Introduced(8);
-            o.Enter(eight);
+            Assert.True(o->AliveFirst == six && o->AliveFirst == o->AliveLast, "the selection lives on");
+            SelectionOffers.Enter(ref *o, Offer(o, 7));
+            SelectionOffers.Enter(ref *o, Offer(o, 8));
             Assert.Eq("7", Dead(o), "a second enter replaces the first drag");
-            o.Clear();
+            SelectionOffers.Clear(ref *o);
             Assert.Eq("6,8", Dead(o), "teardown destroys every live offer");
         });
 
-        t.Run("clipboard offers: a dead offer's node is reused for the next", () =>
+        t.Run("clipboard offers: a dead offer's node is reused for the next, as new", () =>
         {
-            var o = new SelectionOffers();
-            var one = o.Introduced(1);
-            SelectionOffers.MimeOffered(one, "text/plain");
-            o.Selection(null);
-            Sll.Push(ref o.Unused, Sll.Pop(ref o.Dead)!); // destroyed, as the clipboard does
-            var two = o.Introduced(2);
-            Assert.True(ReferenceEquals(one, two) && two.Handle == 2 && two.PasteMime == "", "the same node, as new");
+            var o = Offers();
+            int one = Offer(o, 1, "text/plain");
+            SelectionOffers.Selection(ref *o, 0);
+            Dead(o); // destroyed, as the clipboard does
+            int two = SelectionOffers.Introduced(ref *o, 2);
+            Assert.True(one == two && Node(o, two).Handle == 2 && Node(o, two).MimeLength == 0, "the same node, as new");
+        });
+
+        t.Run("clipboard offers: with every node alive, the next offer gets none", () =>
+        {
+            var o = Offers();
+            for (int i = 1; i < SelectionOffers.Capacity; i++) Assert.True(SelectionOffers.Introduced(ref *o, i) != 0, "room");
+            Assert.Eq(0, SelectionOffers.Introduced(ref *o, 99), "no room: none, not an exception");
         });
 
         // ── The pipe ─────────────────────────────────────────────────────────
@@ -196,109 +248,65 @@ internal static unsafe class ClipboardTests
             Assert.True(got is null, "null");
         });
 
-        t.Run("clipboard pipe: multi-MiB UTF-8 round trip through the writer and reader", () =>
-        {
-            var text = new StringBuilder();
-            var rng = new Random(13);
-            while (text.Length < 4 << 20) text.Append("æøå ✓ line ").Append(rng.Next()).Append('\n');
-            var bytes = Encoding.UTF8.GetBytes(text.ToString());
-            Assert.True(bytes.Length > 4 << 20, "large");
-            var (r, w) = Pipe();
-            bool ok = false;
-            var writer = new Thread(() => { ok = ClipboardPipe.WriteAll(w, bytes, TimeSpan.FromSeconds(5)); ClipboardPipe.Close(w); });
-            writer.Start();
-            var got = ReadAll(r, TimeSpan.FromSeconds(10));
-            writer.Join();
-            ClipboardPipe.Close(r);
-            Assert.True(ok, "writer finished");
-            Assert.True(got is not null && got.AsSpan().SequenceEqual(bytes), "bytes equal");
-        });
-
-        t.Run("clipboard pipe: more than the limit is refused", () =>
-        {
-            var (r, w) = Pipe();
-            var writer = new Thread(() => { ClipboardPipe.WriteAll(w, new byte[200_000], TimeSpan.FromSeconds(2)); ClipboardPipe.Close(w); });
-            writer.Start();
-            var got = ReadAll(r, TimeSpan.FromSeconds(2), maxBytes: 100_000);
-            ClipboardPipe.Close(r); // the writer sees EPIPE and stops
-            writer.Join();
-            Assert.True(got is null, "null over the limit");
-        });
-
-        t.Run("clipboard pipe: the writer gives up on a closed reader (EPIPE) and on a stalled one", () =>
-        {
-            var (r, w) = Pipe();
-            ClipboardPipe.Close(r);
-            var sw = Stopwatch.StartNew();
-            Assert.True(!ClipboardPipe.WriteAll(w, new byte[10], TimeSpan.FromSeconds(5)), "EPIPE is a failure");
-            Assert.True(sw.ElapsedMilliseconds < 1000, "at once");
-            ClipboardPipe.Close(w);
-
-            (r, w) = Pipe();
-            sw.Restart();
-            // A pipe holds 64 KiB; nobody reads, so the rest of 1 MiB never goes.
-            Assert.True(!ClipboardPipe.WriteAll(w, new byte[1 << 20], TimeSpan.FromMilliseconds(100)), "stall is a failure");
-            long ms = sw.ElapsedMilliseconds;
-            Assert.True(ms is >= 90 and < 2000, $"gave up after {ms} ms");
-            ClipboardPipe.Close(w);
-            ClipboardPipe.Close(r);
-        });
-
         // ── The clipboard's state → what it does ─────────────────────────────
 
         t.Run("clipboard: a paste receives the selection's best text mime, when there is a device", () =>
         {
-            var o = new SelectionOffers();
-            var offer = Offer(o, 0x60, "text/html", "text/plain", "UTF8_STRING");
-            o.Selection(offer);
-            Assert.Eq("receive 60 UTF8_STRING", Describe(WaylandClipboard.PasteFromState(default, true, o.Current)), "receive");
-            Assert.Eq("Nothing", Describe(WaylandClipboard.PasteFromState(default, false, o.Current)), "no device: nothing");
+            var o = Offers();
+            SelectionOffers.Selection(ref *o, Offer(o, 0x60, "text/html", "text/plain", "UTF8_STRING"));
+            Assert.Eq("receive 60 UTF8_STRING", Describe(WaylandClipboard.PasteFromState(default, true, Selection(o))), "receive");
+            Assert.Eq("Nothing", Describe(WaylandClipboard.PasteFromState(default, false, Selection(o))), "no device: nothing");
         });
 
         t.Run("clipboard: no text offered, or nothing selected, pastes nothing", () =>
         {
-            var o = new SelectionOffers();
-            Assert.Eq("Nothing", Describe(WaylandClipboard.PasteFromState(default, true, o.Current)), "empty selection");
-            o.Selection(Offer(o, 0x80, "image/png"));
-            Assert.Eq("Nothing", Describe(WaylandClipboard.PasteFromState(default, true, o.Current)), "image only");
+            var o = Offers();
+            Assert.Eq("Nothing", Describe(WaylandClipboard.PasteFromState(default, true, Selection(o))), "empty selection");
+            SelectionOffers.Selection(ref *o, Offer(o, 0x80, "image/png"));
+            Assert.Eq("Nothing", Describe(WaylandClipboard.PasteFromState(default, true, Selection(o))), "image only");
         });
 
         t.Run("clipboard: pasting our own selection decodes our bytes, with no receive", () =>
         {
-            var o = new SelectionOffers();
+            var o = Offers();
             // The compositor announces our own source back to us as an offer.
-            o.Selection(Offer(o, 0x50, SelectionOffers.TextMimes));
+            SelectionOffers.Selection(ref *o, Offer(o, 0x50, SelectionOffers.TextMimes));
             var own = Own("ünïcode ✓", 0x1000);
             own = WaylandClipboard.OwnFromSelectionChange(own);
-            Assert.Eq("Own", Describe(WaylandClipboard.PasteFromState(own, true, o.Current)), "own, not received");
-            Assert.Eq("ünïcode ✓", WaylandClipboard.TextFromUtf8(own.Bytes), "the text, from its one form");
+            Assert.Eq("Own", Describe(WaylandClipboard.PasteFromState(own, true, Selection(o))), "own, not received");
+            Assert.Eq("ünïcode ✓", WaylandClipboard.TextFromUtf8(OwnSelection.Bytes(own)), "the text, from its one form");
+            own.Text.Release();
         });
 
         t.Run("clipboard: without a serial a copy stays in-process until the selection changes", () =>
         {
-            var o = new SelectionOffers();
+            var o = Offers();
             var own = Own("local", 0);
-            Assert.Eq("Own", Describe(WaylandClipboard.PasteFromState(own, true, o.Current)), "pasted in-process");
-            o.Selection(Offer(o, 0x90, "text/plain"));
-            own = WaylandClipboard.OwnFromSelectionChange(own);
-            Assert.True(own.Bytes is null, "gave way");
-            Assert.Eq("receive 90 text/plain", Describe(WaylandClipboard.PasteFromState(own, true, o.Current)), "the session's selection wins");
+            Assert.Eq("Own", Describe(WaylandClipboard.PasteFromState(own, true, Selection(o))), "pasted in-process");
+            SelectionOffers.Selection(ref *o, Offer(o, 0x90, "text/plain"));
+            var next = WaylandClipboard.OwnFromSelectionChange(own);
+            Assert.True(!OwnSelection.Holds(next), "gave way");
+            Assert.Eq("receive 90 text/plain", Describe(WaylandClipboard.PasteFromState(next, true, Selection(o))), "the session's selection wins");
+            own.Text.Release();
         });
 
         t.Run("clipboard: cancelled ends our selection; another source's cancel does not", () =>
         {
             var own = Own("ours", 0x1000);
-            Assert.True(WaylandClipboard.OwnFromCancelled(own, 0x999).Bytes is not null, "an old source of ours: we still hold the text");
-            own = WaylandClipboard.OwnFromCancelled(own, 0x1000);
-            Assert.True(own.Bytes is null && own.Source == 0, "no longer ours");
+            Assert.True(OwnSelection.Holds(WaylandClipboard.OwnFromCancelled(own, 0x999)), "an old source of ours: we still hold the text");
+            var next = WaylandClipboard.OwnFromCancelled(own, 0x1000);
+            Assert.True(!OwnSelection.Holds(next) && next.Source == 0, "no longer ours");
+            own.Text.Release();
         });
 
-        t.Run("clipboard: a send writes our bytes for our source, and nothing for another", () =>
+        t.Run("clipboard: a send is ours only for the source serving our text", () =>
         {
             var own = Own("grüße", 0x1000);
-            Assert.True(ReferenceEquals(own.Bytes, WaylandClipboard.SendFromSource(own, 0x1000)), "ours: our bytes");
-            Assert.True(WaylandClipboard.SendFromSource(own, 0x999) is null, "not ours (any more): closed");
-            Assert.True(WaylandClipboard.SendFromSource(default, 0x1000) is null, "we hold nothing");
+            Assert.True(WaylandClipboard.IsOurs(own, 0x1000), "ours: written");
+            Assert.True(!WaylandClipboard.IsOurs(own, 0x999), "not ours (any more): closed");
+            Assert.True(!WaylandClipboard.IsOurs(default, 0x1000), "we hold nothing");
+            Assert.True(!WaylandClipboard.IsOurs(new OwnSelection { Text = own.Text }, 0), "in-process text has no source to send for");
+            own.Text.Release();
         });
 
         t.Run("clipboard: bytes to text is UTF-8; invalid bytes become U+FFFD", () =>
@@ -308,36 +316,187 @@ internal static unsafe class ClipboardTests
             Assert.Eq("a\uFFFDb", WaylandClipboard.TextFromUtf8([(byte)'a', 0xff, (byte)'b']), "invalid");
         });
 
-        // ── A send, on a real pipe ───────────────────────────────────────────
+        // ── The worker's sends, on real pipes ────────────────────────────────
 
-        t.Run("clipboard: a send is served off the loop, in UTF-8, and its fd closed", () =>
+        t.Run("worker: a send's progress follows its pipe's readiness", () =>
         {
-            var c = new WaylandClipboard { Own = Own("grüße", 0x1000) };
+            var w = WaylandWorker.Make();
+            var (r, fd) = Pipe();
+            var into = new byte[1 << 20];
             try
             {
-                var (r, w) = Pipe();
-                c.OnSend(0x1000, w); // the clipboard owns w now
-                var got = ReadAll(r, TimeSpan.FromSeconds(2)); // end of file: the writer wrote it all and closed w
+                Assert.True(ClipboardPipe.SetNonBlocking(r), "the test reads without waiting");
+                Hand(w, Text(new string('x', 1 << 20)));
+                Send(w, fd);
+                WaylandWorker.Tick(w, 0);
+                Assert.Eq(1, InFlight(w), "taken, in flight");
+                int first = FirstInFlight(w).Written;
+                Assert.True(first is > 0 and < 1 << 20, $"as much as the pipe holds: {first}");
+                WaylandWorker.Tick(w, 0);
+                Assert.Eq(first, FirstInFlight(w).Written, "a full pipe: nothing more, and no wait");
+                int got = ReadSome(r, into.AsSpan(0, 32 << 10));
+                WaylandWorker.Tick(w, 0);
+                Assert.True(FirstInFlight(w).Written > first, "room: written on from where it left off");
+                var deadline = Stopwatch.StartNew();
+                for (int n; got < into.Length && deadline.ElapsedMilliseconds < 5000;)
+                {
+                    if ((n = ReadSome(r, into.AsSpan(got))) > 0) got += n;
+                    WaylandWorker.Tick(w, 10);
+                }
+                Assert.Eq(1 << 20, got, "every byte");
+                Assert.True(into.All(b => b == (byte)'x'), "the text");
+                Assert.Eq(0, InFlight(w), "done: ended");
+                Assert.Eq(0, ReadSome(r, into), "and its fd closed: end of file");
+            }
+            finally
+            {
+                WaylandWorker.Stop(w);
+                ClipboardPipe.Close(r);
+            }
+        });
+
+        t.Run("worker: a reader that never reads stalls only its own send", () =>
+        {
+            var w = WaylandWorker.Make();
+            var (r1, fd1) = Pipe();
+            var (r2, fd2) = Pipe();
+            try
+            {
+                Hand(w, Text(new string('y', 1 << 20)));
+                Send(w, fd1); // never read
+                Send(w, fd2);
+                var got = ReadAll(r2, TimeSpan.FromSeconds(5), whileWaiting: () => WaylandWorker.Tick(w, 0));
+                Assert.Eq(1 << 20, got?.Length ?? -1, "the reader that reads gets it all");
+                Assert.Eq(1, InFlight(w), "the stalled one is still in flight, alone");
+                ClipboardPipe.Close(r1); // the reader goes: its send sees EPIPE
+                WaylandWorker.Tick(w, 100);
+                Assert.Eq(0, InFlight(w), "and ends");
+            }
+            finally
+            {
+                WaylandWorker.Stop(w);
+                ClipboardPipe.Close(r2);
+            }
+        });
+
+        t.Run("worker: a newer copy does not take the text from a send in flight", () =>
+        {
+            var w = WaylandWorker.Make();
+            var (r1, fd1) = Pipe();
+            var (r2, fd2) = Pipe();
+            try
+            {
+                Hand(w, Text(new string('a', 1 << 20)));
+                Send(w, fd1);
+                WaylandWorker.Tick(w, 0); // part of the first text is written
+                Hand(w, Text("b")); // a newer copy
+                Send(w, fd2);
+                var second = ReadAll(r2, TimeSpan.FromSeconds(5), whileWaiting: () => WaylandWorker.Tick(w, 0));
+                Assert.Eq("b", second is null ? null : Encoding.UTF8.GetString(second), "a send after the copy writes the new text");
+                var first = ReadAll(r1, TimeSpan.FromSeconds(5), whileWaiting: () => WaylandWorker.Tick(w, 0));
+                Assert.True(first is { Length: 1 << 20 } && first.All(b => b == (byte)'a'), "the send before it writes the old text to its end");
+                Assert.Eq(0, InFlight(w), "both ended");
+            }
+            finally
+            {
+                WaylandWorker.Stop(w);
+                ClipboardPipe.Close(r1);
+                ClipboardPipe.Close(r2);
+            }
+        });
+
+        t.Run("worker: a full queue refuses; stopping closes every send and releases every text", () =>
+        {
+            var w = WaylandWorker.Make();
+            var readers = new List<int>();
+            Hand(w, Text(new string('z', 1 << 20)));
+            for (int i = 1; i < WaylandWorker.QueueLength; i++)
+            {
+                var (r, fd) = Pipe();
+                readers.Add(r);
+                Send(w, fd);
+            }
+            var (rx, fdx) = Pipe();
+            Assert.True(!WaylandWorker.Push(w, new Work { Kind = WorkKind.Send, Fd = fdx }), "full: refused, for the caller to close");
+            ClipboardPipe.Close(fdx);
+            ClipboardPipe.Close(rx);
+            WaylandWorker.Tick(w, 0);
+            Assert.Eq(WaylandWorker.MaxSends - 1, InFlight(w), "as many in flight as there are nodes; the rest closed unwritten");
+            WaylandWorker.Stop(w);
+            foreach (int r in readers)
+            {
+                Drain(r); // ends: every fd is closed
+                ClipboardPipe.Close(r);
+            }
+            Assert.True(w.State == null, "its memory is gone");
+        });
+
+        t.Run("worker: on its thread, a multi-MiB text reaches the reader byte for byte", () =>
+        {
+            var text = new StringBuilder();
+            var rng = new Random(13);
+            while (text.Length < 4 << 20) text.Append("æøå ✓ line ").Append(rng.Next()).Append('\n');
+            var bytes = Encoding.UTF8.GetBytes(text.ToString());
+            var w = WaylandWorker.Make();
+            WaylandWorker.Start(w);
+            var (r, fd) = Pipe();
+            try
+            {
+                Hand(w, Text(text.ToString()));
+                Send(w, fd);
+                var got = ReadAll(r, TimeSpan.FromSeconds(10));
+                Assert.True(got is not null && got.AsSpan().SequenceEqual(bytes), "bytes equal");
+            }
+            finally
+            {
+                WaylandWorker.Stop(w);
+                ClipboardPipe.Close(r);
+            }
+        });
+
+        t.Run("worker: sends reuse nodes and memory: none allocates in a steady state", () =>
+        {
+            var w = WaylandWorker.Make();
+            try
+            {
+                Hand(w, Text("steady"));
+                long before = 0;
+                for (int i = 0; i < 300; i++)
+                {
+                    if (i == 100) before = GC.GetAllocatedBytesForCurrentThread();
+                    ClipboardPipe.TryCreate(out int r, out int fd);
+                    WaylandWorker.Push(w, new Work { Kind = WorkKind.Send, Fd = fd });
+                    WaylandWorker.Tick(w, 0);
+                    Drain(r);
+                    ClipboardPipe.Close(r);
+                }
+                Assert.Eq(0L, GC.GetAllocatedBytesForCurrentThread() - before, "bytes allocated over 200 sends");
+                Assert.Eq(0, InFlight(w), "every send ended");
+            }
+            finally { WaylandWorker.Stop(w); }
+        });
+
+        t.Run("clipboard: a send for our source goes to the worker; another's fd is closed at once", () =>
+        {
+            var w = WaylandWorker.Make();
+            var c = new WaylandClipboard { Own = Own("grüße", 0x1000), Worker = w };
+            try
+            {
+                Hand(w, c.Own.Text); // as a copy with a source does
+                var (r, fd) = Pipe();
+                c.OnSend(0x1000, fd); // the worker owns fd now
+                var got = ReadAll(r, TimeSpan.FromSeconds(2), whileWaiting: () => WaylandWorker.Tick(w, 0));
                 ClipboardPipe.Close(r);
                 Assert.Eq("grüße", got is null ? null : Encoding.UTF8.GetString(got), "sent");
 
-                (r, w) = Pipe();
-                c.OnSend(0x999, w); // a source that is not ours (any more)
+                (r, fd) = Pipe();
+                c.OnSend(0x999, fd); // a source that is not ours (any more)
                 got = ReadAll(r, TimeSpan.FromSeconds(1));
                 ClipboardPipe.Close(r);
                 Assert.Eq(0, got?.Length ?? -1, "closed at once, nothing written");
+                Assert.Eq(0, InFlight(w), "nothing handed over for it");
             }
-            finally { c.Arena.Release(); }
-        });
-
-        t.Run("clipboard: a reader that never reads stalls only its writer, which gives up when it goes", () =>
-        {
-            var c = new WaylandClipboard { Own = Own(new string('x', 1 << 20), 0x1000) };
-            var (r, w) = Pipe();
-            var sw = Stopwatch.StartNew();
-            c.OnSend(0x1000, w); // a pipe holds 64 KiB of the 1 MiB: the writer waits
-            Assert.True(sw.ElapsedMilliseconds < 50, "OnSend returns at once");
-            ClipboardPipe.Close(r); // the reader goes: the writer sees EPIPE, stops and closes w
+            finally { WaylandWorker.Stop(w); } // the text was handed over: the worker releases it
         });
 
         // ── Live, with no surface and no selection ───────────────────────────

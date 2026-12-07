@@ -1,16 +1,26 @@
+using System.Runtime.CompilerServices;
 using Bibui.Stdlib;
 
 namespace Bibui.Platform.Wayland;
 
+/// <summary>The pool's nodes; slot 0 is the nil node, so it holds <see cref="BufferPool.Capacity"/> − 1 buffers.</summary>
+[InlineArray(BufferPool.Capacity)]
+internal struct BufferNodes
+{
+    private ShmBuffer _node;
+}
+
 /// <summary>
-/// The buffers a surface is presented from. A buffer's state is the list it
-/// is on:
+/// The buffers a surface is presented from, as struct nodes in the pool
+/// itself, on the window's arena (<see cref="NodeData.Push{T}"/>). A buffer is
+/// named by its index, and its state is the list it is on:
 /// <list type="bullet">
 /// <item><b>free</b>: the window's size, ready to draw into;</item>
 /// <item><b>busy</b>: attached and committed, the compositor's until its
 /// <c>wl_buffer.release</c>;</item>
 /// <item><b>dead</b>: to destroy;</item>
-/// <item><b>unused</b>: a node with nothing in it, to reuse (rule M5).</item>
+/// <item><b>unused</b>: a node with nothing in it, to reuse (rule M5). Every
+/// node starts here, so the pool never allocates.</item>
 /// </list>
 /// A buffer of another size than <see cref="Width"/> × <see cref="Height"/> is
 /// retired: a free one dies at once, a busy one when it is released, since
@@ -24,95 +34,101 @@ namespace Bibui.Platform.Wayland;
 /// buffer on free or busy is made, and the pool is tested without a
 /// compositor. Loop thread only.</para>
 /// </summary>
-internal sealed class BufferPool
+internal struct BufferPool
 {
+    /// <summary>Room for 15 buffers of every size at once; past that a frame gets none, as when the compositor holds them all.</summary>
+    public const int Capacity = 16;
+
     /// <summary>Buffers of the current size kept in rotation: 2 is double buffering, 3 triple.</summary>
-    public readonly int Depth;
+    public int Depth;
 
     /// <summary>How many more than <see cref="Depth"/> may exist when the compositor holds them all for too long.</summary>
-    public readonly int MaxExtra;
-
-    /// <summary>
-    /// The nodes for <paramref name="depth"/> + <paramref name="maxExtra"/>
-    /// buffers are made with the pool, so a frame that needs one more
-    /// allocates nothing.
-    /// </summary>
-    public BufferPool(int depth, int maxExtra = 2)
-    {
-        Depth = depth >= 1 ? depth : throw new ArgumentOutOfRangeException(nameof(depth));
-        MaxExtra = maxExtra;
-        for (int i = 0; i < depth + maxExtra; i++) Sll.Push(ref Unused, new ShmBuffer());
-    }
+    public int MaxExtra;
 
     /// <summary>The size buffers are drawn at now, as last asked for by <see cref="Acquire"/>.</summary>
     public int Width, Height;
 
     // Free and busy are doubly linked, since a submit or a release takes a
     // given buffer out; dead and unused are stacks.
-    public ShmBuffer? FreeFirst, FreeLast;
-    public ShmBuffer? BusyFirst, BusyLast;
-    public ShmBuffer? Dead;
-    public ShmBuffer? Unused;
+    public int FreeFirst, FreeLast;
+    public int BusyFirst, BusyLast;
+    public int Dead;
+    public int Unused;
+
+    public BufferNodes Nodes;
+
+    public static unsafe BufferPool* Push(Arena arena, int depth, int maxExtra = 2)
+    {
+        if (depth < 1 || depth + maxExtra >= Capacity) throw new ArgumentOutOfRangeException(nameof(depth));
+        var pool = NodeData.Push<BufferPool>(arena);
+        pool->Depth = depth;
+        pool->MaxExtra = maxExtra;
+        Span<ShmBuffer> nodes = pool->Nodes;
+        for (int i = Capacity - 1; i > 0; i--) Sll.Push(nodes, ref pool->Unused, i);
+        return pool;
+    }
 
     /// <summary>
     /// A buffer of <paramref name="width"/> × <paramref name="height"/> to draw
     /// into, which stays free until <see cref="Submit"/>: the one freed last;
     /// else, while fewer than <paramref name="most"/> of that size are busy, an
     /// unused node of that size, on no list, for the caller to make and hand
-    /// to <see cref="Made"/>; else null.
+    /// to <see cref="Made"/>; else 0.
     /// </summary>
-    public ShmBuffer? Acquire(int width, int height, int most)
+    public static int Acquire(ref BufferPool pool, int width, int height, int most)
     {
-        if (width != Width || height != Height)
+        Span<ShmBuffer> nodes = pool.Nodes;
+        if (width != pool.Width || height != pool.Height)
         {
-            Width = width;
-            Height = height;
-            while (FreeFirst is { } old) Die(ref FreeFirst, ref FreeLast, old);
+            pool.Width = width;
+            pool.Height = height;
+            while (pool.FreeFirst != 0) Die(ref pool, nodes, ref pool.FreeFirst, ref pool.FreeLast, pool.FreeFirst);
         }
         // The one freed last: its memory is still in the CPU's cache. Cycling
         // through all of them costs the renderer about 300 µs a frame.
-        if (FreeLast is { } free) return free;
+        if (pool.FreeLast != 0) return pool.FreeLast;
 
         int busy = 0;
-        foreach (var b in Sll.Each(BusyFirst))
-            if (b.Width == width && b.Height == height) busy++;
-        if (busy >= most) return null;
+        foreach (int b in Sll.Each(nodes, pool.BusyFirst))
+            if (nodes[b].Width == width && nodes[b].Height == height) busy++;
+        if (busy >= most) return 0;
 
-        var made = Sll.NodeFromFreeList(ref Unused);
-        made.Width = width;
-        made.Height = height;
-        made.Pool = this;
+        int made = Sll.Pop(nodes, ref pool.Unused); // 0: every node is in use
+        if (made != 0) (nodes[made].Width, nodes[made].Height) = (width, height);
         return made;
     }
 
     /// <summary>A node <see cref="Acquire"/> handed out was made: it is free, to draw into.</summary>
-    public void Made(ShmBuffer buffer) => Dll.PushBack(ref FreeFirst, ref FreeLast, buffer);
+    public static void Made(ref BufferPool pool, int buffer) => Dll.PushBack<ShmBuffer>(pool.Nodes, ref pool.FreeFirst, ref pool.FreeLast, buffer);
 
     /// <summary>The buffer was attached and committed: the compositor's until it releases it.</summary>
-    public void Submit(ShmBuffer buffer)
+    public static void Submit(ref BufferPool pool, int buffer)
     {
-        Dll.Remove(ref FreeFirst, ref FreeLast, buffer);
-        Dll.PushBack(ref BusyFirst, ref BusyLast, buffer);
+        Span<ShmBuffer> nodes = pool.Nodes;
+        Dll.Remove(nodes, ref pool.FreeFirst, ref pool.FreeLast, buffer);
+        Dll.PushBack(nodes, ref pool.BusyFirst, ref pool.BusyLast, buffer);
     }
 
-    public static void Release(BufferPool pool, ShmBuffer buffer)
+    public static void Release(ref BufferPool pool, int buffer)
     {
-        Dll.Remove(ref pool.BusyFirst, ref pool.BusyLast, buffer);
-        if (buffer.Width == pool.Width && buffer.Height == pool.Height) Dll.PushBack(ref pool.FreeFirst, ref pool.FreeLast, buffer);
-        else Sll.Push(ref pool.Dead, buffer);
+        Span<ShmBuffer> nodes = pool.Nodes;
+        Dll.Remove(nodes, ref pool.BusyFirst, ref pool.BusyLast, buffer);
+        if (nodes[buffer].Width == pool.Width && nodes[buffer].Height == pool.Height) Dll.PushBack(nodes, ref pool.FreeFirst, ref pool.FreeLast, buffer);
+        else Sll.Push(nodes, ref pool.Dead, buffer);
     }
 
     /// <summary>Every buffer dies, busy or not: the surface is going away.</summary>
-    public void Clear()
+    public static void Clear(ref BufferPool pool)
     {
-        while (FreeFirst is { } free) Die(ref FreeFirst, ref FreeLast, free);
-        while (BusyFirst is { } busy) Die(ref BusyFirst, ref BusyLast, busy);
-        Width = Height = 0;
+        Span<ShmBuffer> nodes = pool.Nodes;
+        while (pool.FreeFirst != 0) Die(ref pool, nodes, ref pool.FreeFirst, ref pool.FreeLast, pool.FreeFirst);
+        while (pool.BusyFirst != 0) Die(ref pool, nodes, ref pool.BusyFirst, ref pool.BusyLast, pool.BusyFirst);
+        pool.Width = pool.Height = 0;
     }
 
-    private void Die(ref ShmBuffer? first, ref ShmBuffer? last, ShmBuffer buffer)
+    private static void Die(ref BufferPool pool, Span<ShmBuffer> nodes, ref int first, ref int last, int buffer)
     {
-        Dll.Remove(ref first, ref last, buffer);
-        Sll.Push(ref Dead, buffer);
+        Dll.Remove(nodes, ref first, ref last, buffer);
+        Sll.Push(nodes, ref pool.Dead, buffer);
     }
 }
