@@ -210,6 +210,14 @@ frame ends.**
   the end of the frame.
 - *Blocking.* → [What state bibui keeps, and why](architecture.md#what-state-bibui-keeps-and-why)
 
+**S6. Something that happened is counted as a generation, not kept as a
+flag.** The side that sees it counts it up; the side that acts on it compares
+it with a count of its own. Each count has one writer, nothing is lost when it
+happens twice before anyone looks, and nothing has to be cleared.
+- *Breaks it:* a flag set by one side that the other must remember to clear; a
+  bool that loses an event when it happens again before it is read.
+- *Advice.* → [Layers Are Immediate Mode](architecture.md#layers-are-immediate-mode-and-no-layer-mirrors-anothers-state)
+
 ## M. Memory
 
 **M1. A steady frame allocates no managed garbage.**
@@ -246,7 +254,10 @@ it is in, and a freed node goes on a free list to be reused. Class nodes are
 fine when they are `sealed` and reused through a free list; struct nodes with
 index links are for memory on an arena and for native interop.
 - *Breaks it:* a `List<T>` of nodes that already form a list; a node allocated
-  again instead of reused from a free list; a class node that is not sealed.
+  again instead of reused from a free list; a class node that is not sealed;
+  state kept as flags on a node when it could be which list the node is on; a
+  fixed capacity that makes "full" a failure path, where an arena and a free
+  list would grow.
 - *Advice.* → [Don't Rely on the GC](architecture.md#dont-rely-on-the-gc)
 
 **M6. Unsafe calls and native resources are fine inside bibui, but the
@@ -488,6 +499,17 @@ what an `OSWindow` call returns). Core and app code are tested with a test
   platform made instead of the data it produced; an integration whose only
   test needs a real window.
 - *Blocking.* → [What a PR for an integration shows](architecture.md#what-a-pr-for-an-integration-shows)
+
+**P15. An OS callback writes what happened into the node it is given; the
+loop that owns the lists reads the nodes and acts.** The OS hands a callback
+one pointer, its user data, and that pointer is the node. The callback records
+the event in the node (a generation, S6, or the event's payload); the
+platform's loop, which holds the lists and the rest of the platform's state,
+interprets it in one place (A5).
+- *Breaks it:* a callback that changes state outside its node (moves it between
+  lists, queues work elsewhere); a pointer from a node back to its container or
+  the window, kept so a callback can.
+- *Advice.* → [Platform layer](architecture.md#platform-layer)
 
 ## K. bibui-core
 
