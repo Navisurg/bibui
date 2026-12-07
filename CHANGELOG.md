@@ -80,6 +80,11 @@ All notable changes to bibui are recorded here. The format is based on
   hands to native code comes from `Bibui.Stdlib`'s arenas instead of an
   allocation per call, and a steady frame allocates no managed memory in the
   platform (a closure per frame and one per buffer release are gone).
+  Another client pasting text we copied is served by one worker thread per
+  window, which writes to every reader without blocking, rather than by a
+  thread per paste; a reader that never reads still stalls only its own
+  paste, for up to 5 seconds. The buffers, outputs and offers native code
+  names are structs on an arena, so no `GCHandle` is made per object.
 - **Breaking:** the Wayland window needs a compositor that offers `wl_seat`
   version 5 or later (`wl_pointer.frame`, from 2016). With an older one,
   `WaylandWindow.Open` throws an exception that says so, rather than reporting

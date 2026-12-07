@@ -22,11 +22,12 @@ internal static unsafe partial class Libc
     [DllImport(C, ExactSpelling = true)] public static extern int eventfd(uint initval, int flags);
     [DllImport(C, ExactSpelling = true)] public static extern nint read(int fd, void* buf, nuint count);
     [DllImport(C, ExactSpelling = true)] public static extern nint write(int fd, void* buf, nuint count);
+    [LibraryImport(C, EntryPoint = "write")] public static partial nint WriteFrom(int fd, ReadOnlySpan<byte> buf, nuint count);
 
     public const uint MFD_CLOEXEC = 1;
     public const int PROT_READ = 1, PROT_WRITE = 2, MAP_SHARED = 1, MAP_PRIVATE = 2, MAP_ANONYMOUS = 0x20;
     public static readonly nint MAP_FAILED = -1;
-    public const short POLLIN = 1, POLLOUT = 4;
+    public const short POLLIN = 1, POLLOUT = 4, POLLERR = 8, POLLHUP = 0x10;
     public const int EFD_CLOEXEC = 0x80000, EFD_NONBLOCK = 0x800;
     public const int EINTR = 4, EAGAIN = 11;
 

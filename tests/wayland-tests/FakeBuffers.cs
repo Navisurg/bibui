@@ -1,77 +1,85 @@
 using Bibui.Platform.Wayland;
-using Bibui.Platform.Wayland.Protocol;
 using Bibui.Stdlib;
 
 namespace Bibui.WaylandTests;
 
 /// <summary>
 /// Plays the window's thin steps for a <see cref="BufferPool"/> without a
-/// compositor, as <c>WaylandWindow.Acquire</c> does them: makes a node the
-/// pool hands out unmade (a handle, no memory) and hands it back made, takes
-/// the dead off their list, and plays the compositor's release. What it
-/// records as destroyed is what the pool put on its dead list: the pool's
-/// data. The decisions are all the pool's.
+/// compositor, as <c>WaylandWindow.Acquire</c> does them: takes a free
+/// buffer, destroys the retired ones the compositor has let go of, and makes
+/// a new node (a handle, no memory) when the pool says one may be made. It
+/// plays the compositor's release as the release callback does, bumping the
+/// node's generation, and then looks, as the loop does next. What it records
+/// as destroyed is what the pool handed back: the pool's data. The decisions
+/// are all the pool's. Buffers are named by their node's index.
 /// </summary>
-internal sealed class FakeBuffers
+internal sealed class FakeBuffers(int depth, int maxExtra = 2)
 {
-    public readonly List<ShmBuffer> Live = [];
-    public readonly List<ShmBuffer> Destroyed = [];
+    public readonly NodeArena<WaylandUserData> Nodes = new(1 << 20);
+    public BufferPool Pool = new() { Depth = depth, MaxExtra = maxExtra };
+    public readonly List<int> Live = [];
+    public readonly List<int> Destroyed = [];
     private nint _next = 1;
 
-    /// <summary>A buffer of the size, made if new; null when <paramref name="most"/> of that size are busy.</summary>
-    public ShmBuffer? Take(BufferPool pool, int width, int height, int? most = null)
+    public ref WaylandUserData this[int buffer] => ref Nodes.Nodes[buffer];
+
+    /// <summary>A buffer of the size, made if new; 0 when <paramref name="most"/> of that size are busy.</summary>
+    public int Take(int width, int height, int? most = null)
     {
-        var buffer = pool.Acquire(width, height, most ?? pool.Depth);
-        DestroyDead(pool);
-        if (buffer is { Wl.IsNull: true })
-        {
-            buffer.Wl = new WlBuffer(_next++);
-            Live.Add(buffer);
-            pool.Made(buffer);
-        }
+        int buffer = BufferPool.Acquire(ref Pool, Nodes.Nodes, width, height);
+        DestroyRetired();
+        if (buffer != 0 || !BufferPool.MayMake(ref Pool, Nodes.Nodes, most ?? Pool.Depth)) return buffer;
+        buffer = Nodes.New();
+        this[buffer].Kind = UserDataKind.Buffer;
+        (this[buffer].Width, this[buffer].Height, this[buffer].Proxy) = (width, height, _next++);
+        Live.Add(buffer);
+        BufferPool.Made(ref Pool, Nodes.Nodes, buffer);
         return buffer;
     }
 
     /// <summary>Takes a buffer and submits it, as a frame's commit does.</summary>
-    public ShmBuffer Show(BufferPool pool, int width, int height, int? most = null)
+    public int Show(int width, int height, int? most = null)
     {
-        var buffer = Take(pool, width, height, most) ?? throw new Exception("no buffer to show");
-        pool.Submit(buffer);
+        int buffer = Take(width, height, most);
+        if (buffer == 0) throw new Exception("no buffer to show");
+        BufferPool.Submit(ref Pool, Nodes.Nodes, buffer);
         return buffer;
     }
 
-    /// <summary>The compositor released <paramref name="buffer"/>.</summary>
-    public void Released(BufferPool pool, ShmBuffer buffer)
+    /// <summary>The compositor released <paramref name="buffer"/> (the callback's write), and the loop looked.</summary>
+    public void Released(int buffer)
     {
-        BufferPool.Release(pool, buffer);
-        DestroyDead(pool);
+        this[buffer].ReleasedGen++;
+        DestroyRetired();
     }
 
-    public void DestroyDead(BufferPool pool)
+    public void DestroyRetired()
     {
-        while (Sll.Pop(ref pool.Dead) is { } dead)
+        for (int dead; (dead = BufferPool.TakeRetired(ref Pool, Nodes.Nodes)) != 0;)
         {
-            if (!Live.Remove(dead)) throw new Exception($"buffer {dead.Wl.Handle} destroyed twice");
-            // Kept off the unused list, so a node a test holds is never handed
-            // out again as another buffer; "pool: a dead buffer's node is reused" covers reuse.
+            if (!Live.Remove(dead)) throw new Exception($"buffer {dead} destroyed twice");
+            this[dead].Proxy = 0;
+            // Not freed, so a node a test holds is never handed out again as
+            // another buffer; "node arena: a freed node is reused" covers reuse.
             Destroyed.Add(dead);
         }
     }
 
-    public bool WasDestroyed(ShmBuffer buffer) => Destroyed.Contains(buffer);
+    public bool WasDestroyed(int buffer) => Destroyed.Contains(buffer);
 
-    public static int Count(ShmBuffer? first)
+    public int Busy()
     {
         int n = 0;
-        foreach (var _ in Sll.Each(first)) n++;
+        foreach (int b in Sll.Each(Nodes.Nodes, Pool.First)) if (BufferPool.Busy(this[b])) n++;
         return n;
     }
 
-    /// <summary>Busy buffers of another size than the pool's: retired, to die on release.</summary>
-    public static int Retired(BufferPool pool)
+    /// <summary>Busy buffers of another size than the pool's: retired, to die once released.</summary>
+    public int Retired()
     {
         int n = 0;
-        foreach (var b in Sll.Each(pool.BusyFirst)) if (b.Width != pool.Width || b.Height != pool.Height) n++;
+        foreach (int b in Sll.Each(Nodes.Nodes, Pool.First))
+            if (BufferPool.Busy(this[b]) && (this[b].Width != Pool.Width || this[b].Height != Pool.Height)) n++;
         return n;
     }
 }

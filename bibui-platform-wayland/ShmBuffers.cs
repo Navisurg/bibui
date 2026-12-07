@@ -1,46 +1,33 @@
 using System.Runtime.InteropServices;
 using Bibui.Platform.Wayland.Protocol;
 using Bibui.Core.Draw;
-using Bibui.Stdlib;
 
 namespace Bibui.Platform.Wayland;
 
 /// <summary>
-/// One wl_shm buffer: shared memory the compositor reads, drawn into where it
+/// wl_shm buffers: shared memory the compositor reads, drawn into where it
 /// lies, so a frame is drawn where it is presented from — no copy. BGRA8888
-/// premultiplied is wl_shm's ARGB8888 on a little-endian machine.
-///
-/// <para>A node of a <see cref="BufferPool"/>, whose list is its state. The
-/// pool gives it its size; <see cref="Make"/> gives it a memfd of its own,
-/// shared as a one-buffer wl_shm_pool, so a buffer retired by a resize frees
-/// its memory on its own release without moving any other.</para>
+/// premultiplied is wl_shm's ARGB8888 on a little-endian machine. Each is a
+/// <see cref="WaylandUserData"/> node of a <see cref="BufferPool"/> with a
+/// memfd of its own, shared as a one-buffer wl_shm_pool, so a buffer retired
+/// by a resize frees its memory without moving any other.
 /// </summary>
-internal sealed unsafe class ShmBuffer : IDllClassNode<ShmBuffer>
+internal static unsafe class ShmBuffer
 {
-    public ShmBuffer? Next { get; set; }
-    public ShmBuffer? Prev { get; set; }
+    public static nuint Size(in WaylandUserData buffer) => (nuint)buffer.Width * (nuint)buffer.Height * 4;
 
-    public int Width, Height;
+    public static RasterPixels Pixels(in WaylandUserData buffer) => new(buffer.Map, buffer.Width, buffer.Height, buffer.Width * 4);
 
-    /// <summary>Null and 0 until <see cref="Make"/>, and again after <see cref="Destroy"/>.</summary>
-    public WlBuffer Wl;
-    public nint Map;
-
-    /// <summary>The pool whose node it is, set when the pool hands it out: where its release goes.</summary>
-    public BufferPool Pool = null!;
-
-    // The listener's data, so a release names its node. Freed with the pool (FreeNodes).
-    private GCHandle _self;
-
-    public nuint Size => (nuint)Width * (nuint)Height * 4;
-
-    public RasterPixels Pixels => new(Map, Width, Height, Width * 4);
-
-    /// <summary>Throws when the OS refuses the memory: a failure at the process's boundary.</summary>
-    public static void Make(ShmBuffer buffer, WlShm shm)
+    /// <summary>
+    /// Makes node <paramref name="buffer"/> a wl_shm buffer of its size; its
+    /// release is written into it. Throws when the OS refuses the memory: a
+    /// failure at the process's boundary.
+    /// </summary>
+    public static void Make(NodeArena<WaylandUserData> nodes, int buffer, WlShm shm)
     {
-        int stride = buffer.Width * 4;
-        nuint size = buffer.Size;
+        ref var node = ref nodes.Nodes[buffer];
+        int stride = node.Width * 4;
+        nuint size = Size(node);
 
         int fd = Libc.memfd_create("bibui-wl-shm\0"u8, Libc.MFD_CLOEXEC);
         if (fd < 0) throw new InvalidOperationException($"memfd_create failed: errno {Libc.Errno}");
@@ -52,13 +39,13 @@ internal sealed unsafe class ShmBuffer : IDllClassNode<ShmBuffer>
             if (map == Libc.MAP_FAILED) { map = 0; throw new InvalidOperationException($"mmap failed: errno {Libc.Errno}"); }
 
             // libwayland dups the fd while marshalling create_pool, so ours closes below.
-            var pool = shm.CreatePool(fd, (int)size);
-            var wl = pool.CreateBuffer(0, buffer.Width, buffer.Height, stride, WlShm.Format.Argb8888);
-            pool.Destroy(); // the buffer keeps the memory; the pool object is done
-            if (!buffer._self.IsAllocated) buffer._self = GCHandle.Alloc(buffer);
-            wl.AddListener(ReleaseListener, (void*)GCHandle.ToIntPtr(buffer._self));
-            buffer.Wl = wl;
-            buffer.Map = map;
+            var shmPool = shm.CreatePool(fd, (int)size);
+            var wl = shmPool.CreateBuffer(0, node.Width, node.Height, stride, WlShm.Format.Argb8888);
+            shmPool.Destroy(); // the buffer keeps the memory; the pool object is done
+            wl.AddListener(ReleaseListener, nodes.At(buffer));
+            node.Kind = UserDataKind.Buffer;
+            node.Proxy = wl.Handle;
+            node.Map = map;
         }
         catch
         {
@@ -71,42 +58,17 @@ internal sealed unsafe class ShmBuffer : IDllClassNode<ShmBuffer>
         }
     }
 
-    public static void Destroy(ShmBuffer buffer)
+    public static void Destroy(ref WaylandUserData buffer)
     {
-        if (!buffer.Wl.IsNull) buffer.Wl.Destroy();
-        if (buffer.Map != 0) Libc.munmap(buffer.Map, buffer.Size);
-        buffer.Wl = default;
+        if (buffer.Proxy != 0) new WlBuffer(buffer.Proxy).Destroy();
+        if (buffer.Map != 0) Libc.munmap(buffer.Map, Size(buffer));
+        buffer.Proxy = 0;
         buffer.Map = 0;
     }
 
-    public static void DestroyDead(BufferPool pool)
-    {
-        while (Sll.Pop(ref pool.Dead) is { } dead)
-        {
-            Destroy(dead);
-            Sll.Push(ref pool.Unused, dead);
-        }
-    }
-
-    /// <summary>The pool is going. After <see cref="BufferPool.Clear"/> and <see cref="DestroyDead"/>: every node is unused.</summary>
-    public static void FreeNodes(BufferPool pool)
-    {
-        foreach (var node in Sll.Each(pool.Unused))
-            if (node._self.IsAllocated) node._self.Free();
-        pool.Unused = null;
-    }
-
-    // A retired buffer dies on its release, at once: the compositor has just
-    // said it no longer reads it.
-
     private static readonly WlBuffer.Listener* ReleaseListener = WlBuffer.Listener.Create(new() { Release = &OnRelease });
 
+    // What happened, into its own node: the loop sees the buffer is no longer busy.
     [UnmanagedCallersOnly]
-    private static void OnRelease(void* data, WlBuffer wl)
-    {
-        // Only a made buffer has a listener, and only the pool's Acquire hands one out to make.
-        var buffer = (ShmBuffer)GCHandle.FromIntPtr((nint)data).Target!;
-        BufferPool.Release(buffer.Pool, buffer);
-        DestroyDead(buffer.Pool);
-    }
+    private static void OnRelease(void* data, WlBuffer wl) => ((WaylandUserData*)data)->ReleasedGen++;
 }
