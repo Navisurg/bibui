@@ -20,6 +20,14 @@ All notable changes to bibui are recorded here. The format is based on
   addressing with linear probing; removed keys leave tombstones, which a
   rebuild clears, so a table whose keys come and go stops growing and
   allocates nothing.
+- **`ShelfPacker`** in `Bibui.Stdlib`: the cells of one atlas page, as plain
+  data. Shelves of fixed cell classes (sides in steps of 4 to 32, 8 to 64, 16
+  to 128 and 32 to 255), cell nodes on an arena reused through free lists, a
+  least-recently-used order per class and of shelves. A full page evicts,
+  never fails: a free cell, a new shelf, the class's oldest cell, then the
+  oldest shelf, emptied and given to the class; the evicted owners are
+  reported (`Evicted`) so the caller forgets them. It knows nothing of pixels.
+  The GL renderer's atlas and the managed renderer's will use it (#144).
 - **`runtime.StyleRunsFromRanges` and `StyleRunRoomFromRanges`:** the
   `StyleRun`s a `StyledTextField` breaks and measures its text with, from its
   `TextStyleRange`s, public. An app can lay out, count or measure the field's
