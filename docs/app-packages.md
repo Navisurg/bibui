@@ -63,8 +63,7 @@ references the same version.
 | `Bibui.App.SilkSkiaGl` | Silk (GLFW), OpenGL | Skia, on the GPU | No |
 | `Bibui.App.SilkSkiaCpu` | Silk (GLFW), OpenGL | Skia, on the CPU | No |
 | `Bibui.App.SilkManaged` | Silk (GLFW), OpenGL | bibui's managed rasterizer, on the CPU | No |
-| `Bibui.App.WaylandManaged` | Wayland | bibui's managed rasterizer, on the CPU | Yes |
-| `Bibui.App.WaylandSkiaCpu` | Wayland | Skia, on the CPU | Yes, beside `libSkiaSharp.so` |
+| `Bibui.App.Wayland` | Wayland, EGL and OpenGL | bibui's managed rasterizer, on the CPU | Yes |
 
 Where they differ:
 
@@ -73,16 +72,17 @@ Where they differ:
   shown on the window's GL framebuffer. The runtime paces the loop to the
   monitor's refresh rate; `app.Frame` keeps the window drawing while it is
   resized on Windows and macOS, where the OS holds the loop.
-- **The Wayland packages** talk to the compositor directly, with no GLFW and no
-  GL: the frame is drawn into the window's shared-memory buffers.
-  The compositor's frame callback paces the loop, as vsync would, and a
-  configure or a new scale draws a frame. The compositor groups and themes
-  windows by an application id:
+- **The Wayland package** talks to the compositor directly, with no GLFW and
+  no Silk.NET, and presents through EGL and OpenGL: the managed rasterizer
+  draws the frame on the CPU into memory, which is shown on the window's GL
+  framebuffer as one texture. The compositor's frame callback paces the loop,
+  as vsync would, and a configure or a new scale draws a frame. A hidden
+  window draws nothing until it is shown. The
+  compositor groups and themes windows by an application id:
   `new BibuiAppOptions { AppId = "dev.example.app" }`.
-  Both publish with Native AOT: `WaylandManaged` as one binary with no native
-  dependency beyond libwayland-client, `WaylandSkiaCpu` beside Skia's
-  `libSkiaSharp.so`. The Silk packages run on the JIT: Silk.NET is not
-  trim-safe.
+  It publishes with Native AOT as one binary whose native dependencies are
+  the system's libwayland-client, libwayland-egl, libEGL and libxkbcommon. The
+  Silk packages run on the JIT: Silk.NET is not trim-safe.
 - **There is no `Bibui.App` package for the browser.** `BibuiApp` is a loop
   the app owns (`while (app.WaitForFrame())`), and a page may not block: in the
   browser the frame is handed to `BrowserWindow.Run` and called on
@@ -98,7 +98,7 @@ compiled by three projects that differ only in their package:
 [`samples/counter-gl`](https://github.com/Navisurg/bibui/tree/main/samples/counter-gl)
 (`SilkSkiaGl`), [`samples/counter-cpu`](https://github.com/Navisurg/bibui/tree/main/samples/counter-cpu)
 (`SilkSkiaCpu`) and [`samples/counter-wayland`](https://github.com/Navisurg/bibui/tree/main/samples/counter-wayland)
-(`WaylandManaged`, one Native AOT binary).
+(`Wayland`, one Native AOT binary).
 
 ## The test server
 
@@ -143,9 +143,15 @@ runtime, hands the runtime its `Frame` and events each frame, and tells it when
 to wait. Without input or a frame owed, `GetEvents(wait: true)` blocks; with a
 frame owed, the runtime sleeps until it is due and `GetEvents(wait: false)`
 takes what came meanwhile. A Wayland window paces the loop itself
-(`window.PacesFrames`): its `GetEvents(wait: false)` waits for the compositor's
-frame callback, so the loop does not sleep, and it draws into `window.Cpu`
-between `WaylandWindow.BeginDraw` and `EndDraw`. `window.OnRefresh` is what the
-window calls on a resize: the frame (build and draw), or `runtime.RequestFrame`.
+(`window.PacesFrames`): its `GetEvents(wait: false)` returns once the window
+is ready, when the compositor has answered the last swap's frame callback, so
+the loop does not sleep; a reason that came during `GetEvents(wait: true)` is
+drawn after a `GetEvents(wait: false)` (`if (idle && window.PacesFrames)
+continue;` after the check above). Hidden, it draws nothing and still answers
+the compositor. A renderer draws into
+`window.Gl` (or into a `GlCpuFramebuffer` on it) between
+`WaylandWindow.BeginDraw` and `EndDraw`. `window.OnRefresh` is what the
+window calls on a resize: the frame (build and draw), or `runtime.RequestFrame`
+(always, on Wayland: the loop draws once the window is ready).
 
 More at https://github.com/Navisurg/bibui.

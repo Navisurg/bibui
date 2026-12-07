@@ -341,6 +341,9 @@ internal sealed unsafe class WaylandScaleAndCursor
             case WpCursorShapeManagerV1.InterfaceName:
                 _cursorShapeManager = registry.Bind<WpCursorShapeManagerV1>(name, 1);
                 return true;
+            case WlShm.InterfaceName: // the XCursor theme's buffers, and nothing else of the window's
+                _shm = registry.Bind<WlShm>(name, 1);
+                return true;
             case WlOutput.InterfaceName when version >= WlOutput.Listener.ScaleSince:
                 var wl = registry.Bind<WlOutput>(name, Math.Min(version, 4u));
                 wl.AddListener(OutputListener, Nodes!.At(ScaleState.AddOutput(ref State, Nodes, wl.Handle, name)));
@@ -361,10 +364,9 @@ internal sealed unsafe class WaylandScaleAndCursor
     /// The window's surface exists: listen for its scale, and give it a
     /// viewport. Called once by the host, before the first commit.
     /// </summary>
-    public void Attach(WlCompositor compositor, WlShm shm, WlSurface surface)
+    public void Attach(WlCompositor compositor, WlSurface surface)
     {
         _compositor = compositor;
-        _shm = shm;
         _surface = surface;
         surface.AddListener(SurfaceListener, Data);
         if (!_viewporter.IsNull)
@@ -496,7 +498,6 @@ internal sealed unsafe class WaylandScaleAndCursor
         _viewport = default;
         _surface = default;
         _compositor = default;
-        _shm = default;
         // Every output goes; the window releases their nodes with its arena.
         if (Nodes is not null)
             while (State.First != 0)
@@ -508,6 +509,8 @@ internal sealed unsafe class WaylandScaleAndCursor
         if (!_cursorShapeManager.IsNull) _cursorShapeManager.Destroy();
         if (!_viewporter.IsNull) _viewporter.Destroy();
         if (!_fractionalManager.IsNull) _fractionalManager.Destroy();
+        if (!_shm.IsNull) _shm.DestroyProxy();
+        _shm = default;
         _cursorShapeManager = default;
         _viewporter = default;
         _fractionalManager = default;

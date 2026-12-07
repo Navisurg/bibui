@@ -5,9 +5,9 @@
 //   dotnet run --project tests/wayland-hello -c Release -- --first-frame
 //                                                                    # headless: one frame, then exits (CI's start-up check)
 //
-// No GLFW, no GL: libwayland-client, an xdg-shell toplevel, and frames drawn on
-// the CPU by the managed rasterizer straight into wl_shm buffers, put together
-// by Bibui.App.WaylandManaged. Input
+// No GLFW, no Silk.NET, no Skia: libwayland-client, an xdg-shell toplevel, and
+// frames drawn on the CPU by the managed rasterizer and shown through EGL as one
+// GL texture, put together by Bibui.App.Wayland. Input
 // is live: the switch, the button and the text field take the pointer and
 // keyboard, and the pad at the bottom shows what the host delivered — pointer
 // position, buttons, wheel travel, and the modifiers the last event carried. HiDPI and cursors are
@@ -48,7 +48,7 @@ void Build()
     runtime.BeginParent(page);
     runtime.Text("Hello from raw Wayland", ComponentSize.Xxl, TextColor.Primary, weight: FontWeight.Bold);
     runtime.Gap(16f);
-    runtime.Text("wl_shm buffers, CPU raster, frame-callback pacing, xkbcommon input. No GLFW, no GL.",
+    runtime.Text("EGL presentation, CPU raster shown as a GL texture, frame-callback pacing, xkbcommon input. No GLFW, no Skia.",
         textColor: TextColor.Secondary);
     runtime.Gap(16f);
 

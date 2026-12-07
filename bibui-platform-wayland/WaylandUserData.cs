@@ -7,7 +7,6 @@ namespace Bibui.Platform.Wayland;
 internal enum UserDataKind
 {
     None,
-    Buffer,
     Output,
     Offer,
     Source,
@@ -28,8 +27,8 @@ internal struct PendingFds
 }
 
 /// <summary>
-/// A Wayland object the platform tracks: a buffer, an output, an offer or our
-/// data source. One fat node with a <see cref="Kind"/> and the fields each
+/// A Wayland object the platform tracks: an output, an offer or our data
+/// source. One fat node with a <see cref="Kind"/> and the fields each
 /// kind uses (rule C3). The nodes live on the window's
 /// <see cref="NodeArena{T}"/>, and an object's listener data is its node's
 /// address.
@@ -56,13 +55,7 @@ internal struct WaylandUserData : IDllNode<WaylandUserData>
     // ── Every kind (loop) ──
     public int Next, Prev;
     public UserDataKind Kind;
-    public nint Proxy; // the wl_buffer, wl_output, wl_data_offer or wl_data_source
-
-    // ── Buffer ──
-    public int Width, Height; // loop
-    public nint Map;          // loop
-    public uint SubmittedGen; // loop: bumped as it attaches the buffer
-    public uint ReleasedGen;  // callback: wl_buffer.release. Busy while the two differ.
+    public nint Proxy; // the wl_output, wl_data_offer or wl_data_source
 
     // ── Output ──
     public uint Name;          // loop: the registry's, which a global's removal names

@@ -44,7 +44,7 @@ public sealed class SkiaCpuRenderer : IDisposable
 
     /// <summary>
     /// Draws <paramref name="target"/>'s pixels from <paramref name="list"/>:
-    /// BGRA8888 premultiplied memory the caller owns, a <c>wl_shm</c> buffer or a
+    /// BGRA8888 premultiplied memory the caller owns, a <c>GlCpuFramebuffer</c>'s or a
     /// test's array.
     /// </summary>
     public void Draw(DrawList list, RasterPixels target)
