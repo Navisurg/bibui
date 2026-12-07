@@ -2,8 +2,9 @@
   <!-- nuget.org metadata of a public package: URLs, icon, README, base tags. -->
   <Import Project="../packaging/PublicPackage.props" />
 
-  <!-- A window host on raw Wayland through libwayland-client,
-       with no GLFW, no GL and no Silk.NET windowing of its own. Linux only. -->
+  <!-- A window host on raw Wayland through libwayland-client, presenting
+       through EGL (libEGL, libwayland-egl) and OpenGL: no GLFW, no Silk.NET,
+       no Skia. Linux only. -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <AssemblyName>Bibui.Platform.Wayland</AssemblyName>
@@ -14,16 +15,16 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <IsAotCompatible>true</IsAotCompatible>
     <PackageId>Bibui.Platform.Wayland</PackageId>
-    <Description>Bibui window host for Wayland compositors: xdg-shell toplevel, wl_shm buffers, frame-callback pacing.</Description>
+    <Description>Bibui window host for Wayland compositors: xdg-shell toplevel, frames presented through EGL and OpenGL, frame-callback pacing.</Description>
     <PackageTags>$(PackageTags);window;wayland;aot</PackageTags>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <IsPackable>true</IsPackable>
   </PropertyGroup>
   <ItemGroup>
-    <!-- BibuiRuntime, WindowInput and CpuTarget. The window uses no Silk.NET
-         and no SkiaSharp type: the app's renderer draws into its shm buffer
-         through window.Cpu. -->
+    <!-- The window's vocabulary (WindowEvent, WindowFrame, OSWindow). -->
     <ProjectReference Include="../bibui-core/bibui-core.csproj" />
+    <!-- GlTarget: the window's GL framebuffer, for a renderer on it. -->
+    <ProjectReference Include="../bibui-gl/bibui-gl.csproj" />
     <!-- The arena and scratch arena: memory for native calls (rules M4, M6). -->
     <ProjectReference Include="../bibui-stdlib/bibui-stdlib.csproj" />
   </ItemGroup>

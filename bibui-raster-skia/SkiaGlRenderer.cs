@@ -1,7 +1,6 @@
 using Bibui.Core.Draw;
 using Bibui.Gl;
 using SkiaSharp;
-using Silk.NET.OpenGL;
 
 namespace Bibui.Raster.Skia;
 
@@ -41,11 +40,11 @@ public sealed class SkiaGlRenderer : IDisposable
     {
         ArgumentNullException.ThrowIfNull(target);
         (_target, _gpu) = (target, gpu);
-        _gl = GL.GetApi(target.GetProcAddress);
+        _gl = GlFunctions.FromTarget(target);
     }
 
     private readonly GlTarget _target;
-    private readonly GL _gl;
+    private readonly GlFunctions _gl;
     private readonly SkiaOps _ops = new();
 
     // Skia's GPU context on the target's GL context, and the surface over its
@@ -64,8 +63,9 @@ public sealed class SkiaGlRenderer : IDisposable
 
     private static GRContext? GpuContext(GlTarget target)
     {
-        var get = target.GetProcAddress;
-        using var gl = GRGlInterface.Create(name => get(name));
+        // Skia loads its own GL functions, through the same loader as ours: once,
+        // here, so the lambda and the names it is asked are made once per renderer.
+        using var gl = GRGlInterface.Create(name => GlFunctions.ProcAddress(target, name));
         if (gl is null) return null;
         var context = GRContext.CreateGl(gl);
         // Bounded: a long-running window would otherwise grow toward Skia's
@@ -122,7 +122,7 @@ public sealed class SkiaGlRenderer : IDisposable
         _gpu.ResetContext();
         var info = SkiaOps.Info(format, width, height);
         using var backend = new GRBackendTexture(width, height, false,
-            new GRGlTextureInfo((uint)TextureTarget.Texture2D, texture.GlTexture, (uint)GlTextures.InternalFormat(format)));
+            new GRGlTextureInfo(GlFunctions.GL_TEXTURE_2D, texture.GlTexture, GlTextures.InternalFormat(format)));
         texture.Image = SKImage.FromTexture(_gpu, backend, GRSurfaceOrigin.TopLeft, info.ColorType, info.AlphaType)
             ?? throw new InvalidOperationException($"Skia took no {format} image over GL texture {texture.GlTexture}.");
         return _ops.Textures.Add(texture);

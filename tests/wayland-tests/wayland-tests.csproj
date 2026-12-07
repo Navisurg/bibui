@@ -1,8 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- Headless tests for the Wayland route: the generator and the
+  <!-- Headless tests for the Wayland route: the generators and the
        host's logic. Nothing here opens a window. Tests that need the
-       installed protocol XML, libwayland-client or python3 report SKIP when
-       the machine has none. -->
+       installed protocol XML, libwayland-client, libEGL or python3 report
+       SKIP when the machine has none. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
@@ -19,5 +19,6 @@
     <ProjectReference Include="../../bibui-raster-skia/bibui-raster-skia.csproj" />
     <ProjectReference Include="../../bibui-platform-wayland/bibui-platform-wayland.csproj" />
     <ProjectReference Include="../../tools/wayland-scanner/wayland-scanner.csproj" />
+    <ProjectReference Include="../../tools/khronos-scanner/khronos-scanner.csproj" />
   </ItemGroup>
 </Project>

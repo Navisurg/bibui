@@ -32,8 +32,10 @@ present.
 
 ## In a window
 
-- **Present.** The Wayland window is drawn into a shared-memory buffer, so presenting
-  costs 0.01–0.03 ms and needs no GL upload or readback. On the GPU path the CPU
+- **Present.** These figures were measured when the Wayland window was drawn
+  into a shared-memory buffer, where presenting cost 0.01–0.03 ms. It now
+  presents through EGL, uploading the CPU frame into one GL texture each frame,
+  and has not been re-measured by this method. On the GPU path the CPU
   side of a 600-button frame is about 5.5 ms p50, which records the frame and
   flushes it.
 - **Pacing.** Wayland frame callbacks give an even 16.67 ms interval. The GLFW

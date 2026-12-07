@@ -2,7 +2,7 @@
   <!-- Zenith, an observatory console, the showcase of what bibui can do.
        Its window and renderer are a Bibui.App package, chosen at build time
        (-p:App=..., ../BibuiApp.props; see Program.cs for the commands).
-       -p:App=WaylandManaged publishes with Native AOT, with no Silk or Skia in
+       -p:App=Wayland publishes with Native AOT, with no Silk or Skia in
        the binary. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>

@@ -105,11 +105,10 @@ but you may reference any of the below builtin app packages instead of
 | `Bibui.App.SilkSkiaGl` | Silk (GLFW) | Skia on the GPU (OpenGL) | No, JIT only for now |
 | `Bibui.App.SilkSkiaCpu` | Silk (GLFW) | Skia on the CPU | No, JIT only for now |
 | `Bibui.App.SilkManaged` | Silk (GLFW) | managed rasterizer, on the CPU | No, JIT only for now |
-| `Bibui.App.WaylandManaged` | Wayland | managed rasterizer, on the CPU | Yes |
-| `Bibui.App.WaylandSkiaCpu` | Wayland | Skia on the CPU | Yes, beside `libSkiaSharp.so` |
+| `Bibui.App.Wayland` | Wayland, presented through EGL | managed rasterizer, on the CPU, shown as a GL texture | Yes |
 
 ```bash
-dotnet add package Bibui.App.WaylandManaged   # no third-party NuGet dependencies, and Native AOT
+dotnet add package Bibui.App.Wayland   # no third-party NuGet dependencies, and Native AOT
 ```
 
 An app that publishes with Native AOT references a Wayland app package this
@@ -191,9 +190,9 @@ decides which other dependencies it needs. In every case the dependency tree is 
 |---|---|---|
 | `Bibui.Core` | `System.IO.Hashing` | `libfreetype6`, `libharfbuzz0b` (text) |
 | `Bibui.Raster.Skia` | `SkiaSharp` (with its Linux native assets), `Bibui.Gl` | `libfontconfig1` |
-| `Bibui.Gl` | `Silk.NET.OpenGL` (the GL binding only) | an OpenGL driver |
+| `Bibui.Gl` | none (`Bibui.Stdlib`): its GL bindings are its own, generated from Khronos' registry | an OpenGL driver |
 | `Bibui.Platform.Silk` | `Silk.NET` windowing, input and OpenGL (GLFW), `Bibui.Gl`, `TextCopy` | an OpenGL driver; GLFW itself ships with Silk.NET |
-| `Bibui.Platform.Wayland` | none (`Bibui.Stdlib`) | `libwayland-client`, `libwayland-cursor`, `libxkbcommon` |
+| `Bibui.Platform.Wayland` | none (`Bibui.Stdlib`, `Bibui.Gl`) | `libwayland-client`, `libwayland-egl`, `libEGL` (EGL 1.5 and desktop OpenGL 3.3, as Mesa has), `libwayland-cursor`, `libxkbcommon` |
 | `Bibui.Platform.Portal` | none | none: it speaks D-Bus to the session bus itself; the file chooser needs `xdg-desktop-portal` and a backend |
 | `Bibui.Imaging` | none | `libturbojpeg`, `libwebp7`, loaded on the first JPEG or WebP decode; without them an app still starts and PNG still decodes |
 | `Bibui.Platform.Browser` | none | none: FreeType and HarfBuzz ship inside it, built for the browser; building an app needs the `wasm-tools` workload |

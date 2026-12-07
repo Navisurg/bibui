@@ -5,7 +5,8 @@
 //   dotnet run --project tests/wayland-tests -c Release -- --dump-tables FILE
 //       writes the live wl_interface tables for tools/wayland-scanner/check_tables.py
 //
-// No test opens a window or connects to a compositor.
+// No test opens a window. The live probes connect to the session's compositor
+// when there is one; the EGL test makes a surfaceless display where libEGL loads.
 
 using Bibui.WaylandTests;
 
@@ -23,6 +24,8 @@ HostTests.Register(t);
 ClipboardTests.Register(t);
 InputTests.Register(t);
 ScaleTests.Register(t);
+EglTests.Register(t);
+KhronosScannerTests.Register(t);
 return t.Finish();
 
 namespace Bibui.WaylandTests

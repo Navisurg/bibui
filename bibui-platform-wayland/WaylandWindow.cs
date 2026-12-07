@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Bibui.Core;
+using Bibui.Gl;
 using Bibui.Platform.Wayland.Protocol;
 using Bibui.Core.Runtime.Platform;
 using Bibui.Stdlib;
@@ -60,12 +61,9 @@ public sealed record WaylandHostOptions
     /// <summary>Minimum logical height the compositor may give the window.</summary>
     public int MinHeight { get; init; } = 160;
 
-    /// <summary>Buffers in rotation: 2 is double buffering, 3 (the default) triple.</summary>
-    public int Buffers { get; init; } = 3;
-
     /// <summary>
     /// How long <see cref="WaylandWindow.GetEvents"/> waits for the compositor's
-    /// frame callback, or for a buffer to come back, before drawing anyway. A
+    /// frame callback before drawing anyway. A
     /// compositor sends no frame callbacks to a window it is not showing
     /// (another workspace); the bound keeps the loop from stalling on one, at
     /// the cost of drawing a hidden window this often while it animates.
@@ -75,26 +73,26 @@ public sealed record WaylandHostOptions
 
 /// <summary>
 /// A window on raw Wayland: libwayland-client and the generated bindings, an
-/// xdg-shell toplevel, and frames drawn on the CPU straight into wl_shm
-/// buffers. No GLFW, no GL, no Silk.NET windowing. Linux under a Wayland
-/// compositor only (Hyprland is the one it is built for). It knows no runtime:
-/// the loop hands the runtime <see cref="Frame"/> and <see cref="Events"/>, and
-/// wires <see cref="Wake"/> and the clipboard to it.
+/// xdg-shell toplevel, and frames presented on the GPU through EGL and OpenGL.
+/// No GLFW, no Silk.NET, no Skia. Linux under a Wayland compositor only
+/// (Hyprland is the one it is built for). It knows no runtime: the loop hands
+/// the runtime <see cref="Frame"/> and <see cref="Events"/>, and wires
+/// <see cref="Wake"/> and the clipboard to it.
 ///
 /// <list type="bullet">
-/// <item><b>Drawing</b>: <see cref="Cpu"/> holds a free shm buffer from
-/// <see cref="BeginDraw"/> to <see cref="EndDraw"/>; a renderer bound to it
-/// (<c>new ManagedRenderer(window.Cpu)</c>) draws there, with no copy.
-/// <c>EndDraw</c> attaches it, damages it whole, and commits it with a frame
-/// callback, whether or not the renderer repainted all of it.</item>
+/// <item><b>Drawing</b>: <see cref="Gl"/> is the window's GL framebuffer, on
+/// an EGL context made with the window (<see cref="EglWindow"/>). A renderer
+/// bound to it draws there between <see cref="BeginDraw"/> (the context
+/// current, the framebuffer its size now) and <see cref="EndDraw"/> (the
+/// swap, which attaches the driver's buffer and commits). A renderer that
+/// draws on the CPU draws into <c>Bibui.Gl</c>'s <c>GlCpuFramebuffer</c>,
+/// which shows its memory on <see cref="Gl"/> as one texture.</item>
 /// <item><b>Pacing</b>: <see cref="GetEvents"/> without waiting waits for the
 /// previous frame's callback, so the compositor sets the frame rate, as vsync
-/// would (<see cref="PacesFrames"/>). A pending configure skips the wait: a
-/// resize is drawn at once. <see cref="Frame"/>'s refresh rate is the output's
-/// the window is on.</item>
-/// <item><b>Buffers</b>: triple-buffered by default, each tracked from commit
-/// to wl_buffer.release (<see cref="BufferPool"/>); a resize retires
-/// the old ones as the compositor lets go of them.</item>
+/// would (<see cref="PacesFrames"/>). The swap interval is 0, so the swap
+/// itself never waits. A pending configure skips the wait: a resize is drawn
+/// at once. <see cref="Frame"/>'s refresh rate is the output's the window is
+/// on.</item>
 /// <item><b>Configure</b>: the xdg handshake is state
 /// (<see cref="ToplevelConfigure"/>); the new size is in <see cref="Frame"/>,
 /// <see cref="OnRefresh"/> draws it, and the serial is acked just before the
@@ -117,7 +115,8 @@ public sealed record WaylandHostOptions
 /// using var window = WaylandWindow.Open(new("My app", 960, 640));
 /// runtime.OS = window.OS;
 /// window.OnRefresh = runtime.RequestFrame;
-/// using var managed = new ManagedRenderer(window.Cpu);
+/// using var shown = new GlCpuFramebuffer(window.Gl);
+/// using var managed = new ManagedRenderer(shown.Cpu);
 /// while (!window.IsClosing)
 /// {
 ///     bool idle = runtime.FramesRequested == 0 &amp;&amp; window.Events.Count == 0;
@@ -128,7 +127,9 @@ public sealed record WaylandHostOptions
 ///     // ... build ...
 ///     runtime.EndBuild();
 ///     WaylandWindow.BeginDraw(window);
+///     shown.BeginDraw();
 ///     managed.Draw(runtime.DrawList);
+///     shown.EndDraw();
 ///     WaylandWindow.EndDraw(window);
 /// }
 /// </code>
@@ -142,15 +143,16 @@ public sealed unsafe class WaylandWindow : IDisposable
     private readonly WaylandHostOptions _options;
 
     /// <summary>
-    /// The shm buffer this frame is drawn into, from <see cref="BeginDraw"/>
-    /// to <see cref="EndDraw"/>: for a renderer bound to it. Buffers are
-    /// in rotation, so it holds a different one from frame to frame.
+    /// The window's GL framebuffer (the default one, 0), on its EGL context: for
+    /// a renderer bound to it. Its loader is libEGL's <c>eglGetProcAddress</c>;
+    /// <see cref="BeginDraw"/> keeps its size the framebuffer's. Set by
+    /// <see cref="Open(PlatformWindowOptions, WaylandHostOptions?)"/>.
     /// </summary>
-    public Bibui.Core.Draw.CpuTarget Cpu { get; } = new();
+    public readonly GlTarget Gl = new();
 
-    // The buffer Cpu points at, between BeginDraw and EndDraw; 0 when every
-    // buffer was the compositor's and Cpu points at memory nothing shows.
-    private int _drawing;
+    // The window's EGL objects: made by Open once the first configure has
+    // sized the window, destroyed by Dispose before the surface. The loop's.
+    private EglWindow _egl;
 
     /// <summary>
     /// What the keyboard and mouse did since the last frame, in order, handed over
@@ -163,7 +165,6 @@ public sealed unsafe class WaylandWindow : IDisposable
     private nint _display;
     private WlRegistry _registry;
     private WlCompositor _compositor;
-    private WlShm _shm;
     private XdgWmBase _wmBase;
     private ZxdgDecorationManagerV1 _decorationManager;
 
@@ -174,11 +175,10 @@ public sealed unsafe class WaylandWindow : IDisposable
     private ZxdgToplevelDecorationV1 _decoration;
     private WlCallback _frameCallback;
 
-    // Every Wayland object the platform tracks (buffers, outputs, offers, our
-    // source) is a node on this arena, from connecting to Dispose; its
-    // listener data is its node's address. Null without a connection.
+    // Every Wayland object the platform tracks (outputs, offers, our source)
+    // is a node on this arena, from connecting to Dispose; its listener data
+    // is its node's address. Null without a connection.
     private NodeArena<WaylandUserData>? _nodes;
-    private BufferPool _pool;
 
     // The platform's worker: serves the clipboard's sends off this loop. Made
     // when the window connects, stopped by Dispose.
@@ -189,8 +189,8 @@ public sealed unsafe class WaylandWindow : IDisposable
     private uint? _ackSerial;
     private int _logicalW, _logicalH;
 
-    // A frame the window owes: a configure to answer, a new size or scale, a
-    // frame that found no buffer free. OnRefresh is called for it from GetEvents.
+    // A frame the window owes: a configure to answer, a new size or scale.
+    // OnRefresh is called for it from GetEvents.
     private bool _redraw;
     private PartHandles _handles;
     private int _wakeFd = -1;
@@ -211,7 +211,6 @@ public sealed unsafe class WaylandWindow : IDisposable
     internal WaylandWindow(WaylandHostOptions? options = null)
     {
         _options = options ?? new WaylandHostOptions();
-        if (_options.Buffers is < 2 or > 4) throw new ArgumentOutOfRangeException(nameof(options), "Buffers must be 2, 3 or 4");
         // Input adds to the queue, and tells the cursor of its pointer's life and enters.
         _input = new WaylandInput(_queue, _scale);
         OS = new OSWindow
@@ -240,11 +239,16 @@ public sealed unsafe class WaylandWindow : IDisposable
     /// </summary>
     internal uint LastInputSerial => _input.LastSerial;
 
-    /// <summary>True when this process can reach a Wayland compositor: libwayland-client loads and WAYLAND_DISPLAY is set.</summary>
+    /// <summary>
+    /// True when this process can reach a Wayland compositor and present on it:
+    /// WAYLAND_DISPLAY is set, and libwayland-client, libwayland-egl and libEGL
+    /// load. Whether EGL has what the window needs is checked when it opens.
+    /// </summary>
     public static bool IsSupported =>
         OperatingSystem.IsLinux()
         && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"))
-        && WaylandNative.IsAvailable;
+        && WaylandNative.IsAvailable
+        && EglWindow.IsAvailable;
 
     /// <summary>Framebuffer size in physical px.</summary>
     public int FramebufferWidth => FramebufferSize(_logicalW, _logicalH, _scale120).W;
@@ -270,8 +274,8 @@ public sealed unsafe class WaylandWindow : IDisposable
 
     /// <summary>
     /// Called from <see cref="GetEvents"/> when the window must be drawn without
-    /// input asking: a configure to answer, a new size or scale, a frame that was
-    /// drawn and not shown. The app's frame, or a request for one
+    /// input asking: a configure to answer, a new size or scale. The app's
+    /// frame, or a request for one
     /// (<c>runtime.RequestFrame</c>).
     /// </summary>
     public Action? OnRefresh { get; set; }
@@ -341,7 +345,6 @@ public sealed unsafe class WaylandWindow : IDisposable
         // The stores, before the registry announces outputs; the worker, before a copy can reach the session.
         // 64 MiB of address space, a few KiB touched: only touched pages are committed.
         _nodes = new NodeArena<WaylandUserData>(64 << 20);
-        _pool = new BufferPool { Depth = _options.Buffers, MaxExtra = 2 };
         _scale.Nodes = _nodes;
         _clipboard.Nodes = _nodes;
         _worker = WaylandWorker.Make();
@@ -351,11 +354,11 @@ public sealed unsafe class WaylandWindow : IDisposable
         _registry = new WlDisplay(_display).GetRegistry();
         _registry.AddListener(RegistryListener, data);
         Roundtrip(); // globals → binds
-        if (_compositor.IsNull || _shm.IsNull || _wmBase.IsNull)
-            throw new InvalidOperationException("The compositor lacks wl_compositor, wl_shm or xdg_wm_base.");
+        if (_compositor.IsNull || _wmBase.IsNull)
+            throw new InvalidOperationException("The compositor lacks wl_compositor or xdg_wm_base.");
 
         _surface = _compositor.CreateSurface();
-        _scale.Attach(_compositor, _shm, _surface); // scale listeners and the viewport
+        _scale.Attach(_compositor, _surface); // scale listeners and the viewport
         _xdgSurface = _wmBase.GetXdgSurface(_surface);
         _xdgSurface.AddListener(XdgSurfaceListener, data);
         _toplevel = _xdgSurface.GetToplevel();
@@ -387,6 +390,15 @@ public sealed unsafe class WaylandWindow : IDisposable
             Pump(100);
         }
         ApplyConfigure();
+
+        // EGL on the surface, at the size the configure gave: nothing is
+        // attached until the first swap. Checked here, once: a machine whose
+        // EGL lacks what the window needs fails at this entry, saying what.
+        _egl = EglWindow.Open(_display, _surface, FramebufferWidth, FramebufferHeight);
+        Gl.GetProcAddress = EglWindow.Loader();
+        Gl.Framebuffer = 0;
+        Gl.StencilBits = 0;
+        (Gl.Width, Gl.Height) = (_egl.Width, _egl.Height);
     }
 
     /// <summary>Destroys the window and disconnects from the compositor.</summary>
@@ -397,12 +409,9 @@ public sealed unsafe class WaylandWindow : IDisposable
         {
             if (_display != 0)
             {
-                // Every buffer goes, busy or not: the surface is going away.
-                for (int b; _nodes is not null && (b = _pool.First) != 0;)
-                {
-                    Dll.Remove(_nodes.Nodes, ref _pool.First, ref _pool.Last, b);
-                    ShmBuffer.Destroy(ref _nodes.Nodes[b]);
-                }
+                // EGL goes before the surface it is on. Whatever was made on its
+                // context (a renderer's textures) went before the window did.
+                EglWindow.Destroy(ref _egl);
                 if (!_frameCallback.IsNull) _frameCallback.DestroyProxy();
                 if (!_decoration.IsNull) _decoration.Destroy();
                 if (!_toplevel.IsNull) _toplevel.Destroy();
@@ -413,7 +422,6 @@ public sealed unsafe class WaylandWindow : IDisposable
                 _scale.Destroy();
                 if (!_decorationManager.IsNull) _decorationManager.Destroy();
                 if (!_wmBase.IsNull) _wmBase.Destroy();
-                if (!_shm.IsNull) _shm.DestroyProxy();
                 if (!_compositor.IsNull) _compositor.DestroyProxy();
                 if (!_registry.IsNull) _registry.DestroyProxy();
                 WaylandNative.wl_display_flush(_display);
@@ -423,20 +431,19 @@ public sealed unsafe class WaylandWindow : IDisposable
         finally
         {
             _display = 0;
-            _drawing = 0;
+            _egl = default;
+            (Gl.GetProcAddress, Gl.Width, Gl.Height) = (0, 0, 0);
             // Text copied without a connection is the clipboard's; with one, the worker's until it stops.
             _clipboard.Disown();
             if (_worker is not null) WaylandWorker.Stop(_worker);
             _clipboard.Worker = _worker = null;
             _clipboard.Nodes = null;
             _scale.Nodes = null;
-            _pool = default;
             _nodes?.Release();
             _nodes = null;
             _frameCallback = default; _decoration = default; _toplevel = default; _xdgSurface = default; _surface = default;
-            _decorationManager = default; _wmBase = default; _shm = default; _compositor = default; _registry = default;
+            _decorationManager = default; _wmBase = default; _compositor = default; _registry = default;
             _ackSerial = null;
-            UnmapUnshown();
             _clipboard.Arena.Release();
             _clipboard.Arena = default;
             PartHandles.Free(ref _handles);
@@ -491,7 +498,7 @@ public sealed unsafe class WaylandWindow : IDisposable
         Wake();
     }
 
-    // ── A frame's buffer ─────────────────────────────────────────────────────
+    // ── A frame ──────────────────────────────────────────────────────────────
 
     /// <summary>
     /// Waits until the compositor wants a frame, and takes a configure that came
@@ -500,13 +507,13 @@ public sealed unsafe class WaylandWindow : IDisposable
     /// </summary>
     private void WaitForCompositor()
     {
-        if (_display == 0 || _closing || _nodes is null || !_configure.EverConfigured) return;
+        if (_display == 0 || _closing || !_configure.EverConfigured) return;
 
         // Pace: draw when the compositor wants a frame. A configure waiting to
         // be acked does not wait — the new size should appear at once.
         if (!_frameCallback.IsNull && _ackSerial is null)
         {
-            WaitFor(Until.FrameCallback);
+            WaitFor();
             ApplyConfigure();
             if (!_frameCallback.IsNull)
             {
@@ -519,100 +526,22 @@ public sealed unsafe class WaylandWindow : IDisposable
     }
 
     /// <summary>
-    /// Takes a free buffer and points <see cref="Cpu"/> at it. When every buffer
-    /// is still the compositor's (or the window is closing), <see cref="Cpu"/> is
-    /// memory of the window's own that nothing shows, the commit is skipped, and
-    /// the window owes a frame again (<see cref="OnRefresh"/>): the frame is drawn,
-    /// never dropped half-way.
+    /// Shows what was drawn into <see cref="Gl"/>: acks a configure, asks for
+    /// the next frame callback, and swaps, which attaches the driver's buffer,
+    /// damages it and commits the surface with all of that. Nothing without
+    /// EGL (closed, or never opened).
     /// </summary>
-    internal void AcquireBuffer()
+    internal void Present()
     {
-        _drawing = _nodes is null || _closing ? 0 : Acquire(_pool.Depth);
-        if (_drawing == 0 && _nodes is not null && !_closing)
-        {
-            WaitFor(Until.FreeBuffer);
-            _drawing = Acquire(_pool.Depth + _pool.MaxExtra);
-        }
-        if (_closing) _drawing = 0;
-        if (_drawing == 0)
-        {
-            Cpu.Pixels = Unshown(FramebufferWidth, FramebufferHeight);
-            _redraw = true;
-            return;
-        }
-        Cpu.Pixels = ShmBuffer.Pixels(_nodes!.Nodes[_drawing]);
-    }
-
-    // A free buffer of the frame's size; else, while fewer than most of that
-    // size are busy, a new one; else 0. Retired buffers the compositor has let
-    // go of are destroyed on the way.
-    private int Acquire(int most)
-    {
-        var nodes = _nodes!;
-        int buffer = BufferPool.Acquire(ref _pool, nodes.Nodes, FramebufferWidth, FramebufferHeight);
-        for (int retired; (retired = BufferPool.TakeRetired(ref _pool, nodes.Nodes)) != 0;)
-        {
-            ShmBuffer.Destroy(ref nodes.Nodes[retired]);
-            nodes.Delete(retired);
-        }
-        if (buffer != 0 || !BufferPool.MayMake(ref _pool, nodes.Nodes, most)) return buffer;
-        buffer = nodes.New();
-        (nodes.Nodes[buffer].Width, nodes.Nodes[buffer].Height) = (_pool.Width, _pool.Height);
-        try { ShmBuffer.Make(nodes, buffer, _shm); }
-        catch { nodes.Delete(buffer); throw; }
-        BufferPool.Made(ref _pool, nodes.Nodes, buffer);
-        return buffer;
-    }
-
-    // Memory the size of a frame that is drawn into and not shown: what a
-    // renderer gets when no buffer is free. Mapped per frame size, unmapped
-    // with the window; the GC never sees it.
-    private nint _unshownMap;
-    private nuint _unshownSize;
-    private Bibui.Core.Draw.RasterPixels Unshown(int w, int h)
-    {
-        w = Math.Max(1, w); h = Math.Max(1, h);
-        nuint size = (nuint)w * (nuint)h * 4;
-        if (size != _unshownSize)
-        {
-            UnmapUnshown();
-            nint map = Libc.mmap(0, size, Libc.PROT_READ | Libc.PROT_WRITE, Libc.MAP_PRIVATE | Libc.MAP_ANONYMOUS, -1, 0);
-            if (map == Libc.MAP_FAILED) throw new InvalidOperationException($"mmap failed: errno {Libc.Errno}");
-            _unshownMap = map;
-            _unshownSize = size;
-        }
-        return new Bibui.Core.Draw.RasterPixels(_unshownMap, w, h, w * 4);
-    }
-
-    private void UnmapUnshown()
-    {
-        if (_unshownMap != 0) Libc.munmap(_unshownMap, _unshownSize);
-        _unshownMap = 0;
-        _unshownSize = 0;
-    }
-
-
-    /// <summary>Shows the buffer <see cref="AcquireBuffer"/> took: acks a configure, attaches, damages and commits. Nothing when it took none.</summary>
-    internal void Commit()
-    {
-        int drawn = _drawing;
-        if (drawn == 0 || _display == 0 || _nodes is null) return;
-        _drawing = 0;
-        ref var buffer = ref _nodes.Nodes[drawn];
+        if (_display == 0 || _egl.Surface == 0) return;
         if (_ackSerial is uint serial)
         {
             _xdgSurface.AckConfigure(serial);
             _ackSerial = null;
         }
-        _surface.Attach(new WlBuffer(buffer.Proxy), 0, 0);
-        // The whole buffer is damaged on every commit. The compositor's copy
-        // of it costs less than finding which pixels changed would.
-        if (_surface.Version >= WlSurface.DamageBufferSince) _surface.DamageBuffer(0, 0, buffer.Width, buffer.Height);
-        else _surface.Damage(0, 0, _logicalW, _logicalH);
         _frameCallback = _surface.Frame();
         _frameCallback.AddListener(FrameListener, PartHandles.Data(_handles.Window));
-        _surface.Commit();
-        BufferPool.Submit(ref _pool, _nodes.Nodes, drawn);
+        EglWindow.Swap(_egl);
         WaylandNative.wl_display_flush(_display);
     }
 
@@ -703,20 +632,11 @@ public sealed unsafe class WaylandWindow : IDisposable
         }
     }
 
-    // What WaitFor waits for, besides the window closing: Reached says when.
-    private enum Until { FrameCallback, FreeBuffer }
-
-    private bool Reached(Until until) => _closing || until switch
-    {
-        Until.FrameCallback => _frameCallback.IsNull || _configure.HasPending,
-        _ => _nodes is null || BufferPool.Acquire(ref _pool, _nodes.Nodes, FramebufferWidth, FramebufferHeight) != 0,
-    };
-
-    /// <summary>Dispatches until <paramref name="until"/> is reached or <see cref="WaylandHostOptions.FrameWait"/> has passed.</summary>
-    private void WaitFor(Until until)
+    /// <summary>Dispatches until the frame callback is done, a configure is pending or the window closes, or <see cref="WaylandHostOptions.FrameWait"/> has passed.</summary>
+    private void WaitFor()
     {
         long deadline = Stopwatch.GetTimestamp() + (long)(_options.FrameWait.TotalSeconds * Stopwatch.Frequency);
-        while (!Reached(until))
+        while (!_closing && !_frameCallback.IsNull && !_configure.HasPending)
         {
             long left = (deadline - Stopwatch.GetTimestamp()) * 1000 / Stopwatch.Frequency;
             if (left <= 0) return;
@@ -763,9 +683,6 @@ public sealed unsafe class WaylandWindow : IDisposable
             {
                 case WlCompositor.InterfaceName:
                     h._compositor = registry.Bind<WlCompositor>(name, Math.Min(version, 6u));
-                    return;
-                case WlShm.InterfaceName:
-                    h._shm = registry.Bind<WlShm>(name, 1);
                     return;
                 case XdgWmBase.InterfaceName:
                     h._wmBase = registry.Bind<XdgWmBase>(name, Math.Min(version, XdgWmBase.InterfaceVersion));
@@ -837,11 +754,16 @@ public sealed unsafe class WaylandWindow : IDisposable
     }
 
     /// <summary>
-    /// Points <see cref="Cpu"/> at a free <c>wl_shm</c> buffer, to draw this
-    /// frame into: after the build, before the renderer draws.
+    /// Makes the window's GL context current and <see cref="Gl"/> the
+    /// framebuffer's size now, to draw this frame into: after the build, before
+    /// the renderer draws.
     /// </summary>
-    public static void BeginDraw(WaylandWindow window) => window.AcquireBuffer();
+    public static void BeginDraw(WaylandWindow window)
+    {
+        EglWindow.BeginDraw(ref window._egl, window.FramebufferWidth, window.FramebufferHeight);
+        (window.Gl.Width, window.Gl.Height) = (window._egl.Width, window._egl.Height);
+    }
 
-    /// <summary>Shows what was drawn into <see cref="Cpu"/>: attaches, damages and commits the buffer.</summary>
-    public static void EndDraw(WaylandWindow window) => window.Commit();
+    /// <summary>Shows what was drawn into <see cref="Gl"/>: swaps, with the frame's configure ack and frame callback.</summary>
+    public static void EndDraw(WaylandWindow window) => window.Present();
 }

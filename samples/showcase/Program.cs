@@ -1,7 +1,7 @@
 // Zenith: an observatory console, and the showcase of what bibui can do.
 //
 //   dotnet run --project samples/showcase -c Release                                   # Silk + Skia on the GPU
-//   dotnet run --project samples/showcase -c Release -p:App=WaylandManaged             # raw Wayland + managed raster
+//   dotnet run --project samples/showcase -c Release -p:App=Wayland                     # raw Wayland (EGL) + managed raster
 //   dotnet run --project samples/showcase -c Release -- --shots samples/showcase/screenshots
 //                                                     # headless: the README's pictures, no window
 //   dotnet run --project samples/showcase -c Release -- --png out.png --size 1280x800 --light
@@ -9,7 +9,7 @@
 //
 // The window and renderer are a Bibui.App package, chosen at build time (-p:App=...,
 // samples/BibuiApp.props). Native AOT on Wayland + managed (no Silk, no Skia in the binary):
-//   dotnet publish samples/showcase -c Release -r linux-x64 -p:PublishAot=true -p:App=WaylandManaged
+//   dotnet publish samples/showcase -c Release -r linux-x64 -p:PublishAot=true -p:App=Wayland
 
 using System.Diagnostics;
 using System.Globalization;

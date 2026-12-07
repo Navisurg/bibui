@@ -1,71 +1,69 @@
 using Bibui.Core.Draw;
-using Silk.NET.OpenGL;
+using static Bibui.Gl.GlFunctions;
 
 namespace Bibui.Gl;
 
 /// <summary>
 /// GL textures, made, filled and deleted: what a renderer on a GL context makes
-/// its textures with. rad's GL backend calls (<c>r_tex2d_alloc</c>,
-/// <c>r_fill_tex2d_region</c>, <c>r_tex2d_release</c>). The renderer keeps the
-/// ids in its own table and hands out handles; this knows nothing of handles.
+/// its textures with. The renderer keeps the ids in its own table and hands out
+/// handles; this knows nothing of handles.
 ///
-/// <para>On the thread where the context is current. Each call moves the
-/// texture binding and the pixel store: a renderer that caches GL state (Skia)
-/// resets it before it draws again.</para>
+/// <para>On the thread where the context is current, with the context's
+/// <see cref="GlFunctions"/>. Each call moves the texture binding and the pixel
+/// store: a renderer that caches GL state (Skia) resets it before it draws
+/// again.</para>
 /// </summary>
-public static class GlTextures
+public static unsafe class GlTextures
 {
     /// <summary>
     /// A new <paramref name="width"/> × <paramref name="height"/> texture of
     /// <paramref name="format"/>, sampled linearly and clamped, its pixels zero,
     /// and its GL name.
     /// </summary>
-    public static uint Create(GL gl, TextureFormat format, int width, int height)
+    public static uint Create(in GlFunctions gl, TextureFormat format, int width, int height)
     {
-        uint id = gl.GenTexture();
-        gl.BindTexture(TextureTarget.Texture2D, id);
+        uint id;
+        gl.glGenTextures(1, &id);
+        gl.glBindTexture(GL_TEXTURE_2D, id);
         // Without mipmaps a texture is complete only with a non-mipmap filter.
-        gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.Linear);
-        gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Linear);
-        gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, (int)TextureWrapMode.ClampToEdge);
-        gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, (int)TextureWrapMode.ClampToEdge);
-        unsafe
-        {
-            gl.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat(format), (uint)width, (uint)height, 0,
-                PixelFormat(format), PixelType.UnsignedByte, null);
-        }
+        gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (int)GL_LINEAR);
+        gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (int)GL_LINEAR);
+        gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (int)GL_CLAMP_TO_EDGE);
+        gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (int)GL_CLAMP_TO_EDGE);
+        gl.glTexImage2D(GL_TEXTURE_2D, 0, (int)InternalFormat(format), width, height, 0,
+            PixelFormat(format), GL_UNSIGNED_BYTE, null);
         return id;
     }
 
     /// <summary>Overwrites the whole texture with <paramref name="pixels"/>, rows <paramref name="rowBytes"/> apart.</summary>
-    public static void Upload(GL gl, uint texture, TextureFormat format, int width, int height, ReadOnlySpan<byte> pixels, int rowBytes)
+    public static void Upload(in GlFunctions gl, uint texture, TextureFormat format, int width, int height, ReadOnlySpan<byte> pixels, int rowBytes)
     {
-        gl.BindTexture(TextureTarget.Texture2D, texture);
+        gl.glBindTexture(GL_TEXTURE_2D, texture);
         // Rows of a 1- or 2-byte format need not start on 4 bytes.
-        gl.PixelStore(PixelStoreParameter.UnpackAlignment, 1);
-        gl.PixelStore(PixelStoreParameter.UnpackRowLength, rowBytes / format.BytesPerPixel());
-        gl.TexSubImage2D(TextureTarget.Texture2D, 0, 0, 0, (uint)width, (uint)height,
-            PixelFormat(format), PixelType.UnsignedByte, pixels);
-        gl.PixelStore(PixelStoreParameter.UnpackRowLength, 0);
-        gl.PixelStore(PixelStoreParameter.UnpackAlignment, 4);
+        gl.glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        gl.glPixelStorei(GL_UNPACK_ROW_LENGTH, rowBytes / format.BytesPerPixel());
+        fixed (byte* p = pixels)
+            gl.glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, PixelFormat(format), GL_UNSIGNED_BYTE, p);
+        gl.glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        gl.glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     }
 
-    public static void Delete(GL gl, uint texture) => gl.DeleteTexture(texture);
+    public static void Delete(in GlFunctions gl, uint texture) => gl.glDeleteTextures(1, &texture);
 
-    /// <summary>The sized format a texture of <paramref name="format"/> is stored as. A8 is one red channel, read as alpha by whoever samples it.</summary>
-    public static InternalFormat InternalFormat(TextureFormat format) => format switch
+    /// <summary>The sized format a texture of <paramref name="format"/> is stored as (a GL enum). A8 is one red channel, read as alpha by whoever samples it.</summary>
+    public static uint InternalFormat(TextureFormat format) => format switch
     {
-        TextureFormat.R8 or TextureFormat.A8 => Silk.NET.OpenGL.InternalFormat.R8,
-        TextureFormat.RG8 => Silk.NET.OpenGL.InternalFormat.RG8,
-        _ => Silk.NET.OpenGL.InternalFormat.Rgba8,   // RGBA8 and BGRA8: the driver swizzles BGRA on upload
+        TextureFormat.R8 or TextureFormat.A8 => GL_R8,
+        TextureFormat.RG8 => GL_RG8,
+        _ => GL_RGBA8,   // RGBA8 and BGRA8: the driver swizzles BGRA on upload
     };
 
     // The layout a format's bytes are handed over in.
-    private static PixelFormat PixelFormat(TextureFormat format) => format switch
+    private static uint PixelFormat(TextureFormat format) => format switch
     {
-        TextureFormat.R8 or TextureFormat.A8 => Silk.NET.OpenGL.PixelFormat.Red,
-        TextureFormat.RG8 => Silk.NET.OpenGL.PixelFormat.RG,
-        TextureFormat.BGRA8 => Silk.NET.OpenGL.PixelFormat.Bgra,
-        _ => Silk.NET.OpenGL.PixelFormat.Rgba,
+        TextureFormat.R8 or TextureFormat.A8 => GL_RED,
+        TextureFormat.RG8 => GL_RG,
+        TextureFormat.BGRA8 => GL_BGRA,
+        _ => GL_RGBA,
     };
 }

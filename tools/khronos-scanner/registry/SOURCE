@@ -1,0 +1,9 @@
+The Khronos API registries khronos-scanner generates from, copied unchanged.
+Each line: the file here, the repository, the path in it, and the commit.
+
+egl.xml  https://github.com/KhronosGroup/EGL-Registry     api/egl.xml  aa39a34729e6d20b0b982e279c351976a5c91075
+gl.xml   https://github.com/KhronosGroup/OpenGL-Registry  xml/gl.xml   6af574a14089ccfee87efe230ebcdd8742859813
+
+Licence: Apache-2.0, Copyright 2013-2026 The Khronos Group Inc. (each file's header).
+To update: replace a file with the one at a newer commit, change its line here,
+and run `dotnet run --project tools/khronos-scanner -- generate`.

@@ -23,7 +23,7 @@ One app, on any `Bibui.App` package, chosen when it is built (`-p:App=...`,
 dotnet run --project samples/showcase -c Release
 
 # Linux, pure managed: raw Wayland, managed raster with FreeType/HarfBuzz text
-dotnet run --project samples/showcase -c Release -p:App=WaylandManaged
+dotnet run --project samples/showcase -c Release -p:App=Wayland
 ```
 
 On Wayland + managed it publishes as one Native AOT executable, with no Silk
@@ -31,7 +31,7 @@ or Skia in it:
 
 ```bash
 dotnet publish samples/showcase -c Release -r linux-x64 \
-  -p:PublishAot=true -p:App=WaylandManaged -o out/showcase
+  -p:PublishAot=true -p:App=Wayland -o out/showcase
 out/showcase/showcase
 ```
 
