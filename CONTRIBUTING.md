@@ -58,7 +58,7 @@ Behaviour and layout are tested in ordinary C# test programs. Each is a
 console app; it prints what failed and exits non-zero:
 
 ```bash
-dotnet run --project tests/stdlib-tests -c Release              # the arena, scratch scopes, intrusive lists
+dotnet run --project tests/stdlib-tests -c Release              # the arena, scratch scopes, intrusive lists, the shelf packer
 dotnet run --project tests/bibui-runtime-tests -c Release       # runtime, components, layout, themes
 dotnet run --project tests/text-tests -c Release
 dotnet run --project tests/png-tests -c Release

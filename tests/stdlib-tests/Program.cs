@@ -1,6 +1,8 @@
 // Tests of bibui-stdlib: the arena (push, slices, pop, alignment, capacity,
-// the zero arena), scratch scopes, and the intrusive lists, over indices and
-// of class nodes (push, pop, remove, iterate, reuse through a free list). Run with:
+// the zero arena), scratch scopes, the intrusive lists, over indices and
+// of class nodes (push, pop, remove, iterate, reuse through a free list), and
+// the shelf packer (classes, packing, LRU order, eviction and its owners,
+// reuse of freed cells, shelves changing class, a long random sequence). Run with:
 // dotnet run --project tests/stdlib-tests
 //
 // Prints what failed and exits non-zero. The tests use the safe API only,
@@ -673,6 +675,342 @@ Run("pushes, slices, pops, scratch scopes and list operations allocate no manage
     long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
     Eq(0L, allocated, "bytes allocated");
     arena.Release();
+});
+
+// ---- ShelfPacker ------------------------------------------------------------
+
+Console.WriteLine("ShelfPacker");
+
+// Takes every cell the packer evicted out of cellOf, checking each owner had one.
+void Forget(ShelfPacker packer, int[] cellOf)
+{
+    foreach (int owner in packer.Evicted())
+    {
+        True(cellOf[owner] != 0, $"owner {owner} evicted twice, or never held a cell");
+        cellOf[owner] = 0;
+    }
+}
+
+// The owners the packer evicted, in ascending order: the order is not part of the contract.
+string EvictedList(ShelfPacker packer)
+{
+    int[] owners = packer.Evicted().ToArray();
+    Array.Sort(owners);
+    return string.Join(",", owners);
+}
+
+Run("cell classes: steps of 4 to 32, of 8 to 64, of 16 to 128, of 32 to 255", () =>
+{
+    int[] sides = [0, 1, 4, 5, 31, 32, 33, 40, 41, 64, 65, 80, 128, 129, 160, 161, 224, 225, 255, 256, 1000];
+    int[] cells = [4, 4, 4, 8, 32, 32, 40, 40, 48, 64, 80, 80, 128, 160, 160, 192, 224, 255, 255, 0, 0];
+    for (int i = 0; i < sides.Length; i++) Eq(cells[i], ShelfPacker.CellSideFromSide(sides[i]), $"the cell side for {sides[i]}");
+    int classes = 0;
+    for (int side = 0, last = 0; side <= ShelfPacker.MaxSide; side++)
+    {
+        int cell = ShelfPacker.CellSideFromSide(side);
+        True(cell >= side, $"side {side} rounds down to {cell}");
+        if (cell != last) classes++;
+        last = cell;
+    }
+    Eq(20, classes, "classes per side");
+    Throws<ArgumentOutOfRangeException>(() => ShelfPacker.CellSideFromSide(-1), "a negative side");
+});
+
+Run("packing: a class's cells side by side on a shelf, a new shelf below when it is full", () =>
+{
+    var packer = ShelfPacker.Create(64, 64);
+    var at = new List<ShelfCell>();
+    for (int i = 1; i <= 6; i++)
+    {
+        int cell = packer.CellFromSize(10, 9, i);
+        True(cell != 0, $"no cell for owner {i}");
+        Eq(0, packer.Evicted().Length, "evicted with room on the page");
+        at.Add(packer.Cell(cell));
+    }
+    for (int i = 0; i < 5; i++) Eq(new ShelfCell(i * 12, 0, 12, 12, i + 1), at[i], $"cell {i}");
+    Eq(new ShelfCell(0, 12, 12, 12, 6), at[5], "the sixth cell, on a second shelf (64 / 12 = 5 across)");
+    int small = packer.CellFromSize(3, 4, 7);
+    Eq(new ShelfCell(0, 24, 4, 4, 7), packer.Cell(small), "another class's cell, on a shelf of its own");
+    int wide = packer.CellFromSize(64, 4, 8);
+    Eq(new ShelfCell(0, 28, 64, 4, 8), packer.Cell(wide), "a cell the page's width");
+    packer.Release();
+});
+
+Run("Holds: sides over 255, or a class larger than the page, are not packed", () =>
+{
+    var packer = ShelfPacker.Create(300, 100);
+    True(packer.Holds(255, 96), "255 by 96 on a page of 300 by 100");
+    True(!packer.Holds(256, 10), "a side of 256");
+    True(!packer.Holds(10, 99), "99 rounds up to 112, taller than the page");
+    Eq(0, packer.CellFromSize(256, 10, 1), "a cell for a side of 256");
+    Eq(0, packer.CellFromSize(10, 99, 1), "a cell taller than the page");
+    True(packer.CellFromSize(255, 96, 1) != 0, "no cell for the largest size the page holds");
+    packer.Release();
+});
+
+Run("LRU: the class's least recently touched cell is evicted, and its owner reported", () =>
+{
+    var packer = ShelfPacker.Create(24, 12); // one shelf of two 12 by 12 cells
+    int a = packer.CellFromSize(12, 12, 1);
+    int b = packer.CellFromSize(12, 12, 2);
+    packer.Advance();
+    packer.Touch(a);
+    int c = packer.CellFromSize(12, 12, 3);
+    Eq(b, c, "the cell evicted (b was touched less recently than a)");
+    Eq("2", EvictedList(packer), "evicted owners");
+    Eq(3, packer.Cell(c).Owner, "the cell's new owner");
+    Eq(1, packer.Cell(a).Owner, "a's owner");
+
+    Eq(0, packer.CellFromSize(12, 12, 4), "a cell while every cell was touched since Advance");
+    Eq(0, packer.Evicted().Length, "evicted when no cell could be taken");
+    Eq(1, packer.Cell(a).Owner, "a, touched since Advance, kept its owner");
+
+    packer.Advance();
+    int d = packer.CellFromSize(12, 12, 4);
+    Eq(a, d, "after Advance, the oldest cell (a, touched before c was taken)");
+    Eq("1", EvictedList(packer), "evicted owners");
+    packer.Release();
+});
+
+Run("Touch moves a cell to the end of its class's order, once per Advance", () =>
+{
+    var packer = ShelfPacker.Create(48, 12); // four 12 by 12 cells
+    var cells = new int[5];
+    for (int i = 1; i <= 4; i++) cells[i] = packer.CellFromSize(12, 12, i);
+    packer.Advance();
+    packer.Touch(cells[2]);
+    packer.Touch(cells[1]);
+    packer.Touch(cells[2]); // again in the same mark: no change of order
+    packer.Advance();
+    // Order now, oldest first: 3, 4, 2, 1.
+    int[] expected = [3, 4, 2, 1];
+    foreach (int owner in expected)
+    {
+        packer.CellFromSize(12, 12, 10 + owner);
+        Eq(owner.ToString(), EvictedList(packer), "the owner evicted next");
+    }
+    packer.Release();
+});
+
+Run("a freed cell is reused before anything else, and nothing is evicted for it", () =>
+{
+    var packer = ShelfPacker.Create(36, 12); // three 12 by 12 cells
+    int a = packer.CellFromSize(12, 12, 1);
+    int b = packer.CellFromSize(12, 12, 2);
+    int c = packer.CellFromSize(12, 12, 3);
+    var place = packer.Cell(b);
+    packer.Free(b);
+    Eq(0, packer.Cell(b).Owner, "a freed cell's owner");
+    packer.Free(b); // freeing it again does nothing
+    packer.Free(0);
+    packer.Touch(b); // touching a free cell does nothing
+    packer.Advance();
+    int again = packer.CellFromSize(11, 12, 4);
+    Eq(b, again, "the cell handed out after a free");
+    Eq(place with { Owner = 4 }, packer.Cell(again), "its place and size");
+    Eq(0, packer.Evicted().Length, "evicted for a freed cell");
+    Eq(1, packer.Cell(a).Owner, "a's owner");
+    Eq(3, packer.Cell(c).Owner, "c's owner");
+
+    // A cell freed and taken again is in use: the next eviction can take it.
+    packer.Free(a);
+    int d = packer.CellFromSize(12, 12, 5);
+    Eq(a, d, "a's cell, freed and taken again");
+    packer.Advance();
+    packer.Touch(c);
+    packer.Touch(again);
+    packer.Touch(d);
+    packer.Advance();
+    packer.CellFromSize(12, 12, 6);
+    Eq("3", EvictedList(packer), "the oldest of the three in use");
+    packer.Release();
+});
+
+Run("shelves change class: the oldest shelf is emptied and given to another class", () =>
+{
+    var packer = ShelfPacker.Create(24, 24); // two shelves of two 12 by 12 cells fill it
+    var cellOf = new int[10];
+    for (int i = 1; i <= 4; i++) cellOf[i] = packer.CellFromSize(12, 12, i);
+    Eq(12, packer.Cell(cellOf[3]).Y, "the second shelf");
+    packer.Advance();
+    packer.Touch(cellOf[4]); // the second shelf is newer
+
+    // No room and no cell of the class: the first shelf (owners 1 and 2) goes.
+    int small = packer.CellFromSize(4, 4, 5);
+    Eq(new ShelfCell(0, 0, 4, 4, 5), packer.Cell(small), "the small cell, at the top of the emptied shelf");
+    Eq("1,2", EvictedList(packer), "the emptied shelf's owners");
+    Forget(packer, cellOf);
+    cellOf[5] = small;
+    Eq(0, cellOf[1] + cellOf[2], "cells of owners 1 and 2");
+
+    // The rest of the emptied shelf, 8 px, is room: another 4 by 4 shelf fits below.
+    int other = packer.CellFromSize(4, 8, 6);
+    Eq(new ShelfCell(0, 4, 4, 8, 6), packer.Cell(other), "a class of 4 by 8, in the room left");
+    Eq(0, packer.Evicted().Length, "evicted while there was room");
+    packer.Release();
+});
+
+Run("shelves change class: room is joined until it is tall enough", () =>
+{
+    var packer = ShelfPacker.Create(24, 24);
+    for (int i = 1; i <= 4; i++) packer.CellFromSize(12, 12, i);
+    packer.Advance();
+    int tall = packer.CellFromSize(20, 20, 9); // 20 tall: one 12 px shelf is not enough
+    Eq(new ShelfCell(0, 0, 20, 20, 9), packer.Cell(tall), "the tall cell, over both shelves");
+    Eq("1,2,3,4", EvictedList(packer), "both shelves' owners");
+    int small = packer.CellFromSize(4, 4, 10);
+    Eq(new ShelfCell(0, 20, 4, 4, 10), packer.Cell(small), "a small cell in the 4 px of room below");
+    packer.Release();
+});
+
+Run("a shelf touched since Advance is never emptied: 0, then Advance, then a cell", () =>
+{
+    var packer = ShelfPacker.Create(24, 24);
+    for (int i = 1; i <= 4; i++) packer.CellFromSize(12, 12, i);
+    Eq(0, packer.CellFromSize(4, 4, 5), "a cell while every shelf was touched since Advance");
+    Eq(0, packer.Evicted().Length, "evicted");
+    packer.Advance();
+    True(packer.CellFromSize(4, 4, 5) != 0, "no cell after Advance");
+    packer.Release();
+});
+
+Run("the zero packer holds nothing, and every ask is total", () =>
+{
+    ShelfPacker zero = default;
+    True(!zero.Holds(4, 4), "the zero packer holds a 4 by 4 cell");
+    Eq(0, zero.CellFromSize(4, 4, 1), "a cell from the zero packer");
+    Eq(0, zero.Evicted().Length, "evicted");
+    Eq(default, zero.Cell(1), "cell 1");
+    zero.Touch(1);
+    zero.Free(1);
+    zero.Advance();
+    zero.Release();
+
+    var empty = ShelfPacker.Create(0, 0);
+    Eq(0, empty.CellFromSize(0, 0, 1), "a cell from a page of 0 by 0");
+    Eq(default, empty.Cell(0), "cell 0");
+    Eq(default, empty.Cell(12345), "a cell never handed out");
+    empty.Touch(12345);
+    empty.Free(-1);
+    empty.Release();
+});
+
+Run("a long random sequence never hands out overlapping cells, and reports every eviction", () =>
+{
+    const int Owners = 400, Width = 256, Height = 384, Steps = 40_000;
+    var rng = new Random(144);
+    var packer = ShelfPacker.Create(Width, Height);
+    var cellOf = new int[Owners + 1];
+    var touchedAt = new ulong[Owners + 1]; // the mark each owner's cell was last touched at
+    ulong mark = 0;
+    int evictions = 0, flushes = 0, frees = 0, hits = 0;
+
+    for (int step = 0; step < Steps; step++)
+    {
+        if (step % 25 == 0) { packer.Advance(); mark++; }
+        int owner = rng.Next(1, Owners + 1);
+        if (cellOf[owner] != 0)
+        {
+            Eq(owner, packer.Cell(cellOf[owner]).Owner, "a live owner's cell's owner");
+            if (rng.Next(4) == 0)
+            {
+                packer.Free(cellOf[owner]);
+                cellOf[owner] = 0;
+                frees++;
+            }
+            else
+            {
+                packer.Touch(cellOf[owner]);
+                touchedAt[owner] = mark;
+                hits++;
+            }
+            continue;
+        }
+
+        // Mostly glyph-like sizes in a few classes, some of any size up to 89,
+        // a few the page does not hold.
+        bool any = rng.Next(10) == 0;
+        int w = any ? rng.Next(0, 90) : rng.Next(0, 17);
+        int h = any ? rng.Next(0, 90) : rng.Next(10, 23);
+        if (rng.Next(50) == 0) w = 256;
+        int cell = packer.CellFromSize(w, h, owner);
+        foreach (int e in packer.Evicted()) True(touchedAt[e] != mark, $"owner {e}, touched since Advance, evicted");
+        evictions += packer.Evicted().Length;
+        Forget(packer, cellOf);
+        if (cell == 0 && packer.Holds(w, h))
+        {
+            packer.Advance();
+            mark++;
+            flushes++;
+            cell = packer.CellFromSize(w, h, owner);
+            evictions += packer.Evicted().Length;
+            Forget(packer, cellOf);
+            True(cell != 0, $"no cell for {w} by {h} after Advance");
+        }
+        if (cell == 0)
+        {
+            True(!packer.Holds(w, h), $"no cell for {w} by {h}, which the page holds");
+            continue;
+        }
+
+        ShelfCell c = packer.Cell(cell);
+        True(c.Width >= w && c.Height >= h, $"a cell of {c.Width} by {c.Height} for {w} by {h}");
+        True(c.X >= 0 && c.Y >= 0 && c.X + c.Width <= Width && c.Y + c.Height <= Height, $"a cell off the page: {c}");
+        for (int other = 1; other <= Owners; other++)
+        {
+            if (cellOf[other] == 0) continue;
+            True(cellOf[other] != cell, $"owner {other}'s cell handed to {owner} without an eviction");
+            ShelfCell o = packer.Cell(cellOf[other]);
+            Eq(other, o.Owner, "a live owner's cell's owner");
+            bool apart = c.X + c.Width <= o.X || o.X + o.Width <= c.X || c.Y + c.Height <= o.Y || o.Y + o.Height <= c.Y;
+            True(apart, $"{c} overlaps {o}");
+        }
+        cellOf[owner] = cell;
+        touchedAt[owner] = mark;
+    }
+    Console.WriteLine($"         ({evictions} evictions, {flushes} flushes, {frees} frees, {hits} hits)");
+    True(evictions > 1000 && flushes > 0 && frees > 1000 && hits > 1000,
+        $"the sequence did not exercise every path: {evictions} evictions, {flushes} flushes, {frees} frees, {hits} hits");
+    packer.Release();
+});
+
+Run("steady use (cells taken, evicted, touched, freed) allocates no managed memory", () =>
+{
+    var packer = ShelfPacker.Create(256, 128);
+    var cellOf = new int[2001];
+    uint seed = 1;
+    int Next(int n) { seed = seed * 1664525 + 1013904223; return (int)((seed >> 8) % (uint)n); }
+
+    void Work()
+    {
+        for (int i = 0; i < 4000; i++)
+        {
+            if (i % 50 == 0) packer.Advance();
+            int owner = 1 + Next(2000);
+            if (cellOf[owner] != 0)
+            {
+                if (Next(6) == 0) { packer.Free(cellOf[owner]); cellOf[owner] = 0; }
+                else packer.Touch(cellOf[owner]);
+                continue;
+            }
+            int w = Next(40), h = 4 + Next(40);
+            int cell = packer.CellFromSize(w, h, owner);
+            foreach (int e in packer.Evicted()) cellOf[e] = 0;
+            if (cell == 0)
+            {
+                packer.Advance();
+                cell = packer.CellFromSize(w, h, owner);
+                foreach (int e in packer.Evicted()) cellOf[e] = 0;
+            }
+            cellOf[owner] = cell;
+        }
+    }
+
+    Work(); // JITs the code and fills the page
+    long before = GC.GetAllocatedBytesForCurrentThread();
+    for (int i = 0; i < 10; i++) Work();
+    Eq(0L, GC.GetAllocatedBytesForCurrentThread() - before, "bytes allocated");
+    packer.Release();
 });
 
 Console.WriteLine();
