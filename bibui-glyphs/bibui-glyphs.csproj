@@ -10,21 +10,15 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <IsAotCompatible>true</IsAotCompatible>
-    <!-- Glyphs are rendered in FreeType's glyph slot and copied out of native memory. -->
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <NuGetAudit>false</NuGetAudit>
     <UseAppHost>false</UseAppHost>
     <PackageId>Bibui.Glyphs</PackageId>
-    <Description>Bibui.Glyphs: glyphs as coverage masks, for a rasterizer that draws text itself. Renders a strike's glyphs with FreeType at quarter-pixel phases, keeps them, places them by Skia's rule, and gives the gamma table to blend them with. The managed rasterizer draws its text with it.</Description>
+    <Description>Bibui.Glyphs: the gamma table a rasterizer that draws text itself blends glyph coverage with, Skia's mask gamma. The managed rasterizer blends its text with it.</Description>
     <PackageTags>$(PackageTags);text;glyphs;freetype;rasterizer;aot</PackageTags>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <IsPackable>true</IsPackable>
   </PropertyGroup>
 
-  <ItemGroup>
-    <!-- The strikes it renders, and the FreeType binding they are loaded through. -->
-    <ProjectReference Include="../bibui-text/bibui-text.csproj" />
-  </ItemGroup>
 
   <ItemGroup>
     <!-- The licence and the third-party notices travel with the package. -->

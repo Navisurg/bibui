@@ -46,6 +46,7 @@ internal sealed class Painter
     {
         list.Reset();
         list.TextAntialias = _fonts.TextAntialias;
+        list.Fonts = _fonts;
         list.Push(DrawOpKind.Clear).Color = DrawingContext.ParseColor(theme.Colors.Background);
         _drawing.Begin(list, window.Scale, input, theme, window.LogicalWidth, window.LogicalHeight);
         Node(root, theme, _drawing.Root);

@@ -73,9 +73,6 @@ internal sealed class DamageFrame
     private int[] _replayClose = new int[8];
     private int _replayCloseCount;
 
-    // A run of text's metrics, per face and size, for the frame's life and after.
-    private readonly Dictionary<(int, float), TextMetrics> _metrics = [];
-
     /// <summary>
     /// Signs every op of <paramref name="list"/>, a frame of
     /// <paramref name="width"/> × <paramref name="height"/> physical px drawn
@@ -218,22 +215,24 @@ internal sealed class DamageFrame
                 }
                 case DrawOpKind.Glyphs:
                 {
-                    var face = list.FaceAt(op.Resource);
-                    var glyphs = list.Glyphs.Slice(op.Start, op.Count);
-                    var positions = list.Points.Slice(op.Start2, op.Count);
-                    float x = op.A, baselineY = op.B, sizePx = op.C;
-                    float l = 0f, r = 0f, t = 0f, b = 0f;
-                    foreach (var p in positions)
-                    {
-                        l = MathF.Min(l, p.X); r = MathF.Max(r, p.X);
-                        t = MathF.Min(t, p.Y); b = MathF.Max(b, p.Y);
-                    }
-                    ulong h = Hash64.Mix(Hash64.Mix(Hash64.Mix(0x2BUL, glyphs), positions), x, baselineY);
-                    h = Hash64.Mix(Hash64.Mix(h, (ulong)(uint)face.Id << 32 | op.Color.Argb), sizePx);
-                    h = Hash64.Mix(h, (ulong)list.TextAntialias);   // grayscale or subpixel edges
-                    var box = TextBox(x + l, x + r + sizePx, baselineY, face, sizePx);
-                    box = new RectF(box.Left, box.Top + t, box.Right, box.Bottom + b);
-                    Draw(ref d, h, Bounds(box, blur: 0f));
+                    // Signed by its entries: each glyph node at its generation
+                    // (its strike, glyph, phase and edges), pen and colour. Its
+                    // bounds are the boxes the renderer blends them into, in
+                    // device px already: the transform is not applied.
+                    var entries = list.GlyphEntries.Slice(op.Start, op.Count);
+                    int l = int.MaxValue, t = int.MaxValue, r = int.MinValue, b = int.MinValue;
+                    if (list.Fonts is { } fonts)
+                        foreach (ref readonly var e in entries)
+                        {
+                            // A stale entry's box is the empty one: it draws nothing.
+                            var box = TextLayer.GlyphBoxOf(fonts, e.Glyph);
+                            if (box.Format == GlyphFormat.Empty) continue;
+                            int x = (int)MathF.Floor(e.Position.X + 1f / 8f) + box.Left, y = (int)MathF.Floor(e.Position.Y + 0.5f) - box.Top;
+                            (l, t) = (Math.Min(l, x), Math.Min(t, y));
+                            (r, b) = (Math.Max(r, x + box.Width), Math.Max(b, y + box.Height));
+                        }
+                    ulong h = Hash64.Mix(0x2BUL, entries);
+                    Draw(ref d, h, l < r && t < b ? new PixelRect(l, t, r, b) : default);
                     break;
                 }
             }
@@ -351,21 +350,6 @@ internal sealed class DamageFrame
     private static RectF Inflate(RectF r, float d) => new(
         MathF.Min(r.Left, r.Right) - d, MathF.Min(r.Top, r.Bottom) - d,
         MathF.Max(r.Left, r.Right) + d, MathF.Max(r.Top, r.Bottom) + d);
-
-    // A run of text's ink: the face's ascent and descent, and room past both
-    // ends and above and below for what overhangs them (italics, a wide 'f',
-    // stacked accents).
-    private RectF TextBox(float left, float right, float baseline, FontFace face, float sizePx)
-    {
-        var key = (face.Id, sizePx);
-        if (!_metrics.TryGetValue(key, out var m))
-        {
-            var fm = ManagedRenderer.Strike(face, sizePx).Metrics;
-            _metrics[key] = m = new TextMetrics(fm.Ascent, fm.Descent, fm.Leading);
-        }
-        float pad = sizePx * 0.25f + 1f;
-        return new(left - pad, baseline + MathF.Min(m.Ascent, -sizePx) - pad, right + pad, baseline + MathF.Max(m.Descent, sizePx * 0.3f) + pad);
-    }
 
     private RectF DeviceBounds(RectF local)
     {

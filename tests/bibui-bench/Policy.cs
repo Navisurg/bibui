@@ -4,6 +4,7 @@ using Bibui.Core.Draw;
 using Bibui.Core.Runtime;
 using Bibui.Core.Theming;
 using Bibui.Glyphs;
+using Bibui.Text;
 using Bibui.Text.FreeType.Native;
 
 namespace BibuiBench;
@@ -92,28 +93,26 @@ internal static unsafe class Policy
         const int Width = 1800, Height = 160;
         (width, rgba) = (Width, new byte[Width * Height * 4]);
         for (int i = 0; i < Width * Height; i++) (rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2], rgba[i * 4 + 3]) = (bg.R, bg.G, bg.B, 255);
+        var fonts = list.Fonts!;
+        var nodes = TextLayer.GlyphTableOf(fonts);
         foreach (ref readonly var op in list.Ops)
         {
             if (op.Kind != DrawOpKind.Glyphs) continue;
-            var strike = list.FaceAt(op.Resource).Strike(op.C);
-            var glyphs = list.Glyphs.Slice(op.Start, op.Count);
-            var positions = list.Points.Slice(op.Start2, op.Count);
-            var table = MaskGamma.Table(op.Color.R, op.Color.G, op.Color.B);
-            var pen = new float[Tools.Sentence.Length];
-            for (int c = 0, g = 0; c < Tools.Sentence.Length; c++)
-            {
-                if (op.Count != Tools.Sentence.Length && Tools.Sentence[c] == ' ') { pen[c] = float.NaN; continue; }
-                pen[c] = op.A + positions[g++].X;
-            }
-            int baseline = (int)MathF.Floor(op.B + 0.5f);
-            for (int g = 0; g < glyphs.Length; g++)
+            var entries = list.GlyphEntries.Slice(op.Start, op.Count);
+            var strike = TextLayer.StrikeOfGlyph(fonts, entries[0].Glyph);
+            var color = entries[0].Color;
+            var table = MaskGamma.Table(color.R, color.G, color.B);
+            var pen = Tools.PensOf(entries);
+            float baselineY = entries[0].Position.Y;
+            int baseline = (int)MathF.Floor(baselineY + 0.5f);
+            foreach (ref readonly var e in entries)
             {
                 // x: the pen at a quarter pixel (+1/8 floored, as today), the phase moved into the outline; y: a whole pixel.
-                float px = op.A + positions[g].X + 0.125f;
+                float px = e.Position.X + 0.125f;
                 int ix = (int)MathF.Floor(px), phase = (int)((px - ix) * 4f) & 3;
                 strike.Activate();
                 nint face = strike.Font.FtFace;
-                if (FT.FT_Load_Glyph(face, glyphs[g], flags | FT.LOAD_NO_BITMAP | FT.LOAD_IGNORE_GLOBAL_ADVANCE_WIDTH) != 0) continue;
+                if (FT.FT_Load_Glyph(face, nodes[e.Glyph.Node].Glyph, flags | FT.LOAD_NO_BITMAP | FT.LOAD_IGNORE_GLOBAL_ADVANCE_WIDTH) != 0) continue;
                 nint slot = FT.Read<nint>(face, FT.Face_Glyph);
                 if (embolden != 0) FT_Outline_EmboldenXY(slot + FT.Slot_Outline, embolden, 0);
                 if (phase != 0) FT.FT_Outline_Translate(slot + FT.Slot_Outline, phase * 16, 0);
@@ -133,14 +132,14 @@ internal static unsafe class Policy
                         if (blend == Blend.MaskGamma) cov = table[buf[y * pitch + x]] / 255f;
                         for (int ch = 0; ch < 3; ch++)
                         {
-                            byte src = ch == 0 ? op.Color.R : ch == 1 ? op.Color.G : op.Color.B;
+                            byte src = ch == 0 ? color.R : ch == 1 ? color.G : color.B;
                             rgba[i + ch] = blend == Blend.Linear
                                 ? Encode(Decode(src) * cov + Decode(rgba[i + ch]) * (1 - cov))
                                 : (byte)MathF.Round(src * cov + rgba[i + ch] * (1 - cov));
                         }
                     }
             }
-            return Quality.Measure(Tools.Sentence, pen, op.B, op.C, op.Color, rgba, Width);
+            return Quality.Measure(Tools.Sentence, pen, baselineY, strike.Size, color, rgba, Width);
         }
         return default;
     }

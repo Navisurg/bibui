@@ -207,6 +207,19 @@ layer's glyph table through it (section 7).
 
 ## 4. The draw list, op by op
 
+**Where the draw list's data lives** (decided after the review, #144; done in
+PR 5). The draw list is append-only, written in order, read in order and
+thrown away whole each frame, so its data stays contiguous arrays, not
+intrusive lists. Each array (the ops, points, path verbs, floats, colours,
+glyph entries and texture lookups) is pushed on an arena of its own that only
+the draw list pushes onto, so the array is one run of pushes, handed to
+renderers as a span; every arena is popped to its start when the next frame
+starts recording (rule M4). An array that a frame outgrows moves to an arena
+twice the size, once, and a frame recorded after the largest allocates
+nothing; with #146 (virtual memory) it will grow in place instead. Only the
+kept paths an op names stay a managed list: they are references to
+`VectorPath` objects. A `ref` to an op is good until the next op is pushed.
+
 What Skia does for bibui today, op by op (`SkiaOps.Draw`), and what does it in
 this renderer. "Rect" is the rect program (section 5); "batch" means the op
 becomes instances in the current batch, with no draw call of its own.
@@ -225,7 +238,7 @@ becomes instances in the current batch, with no draw call of its own.
 | `Points` | `DrawPoints` | Points: a rect or circle instance each (round caps are a circle); Lines: a segment instance per pair; Polygon: a segment instance per pair of neighbours, as the managed renderer draws them today. | Rect (batch) |
 | `Texture` | `DrawImage`; a runtime shader for a lookup | One instance of the image kind: the texture's handle picks a texture unit, which may break a batch (up to 8 textures share one batch). Formats draw their default look through `GL_TEXTURE_SWIZZLE_*` (R8 grey, A8 white with alpha, BGRA8 swizzled). A lookup samples the source then the table texture, exactly as the SkSL does, in the rect program's lookup mode. An image blur first blurs the texture into a pooled target (Blur), then draws that. | Rect (Blur first if blurred) |
 | `BackdropBlur` | `surface.Snapshot` + an image blur | The region is copied out of the framebuffer (`glBlitFramebuffer` into a pooled texture), blurred (Blur), and drawn back as an image instance clipped to the rect. Flushes the batches before it, which it reads. | Blur, Rect |
-| `Glyphs` | `SKTextBlob` per run, kept across frames under a hash of its glyphs | Redesigned (section 7): a range of per-glyph entries (node, generation, device position, colour), not a run. One 16-byte instance per glyph, from the node's atlas cell. No cache per run. | Rect (batch) |
+| `Glyphs` | Since PR 5: consecutive entries of one strike and colour grouped into a positioned `SKTextBlob`, kept across frames under a hash of its glyphs and positions | Redesigned (section 7): a range of `DrawList.GlyphEntries` (node, generation, device position, colour), not a run, extended across consecutive texts. One 16-byte instance per glyph, from the node's atlas cell. No cache per run. | Rect (batch) |
 
 **Gradients** (a paint's `Shading`) are a row of a per-frame ramp texture:
 256 texels of sRGB-encoded RGBA8, built on the CPU from the colours and stops
@@ -974,7 +987,8 @@ is the `GlRenderer`; all of it on the thread whose context is current.
 | Glyph nodes (identity and metrics, no pixels) | text layer (`Fonts`) | from first recorded until unrecorded for 600 frames, or their strike is freed | an arena of `GlyphNode`, free list |
 | The managed renderer's CPU atlas: pages, cell nodes, entries per glyph node | managed renderer | its life; cells until evicted; an entry re-derived when its node's generation changes | pages on arenas (one per page); cells via `ShelfPacker` on an arena with free lists; entries one array, doubled |
 | Strike nodes | text layer (`Fonts`) | from first use until unused 600 frames | an arena of `StrikeNode`, free list; the per-glyph advances and node tables on arenas per strike |
-| The frame's glyphs (`TextGlyph`) and the draw list's entries (`GlyphEntry`) | text layer; core's draw list | one frame | arrays grown, never shrunk, reset each frame |
+| The frame's glyphs (`TextGlyph`) | text layer | one frame | an array grown, never shrunk, reset each frame |
+| The draw list's arrays: ops, points, verbs, floats, colours, glyph entries (`GlyphEntry`), lookups | core's draw list | one frame | an arena each, only the draw list pushing onto it, popped to its start as a frame starts recording; moved to one twice the size when a frame outgrows it (section 4) |
 | Path fans | path module | until unused 120 frames | one GPU vertex buffer in power-of-two blocks; nodes on an arena |
 | Multisampled coverage target (paths) | path module | the renderer's life; grown to the largest path | GPU renderbuffers |
 | Render-target pool (layers, blur) | renderer | until unused 120 frames | GPU textures and framebuffers, nodes on a free list |

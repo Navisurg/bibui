@@ -2920,17 +2920,15 @@ Run("Raster: glyphs bibui shapes draw the same pixels as Skia drawing the string
 
     const float size = 17.5f;
     const string text = "Shaped runs, glyph by glyph — 0.5 ffi";
-    TextLayer.RunsBegin(fonts);
+    TextLayer.GlyphsBegin(fonts);
     var style = TextLayer.StyleFromFaceSize(fonts, face, size);
-    var walked = TextLayer.RunsFromChars(fonts, text, style);
-    var run = TextLayer.RunsOf(fonts, walked)[0];
-    Eq(1, TextLayer.RunsOf(fonts, walked).Length, "one run, in the face");
-    int count = run.GlyphCount;
-    var glyphIds = fonts.RunGlyphs.AsSpan(run.GlyphStart, count).ToArray();
-    var positions = fonts.RunPoints.AsSpan(run.GlyphStart, count).ToArray();
-    float width = TextLayer.WidthOfRuns(fonts, walked, 1f);
+    var walked = TextLayer.GlyphsFromChars(fonts, text, style);
+    var glyphs = TextLayer.GlyphsOf(fonts, walked).ToArray();
+    IsTrue(glyphs.All(g => g.Strike == style.Strike.Node), "every glyph in the face's strike");
+    int count = glyphs.Length;
+    float width = TextLayer.WidthOfGlyphs(walked, 1f);
     Eq(text.Length, count, "one glyph per char for this text (no ligatures)");
-    Eq(TextLayer.WidthFromChars(fonts, text, style, 1f), width, "the walked run is as wide as WidthFromChars says");
+    Eq(TextLayer.WidthFromChars(fonts, text, style, 1f), width, "the walked glyphs are as wide as WidthFromChars says");
 
     var info = new SkiaSharp.SKImageInfo(360, 48, SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Premul);
     static byte[] Read(SkiaSharp.SKSurface surface)
@@ -2959,12 +2957,19 @@ Run("Raster: glyphs bibui shapes draw the same pixels as Skia drawing the string
         Eq(font.MeasureText(text), width, $"Skia measures the string as FreeType does (Skia {font.MeasureText(text)}, FreeType {width})");
     }
 
-    var list = new Bibui.Core.Draw.DrawList();
+    // Recorded as the painter records a text: an entry per glyph, its node of
+    // the pen's quarter pixel, at its pen.
+    var list = new Bibui.Core.Draw.DrawList { Fonts = fonts };
     list.Push(Bibui.Core.Draw.DrawOpKind.Clear).Color = Rgba.White;
-    ref var glyphs = ref list.Push(Bibui.Core.Draw.DrawOpKind.Glyphs);
-    (glyphs.Resource, glyphs.C, glyphs.A, glyphs.B, glyphs.Color) = (list.AddFace(face), size, 6.25f, 32f, Rgba.Black);
-    (glyphs.Start, glyphs.Count) = (list.AddGlyphs(glyphIds.AsSpan(0, count)), count);
-    glyphs.Start2 = list.AddPoints(positions.AsSpan(0, count));
+    var entries = list.GlyphsReserve(count, out int start);
+    int used = 0;
+    foreach (var g in glyphs)
+    {
+        float x = 6.25f + g.PenX, biased = x + 0.125f;
+        var glyph = TextLayer.GlyphFromStrike(fonts, g.Strike, g.Glyph, (int)((biased - MathF.Floor(biased)) * 4f) & 3, TextAntialias.Grayscale);
+        entries[used++] = new Bibui.Core.Draw.GlyphEntry { Glyph = glyph, Position = new(x, 32f + g.PenY), Color = Rgba.Black };
+    }
+    list.GlyphsCommit(start, used);
     var fromGlyphs = Pixels.Of(list, 360, 48, Frames.Skia.Draw).RawBgraBytes;
 
     IsTrue(fromString.AsSpan().SequenceEqual(fromGlyphs), "glyph pixels must equal Skia's string pixels");
@@ -8624,6 +8629,9 @@ ClusterFaceTests.Register(Run);
 Console.WriteLine();
 Console.WriteLine("Strikes and the text layer's tables");
 StrikeTests.Register(Run);
+Console.WriteLine();
+Console.WriteLine("Glyph nodes and the managed atlas");
+GlyphTests.Register(Run);
 Console.WriteLine();
 Console.WriteLine("Motion");
 MotionTests.Register(Run);

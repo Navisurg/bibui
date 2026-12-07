@@ -3,8 +3,8 @@ using System.Runtime.CompilerServices;
 using Bibui.Core;
 using Bibui.Text;
 using Bibui.Core.Draw;
-using Bibui.Text.FreeType;
 using Bibui.Glyphs;
+using Bibui.Stdlib;
 using Bibui.Raster.Managed.Backend.Damage;
 using BPaintStyle = Bibui.Core.PaintStyle;
 using BStrokeCap = Bibui.Core.StrokeCap;
@@ -23,7 +23,8 @@ namespace Bibui.Raster.Managed.Backend;
 ///
 /// <para>Holds what the rasterizer draws with: a native path per kept
 /// <see cref="VectorPath"/>, gradient shaders by content, the mask blur and its
-/// shadow cache, and the caller's textures. Shapes are antialiased
+/// shadow cache, the caller's textures, and its glyph atlas, a cell for each
+/// glyph node it draws (<see cref="GlyphAtlas"/>). Shapes are antialiased
 /// <see cref="Antialiasing.BaselineCompatible"/> by default, so frames match the
 /// fixture baselines, which Skia draws; pass <see cref="Antialiasing.Exact"/>
 /// for exact coverage.</para>
@@ -177,6 +178,8 @@ public sealed class ManagedRenderer : IDisposable
             _canvases[surface] = canvas = new Canvas(surface) { Antialiasing = Antialiasing, MaskBlur = MaskBlur };
 
         ResolvePaths(list);
+        if (list.Fonts is { } fonts) GlyphAtlas.BindTo(ref _atlas, fonts);
+        GlyphAtlas.Advance(ref _atlas);
         if (DamageTracking) Damage.Draw(this, list, canvas, surface.Width, surface.Height);
         else
         {
@@ -281,9 +284,8 @@ public sealed class ManagedRenderer : IDisposable
     // ── Ops ──────────────────────────────────────────────────────────────────
 
     private readonly ImageShader _imageShader = new();
-    private PlacedGlyph[] _placed = new PlacedGlyph[64];
-    // The masks its text is drawn with, each strike's by glyph and phase (GlyphMasks).
-    private readonly Dictionary<FontStrike, Dictionary<uint, GlyphMask>> _glyphs = new();
+    // The cells its text is drawn from, one per glyph node (GlyphAtlas).
+    internal GlyphAtlas _atlas;
 
     // Gradient shaders by content, so a gradient drawn every frame is built once.
     private readonly Dictionary<CacheKey, GradientShader> _gradients = [];
@@ -422,46 +424,76 @@ public sealed class ManagedRenderer : IDisposable
         c.DrawBackdropBlur(new IRect(region.Left, region.Top, region.Right, region.Bottom), deviceClip, sigma * scale, dx, dy);
     }
 
-    // Glyph masks are placed in device pixels, so the text origin goes through
-    // the transform. A uniform scale scales the strike; anything with rotation
-    // or skew is not drawn (bibui never rotates text). Masks and their blend are
-    // the edges the text layer asks for: subpixel ones for an RGB-striped panel.
+    // Each entry's glyph node drawn from its cell, at the entry's pen: its whole
+    // pixel (x + 1/8 floored, the node's phase being the quarter pixel past it;
+    // y rounded) plus the node's box. The pen is in device px already, so the
+    // canvas's transform is not applied; its clip is. The node's format says
+    // how its cell is blended: subpixel coverage for an RGB-striped panel. An
+    // entry whose node has been freed since it was recorded is not drawn
+    // (counted as stale): it names a glyph that is gone, and its node may be
+    // another's. Per glyph, on a hit: a generation compared in the table and in
+    // the atlas, and the cell touched.
     private void Glyphs(Canvas c, in DrawOp op, DrawList list)
     {
-        var glyphs = list.Glyphs.Slice(op.Start, op.Count);
-        var positions = list.Points.Slice(op.Start2, op.Count);
-        if (glyphs.IsEmpty) return;
-        var m = c.Matrix;
-        var origin = Vector2.Transform(new Vector2(op.A, op.B), m);
-        float s = m.M11;
-        if (!(m.M12 == 0 && m.M21 == 0 && m.M11 == m.M22 && m.M11 > 0)) return;
-
-        var strike = Strike(list.FaceAt(op.Resource), op.C, s);
-        if (_placed.Length < glyphs.Length) _placed = new PlacedGlyph[Math.Max(glyphs.Length, _placed.Length * 2)];
-        int n;
-        if (s == 1f) n = GlyphMasks.PlacedFromGlyphs(_glyphs, strike, glyphs, positions, origin.X, origin.Y, _placed.AsSpan(0, glyphs.Length), list.TextAntialias);
-        else
+        var entries = list.GlyphEntries.Slice(op.Start, op.Count);
+        if (entries.IsEmpty || list.Fonts is not { } fonts) return;
+        var nodes = TextLayer.GlyphTableOf(fonts);
+        var clip = c.DeviceClipBounds;
+        var coverage = GlyphAtlas.Pixels(_atlas.Coverage);
+        var subpixel = GlyphAtlas.Pixels(_atlas.Subpixel);
+        uint argb = 0;
+        ReadOnlySpan<byte> gamma = default;
+        foreach (ref readonly var e in entries)
         {
-            Span<Vector2> scaled = glyphs.Length <= 256 ? stackalloc Vector2[glyphs.Length] : new Vector2[glyphs.Length];
-            for (int i = 0; i < scaled.Length; i++) scaled[i] = positions[i] * s;
-            n = GlyphMasks.PlacedFromGlyphs(_glyphs, strike, glyphs, scaled, origin.X, origin.Y, _placed.AsSpan(0, glyphs.Length), list.TextAntialias);
+            int index = e.Glyph.Node;
+            if (index <= 0 || index >= nodes.Length || nodes[index].Gen != e.Glyph.Gen) { _atlas.Stale++; continue; }
+            ref var entry = ref GlyphAtlas.EntryOf(ref _atlas, index);
+            if (!GlyphAtlas.Holds(entry, e.Glyph))
+            {
+                GlyphAtlas.Derive(ref _atlas, fonts, e.Glyph, ref entry);
+                // A page made by the miss is past the spans taken before it.
+                coverage = GlyphAtlas.Pixels(_atlas.Coverage);
+                subpixel = GlyphAtlas.Pixels(_atlas.Subpixel);
+            }
+            var box = entry.Box;
+            if (box.Format == GlyphFormat.Empty) continue;
+            int x = (int)MathF.Floor(e.Position.X + SubpixelBias) + box.Left;
+            int y = (int)MathF.Floor(e.Position.Y + 0.5f) - box.Top;
+            if (x >= clip.Right || y >= clip.Bottom || x + box.Width <= clip.Left || y + box.Height <= clip.Top) continue;
+            if (gamma.IsEmpty || e.Color.Argb != argb)
+            {
+                argb = e.Color.Argb;
+                gamma = MaskGamma.Table(e.Color.R, e.Color.G, e.Color.B);
+            }
+            if (entry.Cell != 0)
+            {
+                bool lcd = box.Format == GlyphFormat.Subpixel;
+                ref var page = ref lcd ? ref _atlas.Subpixel : ref _atlas.Coverage;
+                page.Packer.Touch(entry.Cell);
+                Blend(c, box, (lcd ? subpixel : coverage)[entry.Offset..], page.Width * page.BytesPerPixel, x, y, argb, gamma);
+                continue;
+            }
+            // Larger than a cell: rasterised into scratch memory each time it is drawn.
+            using var scratch = Scratch.Begin();
+            int rowBytes = box.Width * GlyphBox.BytesPerPixel(box.Format);
+            var raster = scratch.Arena.Push<byte>(rowBytes * box.Height);
+            TextLayer.GlyphRasterInto(fonts, e.Glyph, raster, rowBytes);
+            Blend(c, box, raster, rowBytes, x, y, argb, gamma);
         }
-
-        var color = op.Color;
-        var table = MaskGamma.Table(color.R, color.G, color.B);
-        var blend = s_blend[(int)list.TextAntialias];
-        for (int i = 0; i < n; i++) blend(c, in _placed[i], color.Argb, table);
     }
 
-    // How a mask is blended, by TextAntialias (Grayscale, Subpixel).
-    private delegate void BlendMask(Canvas c, in PlacedGlyph g, uint argb, ReadOnlySpan<byte> table);
-    private static readonly BlendMask[] s_blend =
-    [
-        static (Canvas c, in PlacedGlyph g, uint argb, ReadOnlySpan<byte> table) => c.DrawA8(g.Mask.Coverage, g.Mask.Width, g.Mask.Height, g.X, g.Y, argb, table),
-        static (Canvas c, in PlacedGlyph g, uint argb, ReadOnlySpan<byte> table) => c.DrawSubpixel(g.Mask.Coverage, g.Mask.Width, g.Mask.Height, g.X, g.Y, argb, table),
-    ];
+    // Half a quarter pixel: a pen lands on the quarter pixel x + 1/8 floors to.
+    private const float SubpixelBias = 1f / 8f;
 
-    internal static FontStrike Strike(FontFace face, float sizePx, float scale = 1f) => face.Strike(sizePx * scale);
+    // A glyph's coverage, rows stride bytes apart, blended at (x, y) as its format says.
+    private static void Blend(Canvas c, in GlyphBox box, ReadOnlySpan<byte> coverage, int stride, int x, int y, uint argb, ReadOnlySpan<byte> gamma)
+    {
+        if (box.Format == GlyphFormat.Subpixel) c.DrawSubpixel(coverage, box.Width, box.Height, stride, x, y, argb, gamma);
+        else c.DrawA8(coverage, box.Width, box.Height, stride, x, y, argb, gamma);
+    }
+
+    /// <summary>Drops the glyph atlas: every glyph is rasterised again. Changes nothing but speed.</summary>
+    internal void DropGlyphAtlas() => GlyphAtlas.Drop(ref _atlas);
 
     // ── Paint ────────────────────────────────────────────────────────────────
 
@@ -516,7 +548,11 @@ public sealed class ManagedRenderer : IDisposable
 
     internal static Rect ToRect(RectF r) => new(r.Left, r.Top, r.Right, r.Bottom);
 
-    public void Dispose() => _paths.Dispose();
+    public void Dispose()
+    {
+        _paths.Dispose();
+        GlyphAtlas.Dispose(ref _atlas);
+    }
 }
 
 /// <summary>

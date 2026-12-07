@@ -24,8 +24,8 @@ namespace Bibui.Text.FreeType;
 /// <para><b>Advances.</b> FreeType's <i>linear</i> (unhinted, 16.16) advances, so
 /// text measures and positions at subpixel precision (the hinted advance would
 /// move layouts by 1-6%), as the Skia backend's text paint measures. Drawing a
-/// strike's glyphs is a rasterizer's: one that renders them itself loads them
-/// through the strike's face (<see cref="Activate"/>), as Bibui.Glyphs does.</para>
+/// strike's glyphs is a rasterizer's, from the glyph nodes the text layer
+/// makes in it (<see cref="TextLayer.GlyphRasterInto"/>).</para>
 ///
 /// <para><c>default</c> is no strike: no font, size 0, zero metrics;
 /// <see cref="Activate"/> does nothing, every advance is 0 and shaping gives no
@@ -122,7 +122,7 @@ internal struct StrikeNode : IDllNode<StrikeNode>
     public int Next, Prev;            // the LRU while live, least recently used first; the free list (Next) while free
     public uint Gen;                  // counted up each time the node is freed (S6): a handle with another is stale
     public ulong Key;                 // its key in TextEngine.StrikeTable (StrikeKey), to remove it when freed
-    public ulong LastFrame;           // the engine's frame (TextEngine.StrikeFrame) that last used it
+    public ulong LastFrame;           // the engine's frame (TextEngine.Frame) that last used it
     public int Font;                  // its font, by Font.Index
     public float Size;                // physical px per em
     public FontMetrics Metrics;
@@ -131,11 +131,12 @@ internal struct StrikeNode : IDllNode<StrikeNode>
     public nint HbFont;               // its hb_font; HarfBuzz's, destroyed when the node is freed
 
     // The strike's own memory, kept with the node across reuse (popped to 0
-    // when the node is made again) and released with the engine: the advances
-    // and the direct table below.
+    // when the node is made again) and released with the engine: the advances,
+    // the direct table and the glyph nodes' directory below.
     public Arena Arena;
     public ArenaSlice<float> Advances;       // per glyph id, px; NaN until loaded
     public ArenaSlice<DirectGlyph> Direct;   // per char below 256 (TextLayer.GlyphDirect)
+    public ArenaSlice<int> GlyphBlocks;      // per 256 glyph ids and edges, its block of glyph nodes; 0 until one is made (TextEngine.GlyphFromStrike)
 
     public static ref int NextOf(ref StrikeNode node) => ref node.Next;
     public static ref int PrevOf(ref StrikeNode node) => ref node.Prev;

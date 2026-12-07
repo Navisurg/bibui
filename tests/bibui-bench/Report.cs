@@ -1,8 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
-using System.Numerics;
 using Bibui.Core.Draw;
-using Bibui.Glyphs;
 using Bibui.Text;
 
 namespace BibuiBench;
@@ -18,6 +16,7 @@ internal readonly record struct CellKey(int Face, float Size, ushort Glyph, byte
 /// frame, made before the first frame. Times are Stopwatch ticks, GPU time ns.
 /// The two sets are the cells drawn so far and this frame's; made with room
 /// for a scene's cells, they grow outside the timed steps if a scene has more.
+/// Area sums the cells' rasters, each with a pixel of padding, as first seen.
 /// </summary>
 internal sealed class Measures(int frames)
 {
@@ -27,7 +26,7 @@ internal sealed class Measures(int frames)
         Alloc = new long[frames], Gpu = new long[frames], Glyphs = new long[frames], Runs = new long[frames],
         NewCells = new long[frames], FrameCells = new long[frames];
     public readonly HashSet<CellKey> Seen = new(1 << 16), FrameSeen = new(1 << 12);
-    public readonly Dictionary<int, FontFace> Faces = [];
+    public long Area;
     public long WallTicks, RssWarmKiB, RssEndKiB, HwmKiB;
     public int Gc0, Gcs;
 }
@@ -35,50 +34,36 @@ internal sealed class Measures(int frames)
 /// <summary>Which glyph cells a frame draws, from its draw list, as a renderer with an unbounded atlas would see them.</summary>
 internal static class Glyphs
 {
+    /// <summary>
+    /// A frame's glyph entries, the runs a renderer that groups them by strike
+    /// and colour draws (as the Skia renderer does), and the cells: each
+    /// entry's face, device size, glyph and phase, from its glyph node.
+    /// </summary>
     public static void Count(DrawList list, Measures m, int frame)
     {
         m.FrameSeen.Clear();
         long glyphs = 0, runs = 0, misses = 0;
+        if (list.Fonts is not { } fonts) return;
+        var nodes = TextLayer.GlyphTableOf(fonts);
         foreach (ref readonly var op in list.Ops)
         {
             if (op.Kind != DrawOpKind.Glyphs) continue;
-            var face = list.FaceAt(op.Resource);
-            m.Faces.TryAdd(face.Id, face);
-            var ids = list.Glyphs.Slice(op.Start, op.Count);
-            var positions = list.Points.Slice(op.Start2, op.Count);
-            runs++;
-            glyphs += ids.Length;
-            for (int g = 0; g < ids.Length; g++)
+            var entries = list.GlyphEntries.Slice(op.Start, op.Count);
+            glyphs += entries.Length;
+            for (int g = 0; g < entries.Length; g++)
             {
-                // The managed renderer's placement: x + 1/8 floored to a quarter pixel.
-                float x = op.A + positions[g].X + 0.125f;
-                var key = new CellKey(face.Id, op.C, ids[g], (byte)((int)((x - MathF.Floor(x)) * 4f) & 3));
+                var e = entries[g];
+                ref readonly var node = ref nodes[e.Glyph.Node];
+                if (g == 0 || node.Strike != nodes[entries[g - 1].Glyph.Node].Strike || e.Color != entries[g - 1].Color) runs++;
+                var key = new CellKey(TextLayer.FaceOfGlyph(fonts, e.Glyph)!.Id, TextLayer.StrikeOfGlyph(fonts, e.Glyph).Size, node.Glyph, node.Phase);
                 m.FrameSeen.Add(key);
-                if (m.Seen.Add(key)) misses++;
+                if (!m.Seen.Add(key)) continue;
+                misses++;
+                var box = TextLayer.GlyphBoxOf(fonts, e.Glyph);
+                if (box.Format != GlyphFormat.Empty) m.Area += (box.Width + 1L) * (box.Height + 1L);
             }
         }
         (m.Glyphs[frame], m.Runs[frame], m.NewCells[frame], m.FrameCells[frame]) = (glyphs, runs, misses, m.FrameSeen.Count);
-    }
-
-    /// <summary>
-    /// The atlas area the cells take, in pixels, each with a pixel of padding: the
-    /// masks rendered as today's managed renderer renders them (Bibui.Glyphs).
-    /// </summary>
-    public static long AreaOf(Measures m)
-    {
-        var cache = new Dictionary<Bibui.Text.FreeType.FontStrike, Dictionary<uint, GlyphMask>>();
-        Span<ushort> glyph = stackalloc ushort[1];
-        Span<Vector2> position = stackalloc Vector2[1];
-        Span<PlacedGlyph> placed = new PlacedGlyph[1];
-        long area = 0;
-        foreach (var key in m.Seen)
-        {
-            glyph[0] = key.Glyph;
-            position[0] = new Vector2(key.Phase / 4f, 0f);
-            if (GlyphMasks.PlacedFromGlyphs(cache, m.Faces[key.Face].Strike(key.Size), glyph, position, 0f, 0f, placed, TextAntialias.Grayscale) == 1)
-                area += (placed[0].Mask.Width + 1L) * (placed[0].Mask.Height + 1L);
-        }
-        return area;
     }
 }
 
@@ -112,7 +97,7 @@ internal sealed class Report(HostKind host)
         Scalar(s, "fps", "1/s", m.Frames / wall);
         Scalar(s, "hit_rate", "%", glyphs == 0 ? 0 : 100.0 * (glyphs - misses) / glyphs);
         Scalar(s, "cells_total", "count", m.Seen.Count);
-        Scalar(s, "cells_area", "kpx", Glyphs.AreaOf(m) / 1000.0);
+        Scalar(s, "cells_area", "kpx", m.Area / 1000.0);
         Scalar(s, "rss_warm", "MiB", m.RssWarmKiB / 1024.0);
         Scalar(s, "rss_end", "MiB", m.RssEndKiB / 1024.0);
         Scalar(s, "rss_peak", "MiB", m.HwmKiB / 1024.0);

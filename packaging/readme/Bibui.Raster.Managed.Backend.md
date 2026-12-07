@@ -2,8 +2,10 @@
 
 bibui's renderer with no SkiaSharp: `ManagedRenderer` draws a frame's
 `DrawList` (shapes, clips, layers, textures) through the managed rasterizer
-(`Bibui.Raster.Managed`), and text from glyph masks FreeType renders
-(`Bibui.Glyphs`) for the strikes of bibui's own text engine (`Bibui.Text`).
+(`Bibui.Raster.Managed`), and text from an atlas of its own: each glyph
+node the draw list names is rasterised by bibui's own text engine
+(`Bibui.Text`) into a cell, checked by the node's generation every time it is
+drawn, and blended through `Bibui.Glyphs`' gamma table.
 
 ```csharp
 using Bibui.Raster.Managed.Backend;

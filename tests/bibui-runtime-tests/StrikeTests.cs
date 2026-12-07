@@ -90,7 +90,7 @@ static class StrikeTests
             const int sizes = 700;   // more than KeepStrikeFrames: each size is freed before it comes round again
             void Frame(int frame)
             {
-                TextLayer.RunsBegin(fonts);   // as layout does at a frame's start: the walks' table is the frame's
+                TextLayer.GlyphsBegin(fonts);   // as layout does at a frame's start: the walks' glyphs are the frame's
                 TextLayer.WidthFromChars(fonts, Line, steady, 1f);
                 TextLayer.LinesFromText(fonts, Line, steady, 1f, 80f, TextWrap.Words);
                 var style = TextLayer.StyleFromFaceSize(fonts, face, 9f + frame % sizes / 16f);

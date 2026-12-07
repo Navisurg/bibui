@@ -93,7 +93,7 @@ app code                 builds the UI every frame, from state it holds
    v
 bibui-core               the UI: boxes and text, layout, interaction, the DrawList
    |
-   +--> bibui-text       called with its own state (Fonts): widths, runs, lines
+   +--> bibui-text       called with its own state (Fonts): widths, glyphs, lines
    +--> renderer         Skia (CPU or GL) or managed: interprets the DrawList
    +--> window layer     a platform (Silk, Wayland, browser): the OS's window
 
@@ -172,7 +172,7 @@ working on the builtin bibui components.
   when the app asks.
 - **Out, to the renderer:** the frame as a `DrawList`.
 - **Down, into bibui-text:** calls with the text layer's state (`Fonts`),
-  returning widths, runs and lines.
+  returning widths, glyphs and lines, and the glyph nodes the draw list names.
 
 What crosses the boundary into `bibui-core` is facts from another layer,
 and not a instructions on what to do. 
@@ -346,8 +346,12 @@ us issues.
 
 - **In, from core:** calls that take the text layer's state (`Fonts`) and
   plain data (characters, a style, a width).
-- **Out, to core:** plain data in return: widths, runs (`RunHandle`), lines
-  (`TextLine`). The text layer never calls core.   
+- **Out, to core:** plain data in return: widths, a text's glyphs
+  (`GlyphSpan`), lines (`TextLine`), and the glyph node each glyph is drawn
+  from (`GlyphRef`). The text layer never calls core.
+- **Out, to a renderer:** the glyph table (`TextLayer.GlyphTableOf`), read
+  only, and a node's raster written into memory the renderer gives
+  (`TextLayer.GlyphRasterInto`). The renderer's atlas is its own.   
 
 ### Render layer
 
@@ -496,9 +500,9 @@ layers below it, and nothing about the layers above. Some places where bibui
 already works this way:
 
 - **`bibui-core` → `bibui-text`.** Core measures, shapes and wraps text by
-  calling the text layer. `bibui-text` references no bibui project: it knows
-  nothing of boxes, themes or the runtime, so `bibui-glyphs` and any other
-  project can use it as well.
+  calling the text layer. `bibui-text` references no bibui project but
+  `bibui-stdlib`: it knows nothing of boxes, themes or the runtime, so the
+  renderers and any other project can use it as well.
 - **Inside core, Imaging is a leaf.** It decodes and encodes pictures
   (`Png`, `RgbaImage`) and uses no other layer in core. The Runtime uses it,
   for example to save a frame as a picture.
@@ -1209,9 +1213,10 @@ Thiese should move to their own `bibui-widgets` project.
 
 ### Purpose
 
-Answer questions about text: which face sets a character, the glyphs and
-advances of a run, how wide a text is, where its grapheme clusters are, and
-where its lines break at a given width.
+Answer questions about text: which face sets a character, a text's glyphs
+and their pens, how wide a text is, where its grapheme clusters are, where its
+lines break at a given width, and what each glyph drawn is: its box, and its
+raster when a renderer asks for it.
 
 ### Owns
 
@@ -1221,14 +1226,20 @@ where its lines break at a given width.
   after 600 frames unused; a handle to one (`FontStrike`) carries a
   generation, so one kept past that is known to be stale and the strike is
   made again.
-- Shaping: each frame's runs, in a buffer emptied every frame, and the shapes
-  of grapheme clusters, kept by a hash of their chars and style.
+- Shaping: each frame's glyphs, in a buffer emptied every frame, and the
+  shapes of grapheme clusters, kept by a hash of their chars and style.
+- Glyph nodes: a glyph as it is drawn (strike, glyph id, quarter-pixel phase,
+  edges), with its raster's box and a generation and no pixels. Each is a node
+  on an arena, found through its strike's blocks without hashing, and freed
+  after 600 frames unrecorded or with its strike.
 - The line wrap cache (`Fonts.WrapNodes`, found through `Fonts.WrapTable`), a
   memo with nothing to invalidate.
 
 ### Never
 
-- Draws or rasterises text. Glyph masks live in `bibui-glyphs`, drawing in the renderers.
+- Draws text, or keeps pixels. `GlyphRasterInto` writes one glyph node's
+  coverage into memory the caller gives, a transformation of the node's data
+  as measuring is of chars; the atlases, and drawing, are the renderers'.
 - Knows about `UiNode`, themes or anything else in `bibui-core`.
 - Keeps state that needs invalidating.
 

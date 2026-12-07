@@ -61,51 +61,55 @@ static class ClusterFaceTests
             Check(fonts.ClusterFace == face, "bytes that are no font leave the fixture");
         });
 
-        run("Walk: plain text is one run in the text's face, as before", () =>
+        run("Walk: plain text is all in the text's face, as before", () =>
         {
-            var (fonts, style, runs) = Walk("Hello, wörld → done");
+            var (fonts, style, span, runs) = Walk("Hello, wörld → done");
             using var _ = fonts;
-            Check(runs.Length == 1 && runs[0].Style == style && runs[0].X == 0f, Describe(fonts, runs));
-            Check(runs[0].Width == TextLayer.WidthFromChars(fonts, "Hello, wörld → done", style, 1f), "as wide as WidthFromChars says");
+            Check(runs.Length == 1 && !runs[0].Emoji && runs[0].X == 0f, Describe(runs));
+            Check(TextLayer.WidthOfGlyphs(span, 1f) == TextLayer.WidthFromChars(fonts, "Hello, wörld → done", style, 1f), "as wide as WidthFromChars says");
         });
 
         run("Walk: with no cluster face set up, an emoji stays in the text's face, as before", () =>
         {
-            var (fonts, style, runs) = Walk("ok 👍", emoji: false);
+            var (fonts, style, span, runs) = Walk("ok 👍", emoji: false);
             using var _ = fonts;
-            Check(runs.Length == 1 && runs[0].Style == style, Describe(fonts, runs));
+            Check(runs.Length == 1 && !runs[0].Emoji, Describe(runs));
         });
 
-        run("Walk: an emoji is a run of its own in the cluster face, from where the text's run ends", () =>
+        run("Walk: an emoji is set in the cluster face, from where the text's glyphs before it end", () =>
         {
-            var (fonts, style, runs) = Walk("ok 👍 done");
+            var (fonts, style, span, runs) = Walk("ok 👍 done");
             using var _ = fonts;
-            Check(runs.Length == 3, Describe(fonts, runs));
-            Check(runs[0].Style == style && runs[0].GlyphCount == 3 && runs[0].X == 0f, "ok and the space in the text's face: " + Describe(fonts, runs));
-            Check(runs[1].Style.Face == fonts.ClusterFace && runs[1].GlyphCount == 1, "👍 in the cluster face: " + Describe(fonts, runs));
-            Check(runs[1].X == runs[0].Width && runs[2].X == runs[1].X + runs[1].Width, "each run starts where the one before ends");
-            Check(runs[2].Style == style && runs[2].GlyphCount == 5, "the space and done in the text's face again");
-            Check(runs[1].Width > 0f, "and the emoji has a width");
+            Check(runs.Length == 3, Describe(runs));
+            Check(!runs[0].Emoji && runs[0].Glyphs == 3 && runs[0].X == 0f, "ok and the space in the text's face: " + Describe(runs));
+            Check(runs[1].Emoji && runs[1].Glyphs == 1, "👍 in the cluster face: " + Describe(runs));
+            Check(runs[1].X == TextLayer.WidthFromChars(fonts, "ok ", style, 1f), "the emoji starts where ok and the space end");
+            Check(!runs[2].Emoji && runs[2].Glyphs == 5, "the space and done in the text's face again");
+            float emojiWidth = runs[2].X - runs[1].X;
+            Check(emojiWidth > 0f, "and the emoji has a width");
+            Check(TextLayer.WidthOfGlyphs(span, 1f) == runs[2].X + TextLayer.WidthFromChars(fonts, " done", style, 1f), "the text ends where done does");
         });
 
-        run("Walk: a text that starts with an emoji still has its own style first, with no glyphs", () =>
+        run("Walk: a text that starts with an emoji is still the text's own style's", () =>
         {
-            var (fonts, style, runs) = Walk("👍 ok");
+            var (fonts, style, span, runs) = Walk("👍 ok");
             using var _ = fonts;
-            Check(runs.Length == 3 && runs[0].Style == style && runs[0].GlyphCount == 0, Describe(fonts, runs));
-            Check(runs[1].Style.Face == fonts.ClusterFace && runs[2].Style == style, Describe(fonts, runs));
+            Check(runs.Length == 2 && runs[0].Emoji && runs[0].X == 0f && !runs[1].Emoji, Describe(runs));
+            Check(TextLayer.GlyphsAreCurrent(fonts, span, style), "walked in the text's style, though its first glyph is in another face");
+            var other = TextLayer.StyleFromFaceSize(fonts, TextLayer.FaceBuiltIn(fonts, 400), 17f);
+            Check(!TextLayer.GlyphsAreCurrent(fonts, span, other), "and not in another");
         });
 
-        run("Walk: clusters next to each other share a run; a sequence is shaped whole", () =>
+        run("Walk: clusters next to each other are together; a sequence is shaped whole", () =>
         {
             foreach (var (text, what, glyphs) in new[] { ("👍🏽", "a skin tone", 1), ("🇩🇰", "a flag", 1), ("1\uFE0F\u20E3", "a keycap, after its digit", 1),
                 ("🧑\u200D🚀", "a ZWJ sequence", 1), ("❤\uFE0F", "a heart asking for emoji", 1), ("👍😀🚀", "three emoji", 3) })
             {
-                var (fonts, style, runs) = Walk("a" + text + "b");
+                var (fonts, style, span, runs) = Walk("a" + text + "b");
                 using var _ = fonts;
-                Check(runs.Length == 3 && runs[1].Style.Face == fonts.ClusterFace, $"{what}: one run in the cluster face, between the text's: {Describe(fonts, runs)}");
-                Check(runs[0].GlyphCount == 1 && runs[2].GlyphCount == 1, $"{what}: a and b in the text's face: {Describe(fonts, runs)}");
-                Check(runs[1].GlyphCount == glyphs, $"{what}: {glyphs} glyph(s), the font's ligature for each sequence: {Describe(fonts, runs)}");
+                Check(runs.Length == 3 && runs[1].Emoji, $"{what}: in the cluster face, between the text's: {Describe(runs)}");
+                Check(runs[0].Glyphs == 1 && runs[2].Glyphs == 1, $"{what}: a and b in the text's face: {Describe(runs)}");
+                Check(runs[1].Glyphs == glyphs, $"{what}: {glyphs} glyph(s), the font's ligature for each sequence: {Describe(runs)}");
             }
         });
 
@@ -157,19 +161,36 @@ static class ClusterFaceTests
         });
     }
 
-    // The runs a text is walked into, in a Fonts whose cluster face is the fixture (or Inter), at 16 px.
-    static (Fonts Fonts, FontStyle Text, TextRun[] Runs) Walk(string text, bool emoji = true)
+    // Glyphs one after another in one strike: what the test reads a walk as.
+    // Emoji: the strike is the cluster face's (not Inter's); X: the first's pen.
+    readonly record struct Stretch(bool Emoji, int Glyphs, float X);
+
+    // The glyphs a text is walked into, in a Fonts whose cluster face is the
+    // fixture (or Inter), at 16 px: their span, and as stretches of one strike.
+    static (Fonts Fonts, FontStyle Text, GlyphSpan Span, Stretch[] Stretches) Walk(string text, bool emoji = true)
     {
         var fonts = new Fonts();
         if (emoji) fonts.UseClusterFont(FontData.FromFile(Fixture));
-        TextLayer.RunsBegin(fonts);
+        TextLayer.GlyphsBegin(fonts);
         var style = TextLayer.StyleFromFaceSize(fonts, TextLayer.FaceBuiltIn(fonts, 400), 16f);
-        var runs = TextLayer.RunsOf(fonts, TextLayer.RunsFromChars(fonts, text, style)).ToArray();
-        return (fonts, style, runs);
+        var span = TextLayer.GlyphsFromChars(fonts, text, style);
+        var glyphs = TextLayer.GlyphsOf(fonts, span);
+        var nodes = TextEngine.StrikeNodes(fonts.Engine);
+        bool clusterFace = fonts.ClusterFace != TextLayer.FaceBuiltIn(fonts, 400);
+        var stretches = new List<Stretch>();
+        for (int i = 0; i < glyphs.Length; )
+        {
+            int end = i + 1;
+            while (end < glyphs.Length && glyphs[end].Strike == glyphs[i].Strike) end++;
+            bool inCluster = clusterFace && fonts.Engine.FontsByIndex[nodes[glyphs[i].Strike].Font] == fonts.ClusterFace.FreeType;
+            stretches.Add(new Stretch(inCluster, end - i, glyphs[i].PenX));
+            i = end;
+        }
+        return (fonts, style, span, stretches.ToArray());
     }
 
-    static string Describe(Fonts fonts, TextRun[] runs) => string.Join(" | ", runs.Select(r =>
-        $"{(r.Style.Face == fonts.ClusterFace && fonts.ClusterFace != TextLayer.FaceBuiltIn(fonts, 400) ? "emoji" : "text")} {r.GlyphCount} glyphs at {r.X:F2} wide {r.Width:F2}"));
+    static string Describe(Stretch[] stretches) => string.Join(" | ", stretches.Select(r =>
+        $"{(r.Emoji ? "emoji" : "text")} {r.Glyphs} glyphs at {r.X:F2}"));
 
     static void Check(bool value, string message)
     {

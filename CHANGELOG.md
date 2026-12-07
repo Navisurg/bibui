@@ -28,6 +28,17 @@ All notable changes to bibui are recorded here. The format is based on
   oldest shelf, emptied and given to the class; the evicted owners are
   reported (`Evicted`) so the caller forgets them. It knows nothing of pixels.
   The GL renderer's atlas and the managed renderer's will use it (#144).
+- **Glyph nodes** in `Bibui.Text` (#144): a glyph as it is drawn, one strike's
+  glyph id at one quarter-pixel phase with one kind of edges, with its
+  raster's box and a generation and no pixels (`GlyphNode`, `GlyphRef`,
+  `GlyphBox`, `GlyphFormat`). Made the first time a glyph is recorded, freed
+  after 600 frames unrecorded or with its strike. A renderer reads the table
+  (`TextLayer.GlyphTableOf`, `GlyphBoxOf`, `StrikeOfGlyph`, `FaceOfGlyph`) and
+  asks for a node's raster in its own memory (`TextLayer.GlyphRasterInto(fonts,
+  glyph, span, stride)`, which writes nothing and returns false for a stale
+  ref or memory too small).
+- `Canvas.DrawA8` and `Canvas.DrawSubpixel` (`Bibui.Raster.Managed`) take a
+  mask whose rows are a stride apart, such as an atlas page's cell.
 - **`runtime.StyleRunsFromRanges` and `StyleRunRoomFromRanges`:** the
   `StyleRun`s a `StyledTextField` breaks and measures its text with, from its
   `TextStyleRange`s, public. An app can lay out, count or measure the field's
@@ -156,8 +167,34 @@ All notable changes to bibui are recorded here. The format is based on
   `WaylandWindow.Open` throws an exception that says so, rather than reporting
   pointer events one at a time.
 
+- **Breaking: the draw list carries one entry per glyph, and no runs**
+  (#144). A `Glyphs` op is a range of `DrawList.GlyphEntries`, each a glyph
+  node (`GlyphRef`), its pen in device px (every transform applied) and its
+  colour; consecutive texts with nothing between them are one op.
+  `DrawList.Fonts` is the `Fonts` the nodes are of. `DrawList.Glyphs` and
+  `DrawList.FaceAt` are gone, and a `Glyphs` op no longer uses `A`, `B`, `C`,
+  `Color`, `Start2` or `Resource`. Text under a rotation or a skew is not
+  recorded, so no renderer draws it (the managed renderer never did; Skia did).
+- **The draw list's arrays live on arenas** only it pushes onto, popped to
+  their start each frame, instead of managed arrays (#144, rule M4).
+- **The managed renderer draws text from an atlas of its own** (#144): a cell
+  per glyph node on `ShelfPacker`, rasterised into by the text layer, checked
+  against the node's generation on every glyph, replacing its dictionary of
+  masks kept forever. Dropping it changes nothing but speed. It no longer
+  draws a colour bitmap glyph (a CBDT emoji), which it drew as a coverage mask
+  of the bitmap's size read from its colour bytes; colour glyphs come later.
+- **The Skia renderers** group a `Glyphs` op's entries of one strike and
+  colour into a positioned blob, kept under a hash of its glyphs and their
+  positions.
+
 ### Removed
 
+- **Breaking:** `RunHandle` (`Bibui.Text`): a text's glyphs are a span of the
+  frame's glyphs, and runs are the walk's own business.
+- **Breaking:** `GlyphMasks`, `GlyphMask` and `PlacedGlyph` (`Bibui.Glyphs`).
+  A glyph's coverage is the text layer's `TextLayer.GlyphRasterInto`, into the
+  renderer's memory; `Bibui.Glyphs` keeps `MaskGamma` until linear blending
+  replaces it, and no longer references `Bibui.Text`.
 - **Breaking:** `runtime.WakeUp`. The window's `Wake` is `runtime.OS.Wake`,
   which `runtime.RequestFrame()` calls; app code keeps calling
   `RequestFrame`, never `Wake`.

@@ -535,9 +535,17 @@ public sealed unsafe partial class Canvas // strokes and dashes in Stroke/Canvas
     /// <c>l = pm·(k+1)/256</c>, <c>d = l + d·(256 − l.a)/256</c>.
     /// </summary>
     public void DrawA8(ReadOnlySpan<byte> coverage, int width, int height, int x, int y, uint argb, ReadOnlySpan<byte> coverageMap = default)
+        => DrawA8(coverage, width, height, width, x, y, argb, coverageMap);
+
+    /// <summary>
+    /// <see cref="DrawA8(ReadOnlySpan{byte}, int, int, int, int, uint, ReadOnlySpan{byte})"/>
+    /// for a mask whose rows are <paramref name="stride"/> bytes apart: a cell
+    /// of an atlas page, its rows the page's.
+    /// </summary>
+    public void DrawA8(ReadOnlySpan<byte> coverage, int width, int height, int stride, int x, int y, uint argb, ReadOnlySpan<byte> coverageMap = default)
     {
         if (width <= 0 || height <= 0) return;
-        if (coverage.Length < width * height) throw new ArgumentException("Too few coverage bytes.", nameof(coverage));
+        if (stride < width || coverage.Length < (long)(height - 1) * stride + width) throw new ArgumentException("Too few coverage bytes.", nameof(coverage));
         if (!coverageMap.IsEmpty && coverageMap.Length < 256) throw new ArgumentException("A coverage map has 256 entries.", nameof(coverageMap));
         var b = new IRect(x, y, x + width, y + height).Intersect(_s.Clip);
         if (b.IsEmpty) return;
@@ -549,7 +557,7 @@ public sealed unsafe partial class Canvas // strokes and dashes in Stroke/Canvas
         bool mapped = !coverageMap.IsEmpty;
         for (int yy = b.Top; yy < b.Bottom; yy++)
         {
-            var src = coverage.Slice((yy - y) * width, width);
+            var src = coverage.Slice((yy - y) * stride, width);
             uint* d = t.Origin + (long)yy * t.Stride;
             byte* m = mask is null ? null : mask.Origin + (long)yy * mask.Stride;
             for (int xx = b.Left; xx < b.Right; xx++)
@@ -574,9 +582,18 @@ public sealed unsafe partial class Canvas // strokes and dashes in Stroke/Canvas
     /// </summary>
     public void DrawSubpixel(ReadOnlySpan<byte> coverage, int width, int height, int x, int y, uint argb,
         ReadOnlySpan<byte> coverageMap = default)
+        => DrawSubpixel(coverage, width, height, 3 * width, x, y, argb, coverageMap);
+
+    /// <summary>
+    /// <see cref="DrawSubpixel(ReadOnlySpan{byte}, int, int, int, int, uint, ReadOnlySpan{byte})"/>
+    /// for a mask whose rows are <paramref name="stride"/> bytes apart: a cell
+    /// of an atlas page, its rows the page's.
+    /// </summary>
+    public void DrawSubpixel(ReadOnlySpan<byte> coverage, int width, int height, int stride, int x, int y, uint argb,
+        ReadOnlySpan<byte> coverageMap = default)
     {
         if (width <= 0 || height <= 0) return;
-        if (coverage.Length < 3 * width * height) throw new ArgumentException("Too few coverage bytes.", nameof(coverage));
+        if (stride < 3 * width || coverage.Length < (long)(height - 1) * stride + 3 * width) throw new ArgumentException("Too few coverage bytes.", nameof(coverage));
         if (!coverageMap.IsEmpty && coverageMap.Length < 256) throw new ArgumentException("A coverage map has 256 entries.", nameof(coverageMap));
         var b = new IRect(x, y, x + width, y + height).Intersect(_s.Clip);
         if (b.IsEmpty) return;
@@ -592,7 +609,7 @@ public sealed unsafe partial class Canvas // strokes and dashes in Stroke/Canvas
         bool mapped = !coverageMap.IsEmpty;
         for (int yy = b.Top; yy < b.Bottom; yy++)
         {
-            var src = coverage.Slice((yy - y) * width * 3, width * 3);
+            var src = coverage.Slice((yy - y) * stride, width * 3);
             uint* d = t.Origin + (long)yy * t.Stride;
             byte* m = mask is null ? null : mask.Origin + (long)yy * mask.Stride;
             for (int xx = b.Left; xx < b.Right; xx++)

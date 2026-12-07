@@ -5,19 +5,20 @@ using Bibui.Text.FreeType.Native;
 namespace Bibui.Text.FreeType;
 
 /// <summary>
-/// bibui's text on the system FreeType and HarfBuzz: fonts, and strikes (a font
-/// at a size) with their advances, metrics and shaping. Measuring a text is the
-/// text layer's (<see cref="TextLayer"/>); this is what it measures with. Drawing
-/// it is a renderer's: Skia from the font's bytes, the managed rasterizer from
-/// Bibui.Glyphs' masks.
+/// bibui's text on the system FreeType and HarfBuzz: fonts, strikes (a font at a
+/// size) with their advances, metrics and shaping, and glyph nodes (a glyph as
+/// it is drawn, TextEngine.Glyphs.cs) with their boxes and rasters. Measuring a
+/// text is the text layer's (<see cref="TextLayer"/>); this is what it measures
+/// with. Drawing it is a renderer's: Skia from the font's bytes, the managed
+/// rasterizer from the rasters glyph nodes are written into its own atlas.
 ///
 /// <para><b>Parity.</b> The fixture baselines are drawn by the Skia backend, so
 /// this engine reproduces SkiaSharp 2.88.8's text exactly: measured widths are
 /// bit-identical to <c>SKPaint.MeasureText</c> with bibui's text paint, metrics
 /// equal <c>GetFontMetrics</c>, and drawn pixels match at SSIM 1.0000, as a
 /// parity suite against SkiaSharp checks. Measuring rests on linear advances
-/// (<see cref="FontStrike"/>); drawing, on Bibui.Glyphs' load flags and mask
-/// gamma.</para>
+/// (<see cref="FontStrike"/>); drawing, on the glyph nodes' load flags
+/// (TextEngine.Glyphs.cs) and Bibui.Glyphs' mask gamma.</para>
 ///
 /// <para><b>Threads.</b> An engine, and every <see cref="Font"/>, <see cref="FontStrike"/>
 /// and scratch buffer it owns, is confined to one thread at a time: FreeType faces
@@ -30,7 +31,7 @@ namespace Bibui.Text.FreeType;
 /// <para>Each engine has its own FT_Library, so several engines on several threads
 /// are independent.</para>
 /// </summary>
-public sealed class TextEngine : IDisposable
+public sealed partial class TextEngine : IDisposable
 {
     private IntPtr _ftLibrary;
     private readonly Dictionary<FontData, Font> _fonts = new(ReferenceEqualityComparer.Instance);
@@ -67,6 +68,7 @@ public sealed class TextEngine : IDisposable
         StrikeCount = 1;
         StrikeTableArena = Arena.Create(StrikeTableArenaCapacity);
         StrikeTable = NodeHashTable.Create(StrikeTableArena);
+        GlyphsCreate(this);
         DefaultRegular = Open(FontData.InterRegular, "", 400);
         DefaultSemiBold = Open(FontData.InterSemiBold, "", 600);
     }
@@ -130,8 +132,9 @@ public sealed class TextEngine : IDisposable
     // index is its place in StrikeNodes. It is found by its font and size in
     // StrikeTable, lives on the LRU while used, and goes on the free list,
     // its generation counted up, once nobody asked for it in KeepStrikeFrames
-    // frames (StrikesEndFrame). The engine counts frames only when its Fonts
-    // ends one; an engine used on its own keeps every strike.
+    // frames (EndFrame), with the glyph nodes it holds. The engine counts
+    // frames only when its Fonts ends one; an engine used on its own keeps
+    // every strike.
 
     // How many of its engine's frames a strike is kept unused before it is freed (#144).
     internal const ulong KeepStrikeFrames = 600;
@@ -144,11 +147,13 @@ public sealed class TextEngine : IDisposable
     internal const nuint StrikeTableArenaCapacity = 4 << 20;
 
     // A strike's own arena holds an advance per glyph id (a font has at most
-    // 65,536) and the direct table, with room for their alignment: exactly
-    // that, so a strike costs its font's size and no more.
+    // 65,536), the direct table and the directory of its glyph nodes' blocks
+    // (GlyphDirectoryLength), with room for their alignment: exactly that, so
+    // a strike costs its font's size and no more.
     internal const int MaxGlyphs = 65536;
     internal static nuint StrikeArenaBytes(int glyphs)
-        => (nuint)(glyphs * sizeof(float) + 256 * System.Runtime.CompilerServices.Unsafe.SizeOf<DirectGlyph>() + 128);
+        => (nuint)(glyphs * sizeof(float) + 256 * System.Runtime.CompilerServices.Unsafe.SizeOf<DirectGlyph>()
+            + GlyphDirectoryLength(glyphs) * sizeof(int) + 192);
 
     internal Arena StrikeNodeArena;          // the nodes and nothing else, [0] the nil node
     internal unsafe StrikeNode* StrikeNodesFirst;   // where its memory starts, which never moves: StrikeNodes' span
@@ -157,7 +162,7 @@ public sealed class TextEngine : IDisposable
     internal NodeHashTable StrikeTable;      // StrikeKey -> node, for every live strike
     internal int StrikeFirst, StrikeLast;    // the live strikes, least recently used first
     internal int StrikeFree;                 // freed nodes: their generation counted up, their arena kept
-    internal ulong StrikeFrame;              // counted up by StrikesEndFrame
+    internal ulong Frame;                    // the engine's frame: counted up by EndFrame
     internal Font[] FontsByIndex = new Font[8];   // a strike node's Font, by Font.Index
     internal int FontCount;
 
@@ -214,8 +219,8 @@ public sealed class TextEngine : IDisposable
     {
         var nodes = StrikeNodes(e);
         ref var n = ref nodes[node];
-        if (n.LastFrame == e.StrikeFrame) return;   // already at the back this frame
-        n.LastFrame = e.StrikeFrame;
+        if (n.LastFrame == e.Frame) return;   // already at the back this frame
+        n.LastFrame = e.Frame;
         Dll.Remove(nodes, ref e.StrikeFirst, ref e.StrikeLast, node);
         Dll.PushBack(nodes, ref e.StrikeFirst, ref e.StrikeLast, node);
     }
@@ -247,9 +252,10 @@ public sealed class TextEngine : IDisposable
         arena.PopTo(0);
         n = new StrikeNode
         {
-            Gen = gen, Key = key, LastFrame = StrikeFrame, Font = font.Index, Size = sizePx, BitmapScale = 1f, Arena = arena,
+            Gen = gen, Key = key, LastFrame = Frame, Font = font.Index, Size = sizePx, BitmapScale = 1f, Arena = arena,
             Advances = arena.PushSlice<float>(glyphs),
             Direct = arena.PushSlice<DirectGlyph>(256),
+            GlyphBlocks = arena.PushSlice<int>(GlyphDirectoryLength(glyphs)),
         };
         arena.Span(n.Advances).Fill(float.NaN);
 
@@ -317,11 +323,12 @@ public sealed class TextEngine : IDisposable
         return node;
     }
 
-    // Frees a live strike: its FreeType size and HarfBuzz font are done, its
-    // key leaves the table, and the node goes on the free list with its
-    // generation counted up and its arena kept.
+    // Frees a live strike: its glyph nodes are freed, its FreeType size and
+    // HarfBuzz font are done, its key leaves the table, and the node goes on
+    // the free list with its generation counted up and its arena kept.
     private static void StrikeFreeNode(TextEngine e, int node)
     {
+        GlyphsOfStrikeFree(e, node);
         var nodes = StrikeNodes(e);
         ref var n = ref nodes[node];
         var font = e.FontsByIndex[n.Font];
@@ -339,14 +346,19 @@ public sealed class TextEngine : IDisposable
 
     /// <summary>
     /// The end of the engine's frame, once a frame (<see cref="TextLayer.FontsEndFrame"/>):
-    /// the strikes unused in the last <see cref="KeepStrikeFrames"/> frames are freed.
+    /// the glyph nodes no frame recorded in the last <see cref="KeepGlyphFrames"/>
+    /// frames are freed, then the strikes unused in the last
+    /// <see cref="KeepStrikeFrames"/>, with the glyph nodes they hold. A node or
+    /// strike used this frame is never freed at its end, so nothing the
+    /// frame's draw list names goes before it is drawn.
     /// </summary>
-    internal static void StrikesEndFrame(TextEngine e)
+    internal static void EndFrame(TextEngine e)
     {
+        GlyphsEndFrame(e);
         var nodes = StrikeNodes(e);
-        while (e.StrikeFirst != 0 && e.StrikeFrame - nodes[e.StrikeFirst].LastFrame >= KeepStrikeFrames)
+        while (e.StrikeFirst != 0 && e.Frame - nodes[e.StrikeFirst].LastFrame >= KeepStrikeFrames)
             StrikeFreeNode(e, e.StrikeFirst);
-        e.StrikeFrame++;
+        e.Frame++;
     }
 
     // Makes a live strike's size the active one on its font's face.
@@ -446,6 +458,7 @@ public sealed class TextEngine : IDisposable
         StrikeCount = 0;
         StrikeNodeArena.Release();
         StrikeTableArena.Release();
+        GlyphsRelease(this);
         foreach (var f in _fonts.Values) f.Destroy();
         _fonts.Clear();
         HB.hb_buffer_destroy(HbBuffer);

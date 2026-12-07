@@ -56,22 +56,19 @@ public sealed class Fonts : IDisposable
     // copying it into each frame's draw list. Measuring never reads it.
     internal TextAntialias TextAntialias;
 
-    // ── This frame's runs ────────────────────────────────────────────────────
+    // ── This frame's glyphs ──────────────────────────────────────────────────
 
-    // rad's per-frame run cache, keyed by the Text instead of a hash of its
-    // chars: layout walks a text's glyphs and positions into the next free slice
-    // of RunGlyphs and RunPoints; the painter copies them out instead of walking
-    // again. Each text pushes its runs into Runs, one after another. Emptied when layout
-    // starts (TextLayer.RunsBegin), so all of it lives one frame. The arrays grow
-    // when a frame needs more room and never shrink, so once the largest frame
-    // has been seen they are never allocated again. A RunHandle walked in
-    // another frame (its Frame is not RunFrame) names nothing here.
-    internal int RunFrame;
-    internal ushort[] RunGlyphs = new ushort[4096];
-    internal System.Numerics.Vector2[] RunPoints = new System.Numerics.Vector2[4096];   // pen from its run's start: NOTE(positions)
-    internal int RunGlyphCount;
-    internal TextRun[] Runs = new TextRun[256];
-    internal int RunCount;
+    // The frame's glyph cache, keyed by the Text instead of a hash of its chars:
+    // layout walks a text's glyphs into the next free slice of FrameGlyphs
+    // (TextLayer.GlyphsFromChars) and the Text keeps the span; the painter
+    // records from the slice instead of walking again. Emptied when layout
+    // starts (TextLayer.GlyphsBegin), so all of it lives one frame. The array
+    // grows when a frame needs more room and never shrinks, so once the
+    // largest frame has been seen it is never allocated again. A GlyphSpan
+    // walked in another frame (its Frame is not GlyphFrame) names nothing here.
+    internal int GlyphFrame;
+    internal TextGlyph[] FrameGlyphs = new TextGlyph[4096];
+    internal int FrameGlyphCount;
 
     // ── Grapheme clusters ────────────────────────────────────────────────────
 
@@ -220,32 +217,33 @@ public sealed class FontStyle
 }
 
 /// <summary>
-/// One run of a <c>Text</c>: glyphs in one style, laid from the pen at
-/// <see cref="X"/>. Layout's walk pushes a text's runs one after another into
-/// <see cref="Fonts.Runs"/>, so a text's runs and their glyphs are each one
-/// slice; the text's width is its last run's X + Width.
+/// One glyph of a text, as layout's walk sets it (<see cref="TextLayer.GlyphsFromChars"/>):
+/// its strike, its id, and its pen from the text's start. A style change
+/// inside a text is another strike on some glyphs; nothing else marks it.
 /// </summary>
-internal struct TextRun
+internal struct TextGlyph
 {
-    public FontStyle Style;
-    public int GlyphStart, GlyphCount;   // into Fonts.RunGlyphs / RunPoints
-    public float X;                      // the pen at the run's start, physical px from the text's start
-    public float Width;                  // how far its glyphs advance the pen, physical px
+    public int Strike;              // the engine's strike node it is set in: the text's style's, or the cluster face's; live this frame
+    public ushort Glyph;            // the font's glyph id
+    public float PenX, PenY;        // from the text's start, physical px, y down (HarfBuzz's offsets)
 }
 
 /// <summary>
-/// A handle to a text's runs in <see cref="Fonts.Runs"/>: <c>Count</c> records
-/// from <c>First</c>, walked in frame <c>Frame</c>, which is the handle's
-/// generation. Good while <c>Frame</c> is <see cref="Fonts.RunFrame"/> and it has
-/// runs; the zero handle is no runs. Whoever lays a text out keeps its handle
-/// with it, as the <c>Text</c> node does.
+/// A text's glyphs in <see cref="Fonts.FrameGlyphs"/>: <c>Count</c> from
+/// <c>First</c>, walked in style <c>Style</c> (its key) in frame <c>Frame</c>,
+/// which is the span's generation, and the walk's pen at its end. Good while
+/// <c>Frame</c> is <see cref="Fonts.GlyphFrame"/>; the zero span is no glyphs.
+/// Whoever lays a text out keeps its span with it, as the <c>Text</c> node does.
 /// </summary>
-public readonly struct RunHandle
+internal readonly struct GlyphSpan
 {
-    internal readonly int First, Count;   // a slice of Fonts.Runs
-    internal readonly int Frame;          // the Fonts.RunFrame they were walked in
+    public readonly int First, Count;   // a slice of Fonts.FrameGlyphs
+    public readonly int Frame;          // the Fonts.GlyphFrame they were walked in
+    public readonly ulong Style;        // the key of the style they were walked in (FontStyle.Key); 0 for none
+    public readonly float Width;        // the text's width, physical px: the walk's pen at its end
 
-    internal RunHandle(int first, int count, int frame) => (First, Count, Frame) = (first, count, frame);
+    public GlyphSpan(int first, int count, int frame, ulong style, float width)
+        => (First, Count, Frame, Style, Width) = (first, count, frame, style, width);
 }
 
 /// <summary>

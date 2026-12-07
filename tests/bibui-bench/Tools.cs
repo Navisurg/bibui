@@ -5,6 +5,7 @@ using Bibui.Core.Draw;
 using Bibui.Core.Imaging;
 using Bibui.Core.Runtime;
 using Bibui.Core.Theming;
+using Bibui.Text;
 using ComponentGallery;
 
 namespace BibuiBench;
@@ -223,23 +224,29 @@ internal static class Tools
         r.EndParent(page);
     }
 
-    // The sentence's one glyph run, and its pen positions in device px.
+    // The sentence's glyphs, and their pens in device px.
     private static Quality QualityFromDrawList(DrawList list, byte[] rgba, int width)
     {
         foreach (ref readonly var op in list.Ops)
         {
             if (op.Kind != DrawOpKind.Glyphs || op.Count < 20) continue;
-            var pen = new float[Sentence.Length];
-            var positions = list.Points.Slice(op.Start2, op.Count);
-            // One glyph a char, or one a char that is not a space.
-            for (int c = 0, g = 0; c < Sentence.Length; c++)
-            {
-                if (op.Count != Sentence.Length && Sentence[c] == ' ') { pen[c] = float.NaN; continue; }
-                pen[c] = op.A + positions[g++].X;
-            }
-            return BibuiBench.Quality.Measure(Sentence, pen, op.B, op.C, op.Color, rgba, width);
+            var entries = list.GlyphEntries.Slice(op.Start, op.Count);
+            var pen = PensOf(entries);
+            return BibuiBench.Quality.Measure(Sentence, pen, entries[0].Position.Y, TextLayer.StrikeOfGlyph(list.Fonts!, entries[0].Glyph).Size, entries[0].Color, rgba, width);
         }
         return default;
+    }
+
+    /// <summary>The sentence's pen at each char, in device px: one glyph a char, or one a char that is not a space.</summary>
+    public static float[] PensOf(ReadOnlySpan<GlyphEntry> entries)
+    {
+        var pen = new float[Sentence.Length];
+        for (int c = 0, g = 0; c < Sentence.Length; c++)
+        {
+            if (entries.Length != Sentence.Length && Sentence[c] == ' ') { pen[c] = float.NaN; continue; }
+            pen[c] = entries[g++].Position.X;
+        }
+        return pen;
     }
 }
 

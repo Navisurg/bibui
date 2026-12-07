@@ -28,8 +28,15 @@
   <ItemGroup>
     <ProjectReference Include="../src/Bibui.Raster.Managed.csproj" />
     <ProjectReference Include="../../bibui-core/bibui-core.csproj" />
-    <!-- Its text: glyph masks rendered with FreeType, kept and placed. -->
+    <!-- Its text's blend: the mask gamma table. The masks are rasterised by
+         the text layer into the renderer's own atlas (GlyphAtlas). -->
     <ProjectReference Include="../../bibui-glyphs/bibui-glyphs.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The runtime tests check the glyph atlas's generations and counts, which
+         the renderer's public API cannot show. -->
+    <InternalsVisibleTo Include="bibui-runtime-tests" />
   </ItemGroup>
 
   <ItemGroup>
