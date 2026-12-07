@@ -188,12 +188,11 @@ Source:   https://github.com/googlefonts/noto-emoji
 -------------------------------------------------------------------------------
 13. Khronos EGL and OpenGL API registries
 -------------------------------------------------------------------------------
-What:     egl.xml and gl.xml, the Khronos API registries, copied unchanged,
-          and the C# bindings generated from them for the EGL and GL
-          functions bibui calls.
-Where:    tools/khronos-scanner/registry/ (in the source only, with the
-          commit each came from in registry/SOURCE); the generated
-          bindings in bibui-platform-wayland/Egl/Egl.g.cs
+What:     the C# bindings generated from egl.xml and gl.xml, the Khronos API
+          registries, for the EGL and GL functions bibui calls. The
+          registries themselves are not redistributed: the generator fetches
+          them at the commits tools/khronos-scanner/registry/SOURCE pins.
+Where:    the generated bindings in bibui-platform-wayland/Egl/Egl.g.cs
           (Bibui.Platform.Wayland) and bibui-gl/Generated/GlFunctions.g.cs
           (Bibui.Gl).
 Licence:  Apache License 2.0 (the same text as LICENSE).

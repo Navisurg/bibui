@@ -248,36 +248,74 @@ public static class Scanner
     private static string CDeclaration(Command c) =>
         $"{c.Return.CType} {c.Name}({string.Join(", ", c.Params.Select(p => $"{p.CType} {p.Name}".Replace("* ", "*")))})";
 
+    // ── The registries: pinned, fetched, verified ────────────────────────────
+
     /// <summary>
-    /// The commit each registry file came from, read from <c>registry/SOURCE</c>:
-    /// a line per file, its name first and its commit last.
+    /// One registry file as <c>registry/SOURCE</c> pins it: its name here, the
+    /// GitHub repository and path it comes from, the commit, and the sha256 of
+    /// its bytes at that commit.
     /// </summary>
-    public static Dictionary<string, string> Commits(string sourceText)
+    public sealed record Pin(string File, string Repository, string Path, string Commit, string Sha256)
     {
-        var commits = new Dictionary<string, string>();
-        foreach (var line in sourceText.Split('\n'))
-        {
-            var words = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (words.Length == 4 && words[0].EndsWith(".xml", StringComparison.Ordinal)) commits[words[0]] = words[3];
-        }
-        return commits;
+        /// <summary>The file's bytes at the pinned commit, from GitHub.</summary>
+        public string Url => $"https://raw.githubusercontent.com/{Repository["https://github.com/".Length..]}/{Commit}/{Path}";
     }
 
-    /// <summary>Every binding's file, by its path relative to the repository, from the registry directory.</summary>
-    public static Dictionary<string, string> GenerateAll(string registryDir)
+    /// <summary>
+    /// The pins of <c>registry/SOURCE</c>: a line per file, its words the file,
+    /// the repository's URL, the path in it, the commit and <c>sha256:</c> and
+    /// the hash. Other lines are comments.
+    /// </summary>
+    public static Dictionary<string, Pin> Pins(string sourceText)
     {
-        var commits = Commits(File.ReadAllText(Path.Combine(registryDir, "SOURCE")));
+        var pins = new Dictionary<string, Pin>();
+        foreach (var line in sourceText.Split('\n'))
+        {
+            var w = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (w.Length == 5 && w[0].EndsWith(".xml", StringComparison.Ordinal)
+                && w[1].StartsWith("https://github.com/", StringComparison.Ordinal) && w[4].StartsWith("sha256:", StringComparison.Ordinal))
+                pins[w[0]] = new Pin(w[0], w[1], w[2], w[3], w[4]["sha256:".Length..]);
+        }
+        return pins;
+    }
+
+    /// <summary>The lowercase hex sha256 of <paramref name="bytes"/>.</summary>
+    public static string Sha256(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
+
+    /// <summary>
+    /// "" when <paramref name="bytes"/> are the pinned file; else what is wrong,
+    /// for the run to fail on.
+    /// </summary>
+    public static string Mismatch(Pin pin, ReadOnlySpan<byte> bytes)
+    {
+        string got = Sha256(bytes);
+        return got == pin.Sha256 ? "" : $"{pin.File}: sha256 {got}, but registry/SOURCE pins {pin.Sha256} ({pin.Repository} {pin.Path} at {pin.Commit})";
+    }
+
+    /// <summary>
+    /// Every binding's file, by its path relative to the repository, from the
+    /// pinned registries in <paramref name="cacheDir"/>. Throws, saying which,
+    /// when a file is missing or is not the pinned bytes.
+    /// </summary>
+    public static Dictionary<string, string> GenerateAll(IReadOnlyDictionary<string, Pin> pins, string cacheDir)
+    {
         var registries = new Dictionary<string, Registry>();
         var files = new Dictionary<string, string>();
         foreach (var b in Bindings)
         {
+            if (!pins.TryGetValue(b.Registry, out var pin)) throw new InvalidDataException($"registry/SOURCE pins no {b.Registry}");
             if (!registries.TryGetValue(b.Registry, out var registry))
             {
+                string path = System.IO.Path.Combine(cacheDir, b.Registry);
+                if (!File.Exists(path)) throw new InvalidDataException($"{b.Registry} is not in {cacheDir}: run `fetch`");
+                byte[] bytes = File.ReadAllBytes(path);
+                string wrong = Mismatch(pin, bytes);
+                if (wrong.Length > 0) throw new InvalidDataException(wrong);
                 string api = b.Registry == "gl.xml" ? "gl" : "egl";
-                registries[b.Registry] = registry = Parse(XDocument.Load(Path.Combine(registryDir, b.Registry)), api);
+                using var stream = new MemoryStream(bytes);
+                registries[b.Registry] = registry = Parse(XDocument.Load(stream), api);
             }
-            if (!commits.TryGetValue(b.Registry, out var commit)) throw new InvalidDataException($"registry/SOURCE names no commit for {b.Registry}");
-            files[b.Output] = Generate(b, registry, commit);
+            files[b.Output] = Generate(b, registry, pin.Commit);
         }
         return files;
     }

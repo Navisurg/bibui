@@ -1,8 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- Generates the EGL and GL bindings (bibui-platform-wayland/Egl/Egl.g.cs,
-       bibui-gl/Generated/GlFunctions.g.cs) from the Khronos registry XML
-       checked in under registry/. A build-time tool, not shipped: run it when
-       a function is added to its list, and check the output in. -->
+       bibui-gl/Generated/GlFunctions.g.cs) from the Khronos registry XML,
+       fetched at the commits registry/SOURCE pins and checked against their
+       sha256. A tool run by hand, never by a build, and not shipped: run it
+       when a function is added to its list, and check the output in. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>

@@ -1,9 +1,11 @@
-The Khronos API registries khronos-scanner generates from, copied unchanged.
-Each line: the file here, the repository, the path in it, and the commit.
+The Khronos API registries khronos-scanner generates from. They are not in the
+repository: khronos-scanner fetches each at its pinned commit into
+registry/.cache/ (git-ignored) and checks its sha256 before it reads it.
+Each line: the file, the repository, the path in it, the commit, the sha256.
 
-egl.xml  https://github.com/KhronosGroup/EGL-Registry     api/egl.xml  aa39a34729e6d20b0b982e279c351976a5c91075
-gl.xml   https://github.com/KhronosGroup/OpenGL-Registry  xml/gl.xml   6af574a14089ccfee87efe230ebcdd8742859813
+egl.xml  https://github.com/KhronosGroup/EGL-Registry     api/egl.xml  aa39a34729e6d20b0b982e279c351976a5c91075  sha256:1cd33bcfd8fdfb5352a4b8088d322bdc3d1ecbba5cdbddb2ecce82987eaad31b
+gl.xml   https://github.com/KhronosGroup/OpenGL-Registry  xml/gl.xml   6af574a14089ccfee87efe230ebcdd8742859813  sha256:b9ca2cfa5c676e901c20d34af3407f1687cde0f1336a5ff7a8974d04c7494ad3
 
 Licence: Apache-2.0, Copyright 2013-2026 The Khronos Group Inc. (each file's header).
-To update: replace a file with the one at a newer commit, change its line here,
-and run `dotnet run --project tools/khronos-scanner -- generate`.
+To update: change a file's commit and sha256 here, and run
+`dotnet run --project tools/khronos-scanner -- generate`; check in the *.g.cs it writes.

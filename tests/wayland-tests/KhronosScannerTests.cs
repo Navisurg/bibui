@@ -57,10 +57,26 @@ internal static class KhronosScannerTests
             Assert.Contains(text, "if ((f.glDeleteTextures = (delegate* unmanaged<int, uint*, void>)Address(getProcAddress, \"glDeleteTextures\\0\"u8)) == null) return \"glDeleteTextures\";");
         });
 
-        t.Run("khronos-scanner: the checked-in EGL and GL bindings are what the registry and the lists make", () =>
+        t.Run("khronos-scanner: SOURCE pins each registry by repository, path, commit and sha256", () =>
         {
-            string repo = RepoRoot();
-            foreach (var (path, text) in Khronos.Scanner.GenerateAll(Path.Combine(repo, "tools", "khronos-scanner", "registry")))
+            var pins = Khronos.Scanner.Pins(File.ReadAllText(Path.Combine(RepoRoot(), "tools", "khronos-scanner", "registry", "SOURCE")));
+            Assert.Eq(2, pins.Count, "egl.xml and gl.xml");
+            var gl = pins["gl.xml"];
+            Assert.Eq("https://raw.githubusercontent.com/KhronosGroup/OpenGL-Registry/6af574a14089ccfee87efe230ebcdd8742859813/xml/gl.xml", gl.Url, "fetched at its commit");
+            Assert.Eq(64, gl.Sha256.Length, "a sha256");
+            Assert.Eq("", Khronos.Scanner.Mismatch(gl with { Sha256 = Khronos.Scanner.Sha256("abc"u8) }, "abc"u8), "the pinned bytes pass");
+            Assert.Contains(Khronos.Scanner.Mismatch(gl, "abc"u8), "registry/SOURCE pins");
+        });
+
+        t.Run("khronos-scanner: the checked-in EGL and GL bindings are what the pinned registries and the lists make", () =>
+        {
+            // The registries are not in the repository; this runs where
+            // `khronos-scanner fetch` has cached them (CI's bindings check does).
+            string repo = RepoRoot(), registry = Path.Combine(repo, "tools", "khronos-scanner", "registry");
+            string cache = Path.Combine(registry, ".cache");
+            if (!File.Exists(Path.Combine(cache, "gl.xml")) || !File.Exists(Path.Combine(cache, "egl.xml")))
+                throw new SkipException("the registries are not fetched (khronos-scanner fetch)");
+            foreach (var (path, text) in Khronos.Scanner.GenerateAll(Khronos.Scanner.Pins(File.ReadAllText(Path.Combine(registry, "SOURCE"))), cache))
                 Assert.True(File.ReadAllText(Path.Combine(repo, path)) == text, $"{path} is out of date: run `dotnet run --project tools/khronos-scanner -- generate`");
         });
     }
