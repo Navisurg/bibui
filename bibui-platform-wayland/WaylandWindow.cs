@@ -60,6 +60,14 @@ public sealed record WaylandHostOptions
 
     /// <summary>Minimum logical height the compositor may give the window.</summary>
     public int MinHeight { get; init; } = 160;
+
+    /// <summary>
+    /// The GL context the window presents with, and so what its <see cref="WaylandWindow.Gl"/>
+    /// is: desktop GL 3.3 core on a linear surface (the default, what a CPU
+    /// frame is shown on), or OpenGL ES 3.0 on an sRGB surface (what the GL
+    /// renderer draws on).
+    /// </summary>
+    public GlContextKind Gl { get; init; }
 }
 
 /// <summary>What the loop does about a frame (<see cref="WaylandWindow.FrameStepFor"/>).</summary>
@@ -460,10 +468,11 @@ public sealed unsafe class WaylandWindow : IDisposable
         // EGL on the surface, at the size the configure gave: nothing is
         // attached until the first swap. Checked here, once: a machine whose
         // EGL lacks what the window needs fails at this entry, saying what.
-        _egl = EglWindow.Open(_display, _surface, FramebufferWidth, FramebufferHeight);
-        Gl.GetProcAddress = EglWindow.Loader();
+        _egl = EglWindow.Open(_display, _surface, FramebufferWidth, FramebufferHeight, _options.Gl);
+        Gl.GetProcAddress = EglContext.Loader();
         Gl.Framebuffer = 0;
-        Gl.StencilBits = 0;
+        Gl.Kind = _options.Gl;
+        Gl.StencilBits = _options.Gl == GlContextKind.Gles30Srgb ? 8 : 0;
         (Gl.Width, Gl.Height) = (FramebufferWidth, FramebufferHeight);
     }
 
@@ -635,7 +644,7 @@ public sealed unsafe class WaylandWindow : IDisposable
         var callback = _surface.Frame();
         callback.AddListener(FrameListener, PartHandles.Data(_handles.Window));
         int error = EglWindow.Swap(_egl);
-        bool swapped = error == Egl.EGL_SUCCESS;
+        bool swapped = error == EglContext.Success;
         if (swapped) _frameCallback = callback;
         else
         {

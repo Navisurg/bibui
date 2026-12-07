@@ -64,6 +64,7 @@ references the same version.
 | `Bibui.App.SilkSkiaCpu` | Silk (GLFW), OpenGL | Skia, on the CPU | No |
 | `Bibui.App.SilkManaged` | Silk (GLFW), OpenGL | bibui's managed rasterizer, on the CPU | No |
 | `Bibui.App.Wayland` | Wayland, EGL and OpenGL | bibui's managed rasterizer, on the CPU | Yes |
+| `Bibui.App.WaylandGl` | Wayland, EGL and OpenGL ES 3.0 | bibui's GL renderer, on the GPU | Yes |
 
 Where they differ:
 
@@ -77,7 +78,11 @@ Where they differ:
   draws the frame on the CPU into memory, which is shown on the window's GL
   framebuffer as one texture. The compositor's frame callback paces the loop,
   as vsync would, and a configure or a new scale draws a frame. A hidden
-  window draws nothing until it is shown. The
+  window draws nothing until it is shown. `WaylandGl` is the same window on
+  an OpenGL ES 3.0 context with an sRGB surface, drawn on the GPU by bibui's
+  GL renderer (`Bibui.Raster.Gl`), which blends in linear light; until the
+  renderer's path module and blur land, it draws no vector paths (icons) and
+  no backdrop blur. The
   compositor groups and themes windows by an application id:
   `new BibuiAppOptions { AppId = "dev.example.app" }`.
   It publishes with Native AOT as one binary whose native dependencies are
@@ -90,8 +95,8 @@ Where they differ:
   `Bibui.Platform.Browser` and a renderer, as [bibui in the
   browser](https://github.com/Navisurg/bibui/blob/main/docs/browser.md) shows.
 - **Test-server screenshots** are drawn by the app's own renderer, so they hold
-  its textures, except on `SilkSkiaGl`, where the GPU draws into the window
-  and a separate CPU renderer draws the screenshots.
+  its textures, except on `SilkSkiaGl` and `WaylandGl`, where the GPU draws
+  into the window and a separate CPU renderer draws the screenshots.
 
 The counter is one app, [`samples/counter`](https://github.com/Navisurg/bibui/tree/main/samples/counter),
 compiled by three projects that differ only in their package:

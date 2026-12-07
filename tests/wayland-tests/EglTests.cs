@@ -3,17 +3,16 @@ using Bibui.Core.Draw;
 using Bibui.Gl;
 using Bibui.Platform.Wayland;
 using Bibui.Platform.Wayland.Protocol;
-using static Bibui.Platform.Wayland.Egl;
 
 namespace Bibui.WaylandTests;
 
 /// <summary>
 /// What the window presents with: what EGL must have, decided from the strings
-/// it answers; bibui-gl's loader; and, where libEGL loads, a surfaceless display
-/// (<c>EGL_PLATFORM_SURFACELESS_MESA</c>) with a GL 3.3 core context, on which
-/// every EGL and GL function bibui binds is called with no window. One live probe
-/// makes the window's display and context on the session's compositor, with no
-/// surface.
+/// it answers (bibui-gl's <see cref="EglContext"/>); bibui-gl's loader; and,
+/// where libEGL loads, a surfaceless display (<c>EGL_PLATFORM_SURFACELESS_MESA</c>)
+/// with a GL 3.3 core context, on which the EGL and GL functions the CPU frame's
+/// route binds are called with no window. One live probe makes the window's
+/// display and context of each kind on the session's compositor, with no surface.
 /// </summary>
 internal static unsafe class EglTests
 {
@@ -23,26 +22,28 @@ internal static unsafe class EglTests
 
         t.Run("egl: a list's words are matched whole", () =>
         {
-            Assert.True(EglWindow.HasWord("EGL_EXT_a EGL_KHR_platform_wayland EGL_b"u8, "EGL_KHR_platform_wayland"u8), "in the middle");
-            Assert.True(EglWindow.HasWord("OpenGL OpenGL_ES"u8, "OpenGL"u8), "first");
-            Assert.True(!EglWindow.HasWord("OpenGL_ES"u8, "OpenGL"u8), "a prefix of a word is not the word");
-            Assert.True(!EglWindow.HasWord(""u8, "OpenGL"u8), "an empty list has nothing");
+            Assert.True(EglContext.HasWord("EGL_EXT_a EGL_KHR_platform_wayland EGL_b"u8, "EGL_KHR_platform_wayland"u8), "in the middle");
+            Assert.True(EglContext.HasWord("OpenGL OpenGL_ES"u8, "OpenGL"u8), "first");
+            Assert.True(!EglContext.HasWord("OpenGL_ES"u8, "OpenGL"u8), "a prefix of a word is not the word");
+            Assert.True(!EglContext.HasWord(""u8, "OpenGL"u8), "an empty list has nothing");
         });
 
         t.Run("egl: the client side needs its extensions listed, and the platform's among them", () =>
         {
-            Assert.Eq("", EglWindow.ClientMissing("EGL_EXT_client_extensions EGL_KHR_platform_wayland"u8, EglWindow.WaylandPlatform), "has it");
-            Assert.Contains(EglWindow.ClientMissing(""u8, EglWindow.WaylandPlatform), "older than 1.5");
-            Assert.Contains(EglWindow.ClientMissing("EGL_EXT_platform_wayland"u8, EglWindow.WaylandPlatform), "EGL_KHR_platform_wayland");
-            Assert.Contains(EglWindow.ClientMissing("EGL_KHR_platform_wayland"u8, EglWindow.SurfacelessPlatform), "EGL_MESA_platform_surfaceless");
+            Assert.Eq("", EglContext.ClientMissing("EGL_EXT_client_extensions EGL_KHR_platform_wayland"u8, EglContext.WaylandPlatform), "has it");
+            Assert.Contains(EglContext.ClientMissing(""u8, EglContext.WaylandPlatform), "older than 1.5");
+            Assert.Contains(EglContext.ClientMissing("EGL_EXT_platform_wayland"u8, EglContext.WaylandPlatform), "EGL_KHR_platform_wayland");
+            Assert.Contains(EglContext.ClientMissing("EGL_KHR_platform_wayland"u8, EglContext.SurfacelessPlatform), "EGL_MESA_platform_surfaceless");
         });
 
-        t.Run("egl: a display needs EGL 1.5 and desktop OpenGL", () =>
+        t.Run("egl: a display needs EGL 1.5, and desktop OpenGL or OpenGL ES as the context asks", () =>
         {
-            Assert.Eq("", EglWindow.DisplayMissing(1, 5, "OpenGL OpenGL_ES"u8), "1.5 with OpenGL");
-            Assert.Eq("", EglWindow.DisplayMissing(2, 0, "OpenGL"u8), "a later major");
-            Assert.Contains(EglWindow.DisplayMissing(1, 4, "OpenGL"u8), "EGL 1.4 is older than 1.5");
-            Assert.Contains(EglWindow.DisplayMissing(1, 5, "OpenGL_ES"u8), "no desktop OpenGL");
+            Assert.Eq("", EglContext.DisplayMissing(1, 5, "OpenGL OpenGL_ES"u8, GlContextKind.DesktopGl33), "1.5 with OpenGL");
+            Assert.Eq("", EglContext.DisplayMissing(2, 0, "OpenGL"u8, GlContextKind.DesktopGl33), "a later major");
+            Assert.Contains(EglContext.DisplayMissing(1, 4, "OpenGL"u8, GlContextKind.DesktopGl33), "EGL 1.4 is older than 1.5");
+            Assert.Contains(EglContext.DisplayMissing(1, 5, "OpenGL_ES"u8, GlContextKind.DesktopGl33), "no desktop OpenGL");
+            Assert.Eq("", EglContext.DisplayMissing(1, 5, "OpenGL OpenGL_ES"u8, GlContextKind.Gles30Srgb), "1.5 with OpenGL ES");
+            Assert.Contains(EglContext.DisplayMissing(1, 5, "OpenGL"u8, GlContextKind.Gles30Srgb), "no OpenGL ES");
         });
 
         // ── bibui-gl's loader ────────────────────────────────────────────────
@@ -68,7 +69,7 @@ internal static unsafe class EglTests
 
         t.Run("egl: a surfaceless display, a GL 3.3 core context, and every bound function called", () =>
         {
-            if (!NativeLibrary.TryLoad(Library, out _)) throw new SkipException("no libEGL");
+            if (!EglContext.IsAvailable) throw new SkipException("no libEGL");
             Surfaceless();
         });
 
@@ -84,16 +85,14 @@ internal static unsafe class EglTests
 
     private static void Surfaceless()
     {
-        nint display = EglWindow.DisplayFor(EGL_PLATFORM_SURFACELESS_MESA, 0, EglWindow.SurfacelessPlatform);
-        nint context = 0;
+        var egl = EglContext.Open(EglContext.PlatformSurfaceless, 0, EglContext.SurfacelessPlatform, window: false, GlContextKind.DesktopGl33);
         try
         {
-            (_, context) = EglWindow.ContextFor(display, surfaceType: 0);
-            Assert.True(eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context) == EGL_TRUE, "current with no surface");
-            Assert.Eq(context, eglGetCurrentContext(), "the context is current");
+            Assert.True(EglContext.MakeCurrent(egl, 0), "current with no surface");
+            Assert.Eq(egl.Context, EglContext.Current(), "the context is current");
 
             // bibui-gl's table through eglGetProcAddress, as the window hands it over.
-            var target = new GlTarget { GetProcAddress = EglWindow.Loader(), Width = 8, Height = 4 };
+            var target = new GlTarget { GetProcAddress = EglContext.Loader(), Width = 8, Height = 4 };
             var gl = GlFunctions.FromTarget(target);
             Assert.True(GlFunctions.ProcAddress(target, "glClear") != 0, "the same loader serves a function bibui-gl does not bind (Skia's)");
 
@@ -161,14 +160,11 @@ internal static unsafe class EglTests
                 deleteFramebuffers(1, &fbo);
                 GlTextures.Delete(gl, screen);
             }
-            Assert.Eq(EGL_SUCCESS, eglGetError(), "no EGL error");
+            Assert.Eq(EglContext.Success, EglContext.LastError(), "no EGL error");
         }
         finally
         {
-            eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-            if (context != 0) eglDestroyContext(display, context);
-            eglTerminate(display);
-            eglReleaseThread();
+            EglContext.Destroy(ref egl);
         }
     }
 
@@ -176,18 +172,17 @@ internal static unsafe class EglTests
     {
         nint wl = WaylandNative.wl_display_connect(null);
         Assert.True(wl != 0, "connect");
-        nint display = 0, context = 0;
         try
         {
-            display = EglWindow.DisplayFor(EGL_PLATFORM_WAYLAND_KHR, wl, EglWindow.WaylandPlatform);
-            (_, context) = EglWindow.ContextFor(display, EGL_WINDOW_BIT);
-            Assert.True(context != 0, "a GL 3.3 core context for a window surface");
+            foreach (var kind in (GlContextKind[])[GlContextKind.DesktopGl33, GlContextKind.Gles30Srgb])
+            {
+                var egl = EglContext.Open(EglContext.PlatformWayland, wl, EglContext.WaylandPlatform, window: true, kind);
+                Assert.True(egl.Context != 0, $"a {kind} context for a window surface");
+                EglContext.Destroy(ref egl);
+            }
         }
         finally
         {
-            if (context != 0) eglDestroyContext(display, context);
-            if (display != 0) eglTerminate(display);
-            eglReleaseThread();
             WaylandNative.wl_display_disconnect(wl);
         }
     }

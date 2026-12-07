@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- The Bibui.App packages stay interchangeable: one BibuiApp, the same public
        calls in each. Each package is referenced under an alias of its own, since
-       all four define Bibui.App.BibuiApp. -->
+       all five define Bibui.App.BibuiApp. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
@@ -15,5 +15,6 @@
     <ProjectReference Include="../../bibui-apps/silk-skia-cpu/bibui-app-silk-skia-cpu.csproj" Aliases="SilkSkiaCpu" />
     <ProjectReference Include="../../bibui-apps/silk-managed/bibui-app-silk-managed.csproj" Aliases="SilkManaged" />
     <ProjectReference Include="../../bibui-apps/wayland/bibui-app-wayland.csproj" Aliases="Wayland" />
+    <ProjectReference Include="../../bibui-apps/wayland-gl/bibui-app-wayland-gl.csproj" Aliases="WaylandGl" />
   </ItemGroup>
 </Project>

@@ -76,9 +76,37 @@ All notable changes to bibui are recorded here. The format is based on
     an unknown format, a corrupt or truncated file, a missing library. It never
     throws for what is in the bytes. `Images.DecodeFile(path)` is null as well
     for a file that cannot be read. See [Pictures](docs/concepts.md#pictures).
+- **`Bibui.Raster.Gl`**, a renderer of its own (#144): `GlRenderer` draws a
+  `DrawList` with OpenGL ES 3.0 itself, on a window's `GlTarget`, with no
+  Skia. One broad instanced shader draws rectangles, rounded rectangles,
+  borders, shadows (a blurred rounded rectangle in closed form), lines,
+  points, gradients, textures and texture lookups and glyphs; clips,
+  transforms and opacity layers are data or pooled targets; a frame is a few
+  draw calls. It blends in linear light on an sRGB framebuffer. Text is drawn
+  from the text layer's glyph nodes, each rasterised once into the renderer's
+  atlas (on `ShelfPacker`) and checked by its generation on every use.
+  `CreateTexture`, `UpdateTexture` and `ReleaseTexture` as on every renderer;
+  a texture larger than the context allows is refused (`TextureHandle.None`).
+  Not yet drawn: vector paths and backdrop and image blur; blend modes other
+  than SrcOver composite as SrcOver.
+- **`Bibui.App.WaylandGl`**: the Wayland window on OpenGL ES 3.0 with an sRGB
+  surface, drawn by the GL renderer. `Bibui.App.Wayland` is unchanged. Samples
+  build on it with `-p:App=WaylandGl`.
+- **`EglContext`** in `Bibui.Gl`: an EGL display, config and context (desktop
+  OpenGL 3.3 core, or OpenGL ES 3.0 with an sRGB window surface:
+  `GlContextKind`), and a window surface on a platform's native window. The
+  Wayland window's EGL is built on it, and so are the GL renderer's tests,
+  with no window. `GlTarget.Kind` says which a framebuffer is.
+- **`WaylandHostOptions.Gl`**: the GL context the Wayland window presents
+  with, desktop OpenGL 3.3 core (the default, as before) or OpenGL ES 3.0 on
+  an sRGB surface.
 
 ### Changed
 
+- `GlFunctions.FromTarget` (`Bibui.Gl`) also loads the functions the GL
+  renderer draws with (programs, buffers, vertex arrays, samplers, instanced
+  draws; all in GL 3.3 core and GLES 3.0): a context without one fails there,
+  naming it.
 - **Breaking: `FontStrike` is a handle** (`Bibui.Text`), a struct, where it was
   a class kept for the engine's life. The strike it names is a node of its
   engine's, on an arena, and a strike nobody asks for in 600 frames is freed

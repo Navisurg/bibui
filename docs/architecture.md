@@ -273,12 +273,14 @@ itself, so it has two:
     size is derived from the two. The outputs are on one list, and the scale
     and refresh rate are derived from those the surface is on.
   - The window presents through EGL (`EglWindow`): one struct of the
-    window's, holding the EGL display on its connection, a desktop GL 3.3
-    core context, and a window surface on a `wl_egl_window` at the
-    framebuffer's size. It is made once the first configure has sized the
-    window, after checking once that EGL is 1.5 with `EGL_KHR_platform_wayland`
-    and desktop OpenGL (functions from the strings EGL answers to what it
-    lacks, tested on data); it is told the derived size where the window is
+    window's, holding an `EglContext` (`bibui-gl`'s: the EGL display on its
+    connection, a config and a context, desktop GL 3.3 core or OpenGL ES 3.0
+    as `WaylandHostOptions.Gl` asks) and a window surface on a
+    `wl_egl_window` at the framebuffer's size, sRGB with ES. It is made once
+    the first configure has sized the window, after checking once that EGL is
+    1.5 with `EGL_KHR_platform_wayland` and the GL asked for (functions from
+    the strings EGL answers to what it lacks, tested on data); it is told the
+    derived size where the window is
     sized (`ApplySize`), and keeps no size of its own; it is swapped as a
     frame ends, a failed swap being thrown once by the next `GetEvents`; and
     it is destroyed before the surface. The driver owns the buffers and
@@ -324,7 +326,8 @@ itself, so it has two:
 
   Each of those transformations is tested on data, without a compositor, in
   `tests/wayland-tests`. The EGL and GL bindings are exercised there on a
-  surfaceless EGL display, with no window.
+  surfaceless EGL display, with no window; the generic part of EGL is
+  `bibui-gl`'s `EglContext`, which the GL renderer's tests draw on too.
 
 #### What crosses its boundaries
 
@@ -355,11 +358,14 @@ us issues.
 
 ### Render layer
 
-Builtin to bibui are three different renderers in their own project:
+Builtin to bibui are four renderers in their own project:
 
 - [bibui-raster-skia](../bibui-raster-skia/) renders using Skia.
 Together with the platform, this can render either on the CPU or OpenGL
 - [bibui-raster-managed](../bibui-raster-managed) uses a simple c# rasterizer
+- [bibui-raster-gl](../bibui-raster-gl) draws with OpenGL ES 3.0 itself,
+through one broad instanced shader, its text from its own atlas of the text
+layer's glyph nodes ([the design](proposals/gl-renderer.md))
 
 The pattern for a rasterizer is again that it translates the `DrawOp`s from the
 `Draw` layer of `bibui-core` to draw calls that makes sense in that layer.

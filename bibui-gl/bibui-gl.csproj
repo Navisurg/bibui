@@ -2,11 +2,14 @@
   <!-- nuget.org metadata of a public package: URLs, icon, README, base tags. -->
   <Import Project="../packaging/PublicPackage.props" />
 
-  <!-- The GL layer: a GL framebuffer a platform presents (GlTarget) and the GL
-       texture calls a renderer on it makes its textures with. Through its own
-       bindings (GlFunctions.cs, from Khronos' GL/glcorearb.h), loaded
-       through the loader the platform gives: no window, no renderer, no
-       third-party package. A platform makes a GlTarget; a renderer uses it. -->
+  <!-- The GL layer: an EGL context (EglContext, from libEGL: the display,
+       config and context a platform's window or a test presents with), a GL
+       framebuffer a platform presents (GlTarget) and the GL texture calls a
+       renderer on it makes its textures with. Through its own bindings
+       (GlFunctions.cs, from Khronos' GL/glcorearb.h and GLES3/gl3.h; Egl.cs,
+       from EGL/egl.h), loaded through the loader the platform gives: no
+       window, no renderer, no third-party package. A platform makes a
+       GlTarget; a renderer uses it. -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <AssemblyName>Bibui.Gl</AssemblyName>
@@ -18,8 +21,8 @@
     <!-- GL's functions are function pointers, and spans are pinned with `fixed` for them. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <PackageId>Bibui.Gl</PackageId>
-    <Description>Bibui's GL layer: the GL framebuffer a platform presents (GlTarget) and the GL textures a renderer on it makes, through its own bindings, loaded through the platform's loader. Used by Bibui.Platform.Wayland, Bibui.Platform.Silk and Bibui.Raster.Skia's SkiaGlRenderer.</Description>
-    <PackageTags>$(PackageTags);opengl;gl</PackageTags>
+    <Description>Bibui's GL layer: an EGL context (EglContext), the GL framebuffer a platform presents (GlTarget) and the GL textures a renderer on it makes, through its own bindings, loaded through the platform's loader. Used by Bibui.Platform.Wayland, Bibui.Platform.Silk, Bibui.Raster.Gl and Bibui.Raster.Skia's SkiaGlRenderer.</Description>
+    <PackageTags>$(PackageTags);opengl;gl;egl;gles</PackageTags>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <IsPackable>true</IsPackable>
   </PropertyGroup>
@@ -27,6 +30,13 @@
     <ProjectReference Include="../bibui-core/bibui-core.csproj" />
     <!-- The arena GlCpuFramebuffer's memory is (rule M4). -->
     <ProjectReference Include="../bibui-stdlib/bibui-stdlib.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- GlFunctions' function pointers are internal: the GL renderer calls them
+         (rule M6: no pointer crosses a public API). -->
+    <InternalsVisibleTo Include="Bibui.Raster.Gl" />
+    <InternalsVisibleTo Include="bibui-runtime-tests" />
   </ItemGroup>
 
   <ItemGroup>

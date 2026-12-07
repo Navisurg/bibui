@@ -6,9 +6,11 @@ namespace BibuiBench;
 /// The GL calls the runner makes itself, on the window's context, through its
 /// loader (<see cref="GlTarget.GetProcAddress"/>): timer queries for the GPU's
 /// time per frame, and reading the framebuffer back. Written from
-/// <c>GL/glcorearb.h</c>; the queries are GL 3.3 core (ARB_timer_query), which
-/// both hosts' contexts are. Zero is valid: with no loader, or a context
-/// without timer queries, nothing is timed and every GPU time reads 0.
+/// <c>GL/glcorearb.h</c>; the queries are GL 3.3 core (ARB_timer_query) on the
+/// desktop contexts, and <c>EXT_disjoint_timer_query</c> on OpenGL ES 3.0
+/// (Mesa has it), whose 64-bit result is the EXT name. Zero is valid: with no
+/// loader, or a context without timer queries, nothing is timed and every GPU
+/// time reads 0.
 ///
 /// <para>Queries: a ring of <see cref="Ring"/> query objects, one per frame
 /// in flight. A frame's result is read when its slot comes round again,
@@ -44,7 +46,10 @@ internal unsafe struct BenchGl : IDisposable
         fixed (byte* n = "glDeleteQueries\0"u8) gl._deleteQueries = (delegate* unmanaged<int, uint*, void>)load(n);
         fixed (byte* n = "glBeginQuery\0"u8) gl._beginQuery = (delegate* unmanaged<uint, uint, void>)load(n);
         fixed (byte* n = "glEndQuery\0"u8) gl._endQuery = (delegate* unmanaged<uint, void>)load(n);
-        fixed (byte* n = "glGetQueryObjectui64v\0"u8) gl._queryU64 = (delegate* unmanaged<uint, uint, ulong*, void>)load(n);
+        if (target.Kind == GlContextKind.Gles30Srgb)
+            fixed (byte* n = "glGetQueryObjectui64vEXT\0"u8) gl._queryU64 = (delegate* unmanaged<uint, uint, ulong*, void>)load(n);
+        else
+            fixed (byte* n = "glGetQueryObjectui64v\0"u8) gl._queryU64 = (delegate* unmanaged<uint, uint, ulong*, void>)load(n);
         fixed (byte* n = "glReadPixels\0"u8) gl._readPixels = (delegate* unmanaged<int, int, int, int, uint, uint, void*, void>)load(n);
         fixed (byte* n = "glBindFramebuffer\0"u8) gl._bindFramebuffer = (delegate* unmanaged<uint, uint, void>)load(n);
         fixed (byte* n = "glPixelStorei\0"u8) gl._pixelStorei = (delegate* unmanaged<uint, int, void>)load(n);

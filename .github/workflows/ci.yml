@@ -46,7 +46,8 @@ jobs:
       # libjpeg-turbo and libwebp: JPEG and WebP decode (tests/image-tests).
       # clang and zlib: Native AOT links with them.
       # libEGL and Mesa's EGL and drivers: tests/wayland-tests makes a
-      # surfaceless EGL display (software GL) to exercise the EGL and GL bindings.
+      # surfaceless EGL display (software GL) to exercise the EGL and GL bindings,
+      # and tests/bibui-runtime-tests draws the GL renderer on one (OpenGL ES 3.0).
       - name: Install system packages
         shell: bash
         run: |
@@ -73,6 +74,7 @@ jobs:
             bibui-raster-skia/bibui-raster-skia.csproj \
             bibui-raster-managed/src/Bibui.Raster.Managed.csproj \
             bibui-raster-managed/backend/Bibui.Raster.Managed.Backend.csproj \
+            bibui-raster-gl/bibui-raster-gl.csproj \
             bibui-platform-silk/bibui-platform-silk.csproj \
             bibui-platform-wayland/bibui-platform-wayland.csproj \
             bibui-platform-portal/bibui-platform-portal.csproj \
@@ -81,6 +83,7 @@ jobs:
             bibui-apps/silk-skia-cpu/bibui-app-silk-skia-cpu.csproj \
             bibui-apps/silk-managed/bibui-app-silk-managed.csproj \
             bibui-apps/wayland/bibui-app-wayland.csproj \
+            bibui-apps/wayland-gl/bibui-app-wayland-gl.csproj \
             bibui-all/bibui-all.csproj \
             tools/wayland-scanner/wayland-scanner.csproj \
             bibui-raster-managed/tests/Bibui.Raster.Managed.Tests.csproj \
@@ -146,6 +149,8 @@ jobs:
           # The gallery on another Bibui.App package, chosen at build time.
           dotnet run --project samples/component-gallery/component-gallery.csproj --configuration Release \
             -p:App=Wayland -- --first-frame
+          dotnet run --project samples/component-gallery/component-gallery.csproj --configuration Release \
+            -p:App=WaylandGl -- --first-frame
           first_frame tests/wayland-hello/wayland-hello.csproj
 
       # An app on the raw Wayland host and the managed rasterizer publishes with

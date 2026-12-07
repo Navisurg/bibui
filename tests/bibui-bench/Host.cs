@@ -4,19 +4,29 @@ using Bibui.Core.Runtime;
 using Bibui.Core.Runtime.Platform;
 using Bibui.Gl;
 using Bibui.Platform.Wayland;
+using Bibui.Raster.Gl;
 using Bibui.Raster.Managed.Backend;
 using Bibui.Raster.Skia;
 using Bibui.Text;
 
 namespace BibuiBench;
 
-/// <summary>The stacks the runner measures: the two the GL renderer is compared with.</summary>
+/// <summary>The stacks the runner measures: the GL renderer, and the two it is compared with.</summary>
 internal enum HostKind
 {
     /// <summary>Bibui.App.Wayland: the managed rasterizer on the CPU, its frame uploaded and blitted through EGL.</summary>
     Wayland,
     /// <summary>Bibui.App.SilkSkiaGl: a GLFW window drawn by Skia on its GL context.</summary>
     SilkSkiaGl,
+    /// <summary>Bibui.App.WaylandGl: the GL renderer on the Wayland window's OpenGL ES 3.0 context, sRGB.</summary>
+    WaylandGl,
+    /// <summary>
+    /// The GL renderer on a Silk window's desktop GL 3.3 core context: no
+    /// package yet, here to time it on Skia's host, as the design compares
+    /// them. The window's framebuffer is not sRGB-capable, so it blends in
+    /// sRGB values there: its times count, its pixels do not.
+    /// </summary>
+    SilkGl,
 }
 
 /// <summary>
@@ -41,6 +51,8 @@ internal sealed class Host : IDisposable
     // Silk: the window and Skia on its context.
     public SilkWindow? Silk;
     public SkiaGlRenderer? Skia;
+    // WaylandGl: the Wayland window (above) and the GL renderer on its context.
+    public GlRenderer? GlRenderer;
 
     public static Host Open(HostKind kind, BibuiRuntime runtime, int width, int height)
     {
@@ -55,16 +67,24 @@ internal sealed class Host : IDisposable
             host.Shown = new GlCpuFramebuffer(host.Gl);
             host.Managed = new ManagedRenderer(host.Shown.Cpu);
         }
+        else if (kind == HostKind.WaylandGl)
+        {
+            host.Wayland = WaylandWindow.Open(options, new WaylandHostOptions { AppId = "bibui-bench", Gl = GlContextKind.Gles30Srgb });
+            runtime.OS = host.Wayland.OS;
+            host.Gl = host.Wayland.Gl;
+            host.GlRenderer = new GlRenderer(host.Gl);
+        }
         else
         {
             host.Silk = SilkWindow.Open(SilkGl.Options(options));
             runtime.OS = host.Silk.OS;
             host.Gl = SilkGl.Target(host.Silk);
-            host.Skia = new SkiaGlRenderer(host.Gl);
+            if (kind == HostKind.SilkGl) host.GlRenderer = new GlRenderer(host.Gl);
+            else host.Skia = new SkiaGlRenderer(host.Gl);
         }
         host.GlCalls = BenchGl.FromTarget(host.Gl);
         // The gallery's texture page makes its textures on the renderer that draws it.
-        (global::DemoTexture.SkiaGl, global::DemoTexture.SkiaCpu, global::DemoTexture.Managed) = (host.Skia, null, host.Managed);
+        (global::DemoTexture.SkiaGl, global::DemoTexture.SkiaCpu, global::DemoTexture.Managed, global::DemoTexture.Gl) = (host.Skia, null, host.Managed, host.GlRenderer);
         return host;
     }
 
@@ -76,13 +96,14 @@ internal sealed class Host : IDisposable
 
     public void BeginDraw()
     {
-        if (Wayland is { } w) { WaylandWindow.BeginDraw(w); Shown!.BeginDraw(); }
+        if (Wayland is { } w) { WaylandWindow.BeginDraw(w); Shown?.BeginDraw(); }
         else SilkGl.BeginDraw(Silk!, Gl);
     }
 
     public void Draw()
     {
         if (Managed is { } m) m.Draw(Runtime.DrawList);
+        else if (GlRenderer is { } g) g.Draw(Runtime.DrawList);
         else Skia!.Draw(Runtime.DrawList);
     }
 
@@ -100,6 +121,7 @@ internal sealed class Host : IDisposable
         GlCalls.Dispose();
         Managed?.Dispose();
         Shown?.Dispose();
+        GlRenderer?.Dispose();
         Skia?.Dispose();
         Wayland?.Dispose();
         Silk?.Dispose();

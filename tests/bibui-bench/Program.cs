@@ -2,11 +2,11 @@
 // window, timed frame by frame; the component gallery's pages read back from the
 // window; #112's quality measures. No benchmark library.
 //
-//   bibui-bench run --host wayland|silk [--scene a,b] [--frames N] [--warmup N] [--mb N] [--out DIR]
+//   bibui-bench run --host wayland|silk|waylandgl|silkgl [--scene a,b] [--frames N] [--warmup N] [--mb N] [--out DIR]
 //   bibui-bench compare BASE.csv NEW.csv
-//   bibui-bench gallery --host wayland|silk --out DIR       every gallery page, read back from the window
+//   bibui-bench gallery --host wayland|silk|waylandgl --out DIR   every gallery page, read back from the window
 //   bibui-bench diff DIR_A DIR_B [--threshold 0.98]          SSIM per page between two gallery runs
-//   bibui-bench quality --host wayland|silk --out DIR        #112's pairs and stems, dark and light
+//   bibui-bench quality --host wayland|silk|waylandgl --out DIR  #112's pairs and stems, dark and light
 //   bibui-bench policy --out DIR                             the same, for text policies drawn on the CPU
 //
 // The window floats at --width x --height logical px (default 1280x800) on
@@ -128,7 +128,7 @@ internal sealed class Options
             string v = i + 1 < args.Length ? args[++i] : "";
             switch (a)
             {
-                case "--host": o.Host = v == "silk" ? HostKind.SilkSkiaGl : HostKind.Wayland; break;
+                case "--host": o.Host = v switch { "silk" => HostKind.SilkSkiaGl, "waylandgl" => HostKind.WaylandGl, "silkgl" => HostKind.SilkGl, _ => HostKind.Wayland }; break;
                 case "--scene": o.Scenes = Array.ConvertAll(v.Split(','), s => Enum.Parse<SceneKind>(s, ignoreCase: true)); break;
                 case "--frames": o.Frames = int.Parse(v); break;
                 case "--warmup": o.Warmup = int.Parse(v); break;

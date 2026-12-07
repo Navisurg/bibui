@@ -1,14 +1,15 @@
 using System.Runtime.InteropServices;
 
-namespace Bibui.Platform.Wayland;
+namespace Bibui.Gl;
 
-// libEGL: the EGL functions and constants the window uses, written by hand, one
-// line each. The signatures are Khronos' EGL/egl.h, and the two platform
-// constants EGL/eglext.h, from KhronosGroup/EGL-Registry at commit
+// libEGL: the EGL functions and constants bibui uses, written by hand, one
+// line each. The signatures are Khronos' EGL/egl.h, and the platform constants
+// EGL/eglext.h, from KhronosGroup/EGL-Registry at commit
 // aa39a34729e6d20b0b982e279c351976a5c91075 (Apache-2.0). The C types map as:
 // EGLBoolean, EGLenum → uint; EGLint → int; EGLAttrib and the handles
 // (EGLDisplay, EGLConfig, EGLContext, EGLSurface) → nint; const char* → byte*.
-// Every function is core EGL 1.5, exported by libEGL.
+// Every function is core EGL 1.5, exported by libEGL. Internal: EglContext is
+// the safe face of it, and the platforms reach EGL through that.
 internal static unsafe class Egl
 {
     public const string Library = "libEGL.so.1";
@@ -26,18 +27,23 @@ internal static unsafe class Egl
     public const int EGL_PLATFORM_WAYLAND_KHR = 0x31D8;      // eglext.h
     public const int EGL_PLATFORM_SURFACELESS_MESA = 0x31DD; // eglext.h
     public const int EGL_OPENGL_API = 0x30A2;
+    public const int EGL_OPENGL_ES_API = 0x30A0;
     public const int EGL_SURFACE_TYPE = 0x3033;
     public const int EGL_WINDOW_BIT = 0x0004;
     public const int EGL_RENDERABLE_TYPE = 0x3040;
     public const int EGL_OPENGL_BIT = 0x0008;
+    public const int EGL_OPENGL_ES3_BIT = 0x0040;
     public const int EGL_RED_SIZE = 0x3024;
     public const int EGL_GREEN_SIZE = 0x3023;
     public const int EGL_BLUE_SIZE = 0x3022;
     public const int EGL_ALPHA_SIZE = 0x3021;
+    public const int EGL_STENCIL_SIZE = 0x3026;
     public const int EGL_CONTEXT_MAJOR_VERSION = 0x3098;
     public const int EGL_CONTEXT_MINOR_VERSION = 0x30FB;
     public const int EGL_CONTEXT_OPENGL_PROFILE_MASK = 0x30FD;
     public const int EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT = 0x00000001;
+    public const int EGL_GL_COLORSPACE = 0x309D;
+    public const int EGL_GL_COLORSPACE_SRGB = 0x3089;
 
     [DllImport(Library, ExactSpelling = true)] public static extern int eglGetError();
     [DllImport(Library, ExactSpelling = true)] public static extern byte* eglQueryString(nint dpy, int name);

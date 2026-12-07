@@ -6,7 +6,7 @@
        dependencies are the default app package, Bibui.App.SilkSkiaGl (so
        BibuiApp opens a Silk window drawn by Skia on the GPU), and every
        window, renderer and testing package beside it. Only one Bibui.App
-       package can be referenced (all five define BibuiApp), so an app on
+       package can be referenced (all of them define BibuiApp), so an app on
        another window or renderer references that Bibui.App package instead. -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -40,6 +40,7 @@
     <ProjectReference Include="../bibui-platform-browser/bibui-platform-browser.csproj" />
     <ProjectReference Include="../bibui-raster-skia/bibui-raster-skia.csproj" />
     <ProjectReference Include="../bibui-raster-managed/backend/Bibui.Raster.Managed.Backend.csproj" />
+    <ProjectReference Include="../bibui-raster-gl/bibui-raster-gl.csproj" />
     <ProjectReference Include="../bibui-testing/bibui-testing.csproj" />
   </ItemGroup>
 

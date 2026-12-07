@@ -7,6 +7,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- GlHarness calls GL through bibui-gl's function pointers. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
     <!-- A subset of Noto Color Emoji, OFL (Fixtures/OFL.txt): the colour emoji face's tests. -->
@@ -20,6 +22,8 @@
          draw and that drive WindowInput the way a window does. -->
     <ProjectReference Include="../../bibui-raster-managed/backend/Bibui.Raster.Managed.Backend.csproj" />
     <ProjectReference Include="../../bibui-platform-wayland/bibui-platform-wayland.csproj" />
+    <!-- The GL renderer, drawn with no window on a surfaceless EGL context (GlHarness). -->
+    <ProjectReference Include="../../bibui-raster-gl/bibui-raster-gl.csproj" />
     <!-- The sample's own build (BibuiApp.App), which the full-app tests drive headless. -->
     <ProjectReference Include="../../samples/bibui-app/bibui-app.csproj" />
   </ItemGroup>

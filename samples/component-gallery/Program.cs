@@ -93,8 +93,8 @@ using var app = BibuiApp.Open(runtime, new("Component Gallery", StartWidth, Star
 });
 // The texture page's textures, on the renderer that draws them.
 object renderer = app.Renderer;
-(DemoTexture.SkiaGl, DemoTexture.SkiaCpu, DemoTexture.Managed) =
-    (renderer as SkiaGlRenderer, renderer as SkiaCpuRenderer, renderer as ManagedRenderer);
+(DemoTexture.SkiaGl, DemoTexture.SkiaCpu, DemoTexture.Managed, DemoTexture.Gl) =
+    (renderer as SkiaGlRenderer, renderer as SkiaCpuRenderer, renderer as ManagedRenderer, renderer as Bibui.Raster.Gl.GlRenderer);
 app.Frame = Frame;
 while (app.WaitForFrame()) Frame();
 
