@@ -2966,7 +2966,7 @@ Run("Raster: glyphs bibui shapes draw the same pixels as Skia drawing the string
     foreach (var g in glyphs)
     {
         float x = 6.25f + g.PenX, biased = x + 0.125f;
-        var glyph = TextLayer.GlyphFromStrike(fonts, g.Strike, g.Glyph, (int)((biased - MathF.Floor(biased)) * 4f) & 3, TextAntialias.Grayscale);
+        var glyph = TextLayer.GlyphFromStrike(fonts, g.Strike, g.Glyph, (int)((biased - MathF.Floor(biased)) * 4f) & 3, TextAntialias.Grayscale, 1f);
         entries[used++] = new Bibui.Core.Draw.GlyphEntry { Glyph = glyph, Position = new(x, 32f + g.PenY), Color = Rgba.Black };
     }
     list.GlyphsCommit(start, used);
@@ -8632,6 +8632,9 @@ StrikeTests.Register(Run);
 Console.WriteLine();
 Console.WriteLine("Glyph nodes and the managed atlas");
 GlyphTests.Register(Run);
+Console.WriteLine();
+Console.WriteLine("The text policy");
+TextPolicyTests.Register(Run);
 Console.WriteLine();
 Console.WriteLine("Motion");
 MotionTests.Register(Run);

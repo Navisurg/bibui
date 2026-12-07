@@ -3,7 +3,6 @@ using System.Runtime.CompilerServices;
 using Bibui.Core;
 using Bibui.Text;
 using Bibui.Core.Draw;
-using Bibui.Glyphs;
 using Bibui.Stdlib;
 using Bibui.Raster.Managed.Backend.Damage;
 using BPaintStyle = Bibui.Core.PaintStyle;
@@ -25,9 +24,10 @@ namespace Bibui.Raster.Managed.Backend;
 /// <see cref="VectorPath"/>, gradient shaders by content, the mask blur and its
 /// shadow cache, the caller's textures, and its glyph atlas, a cell for each
 /// glyph node it draws (<see cref="GlyphAtlas"/>). Shapes are antialiased
-/// <see cref="Antialiasing.BaselineCompatible"/> by default, so frames match the
+/// <see cref="Antialiasing.BaselineCompatible"/> by default, so they match the
 /// fixture baselines, which Skia draws; pass <see cref="Antialiasing.Exact"/>
-/// for exact coverage.</para>
+/// for exact coverage. Text follows #144's text policy instead: the text
+/// layer's rasters, blended in linear light.</para>
 ///
 /// <para>With <see cref="DamageTracking"/> on, a frame is compared with the
 /// last before anything is drawn and rasterised only where the two differ.</para>
@@ -441,8 +441,6 @@ public sealed class ManagedRenderer : IDisposable
         var clip = c.DeviceClipBounds;
         var coverage = GlyphAtlas.Pixels(_atlas.Coverage);
         var subpixel = GlyphAtlas.Pixels(_atlas.Subpixel);
-        uint argb = 0;
-        ReadOnlySpan<byte> gamma = default;
         foreach (ref readonly var e in entries)
         {
             int index = e.Glyph.Node;
@@ -460,17 +458,12 @@ public sealed class ManagedRenderer : IDisposable
             int x = (int)MathF.Floor(e.Position.X + SubpixelBias) + box.Left;
             int y = (int)MathF.Floor(e.Position.Y + 0.5f) - box.Top;
             if (x >= clip.Right || y >= clip.Bottom || x + box.Width <= clip.Left || y + box.Height <= clip.Top) continue;
-            if (gamma.IsEmpty || e.Color.Argb != argb)
-            {
-                argb = e.Color.Argb;
-                gamma = MaskGamma.Table(e.Color.R, e.Color.G, e.Color.B);
-            }
             if (entry.Cell != 0)
             {
                 bool lcd = box.Format == GlyphFormat.Subpixel;
                 ref var page = ref lcd ? ref _atlas.Subpixel : ref _atlas.Coverage;
                 page.Packer.Touch(entry.Cell);
-                Blend(c, box, (lcd ? subpixel : coverage)[entry.Offset..], page.Width * page.BytesPerPixel, x, y, argb, gamma);
+                Blend(c, box, (lcd ? subpixel : coverage)[entry.Offset..], page.Width * page.BytesPerPixel, x, y, e.Color.Argb);
                 continue;
             }
             // Larger than a cell: rasterised into scratch memory each time it is drawn.
@@ -478,18 +471,20 @@ public sealed class ManagedRenderer : IDisposable
             int rowBytes = box.Width * GlyphBox.BytesPerPixel(box.Format);
             var raster = scratch.Arena.Push<byte>(rowBytes * box.Height);
             TextLayer.GlyphRasterInto(fonts, e.Glyph, raster, rowBytes);
-            Blend(c, box, raster, rowBytes, x, y, argb, gamma);
+            Blend(c, box, raster, rowBytes, x, y, e.Color.Argb);
         }
     }
 
     // Half a quarter pixel: a pen lands on the quarter pixel x + 1/8 floors to.
     private const float SubpixelBias = 1f / 8f;
 
-    // A glyph's coverage, rows stride bytes apart, blended at (x, y) as its format says.
-    private static void Blend(Canvas c, in GlyphBox box, ReadOnlySpan<byte> coverage, int stride, int x, int y, uint argb, ReadOnlySpan<byte> gamma)
+    // A glyph's coverage, rows stride bytes apart, blended at (x, y) as its
+    // format says, in linear light (#144's text policy: the coverage is used
+    // as it is, with no gamma table).
+    private static void Blend(Canvas c, in GlyphBox box, ReadOnlySpan<byte> coverage, int stride, int x, int y, uint argb)
     {
-        if (box.Format == GlyphFormat.Subpixel) c.DrawSubpixel(coverage, box.Width, box.Height, stride, x, y, argb, gamma);
-        else c.DrawA8(coverage, box.Width, box.Height, stride, x, y, argb, gamma);
+        if (box.Format == GlyphFormat.Subpixel) c.DrawSubpixel(coverage, box.Width, box.Height, stride, x, y, argb);
+        else c.DrawA8(coverage, box.Width, box.Height, stride, x, y, argb);
     }
 
     /// <summary>Drops the glyph atlas: every glyph is rasterised again. Changes nothing but speed.</summary>

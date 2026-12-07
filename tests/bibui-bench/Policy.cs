@@ -1,9 +1,7 @@
-using System.Runtime.InteropServices;
 using Bibui.Core;
 using Bibui.Core.Draw;
 using Bibui.Core.Runtime;
 using Bibui.Core.Theming;
-using Bibui.Glyphs;
 using Bibui.Text;
 using Bibui.Text.FreeType.Native;
 
@@ -15,15 +13,20 @@ namespace BibuiBench;
 /// glyphs and positions from a headless frame's draw list), each glyph loaded
 /// and rendered by FreeType with the policy's flags, at its quarter-pixel phase,
 /// on a whole-pixel baseline, and blended as the policy blends. Measured as the
-/// window's pictures are (<see cref="Quality"/>).
+/// window's pictures are (<see cref="Quality"/>). Variant D is the policy
+/// decided (#144, section 8); A is the text before it, blended through Skia's
+/// mask gamma (<see cref="MaskGamma"/>). I and J are the same lists drawn by
+/// the managed renderer, from the text layer's rasters: what bibui draws now,
+/// at scale 1 (light hinting), which should measure as D and G do.
 /// </summary>
 internal static unsafe class Policy
 {
-    private const int LOAD_TARGET_LIGHT = 1 << 16;   // FT_LOAD_TARGET_(FT_RENDER_MODE_LIGHT)
+    private const int LOAD_TARGET_LIGHT = FT.LOAD_TARGET_LIGHT;
 
-    [DllImport("libfreetype.so.6")] private static extern int FT_Outline_EmboldenXY(nint outline, nint xstrength, nint ystrength);
-
-    private enum Blend { MaskGamma, Linear }
+    // MaskGamma and Linear: each glyph loaded here with the variant's flags;
+    // Managed: the list drawn by the managed renderer, which draws what the text
+    // layer rasterises by the policy now in force.
+    private enum Blend { MaskGamma, Linear, Managed }
 
     // Name, load flags, blend, emboldening on x in 1/64 px, and the size in device px.
     private static readonly (string Name, int Flags, Blend Blend, int Embolden, float Size)[] Variants =
@@ -36,6 +39,8 @@ internal static unsafe class Policy
         ("F-unhinted-linear", FT.LOAD_NO_HINTING, Blend.Linear, 0, 14f),
         ("G-light-hinting-linear-2x", LOAD_TARGET_LIGHT, Blend.Linear, 0, 28f),
         ("H-unhinted-linear-2x", FT.LOAD_NO_HINTING, Blend.Linear, 0, 28f),
+        ("I-managed-renderer", 0, Blend.Managed, 0, 14f),
+        ("J-managed-renderer-28px", 0, Blend.Managed, 0, 28f),
     ];
 
     public static int Write(string outDir)
@@ -94,6 +99,19 @@ internal static unsafe class Policy
         (width, rgba) = (Width, new byte[Width * Height * 4]);
         for (int i = 0; i < Width * Height; i++) (rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2], rgba[i * 4 + 3]) = (bg.R, bg.G, bg.B, 255);
         var fonts = list.Fonts!;
+        if (blend == Blend.Managed)
+        {
+            // The page's own clear and text, as the window draws them; BGRA to RGBA.
+            var surface = new Bibui.Raster.Managed.Surface(Width, Height);
+            using (var renderer = new Bibui.Raster.Managed.Backend.ManagedRenderer()) renderer.Draw(list, surface);
+            for (int y = 0; y < Height; y++)
+                for (int x = 0; x < Width; x++)
+                {
+                    uint px = surface.GetPixelArgb(x, y);
+                    int i = (y * Width + x) * 4;
+                    (rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]) = ((byte)(px >> 16), (byte)(px >> 8), (byte)px, 255);
+                }
+        }
         var nodes = TextLayer.GlyphTableOf(fonts);
         foreach (ref readonly var op in list.Ops)
         {
@@ -105,6 +123,7 @@ internal static unsafe class Policy
             var pen = Tools.PensOf(entries);
             float baselineY = entries[0].Position.Y;
             int baseline = (int)MathF.Floor(baselineY + 0.5f);
+            if (blend == Blend.Managed) return Quality.Measure(Tools.Sentence, pen, baselineY, strike.Size, color, rgba, Width);
             foreach (ref readonly var e in entries)
             {
                 // x: the pen at a quarter pixel (+1/8 floored, as today), the phase moved into the outline; y: a whole pixel.
@@ -114,7 +133,7 @@ internal static unsafe class Policy
                 nint face = strike.Font.FtFace;
                 if (FT.FT_Load_Glyph(face, nodes[e.Glyph.Node].Glyph, flags | FT.LOAD_NO_BITMAP | FT.LOAD_IGNORE_GLOBAL_ADVANCE_WIDTH) != 0) continue;
                 nint slot = FT.Read<nint>(face, FT.Face_Glyph);
-                if (embolden != 0) FT_Outline_EmboldenXY(slot + FT.Slot_Outline, embolden, 0);
+                if (embolden != 0) FT.FT_Outline_EmboldenXY(slot + FT.Slot_Outline, embolden, 0);
                 if (phase != 0) FT.FT_Outline_Translate(slot + FT.Slot_Outline, phase * 16, 0);
                 if (FT.FT_Render_Glyph(slot, FT.RENDER_MODE_NORMAL) != 0) continue;
                 nint bmp = slot + FT.Slot_Bitmap;
@@ -147,4 +166,47 @@ internal static unsafe class Policy
     // The sRGB transfer, both ways: what GL_FRAMEBUFFER_SRGB does on a blend.
     private static float Decode(byte v) { float c = v / 255f; return c <= 0.04045f ? c / 12.92f : MathF.Pow((c + 0.055f) / 1.055f, 2.4f); }
     private static byte Encode(float l) => (byte)MathF.Round(255f * (l <= 0.0031308f ? l * 12.92f : 1.055f * MathF.Pow(l, 1f / 2.4f) - 0.055f));
+}
+
+/// <summary>
+/// Skia's mask gamma, the table the managed renderer blended text through
+/// before the text policy (#144) replaced it with linear blending: kept here
+/// only to draw variants A and B as they were. SkMaskGamma as
+/// SkTMaskGamma_build_correcting_lut builds it, with the parameters SkiaSharp
+/// 2.88.8 was fitted to: the sRGB transfer curve and contrast 128/255. The
+/// colour's luminance, quantised to 3 bits, picks one of eight tables.
+/// </summary>
+internal static class MaskGamma
+{
+    private const float Contrast = 128f / 255f;
+    private static readonly byte[] s_tables = Build();
+
+    /// <summary>The 256-entry coverage table for text in (r, g, b): blend with <c>table[coverage]</c>.</summary>
+    public static ReadOnlySpan<byte> Table(byte r, byte g, byte b)
+    {
+        int lum = (r * 54 + g * 183 + b * 19) >> 8;   // SkComputeLuminance
+        return new ReadOnlySpan<byte>(s_tables, (lum >> 5) * 256, 256);
+    }
+
+    private static byte[] Build()
+    {
+        var all = new byte[8 * 256];
+        for (int i = 0; i < 8; i++)
+        {
+            float src = (i << 5 | i << 2 | i >> 1) / 255f, dst = 1f - src;   // sk_t_scale255<3>
+            float linSrc = ToLuma(src), linDst = ToLuma(dst), contrast = Contrast * linDst;
+            for (int c = 0; c < 256; c++)
+            {
+                float a = c / 255f;
+                a += (1f - a) * contrast * a;
+                if (MathF.Abs(src - dst) < 1f / 256f) { all[i * 256 + c] = (byte)MathF.Round(255f * a); continue; }
+                float result = (FromLuma(linSrc * a + (1f - a) * linDst) - dst) / (src - dst);
+                all[i * 256 + c] = (byte)Math.Clamp((int)MathF.Round(255f * result), 0, 255);
+            }
+        }
+        return all;
+    }
+
+    private static float ToLuma(float v) => v <= 0.04045f ? v / 12.92f : MathF.Pow((v + 0.055f) / 1.055f, 2.4f);
+    private static float FromLuma(float v) => v <= 0.0031308f ? v * 12.92f : 1.055f * MathF.Pow(v, 1f / 2.4f) - 0.055f;
 }

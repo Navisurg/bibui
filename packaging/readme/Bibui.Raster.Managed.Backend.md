@@ -5,7 +5,7 @@ bibui's renderer with no SkiaSharp: `ManagedRenderer` draws a frame's
 (`Bibui.Raster.Managed`), and text from an atlas of its own: each glyph
 node the draw list names is rasterised by bibui's own text engine
 (`Bibui.Text`) into a cell, checked by the node's generation every time it is
-drawn, and blended through `Bibui.Glyphs`' gamma table.
+drawn, and blended in linear light.
 
 ```csharp
 using Bibui.Raster.Managed.Backend;

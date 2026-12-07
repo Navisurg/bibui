@@ -5,18 +5,18 @@ using Bibui.Text.FreeType.Native;
 namespace Bibui.Text.FreeType;
 
 // Glyph nodes (#144, section 7): a node per glyph drawn, (strike, glyph id,
-// quarter-pixel phase, edges), with a generation, and its raster's box once
-// asked for (GlyphSize), and no pixels. Nodes are on an arena of nodes only,
-// so a node's index is its place in GlyphNodes. They live on an LRU while
+// quarter-pixel phase, edges, hinting), with a generation, and its raster's
+// box once asked for (GlyphSize), and no pixels. Nodes are on an arena of
+// nodes only, so a node's index is its place in GlyphNodes. They live on an LRU while
 // recorded and go on a free list, their generation counted up, once no frame
 // recorded them in KeepGlyphFrames frames, or when their strike is freed.
 //
 // A strike finds its nodes without hashing: its directory (StrikeNode.GlyphBlocks)
-// has an entry per 256 glyph ids and kind of edges, the index of a block of
-// 1,024 node indices (256 glyph ids by 4 phases) made the first time one of
-// them is recorded. Blocks are on an arena of their own and go on a free list
+// has an entry per 256 glyph ids and kind (edges and hinting), the index of a
+// block of 1,024 node indices (256 glyph ids by 4 phases) made the first time
+// one of them is recorded. Blocks are on an arena of their own and go on a free list
 // when their strike is freed. So a font of 65,000 glyphs costs a directory
-// entry per 256 of them, and a block only where text is.
+// entry per 256 of them and kind, and a block only where text is.
 public sealed partial class TextEngine
 {
     // How many of the engine's frames a glyph node is kept unrecorded before it is freed (#144).
@@ -28,6 +28,12 @@ public sealed partial class TextEngine
 
     // A block's node indices: 256 glyph ids, each at 4 phases.
     internal const int BlockGlyphs = 256, Phases = 4, BlockSlots = BlockGlyphs * Phases;
+
+    // The kinds of node of one glyph id and phase, each with its own directory
+    // entries: grayscale or subpixel edges (TextAntialias, bit 0), hinted
+    // lightly or not at all (GlyphHinting, bit 1). A node's kind is
+    // (int)Antialias | (int)Hinting << 1.
+    internal const int Kinds = 4;
 
     // Room for the nodes (40 bytes each) and the blocks (4 KiB each), committed
     // as they are pushed: about 1.6 million nodes and 16,000 blocks, far past
@@ -47,8 +53,19 @@ public sealed partial class TextEngine
     internal int GlyphBlockCount;               // blocks pushed, the nil block included
     internal int GlyphBlockFree;                // freed blocks, zeroed but for their first slot, which links them
 
-    // The length of a strike's directory: an entry per 256 glyph ids, for each kind of edges.
-    internal static int GlyphDirectoryLength(int glyphs) => (glyphs + BlockGlyphs - 1) / BlockGlyphs * 2;
+    // The length of a strike's directory: an entry per 256 glyph ids, for each kind.
+    internal static int GlyphDirectoryLength(int glyphs) => (glyphs + BlockGlyphs - 1) / BlockGlyphs * Kinds;
+
+    // A node's kind: its directory entry among its glyph id's (Kinds).
+    private static int KindOf(TextAntialias antialias, GlyphHinting hinting) => (int)antialias | (int)hinting << 1;
+
+    /// <summary>
+    /// The hinting of glyphs drawn at <paramref name="scale"/> device px per
+    /// logical px (#144's text policy, section 8): light (vertical only) below
+    /// 2, none from 2, where hinting no longer changes what is drawn and the
+    /// designer's shapes are kept.
+    /// </summary>
+    internal static GlyphHinting HintingFromScale(float scale) => scale >= 2f ? GlyphHinting.None : GlyphHinting.Light;
 
     private static unsafe void GlyphsCreate(TextEngine e)
     {
@@ -93,12 +110,13 @@ public sealed partial class TextEngine
     /// <summary>
     /// The node for <paramref name="glyph"/> of the live strike
     /// <paramref name="strike"/> at <paramref name="phase"/> (0..3) with
-    /// <paramref name="antialias"/>'s edges, recorded this frame: found, or
-    /// made. The nil ref for a glyph id past the strike's font's.
+    /// <paramref name="antialias"/>'s edges, hinted as glyphs drawn at
+    /// <paramref name="scale"/> are, recorded this frame: found, or made. The
+    /// nil ref for a glyph id past the strike's font's.
     /// </summary>
-    internal static GlyphRef GlyphFromStrike(TextEngine e, int strike, ushort glyph, int phase, TextAntialias antialias)
+    internal static GlyphRef GlyphFromStrike(TextEngine e, int strike, ushort glyph, int phase, TextAntialias antialias, float scale)
     {
-        var cursor = new GlyphCursor(e, antialias);
+        var cursor = new GlyphCursor(e, antialias, scale);
         cursor.InStrike(strike);
         return cursor.Find(glyph, phase);
     }
@@ -115,17 +133,22 @@ public sealed partial class TextEngine
         private readonly GlyphNode* _nodes;
         private readonly int* _blocks;
         private readonly ulong _frame;
-        private readonly int _edges;            // the TextAntialias the nodes are found for: its directory entries are every other
+        private readonly int _kind;             // the kind the nodes are found for (KindOf): its directory entries are every Kinds-th
         private Span<int> _directory;           // the strike's (StrikeNode.GlyphBlocks), on its arena
         private int _strike;
 
-        public GlyphCursor(TextEngine e, TextAntialias antialias)
+        /// <summary>
+        /// Finds nodes with <paramref name="antialias"/>'s edges, hinted as
+        /// glyphs drawn at <paramref name="scale"/> device px per logical px are
+        /// (<see cref="HintingFromScale"/>).
+        /// </summary>
+        public GlyphCursor(TextEngine e, TextAntialias antialias, float scale)
         {
             Debug.Assert((uint)antialias < 2, "the edges are grayscale or subpixel");
             _engine = e;
             _nodes = e.GlyphNodesFirst;
             _blocks = e.GlyphBlocksFirst;
-            (_frame, _edges) = (e.Frame, (int)antialias);
+            (_frame, _kind) = (e.Frame, KindOf(antialias, HintingFromScale(scale)));
         }
 
         /// <summary>The glyphs found from now on are the live strike <paramref name="strike"/>'s.</summary>
@@ -146,12 +169,12 @@ public sealed partial class TextEngine
         public GlyphRef Find(ushort glyph, int phase)
         {
             Debug.Assert((uint)phase < Phases, "a phase is 0..3");
-            int entry = glyph / BlockGlyphs * 2 + _edges;
+            int entry = glyph / BlockGlyphs * Kinds + _kind;
             if ((uint)entry >= (uint)_directory.Length) return default;
             int slot = glyph % BlockGlyphs * Phases + phase;
             int block = _directory[entry];
             int node = block == 0 ? 0 : _blocks[(nint)block * BlockSlots + slot];
-            if (node == 0) return GlyphMade(_engine, _strike, ref _directory[entry], slot, glyph, phase, (TextAntialias)_edges);
+            if (node == 0) return GlyphMade(_engine, _strike, ref _directory[entry], slot, glyph, phase, _kind);
             ref var n = ref _nodes[node];
             if (n.LastFrame != _frame) GlyphTouch(_engine, node);
             return new GlyphRef(node, n.Gen);
@@ -160,9 +183,9 @@ public sealed partial class TextEngine
 
     // GlyphFromStrike's rare path, kept out of the inlined lookup: the node made.
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    private static GlyphRef GlyphMade(TextEngine e, int strike, ref int block, int slot, ushort glyph, int phase, TextAntialias antialias)
+    private static GlyphRef GlyphMade(TextEngine e, int strike, ref int block, int slot, ushort glyph, int phase, int kind)
     {
-        int node = GlyphMake(e, strike, ref block, slot, glyph, phase, antialias);
+        int node = GlyphMake(e, strike, ref block, slot, glyph, phase, kind);
         return new GlyphRef(node, GlyphNodes(e)[node].Gen);
     }
 
@@ -179,10 +202,11 @@ public sealed partial class TextEngine
         StrikeTouch(e, n.Strike);
     }
 
-    // A new node for the glyph, in slot of the strike's block (made when the
-    // directory entry has none): a freed node, or one pushed at the end of the
-    // node arena, at its first generation, unsized, at the back of the LRU.
-    private static unsafe int GlyphMake(TextEngine e, int strike, ref int block, int slot, ushort glyph, int phase, TextAntialias antialias)
+    // A new node for the glyph, of kind (KindOf), in slot of the strike's block
+    // (made when the directory entry has none): a freed node, or one pushed at
+    // the end of the node arena, at its first generation, unsized, at the back
+    // of the LRU.
+    private static unsafe int GlyphMake(TextEngine e, int strike, ref int block, int slot, ushort glyph, int phase, int kind)
     {
         if (block == 0)
         {
@@ -213,7 +237,8 @@ public sealed partial class TextEngine
         ref var n = ref nodes[node];
         n = new GlyphNode
         {
-            Gen = n.Gen, Strike = strike, Glyph = glyph, Phase = (byte)phase, Antialias = antialias, LastFrame = e.Frame,
+            Gen = n.Gen, Strike = strike, Glyph = glyph, Phase = (byte)phase,
+            Antialias = (TextAntialias)(kind & 1), Hinting = (GlyphHinting)(kind >> 1), LastFrame = e.Frame,
         };
         GlyphBlock(e, block)[slot] = node;
         Dll.PushBack(nodes, ref e.GlyphFirst, ref e.GlyphLast, node);
@@ -227,7 +252,7 @@ public sealed partial class TextEngine
         var nodes = GlyphNodes(e);
         ref var n = ref nodes[node];
         ref var s = ref StrikeNodes(e)[n.Strike];
-        int block = s.Arena.Span(s.GlyphBlocks)[n.Glyph / BlockGlyphs * 2 + (int)n.Antialias];
+        int block = s.Arena.Span(s.GlyphBlocks)[n.Glyph / BlockGlyphs * Kinds + KindOf(n.Antialias, n.Hinting)];
         GlyphBlock(e, block)[n.Glyph % BlockGlyphs * Phases + n.Phase] = 0;
         Dll.Remove(nodes, ref e.GlyphFirst, ref e.GlyphLast, node);
         n.Gen = n.Gen == uint.MaxValue ? 1 : n.Gen + 1;
@@ -265,50 +290,81 @@ public sealed partial class TextEngine
 
     // ── Loading and rasterising ──────────────────────────────────────────────
     //
-    // Today's text policy (#144 changes it in the next step): autohinted,
-    // fully hinted outlines, no embedded bitmaps, rendered at four x phases a
-    // quarter pixel apart, as the Skia backend's text paint resolves to on
-    // FreeType, so the rasters reproduce its glyphs exactly.
+    // The text policy (#144, section 8), the same for every renderer that
+    // draws from these rasters:
+    // - x: no horizontal hinting. The outline is moved right by the node's
+    //   phase, a quarter pixel at a time, and the advances layout measures
+    //   with are the strike's linear ones (StrikeAdvance), so what is measured
+    //   is what is drawn.
+    // - y: hinted vertically only (FreeType's light target; for subpixel edges
+    //   the LCD target, which hints the same way) below a device scale of 2,
+    //   not hinted from 2 (HintingFromScale). The baseline's whole pixel is
+    //   the renderer's to place.
+    // - Stems darkened: the outline is widened on x by ⅛ px at 14 device px
+    //   and below, tapering to none at 24 px (DarkeningFromSize), the same for every
+    //   colour, since renderers blend in linear light.
+    // - No embedded bitmaps.
 
-    private const int LoadFlags = FT.LOAD_FORCE_AUTOHINT | FT.LOAD_NO_BITMAP | FT.LOAD_IGNORE_GLOBAL_ADVANCE_WIDTH;
+    private const int LoadFlags = FT.LOAD_NO_BITMAP | FT.LOAD_IGNORE_GLOBAL_ADVANCE_WIDTH;
 
-    private static int LoadTargetOf(TextAntialias antialias) => antialias == TextAntialias.Subpixel ? FT.LOAD_TARGET_LCD : FT.LOAD_TARGET_NORMAL;
+    // The load target sets the hinting's mode and the box FreeType presets
+    // (the LCD target's is padded for its filter), so it follows the edges
+    // whether or not the outline is hinted.
+    private static int LoadTargetOf(TextAntialias antialias, GlyphHinting hinting)
+        => (antialias == TextAntialias.Subpixel ? FT.LOAD_TARGET_LCD : FT.LOAD_TARGET_LIGHT)
+           | (hinting == GlyphHinting.None ? FT.LOAD_NO_HINTING : 0);
     private static int RenderModeOf(TextAntialias antialias) => antialias == TextAntialias.Subpixel ? FT.RENDER_MODE_LCD : FT.RENDER_MODE_NORMAL;
     private static int SamplesOf(TextAntialias antialias) => antialias == TextAntialias.Subpixel ? 3 : 1;
 
-    // Loads glyph into its font's one glyph slot with the strike's size active,
-    // its hinted outline moved right by phase quarter pixels (26.6: 16 a
-    // quarter), and returns the slot; 0 when FreeType cannot load it as an
-    // outline. FreeType presets the slot's bitmap box from the moved outline,
-    // and FT_Render_Glyph fills that box. The slot is the font's: read it before
+    /// <summary>
+    /// How much a strike of <paramref name="sizePx"/> device px per em widens
+    /// its stems, in 26.6 px on x (#144's text policy): 8 (⅛ px) at 14 px and
+    /// below, falling linearly to 0 at 24 px and above.
+    /// </summary>
+    internal static int DarkeningFromSize(float sizePx)
+        => sizePx <= 14f ? 8 : sizePx >= 24f ? 0 : (int)MathF.Round(8f * (24f - sizePx) / 10f);
+
+    // Loads the live node n's glyph into its font's one glyph slot with its
+    // strike's size active, hinted as its kind says, its outline moved right
+    // by its phase in quarter pixels (26.6: 16 a quarter), and returns the
+    // slot; 0 when FreeType cannot load it as an outline. The slot's bitmap
+    // box is the one FT_Render_Glyph fills: FreeType presets it from the
+    // moved outline, and an outline darkened after that is rendered here, so
+    // the box is the rendered one. The slot is the font's: read it before
     // anything else of the engine loads.
-    private static unsafe IntPtr GlyphLoad(TextEngine e, ref StrikeNode s, ushort glyph, int phase, TextAntialias antialias)
+    private static unsafe IntPtr GlyphLoad(TextEngine e, ref GlyphNode n)
     {
+        ref var s = ref StrikeNodes(e)[n.Strike];
         StrikeActivate(e, ref s);
         IntPtr face = e.FontsByIndex[s.Font].FtFace;
-        var delta = new FT.Vector { X = phase * 16 };
+        var delta = new FT.Vector { X = n.Phase * 16 };
         FT.FT_Set_Transform(face, 0, &delta);
-        int error = FT.FT_Load_Glyph(face, glyph, LoadFlags | LoadTargetOf(antialias));
+        int error = FT.FT_Load_Glyph(face, n.Glyph, LoadFlags | LoadTargetOf(n.Antialias, n.Hinting));
         FT.FT_Set_Transform(face, 0, null);
         if (error != 0) return 0;
         IntPtr slot = FT.Read<IntPtr>(face, FT.Face_Glyph);
-        return FT.Read<int>(slot, FT.Slot_Format) == FT.GLYPH_FORMAT_OUTLINE ? slot : 0;
+        if (FT.Read<int>(slot, FT.Slot_Format) != FT.GLYPH_FORMAT_OUTLINE) return 0;
+        int darkening = DarkeningFromSize(s.Size);
+        if (darkening == 0) return slot;
+        // An outline FreeType cannot widen is drawn as it is.
+        FT.FT_Outline_EmboldenXY(slot + FT.Slot_Outline, darkening, 0);
+        return FT.FT_Render_Glyph(slot, RenderModeOf(n.Antialias)) == 0 ? slot : 0;
     }
 
     /// <summary>
-    /// Makes the live node <paramref name="node"/>'s box, when it has none: what
-    /// FreeType presets the glyph slot's bitmap to when it loads the outline
-    /// moved by the phase, which is the box rendering it fills. Returns the
-    /// slot it loaded the glyph into (0 when the node was sized already, or
-    /// FreeType could not load it), good until anything else of the engine
-    /// loads: <see cref="GlyphRaster"/> renders from it without loading again.
+    /// Makes the live node <paramref name="node"/>'s box, when it has none: the
+    /// glyph slot's bitmap box once <see cref="GlyphLoad"/> has loaded it,
+    /// which is the box rendering it fills. Returns the slot it loaded the
+    /// glyph into (0 when the node was sized already, or FreeType could not
+    /// load it), good until anything else of the engine loads:
+    /// <see cref="GlyphRaster"/> renders from it without loading again.
     /// </summary>
     internal static IntPtr GlyphSize(TextEngine e, int node)
     {
         ref var n = ref GlyphNodes(e)[node];
         if (n.Sized) return 0;
         n.Sized = true;
-        IntPtr loaded = GlyphLoad(e, ref StrikeNodes(e)[n.Strike], n.Glyph, n.Phase, n.Antialias);
+        IntPtr loaded = GlyphLoad(e, ref n);
         if (loaded == 0) return 0;
         IntPtr bitmap = loaded + FT.Slot_Bitmap;
         int rows = (int)FT.Read<uint>(bitmap, FT.Bitmap_Rows);
@@ -336,8 +392,9 @@ public sealed partial class TextEngine
         ref var n = ref GlyphNodes(e)[node];
         int samples = SamplesOf(n.Antialias);
         int rowBytes = n.Width * samples;
-        IntPtr slot = loaded != 0 ? loaded : GlyphLoad(e, ref StrikeNodes(e)[n.Strike], n.Glyph, n.Phase, n.Antialias);
-        if (slot == 0 || FT.FT_Render_Glyph(slot, RenderModeOf(n.Antialias)) != 0)
+        // A darkened outline was rendered by the load: its slot holds the bitmap already.
+        IntPtr slot = loaded != 0 ? loaded : GlyphLoad(e, ref n);
+        if (slot == 0 || FT.Read<int>(slot, FT.Slot_Format) == FT.GLYPH_FORMAT_OUTLINE && FT.FT_Render_Glyph(slot, RenderModeOf(n.Antialias)) != 0)
         {
             for (int y = 0; y < n.Height; y++) into.Slice(y * stride, rowBytes).Clear();
             return;

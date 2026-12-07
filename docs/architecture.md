@@ -1229,9 +1229,12 @@ raster when a renderer asks for it.
 - Shaping: each frame's glyphs, in a buffer emptied every frame, and the
   shapes of grapheme clusters, kept by a hash of their chars and style.
 - Glyph nodes: a glyph as it is drawn (strike, glyph id, quarter-pixel phase,
-  edges), with its raster's box and a generation and no pixels. Each is a node
-  on an arena, found through its strike's blocks without hashing, and freed
-  after 600 frames unrecorded or with its strike.
+  edges, hinting), with its raster's box and a generation and no pixels. Each
+  is a node on an arena, found through its strike's blocks without hashing,
+  and freed after 600 frames unrecorded or with its strike.
+- The text policy its rasters are made with (#144): no horizontal hinting,
+  light hinting below a device scale of 2 and none from 2, stems darkened at
+  small sizes for renderers that blend in linear light.
 - The line wrap cache (`Fonts.WrapNodes`, found through `Fonts.WrapTable`), a
   memo with nothing to invalidate.
 

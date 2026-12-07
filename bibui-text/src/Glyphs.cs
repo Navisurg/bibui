@@ -4,10 +4,10 @@ namespace Bibui.Text;
 
 /// <summary>
 /// A glyph as it is drawn: one glyph id of one strike (a font at a size), at
-/// one quarter-pixel x phase, with one kind of edges, and the box its raster
-/// covers. What a renderer draws from: the draw list names a node per glyph
-/// (<see cref="GlyphRef"/>), and a renderer's atlas cell for it is derived from
-/// it (#144, section 7).
+/// one quarter-pixel x phase, with one kind of edges, hinted as the device
+/// scale it is drawn at says, and the box its raster covers. What a renderer
+/// draws from: the draw list names a node per glyph (<see cref="GlyphRef"/>),
+/// and a renderer's atlas cell for it is derived from it (#144, section 7).
 ///
 /// <para>The text layer's table (<see cref="TextLayer.GlyphTableOf"/>, by
 /// index; index 0 is nil). A node is made the first time a glyph is recorded,
@@ -54,11 +54,27 @@ public struct GlyphNode : IDllNode<GlyphNode>
     internal ushort Width, Height;
     internal bool Sized;            // the box above is made: once, at the first ask; a node made again starts unsized
 
+    // How its outline is hinted: chosen from the device scale it is recorded
+    // at (TextEngine.HintingFromScale), so a strike drawn at two scales has a
+    // node for each. Beside Sized, where the node has a byte to spare.
+    internal GlyphHinting Hinting;
+
     // The engine frame (TextEngine.Frame) that last recorded it.
     internal ulong LastFrame;
 
     static ref int ISllNode<GlyphNode>.NextOf(ref GlyphNode node) => ref node.Next;
     static ref int IDllNode<GlyphNode>.PrevOf(ref GlyphNode node) => ref node.Prev;
+}
+
+/// <summary>
+/// How a glyph node's outline is hinted (#144's text policy): vertically only,
+/// FreeType's light hinting, for glyphs drawn below a device scale of 2; not at
+/// all from 2. Never horizontally.
+/// </summary>
+internal enum GlyphHinting : byte
+{
+    Light,
+    None,
 }
 
 /// <summary>

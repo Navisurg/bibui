@@ -286,10 +286,11 @@ public static class TextLayer
     /// The node for <paramref name="glyph"/> of the live strike
     /// <paramref name="strike"/> (a <see cref="TextGlyph.Strike"/> of this
     /// frame's) at <paramref name="phase"/> (0..3) with
-    /// <paramref name="antialias"/>'s edges, recorded this frame: found, or made.
+    /// <paramref name="antialias"/>'s edges, hinted as glyphs drawn at the
+    /// device scale <paramref name="scale"/> are, recorded this frame: found, or made.
     /// </summary>
-    internal static GlyphRef GlyphFromStrike(Fonts f, int strike, ushort glyph, int phase, TextAntialias antialias)
-        => TextEngine.GlyphFromStrike(f.Engine, strike, glyph, phase, antialias);
+    internal static GlyphRef GlyphFromStrike(Fonts f, int strike, ushort glyph, int phase, TextAntialias antialias, float scale)
+        => TextEngine.GlyphFromStrike(f.Engine, strike, glyph, phase, antialias, scale);
 
     /// <summary>
     /// The live strike <paramref name="strike"/>'s font at its size times

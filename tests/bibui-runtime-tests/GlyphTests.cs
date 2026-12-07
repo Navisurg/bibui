@@ -24,10 +24,10 @@ static class GlyphTests
             using var fonts = new Fonts();
             var strike = TextLayer.FaceBuiltIn(fonts, 400).Strike(17f);
             ushort w = (ushort)strike.Font.GlyphIndex('W'), space = (ushort)strike.Font.GlyphIndex(' ');
-            var a = TextLayer.GlyphFromStrike(fonts, strike.Node, w, 2, TextAntialias.Grayscale);
-            Check(a.Node > 0 && TextLayer.GlyphFromStrike(fonts, strike.Node, w, 2, TextAntialias.Grayscale) == a, "asked again: the same node, the same generation");
-            var other = TextLayer.GlyphFromStrike(fonts, strike.Node, w, 3, TextAntialias.Grayscale);
-            var lcd = TextLayer.GlyphFromStrike(fonts, strike.Node, w, 2, TextAntialias.Subpixel);
+            var a = TextLayer.GlyphFromStrike(fonts, strike.Node, w, 2, TextAntialias.Grayscale, 1f);
+            Check(a.Node > 0 && TextLayer.GlyphFromStrike(fonts, strike.Node, w, 2, TextAntialias.Grayscale, 1f) == a, "asked again: the same node, the same generation");
+            var other = TextLayer.GlyphFromStrike(fonts, strike.Node, w, 3, TextAntialias.Grayscale, 1f);
+            var lcd = TextLayer.GlyphFromStrike(fonts, strike.Node, w, 2, TextAntialias.Subpixel, 1f);
             Check(other.Node != a.Node && lcd.Node != a.Node && lcd.Node != other.Node, "another phase, or other edges, is another node");
 
             var box = TextLayer.GlyphBoxOf(fonts, a);
@@ -36,7 +36,7 @@ static class GlyphTests
             var raster = new byte[box.Width * box.Height];
             Check(TextLayer.GlyphRasterInto(fonts, a, raster, box.Width) && raster.Any(b => b == 255), "rasterised into the caller's memory: solid stems");
 
-            var blank = TextLayer.GlyphFromStrike(fonts, strike.Node, space, 0, TextAntialias.Grayscale);
+            var blank = TextLayer.GlyphFromStrike(fonts, strike.Node, space, 0, TextAntialias.Grayscale, 1f);
             Check(TextLayer.GlyphBoxOf(fonts, blank) == new GlyphBox(0, 0, 0, 0, GlyphFormat.Empty), "a space has nothing to draw");
             Check(TextLayer.GlyphRasterInto(fonts, blank, default, 0), "and its raster writes nothing, into no memory");
 
@@ -44,7 +44,7 @@ static class GlyphTests
             ref readonly var node = ref table[a.Node];
             Check(node.Glyph == w && node.Phase == 2 && TextLayer.StrikeOfGlyph(fonts, a) == strike, "the table says what the node is");
             Check(TextLayer.FaceOfGlyph(fonts, a) == TextLayer.FaceBuiltIn(fonts, 400), "and the face it is set in");
-            Check(TextLayer.GlyphFromStrike(fonts, strike.Node, 65535, 0, TextAntialias.Grayscale) == default, "a glyph id past the font's is the nil ref");
+            Check(TextLayer.GlyphFromStrike(fonts, strike.Node, 65535, 0, TextAntialias.Grayscale, 1f) == default, "a glyph id past the font's is the nil ref");
         });
 
         run("Glyph nodes: one unrecorded for 600 frames is freed, its generation counted up; made again, it has the same box", () =>
@@ -52,7 +52,7 @@ static class GlyphTests
             using var fonts = new Fonts();
             var face = TextLayer.FaceBuiltIn(fonts, 400);
             ushort g = (ushort)face.FreeType.GlyphIndex('g');
-            var first = TextLayer.GlyphFromStrike(fonts, face.Strike(15f).Node, g, 1, TextAntialias.Grayscale);
+            var first = TextLayer.GlyphFromStrike(fonts, face.Strike(15f).Node, g, 1, TextAntialias.Grayscale, 1f);
             var box = TextLayer.GlyphBoxOf(fonts, first);
             for (ulong k = 0; k < TextEngine.KeepGlyphFrames; k++) TextLayer.FontsEndFrame(fonts);
             Check(TextLayer.GlyphBoxOf(fonts, first) == box, "kept through the frame it was recorded in and 599 unrecorded ones");
@@ -62,7 +62,7 @@ static class GlyphTests
                 "its old ref names nothing: no box, no raster");
             Check(fonts.Engine.GlyphFirst == 0 && fonts.Engine.GlyphFree == first.Node, "off the LRU, on the free list");
 
-            var again = TextLayer.GlyphFromStrike(fonts, face.Strike(15f).Node, g, 1, TextAntialias.Grayscale);
+            var again = TextLayer.GlyphFromStrike(fonts, face.Strike(15f).Node, g, 1, TextAntialias.Grayscale, 1f);
             Check(again == new GlyphRef(first.Node, first.Gen + 1), "recorded again: the freed node, at its new generation");
             Check(TextLayer.GlyphBoxOf(fonts, again) == box, "with the same box");
         });
@@ -72,10 +72,10 @@ static class GlyphTests
             using var fonts = new Fonts();
             var face = TextLayer.FaceBuiltIn(fonts, 600);
             ushort g = (ushort)face.FreeType.GlyphIndex('k');
-            var first = TextLayer.GlyphFromStrike(fonts, face.Strike(21f).Node, g, 0, TextAntialias.Grayscale);
+            var first = TextLayer.GlyphFromStrike(fonts, face.Strike(21f).Node, g, 0, TextAntialias.Grayscale, 1f);
             for (int k = 0; k < 3 * (int)TextEngine.KeepGlyphFrames; k++)
             {
-                Check(TextLayer.GlyphFromStrike(fonts, face.Strike(21f).Node, g, 0, TextAntialias.Grayscale) == first, $"frame {k}: the same node and generation");
+                Check(TextLayer.GlyphFromStrike(fonts, face.Strike(21f).Node, g, 0, TextAntialias.Grayscale, 1f) == first, $"frame {k}: the same node and generation");
                 TextLayer.FontsEndFrame(fonts);
             }
         });
@@ -90,7 +90,7 @@ static class GlyphTests
             var refs = new List<GlyphRef>();
             for (int g = 0; g < 1300; g++)
                 for (int phase = 0; phase < 4; phase++)
-                    refs.Add(TextLayer.GlyphFromStrike(fonts, strike, (ushort)g, phase, TextAntialias.Grayscale));
+                    refs.Add(TextLayer.GlyphFromStrike(fonts, strike, (ushort)g, phase, TextAntialias.Grayscale, 1f));
             Check(refs.Count > TextEngine.GlyphsFreedPerFrame, $"{refs.Count} nodes, more than {TextEngine.GlyphsFreedPerFrame} a frame frees");
             for (ulong k = 0; k <= TextEngine.KeepGlyphFrames; k++) TextLayer.FontsEndFrame(fonts);
             Check(refs.All(r => TextLayer.GlyphBoxOf(fonts, r) == default), "every node freed");
@@ -101,7 +101,7 @@ static class GlyphTests
             strike = face.Strike(13f).Node;
             for (int g = 0; g < 1300; g++)
                 for (int phase = 0; phase < 4; phase++)
-                    TextLayer.GlyphFromStrike(fonts, strike, (ushort)g, phase, TextAntialias.Grayscale);
+                    TextLayer.GlyphFromStrike(fonts, strike, (ushort)g, phase, TextAntialias.Grayscale, 1f);
             Check(fonts.Engine.GlyphBlockCount == blocks && TextEngine.GlyphNodes(fonts.Engine).Length == nodes, "made again on the freed nodes and blocks: nothing pushed");
         });
 
@@ -109,7 +109,7 @@ static class GlyphTests
         {
             using var fonts = new Fonts();
             var face = TextLayer.FaceBuiltIn(fonts, 400);
-            var glyph = TextLayer.GlyphFromStrike(fonts, face.Strike(16f).Node, (ushort)face.FreeType.GlyphIndex('Q'), 0, TextAntialias.Subpixel);
+            var glyph = TextLayer.GlyphFromStrike(fonts, face.Strike(16f).Node, (ushort)face.FreeType.GlyphIndex('Q'), 0, TextAntialias.Subpixel, 1f);
             var box = TextLayer.GlyphBoxOf(fonts, glyph);
             int row = box.Width * 3, stride = row + 7, exact = (box.Height - 1) * stride + row;
             var memory = new byte[exact + 16];
@@ -153,7 +153,7 @@ static class GlyphTests
         {
             using var fonts = new Fonts();
             var face = TextLayer.FaceBuiltIn(fonts, 400);
-            var glyph = TextLayer.GlyphFromStrike(fonts, face.Strike(14f).Node, (ushort)face.FreeType.GlyphIndex('a'), 0, TextAntialias.Grayscale);
+            var glyph = TextLayer.GlyphFromStrike(fonts, face.Strike(14f).Node, (ushort)face.FreeType.GlyphIndex('a'), 0, TextAntialias.Grayscale, 1f);
             var list = new DrawList { Fonts = fonts };
             void Text(int glyphs, int used)
             {
@@ -225,13 +225,13 @@ static class GlyphTests
             using var renderer = new ManagedRenderer();
             var surface = new Surface(48, 48);
             var face = TextLayer.FaceBuiltIn(fonts, 400);
-            var o = TextLayer.GlyphFromStrike(fonts, face.Strike(30f).Node, (ushort)face.FreeType.GlyphIndex('O'), 0, TextAntialias.Grayscale);
+            var o = TextLayer.GlyphFromStrike(fonts, face.Strike(30f).Node, (ushort)face.FreeType.GlyphIndex('O'), 0, TextAntialias.Grayscale, 1f);
             var oldList = ListOf(fonts, o);
             renderer.Draw(oldList, surface);
             Check(renderer._atlas.Misses == 1 && renderer._atlas.Entries[o.Node].Gen == o.Gen, "the O rasterised into a cell for its generation");
 
             for (ulong k = 0; k <= TextEngine.KeepGlyphFrames; k++) TextLayer.FontsEndFrame(fonts);
-            var i = TextLayer.GlyphFromStrike(fonts, face.Strike(30f).Node, (ushort)face.FreeType.GlyphIndex('i'), 0, TextAntialias.Grayscale);
+            var i = TextLayer.GlyphFromStrike(fonts, face.Strike(30f).Node, (ushort)face.FreeType.GlyphIndex('i'), 0, TextAntialias.Grayscale, 1f);
             Check(i == new GlyphRef(o.Node, o.Gen + 1), "the O's node, freed, now holds an i");
 
             renderer.Draw(ListOf(fonts, i), surface);
@@ -285,7 +285,7 @@ static class GlyphTests
                 var face = faces[rng.Next(faces.Length)];
                 int strike = face.Strike(sizes[rng.Next(sizes.Length)]).Node;
                 var glyph = TextLayer.GlyphFromStrike(fonts, strike, (ushort)rng.Next(1, 400), rng.Next(4),
-                    rng.Next(8) == 0 ? TextAntialias.Subpixel : TextAntialias.Grayscale);
+                    rng.Next(8) == 0 ? TextAntialias.Subpixel : TextAntialias.Grayscale, rng.Next(2) == 0 ? 1f : 2f);
                 renderer.Draw(ListOf(fonts, glyph), surface);
                 if (TextLayer.GlyphBoxOf(fonts, glyph).Format != GlyphFormat.Empty)
                 {

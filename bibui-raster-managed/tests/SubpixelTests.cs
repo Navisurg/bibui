@@ -1,6 +1,6 @@
 // Canvas.DrawSubpixel: a subpixel glyph mask, three samples a pixel left to right. The
-// reference is DrawA8: each colour channel blends as an A8 coverage of its own
-// stripe's sample would (red, green, blue left to right), alpha as the largest.
+// reference is DrawA8: each colour channel blends, in linear light, as an A8
+// coverage of its own stripe's sample would (red, green, blue left to right).
 using Bibui.Raster.Managed;
 
 static class SubpixelTests
@@ -10,13 +10,11 @@ static class SubpixelTests
         if (!cond) throw new Exception(msg);
     }
 
-    // Random masks, colours, coverage tables and pixel orders, placed partly off
+    // Random masks, colours and pixel orders, placed partly off
     // the surface so clipped rows and columns are read from the right samples.
     public static void EachChannelBlendsAsA8OfItsStripe()
     {
         var rng = new Random(7);
-        var map = new byte[256];
-        for (int i = 0; i < 256; i++) map[i] = (byte)Math.Min(255, i * 5 / 4);
         const int W = 6, H = 4;
         for (int trial = 0; trial < 300; trial++)
         {
@@ -25,7 +23,6 @@ static class SubpixelTests
             rng.NextBytes(mask);
             uint dst = 0xFF000000 | (uint)rng.Next(0x1000000);
             uint color = (uint)rng.Next(1, 256) << 24 | (uint)rng.Next(0x1000000);
-            bool mapped = rng.Next(2) == 1;
             var order = rng.Next(2) == 1 ? PixelOrder.Rgba8888 : PixelOrder.Bgra8888;
 
             // The A8 masks each channel is drawn as: the red stripe's samples,
@@ -42,7 +39,7 @@ static class SubpixelTests
                 var s = new Surface(W, H, order);
                 var c = new Canvas(s);
                 c.Clear(dst);
-                c.DrawA8(a8, w, h, x, y, color, mapped ? map : default);
+                c.DrawA8(a8, w, h, x, y, color);
                 var px = new uint[W * H];
                 for (int i = 0; i < px.Length; i++) px[i] = s.GetPixelArgb(i % W, i / W);
                 return px;
@@ -52,7 +49,7 @@ static class SubpixelTests
             var got = new Surface(W, H, order);
             var gc = new Canvas(got);
             gc.Clear(dst);
-            gc.DrawSubpixel(mask, w, h, x, y, color, mapped ? map : default);
+            gc.DrawSubpixel(mask, w, h, x, y, color);
             for (int i = 0; i < W * H; i++)
             {
                 uint want = a[i] & 0xFF000000 | r[i] & 0xFF0000 | g[i] & 0xFF00 | b[i] & 0xFF;

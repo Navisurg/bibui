@@ -41,12 +41,13 @@ What:     The managed rasterizer and the FreeType text engine port or
           SkDashPath, SkContourMeasure, SkGeometry); path builders; the
           hairline and supersampling scan converters and edge builders;
           mask, image and rect blurs and nine-patch shadows; N32 blend
-          arithmetic and A8 mask blits; gradients; unpremultiply; and the
-          text mask gamma (SkMaskGamma).
+          arithmetic and A8 mask blits; gradients; unpremultiply. The
+          benchmark reproduces the text mask gamma (SkMaskGamma) to draw
+          text as it was drawn before linear blending.
 Where:    bibui-raster-managed/ (Bibui.Raster.Managed,
-          Bibui.Raster.Managed.Backend) and bibui-text-freetype/
-          (Bibui.Text.FreeType). Each type that does so names the Skia
-          source it follows.
+          Bibui.Raster.Managed.Backend), bibui-text-freetype/
+          (Bibui.Text.FreeType) and tests/bibui-bench/Policy.cs. Each type
+          that does so names the Skia source it follows.
 Licence:  BSD 3-Clause.
           Copyright (c) 2011 Google Inc. All rights reserved.
 Source:   https://skia.org

@@ -56,11 +56,11 @@ public readonly ref partial struct DrawContext
 
     // The glyphs a text was walked into, its pen at (x, baselineY) in physical
     // px, recorded one entry each: the pen through the transform in force, in
-    // device px, the glyph node of its strike at the device size and of the
-    // pen's quarter pixel, and the colour. Under a rotation or a skew nothing
-    // is recorded: text is drawn only upright, as the managed renderer always
-    // drew it (#144, section 7). Every glyph is
-    // recorded, a space too: what a node's raster holds is the text layer's
+    // device px, the glyph node of its strike at the device size, of the
+    // pen's quarter pixel and hinted for the canvas's scale, and the colour.
+    // Under a rotation or a skew nothing is recorded: text is drawn only
+    // upright, as the managed renderer always drew it (#144, section 7).
+    // Every glyph is recorded, a space too: what a node's raster holds is the text layer's
     // rasteriser's, and a renderer that renders glyphs itself (Skia, a colour
     // emoji) may draw what that one has nothing for.
     //
@@ -78,7 +78,7 @@ public readonly ref partial struct DrawContext
         float s = m.M11;
         var origin = Vector2.Transform(new Vector2(x, baselineY), m);
         var entries = List.GlyphsReserve(glyphs.Length, out int start);
-        var cursor = new TextEngine.GlyphCursor(fonts.Engine, List.TextAntialias);
+        var cursor = new TextEngine.GlyphCursor(fonts.Engine, List.TextAntialias, Scale);
         int used = 0, strike = 0;
         foreach (ref readonly var g in glyphs)
         {

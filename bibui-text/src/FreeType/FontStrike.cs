@@ -136,7 +136,7 @@ internal struct StrikeNode : IDllNode<StrikeNode>
     public Arena Arena;
     public ArenaSlice<float> Advances;       // per glyph id, px; NaN until loaded
     public ArenaSlice<DirectGlyph> Direct;   // per char below 256 (TextLayer.GlyphDirect)
-    public ArenaSlice<int> GlyphBlocks;      // per 256 glyph ids and edges, its block of glyph nodes; 0 until one is made (TextEngine.GlyphFromStrike)
+    public ArenaSlice<int> GlyphBlocks;      // per 256 glyph ids and kind (edges, hinting), its block of glyph nodes; 0 until one is made (TextEngine.GlyphFromStrike)
 
     public static ref int NextOf(ref StrikeNode node) => ref node.Next;
     public static ref int PrevOf(ref StrikeNode node) => ref node.Prev;

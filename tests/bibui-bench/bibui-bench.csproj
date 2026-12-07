@@ -27,6 +27,5 @@
     <ProjectReference Include="../../bibui-raster-skia/bibui-raster-skia.csproj" />
     <ProjectReference Include="../../bibui-platform-wayland/bibui-platform-wayland.csproj" />
     <ProjectReference Include="../../bibui-platform-silk/bibui-platform-silk.csproj" />
-    <ProjectReference Include="../../bibui-glyphs/bibui-glyphs.csproj" />
   </ItemGroup>
 </Project>
