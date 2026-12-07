@@ -62,8 +62,13 @@ rasterizer are in gradients and wide strokes.
 
 ## Measuring
 
-The numbers come from the maintainers' benchmark harness, which is not part of
-this repository. `BIBUI_PROFILE=1` prints, for every frame, the time
+The numbers above come from the maintainers' benchmark harness, which is not
+part of this repository. Text is measured by bibui's own runner,
+`tests/bibui-bench` (#144): text scenes timed frame by frame in a real window on
+either GPU-presenting stack, with a CSV per run and a `compare` command, the
+component gallery's pages read back from the window, and #112's quality
+measures. Its baselines are in
+[proposals/gl-renderer.md](proposals/gl-renderer.md#2-the-baselines-and-the-targets). `BIBUI_PROFILE=1` prints, for every frame, the time
 `EndBuild` spent building, laying out and recording. Drawing and presenting
 happen in the app's own loop, so an app times them itself: wrap a
 `Stopwatch.GetTimestamp()` around the build, the renderer's `Draw` and the

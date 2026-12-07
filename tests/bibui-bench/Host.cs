@@ -1,0 +1,137 @@
+using System.Diagnostics;
+using System.Text.Json;
+using Bibui.Core.Runtime;
+using Bibui.Core.Runtime.Platform;
+using Bibui.Gl;
+using Bibui.Platform.Wayland;
+using Bibui.Raster.Managed.Backend;
+using Bibui.Raster.Skia;
+using Bibui.Text;
+
+namespace BibuiBench;
+
+/// <summary>The stacks the runner measures: the two the GL renderer is compared with.</summary>
+internal enum HostKind
+{
+    /// <summary>Bibui.App.Wayland: the managed rasterizer on the CPU, its frame uploaded and blitted through EGL.</summary>
+    Wayland,
+    /// <summary>Bibui.App.SilkSkiaGl: a GLFW window drawn by Skia on its GL context.</summary>
+    SilkSkiaGl,
+}
+
+/// <summary>
+/// One window and the renderer on it, as the Bibui.App package of its kind puts
+/// them together, with the frame's present split into the steps the runner
+/// times: the renderer's draw, the present (the managed frame's upload and
+/// blit; nothing for Skia, which flushes in its draw) and the swap. The fields
+/// a kind does not use stay null. Made once per run; the window's thread only.
+/// </summary>
+internal sealed class Host : IDisposable
+{
+    public HostKind Kind;
+    public BibuiRuntime Runtime = null!;
+    // The window's GL framebuffer: what timer queries and the readback run on.
+    public GlTarget Gl = null!;
+    public BenchGl GlCalls;
+
+    // Wayland: the window, the frame's CPU memory shown through GL, and the managed renderer drawing into it.
+    public WaylandWindow? Wayland;
+    public GlCpuFramebuffer? Shown;
+    public ManagedRenderer? Managed;
+    // Silk: the window and Skia on its context.
+    public SilkWindow? Silk;
+    public SkiaGlRenderer? Skia;
+
+    public static Host Open(HostKind kind, BibuiRuntime runtime, int width, int height)
+    {
+        var host = new Host { Kind = kind, Runtime = runtime };
+        Fontconfig.UseColorEmoji(runtime.Fonts);
+        var options = new PlatformWindowOptions("bibui-bench", width, height);
+        if (kind == HostKind.Wayland)
+        {
+            host.Wayland = WaylandWindow.Open(options, new WaylandHostOptions { AppId = "bibui-bench" });
+            runtime.OS = host.Wayland.OS;
+            host.Gl = host.Wayland.Gl;
+            host.Shown = new GlCpuFramebuffer(host.Gl);
+            host.Managed = new ManagedRenderer(host.Shown.Cpu);
+        }
+        else
+        {
+            host.Silk = SilkWindow.Open(SilkGl.Options(options));
+            runtime.OS = host.Silk.OS;
+            host.Gl = SilkGl.Target(host.Silk);
+            host.Skia = new SkiaGlRenderer(host.Gl);
+        }
+        host.GlCalls = BenchGl.FromTarget(host.Gl);
+        // The gallery's texture page makes its textures on the renderer that draws it.
+        (global::DemoTexture.SkiaGl, global::DemoTexture.SkiaCpu, global::DemoTexture.Managed) = (host.Skia, null, host.Managed);
+        return host;
+    }
+
+    public WindowFrame Frame() => Wayland?.Frame ?? Silk!.Frame;
+    public bool IsClosing() => Wayland?.IsClosing ?? Silk!.IsClosing;
+
+    /// <summary>The window's events. On Wayland this returns once the compositor is ready for a frame: the pacing wait.</summary>
+    public List<WindowEvent> Events() => Wayland is { } w ? w.GetEvents(wait: false) : Silk!.GetEvents(wait: false);
+
+    public void BeginDraw()
+    {
+        if (Wayland is { } w) { WaylandWindow.BeginDraw(w); Shown!.BeginDraw(); }
+        else SilkGl.BeginDraw(Silk!, Gl);
+    }
+
+    public void Draw()
+    {
+        if (Managed is { } m) m.Draw(Runtime.DrawList);
+        else Skia!.Draw(Runtime.DrawList);
+    }
+
+    public void Present() => Shown?.EndDraw();
+
+    public void Swap()
+    {
+        if (Wayland is { } w) WaylandWindow.EndDraw(w);
+        else SilkGl.EndDraw(Silk!);
+    }
+
+    public void Dispose()
+    {
+        Runtime.OS = default;
+        GlCalls.Dispose();
+        Managed?.Dispose();
+        Shown?.Dispose();
+        Skia?.Dispose();
+        Wayland?.Dispose();
+        Silk?.Dispose();
+    }
+
+    // ── Placement ────────────────────────────────────────────────────────────
+    // Runs are comparable only at one size in one place: the window floats at a
+    // fixed size on Hyprland workspace 1. Called between frames until it is
+    // placed; it allocates, so only before the measured frames.
+
+    /// <summary>Floats the window at <paramref name="width"/>×<paramref name="height"/> logical px on workspace 1, once the compositor lists it; false until then.</summary>
+    public static bool Place(int width, int height)
+    {
+        using var clients = JsonDocument.Parse(Run("hyprctl", "clients -j"));
+        foreach (var c in clients.RootElement.EnumerateArray())
+        {
+            if (c.GetProperty("pid").GetInt32() != Environment.ProcessId) continue;
+            string window = $"address:{c.GetProperty("address").GetString()}";
+            Run("hyprctl", $"dispatch 'hl.dsp.window.move({{ workspace = \"1\", follow = false, window = \"{window}\" }})'");
+            Run("hyprctl", $"dispatch 'hl.dsp.window.float({{ action = \"enable\", window = \"{window}\" }})'");
+            Run("hyprctl", $"dispatch 'hl.dsp.window.resize({{ x = {width}, y = {height}, window = \"{window}\" }})'");
+            return true;
+        }
+        return false;
+    }
+
+    private static string Run(string file, string args)
+    {
+        var start = new ProcessStartInfo("sh", ["-c", $"{file} {args}"]) { RedirectStandardOutput = true, RedirectStandardError = true };
+        using var p = Process.Start(start)!;
+        string output = p.StandardOutput.ReadToEnd();
+        p.WaitForExit();
+        return output;
+    }
+}

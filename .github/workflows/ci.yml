@@ -95,6 +95,7 @@ jobs:
             tests/portal-tests/portal-tests.csproj \
             tests/app-packages-tests/app-packages-tests.csproj \
             tests/browser-tests/browser-tests.csproj \
+            tests/bibui-bench/bibui-bench.csproj \
             samples/component-gallery/component-gallery.csproj \
             samples/bibui-app/bibui-app.csproj \
             samples/counter-gl/counter-gl.csproj \
