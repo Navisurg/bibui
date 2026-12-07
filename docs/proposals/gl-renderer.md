@@ -1,5 +1,8 @@
 # A GL renderer with a few broad shaders (#144): the design
 
+**Status: ready for the maintainer's approval.** The review's answers are
+in; section 15 lists them.
+
 The design for #144, agreed before the code. It answers the issue's questions
 and the maintainer's additions to them, with the numbers the benchmark
 (`tests/bibui-bench`) measured on the two baselines. Nothing in it is built
@@ -21,7 +24,7 @@ Contents:
 12. [Memory and ownership](#12-memory-and-ownership)
 13. [Tests](#13-tests)
 14. [The pull requests, in order](#14-the-pull-requests-in-order)
-15. [Open questions](#15-open-questions)
+15. [Decisions](#15-decisions)
 
 ## 1. Summary of the decisions
 
@@ -29,16 +32,16 @@ Contents:
 |---|---|
 | Where it lives | A renderer project of its own, `bibui-raster-gl` (`Bibui.Raster.Gl`, `GlRenderer`), beside the managed and Skia renderers, drawing a `DrawList` into a `GlTarget`. Usable by any host that gives it a GL context: Wayland first, then Silk. |
 | Shaders | Three shaders. **Rect** (one source, compiled for its two instance layouts): one instanced SDF shader for rectangles, rounded rectangles, borders, lines, soft edges (shadows), gradients, textures, texture lookups, glyph cells and path coverage cells. **Blur**: one separable Gaussian pass, run twice. **Stencil**: the path module's fan, writing only the stencil. |
-| Text | Glyphs are drawn by the rect shader from atlas cells. Each glyph costs one array index and one 16-byte instance (the strike's generation is compared once per run) written into a mapped buffer. All text of a frame is one instanced draw per atlas page, whatever its styles, unless something drawn between overlaps it. |
-| Glyph identity | **The text layer's strikes are the truth:** nodes with a generation, each with one record per glyph id (advance and ink box) that layout and drawing both use. The draw list carries each run's strike index and generation; glyphs stay ids. The renderer's cell table per strike is derived, checked against the generation once per run, and indexed directly by glyph id (section 7). The maintainer's per-glyph node shape was weighed and measured; it is as cheap, but costs 6 more bytes a glyph in the draw list and a compare per glyph. |
+| Text | Glyphs are drawn by the rect shader from atlas cells. Each glyph costs one array index, one generation compare and one 16-byte instance written into a mapped buffer. All text of a frame is one instanced draw per atlas page, whatever its styles, unless something drawn between overlaps it. |
+| Glyph identity | **A node per drawn glyph** (decided): the text layer gives each (face, size, glyph id, quarter-pixel phase) a node with its metrics, its mask and a generation, the single source of truth for sizing and drawing. The draw list carries one entry per glyph (node, generation, device position, colour) and no longer knows runs; `Text` holds glyphs, not runs. Strikes stay as the place a font at a size lives. The renderer's atlas cell is derived from the node and checked against its generation per glyph (section 7). |
 | Atlas | One R8 page of 2048×2048 (4 MiB), made at the first glyph; an RGBA8 page for colour glyphs, made at the first colour glyph. Shelves of fixed cell classes; an LRU per class, and of whole shelves to change a shelf's class. Full means evict, never fail. No shrinking; a second page only if the benchmark shows one thrashing. One upload per page per frame. |
-| Text policy | As the issue decided: unhinted x at quarter pixels, the baseline on a whole device pixel, light (vertical-only) hinting below 2× and none from 2×, linear blending through an sRGB framebuffer, no mask-gamma table. Stem darkening: the pictures call for a small one at small sizes on light themes; the amount is an open question (section 8). |
+| Text policy | As the issue decided, for every renderer: unhinted x at quarter pixels, the baseline on a whole device pixel, light (vertical-only) hinting below 2× and none from 2×, linear blending (an sRGB framebuffer on the GPU, sRGB tables on the CPU), no mask-gamma table, and ⅛ px of stem darkening at 14 device px and below, tapering to none at 24 px (section 8). |
 | Paths | Stencil-then-cover into a coverage cell, behind one function whose input is the draw list's path (verbs, points, fill rule, stroke, transform) and whose output is a coverage cell drawn like a glyph. Flattened fans are kept on the GPU keyed by the path and its flattening scale. |
 | Blur | Separable Gaussian on a downsampled copy, two passes. Shadows (mask blur on a rounded rect) need no pass: the rect shader evaluates a blurred rounded rectangle in closed form. |
 | GL | OpenGL ES 3.0 and GLSL ES 3.00 on EGL (`EGL_OPENGL_ES_API`). The same shaders run on a desktop GL 3.3 core context (Silk, macOS) with a version line swapped. |
-| Per-frame memory | Instances in mapped GL buffers, orphaned each frame. Everything else per frame on one frame arena popped at the frame's end. Atlas cells, strike cell tables and path fans are nodes on arenas with free lists. No managed allocation in a steady frame. |
-| Caches per run | None. Nothing is kept per run of text; the text layer's strikes and caches, and the atlas, are all there is. |
-| Order of work | Seven pull requests after this one: stdlib's hash table, the text layer's strikes as nodes, the shared atlas, the GL renderer's core, paths, blur and layers, then the switch of `Bibui.App.Wayland` (section 14). |
+| Per-frame memory | Instances in mapped GL buffers, orphaned each frame. Everything else per frame on one frame arena popped at the frame's end. Glyph nodes, atlas cells and path fans are nodes on arenas with free lists. No managed allocation in a steady frame. |
+| Caches per run | None. Nothing is kept per run of text; the text layer's strikes, glyph nodes and caches, and the atlas, are all there is. |
+| Order of work | Eight pull requests after this one: stdlib's hash table; strikes as nodes; glyphs, not runs (glyph nodes, the draw list and `Text` redesigned); the text policy in every renderer; the GL renderer's core; paths; blur and layers; the switch of `Bibui.App.Wayland`. Each is gated by the benchmark: no regression beyond noise against both baselines, each on its own host (section 14). |
 
 ## 2. The baselines, and the targets
 
@@ -171,13 +174,16 @@ And for the whole frame on Wayland: **at least 10 times less CPU than the
 managed stack in every steady scene**, with the same 392 bytes of allocation
 (none from the renderer).
 
+These are what the GL renderer aims at. What every implementation PR must hold
+(decided) is weaker and applies to all of them: no scene slower than either
+baseline, each on its own host, beyond the run-to-run noise above (section 14).
+
 
 ## 3. The renderer's place
 
 **A renderer of its own.** `bibui-raster-gl` sits beside `bibui-raster-managed`
 and `bibui-raster-skia`. It depends on `bibui-gl` (the GL functions and the
-target), `bibui-glyphs` (masks and the atlas's CPU side, section 7),
-`bibui-raster-managed/src` (flattening and stroking, section 9), `bibui-text`
+target), `bibui-raster-managed/src` (flattening and stroking, section 9), `bibui-text`
 and `bibui-stdlib`. It meets core at the `DrawList`, as the other renderers do,
 and takes a `GlTarget`, as `SkiaGlRenderer` does. A host that has a GL context
 can use it:
@@ -189,14 +195,14 @@ can use it:
 
 **The managed renderer stays,** as the renderer that needs no GPU (tests,
 headless screenshots, the test server), not as a pixel reference. What the two
-share is code, not pixels: glyph masks and the atlas's CPU side
-(`bibui-glyphs`), and path flattening and stroking (`Bibui.Raster.Managed`).
+share is data and code, not pixels: the glyph nodes and their masks (the text
+layer's, section 7), and path flattening and stroking (`Bibui.Raster.Managed`).
 The tests of the GL renderer check what each hard case should show (section
 13), never equality with the managed renderer.
 
-**Layers (rule A1).** Nothing in core, the text layer or `bibui-glyphs` knows
-the GL renderer. The renderer reads the draw list, and reads (never writes)
-the text layer's strike table through it (section 7).
+**Layers (rule A1).** Nothing in core or the text layer knows the GL
+renderer. The renderer reads the draw list, and reads (never writes) the text
+layer's glyph table through it (section 7).
 
 ## 4. The draw list, op by op
 
@@ -218,7 +224,7 @@ becomes instances in the current batch, with no draw call of its own.
 | `Points` | `DrawPoints` | Points: a rect or circle instance each (round caps are a circle); Lines: a segment instance per pair; Polygon: a segment instance per pair of neighbours, as the managed renderer draws them today. | Rect (batch) |
 | `Texture` | `DrawImage`; a runtime shader for a lookup | One instance of the image kind: the texture's handle picks a texture unit, which may break a batch (up to 8 textures share one batch). Formats draw their default look through `GL_TEXTURE_SWIZZLE_*` (R8 grey, A8 white with alpha, BGRA8 swizzled). A lookup samples the source then the table texture, exactly as the SkSL does, in the rect program's lookup mode. An image blur first blurs the texture into a pooled target (Blur), then draws that. | Rect (Blur first if blurred) |
 | `BackdropBlur` | `surface.Snapshot` + an image blur | The region is copied out of the framebuffer (`glBlitFramebuffer` into a pooled texture), blurred (Blur), and drawn back as an image instance clipped to the rect. Flushes the batches before it, which it reads. | Blur, Rect |
-| `Glyphs` | `SKTextBlob` per run, kept across frames under a hash of its glyphs | One 16-byte instance per glyph, from the glyph's atlas cell (sections 6 and 7). No cache per run. | Rect (batch) |
+| `Glyphs` | `SKTextBlob` per run, kept across frames under a hash of its glyphs | Redesigned (section 7): a range of per-glyph entries (node, generation, device position, colour), not a run. One 16-byte instance per glyph, from the node's atlas cell. No cache per run. | Rect (batch) |
 
 **Gradients** (a paint's `Shading`) are a row of a per-frame ramp texture:
 256 texels of sRGB-encoded RGBA8, built on the CPU from the colours and stops
@@ -295,9 +301,9 @@ fragment stage is the same:
 | 15 | `page` | u8 | which page of its format |
 
 The palette makes the glyph instance 16 bytes, as asked. A frame's colours are
-few (the styled scene, a colour per character, has 6), and the palette is
-looked up per run, not per glyph, through a 64-entry direct-mapped table of the
-frame's colours. Positions fit i16 for any framebuffer up to 32767 px.
+few (the styled scene, a colour per character, has 6); each glyph entry's
+colour is compared with the last one's, and only a change looks the palette
+up, through a 64-entry direct-mapped table of the frame's colours. Positions fit i16 for any framebuffer up to 32767 px.
 
 **What the shader assumes, and the zero cases (robustness).**
 - An instance with zero area (a 0-width rect, a glyph with an empty mask) is not
@@ -321,27 +327,28 @@ already caches shapes and line breaks. **So the gain is in the path from
 shaped glyphs to pixels**, and the design spends its effort there:
 
 ```
-text ──(text layer: cluster shapes, line breaks, strikes and their glyph records)──▶ glyph ids + positions + the strike, in the draw list
-glyph id + position ──(the strike's cell table: one index; the generation once per run)──▶ one 16-byte instance in a mapped buffer
+text ──(text layer: shaping runs of one style; cluster shapes, line breaks)──▶ glyphs + pen positions, on the Text node
+glyphs ──(recording: device position, phase, the glyph's node)──▶ one draw-list entry per glyph: node, generation, position, colour
+entry ──(the atlas entry for the node: one index, a generation compare)──▶ one 16-byte instance in a mapped buffer
 instances ──(the rect program, one draw per page)──▶ pixels
 ```
 
-**Per glyph, on the CPU, in a steady frame:**
-1. Read the glyph's id and position from the draw list.
-2. `cell = block[glyph >> 8][(glyph & 255) * 4 + phase]` in the run's strike's
-   cell table, which the run checked once against the strike's generation
-   (section 7). 0 is a miss.
-3. Write 16 bytes: the cell's page position, size and bearing, the pen's
-   integer position, the run's palette row and clip row.
+**Per glyph, on the CPU, in a steady frame (the renderer):**
+1. Read the entry: node index, generation, device position, colour.
+2. `e = Atlas.Entries[node]`; if the index is past the array's end, or
+   `e.Gen != gen`, or `e.Cell == 0`, it is a miss (section 7).
+3. Write 16 bytes: the cell's page position and size, the integer position
+   (`floor(x + 1/8)` plus the node's bearing), the palette row and the clip row.
 
-No hashing, no dictionary, no object, no branch on style. The phase is
-`(int)((x + 1/8 − floor(x + 1/8)) · 4)`, the placement the managed renderer
-uses today. The per-run work (palette row, clip row, batch check, the run's
-bounds) is once per `Glyphs` op.
+No hashing, no dictionary, no object, no run, no branch on style: every glyph
+stands alone. The quarter-pixel phase is not computed here: it is part of the
+node, chosen when the glyph was recorded (section 7). The palette row is found
+through a 64-entry direct-mapped table of the frame's colours, keyed by the
+colour itself: a compare per glyph, a lookup only when the colour changes.
 
-**How cheap is that?** 1.5 ns per glyph for the lookup, 18 µs for the
-12,000-glyph scene (section 7 compares it with the other shapes). The rest is
-writing 16 bytes, and the run's work once per op.
+**How cheap is that?** 2.5 ns per glyph for the lookup and the generation
+compare, 30 µs for the 12,000-glyph scene (section 7 has the measurement).
+The rest is writing 16 bytes.
 
 **Streaming the instances.** GLES 3.0 has `glMapBufferRange`. Each stream is
 one buffer object:
@@ -367,13 +374,13 @@ fallback, behind the same writer.
 
 **On the GPU,** all glyphs on one page in one batch are one
 `glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, n)`. A colour change, a weight
-change (another strike) or another clip changes only instance fields. **The
+change (another node) or another clip changes only instance fields. **The
 styled scene (a colour and a weight change on every character) is therefore one
 draw call**, where the Skia renderer makes 1,520 `DrawText` calls and the
 managed renderer blends 1,520 runs one by one.
 
 **What is kept between frames:** the text layer's caches (cluster shapes, line
-breaks, strikes and their glyph records) and the atlas. Nothing per run of text, nothing keyed
+breaks, strikes and glyph nodes) and the atlas. Nothing per run of text, nothing keyed
 by a hash of glyphs. A collision cannot draw another run's glyphs, because
 nothing is looked up by hash at draw time.
 
@@ -394,114 +401,179 @@ in a direct array (`_advances`, and `Direct` for chars below 256), never by
 hash. And the managed renderer's masks are kept forever, one managed array
 each.
 
-### The shapes weighed
+### The decision: a node per drawn glyph
 
-The shape suggested for this issue: the text layer owns one node per (strike, glyph id),
-with a generation; the draw list carries each glyph's node index and
-generation; the renderer keeps a table parallel to the glyph table. Two others:
-the renderer hashes (strike, glyph, phase) itself; or the renderer indexes a
-table per strike directly by glyph id, and the generation is the strike's.
+Decided in the review of this design (#144, "Decided after the design
+review"): **the drawing side works on individual glyphs.** Every glyph drawn has
+a node in the text layer, keyed by (face, size, glyph id, quarter-pixel
+phase), holding its metrics, its mask and a generation. The node is the single
+source of truth; the draw list carries it per glyph; the renderer's atlas cell
+is derived from it and checked against its generation per glyph. Of the other
+shapes measured (below), only the per-strike table was faster, by a
+nanosecond a glyph; it is not taken: the simplicity of glyphs that each stand
+alone is worth more than that.
 
-Measured per glyph on a steady frame's stream (the appendix):
-
-| Shape | ns per glyph | 12,000 glyphs | Bytes per glyph in the draw list | Generation compared |
+| Shape | ns per glyph | 12,000 glyphs | Draw list per glyph | Generation compared |
 |---|---:|---:|---:|---|
-| A. The renderer's `Dictionary` keyed by a record struct | 4.4–4.8 | 53–58 µs | 2 (+ 8 position) | none: the key must cover every input (S4) |
-| A'. The renderer's open-addressing table, packed 64-bit key | 2.4 | 29 µs | 2 | none |
-| B. Node index and generation per glyph, a parallel table | 2.5 | 30 µs | 8 (+ 8) | per glyph |
-| **B'. A table per strike, indexed by glyph id; the strike's generation (chosen)** | **1.5** | **18 µs** | **2 (+ 8)** | **per run** |
+| The renderer's `Dictionary` keyed by a record struct | 4.4–4.8 | 53–58 µs | 10 bytes and a run op | none: the key must cover every input (S4) |
+| The renderer's open-addressing table, packed 64-bit key | 2.4 | 29 µs | 10 bytes and a run op | none |
+| **A node per glyph, its generation in the draw list (decided)** | **2.5** | **30 µs** | **20 bytes, no run** | **per glyph** |
+| A table per strike indexed by glyph id, the strike's generation per run | 1.5 | 18 µs | 10 bytes and a run op | per run |
 
-Every shape is cheap: the largest difference, 40 µs on the 12,000-glyph
-scene, is a quarter of what Skia's whole draw of that scene costs the CPU
-(section 2). So speed does not decide between them; the truth they keep and
-what crosses the draw list do. **B'** keeps B's single source of truth and
-derived table, without B's per-glyph generation: a glyph id never changes
-meaning within a font, so the only thing that can go stale is the strike.
+### The text layer: strikes and glyph nodes
 
-### The shape chosen: strikes as the truth, a derived cell table per strike
+**Strikes stay, as the place a font at a size lives.** A strike holds what is
+shared by every glyph at that size: the FreeType size, the HarfBuzz font, the
+line metrics, `Direct[256]` (char to glyph id and advance, layout's fast path)
+and the advance of each glyph id (`float[] _advances` today). Shaping and
+measuring go through strikes, as today. Strikes become nodes on an arena, with
+a generation and an LRU, instead of objects kept forever in a dictionary.
 
-**The strike table (text layer, the truth).** Strikes become nodes on an arena
-of the text layer's, reused through a free list, each with a generation
-(rule S6), instead of objects kept forever in a dictionary:
+**Glyph nodes are what is drawn.** One per (strike, glyph id, phase), on an
+arena of the text layer's, reused through a free list:
 
 ```
-struct StrikeNode              // Fonts.Strikes[index]; index 0 is nil
+struct GlyphNode               // Fonts.Glyphs[index]; index 0 is nil, never drawn
 {
-    int Next, Prev;            // the strikes' LRU while used; the free list (Next) while free
-    uint Gen;                  // counted up each time the node is freed
-    ulong StyleKey;            // face id << 32 | size bits: what it is found by
-    ulong LastFrame;           // the frame that last measured or drew with it
-    ArenaSlice<GlyphRecord> Glyphs;   // one per glyph id of the font, filled on first use
-    // FreeType size, HarfBuzz font, metrics: as FontStrike holds them today
-}
-
-struct GlyphRecord             // what layout measures with, and drawing places with
-{
-    float Advance;             // linear (unhinted) advance, physical px; NaN until loaded
-    short InkLeft, InkTop, InkWidth, InkHeight;   // the ink box at this size: a run's bounds
+    int Next, Prev;            // the nodes' LRU while used; the free list (Next) while free
+    uint Gen;                  // counted up each time the node is freed (S6)
+    int Strike;                // its strike node: the face and the size
+    ushort Glyph;              // the font's glyph id
+    byte Phase;                // 0..3: the x offset, in quarter pixels, its mask was rendered at
+    byte Flags;                // colour (an RGBA mask), empty (nothing to draw)
+    float Advance;             // the strike's advance for the glyph: copied once, it never changes
+    short Left, Top;           // the mask's top-left from the integer pen and the baseline
+    ushort Width, Height;      // the mask's size; 0 for an empty glyph (a space)
+    ArenaSlice<byte> Mask;     // coverage (A8), or premultiplied BGRA for a colour glyph
+    ulong LastFrame;           // the frame that last recorded it
 }
 ```
 
-- `Glyphs` replaces today's `float[] _advances` (one entry per glyph id, filled
-  on first use): the same lookup layout does today, now also holding the ink
-  box a renderer needs for a run's bounds. **One record per glyph serves
-  sizing and drawing.** `Direct[256]` stays (char to glyph id and advance, the
-  fast path).
-- **Strikes are freed by an LRU** (today they are never freed, and the cold-atlas
-  scene keeps adding them): a strike no frame has used for 600 frames is freed
-  at `FontsEndFrame`, after the frame's draw list has been drawn, and its `Gen`
-  counted up. So a strike index never changes meaning within a frame.
-- Cluster shapes keep glyph ids, as now: they are keyed by the style, not the
-  strike node, and glyph ids do not go stale.
+- **Found without hashing.** Each strike has a table from (glyph id, phase) to
+  node index, in blocks of 256 glyph ids made as glyphs are first drawn (a
+  font of 65,000 glyphs does not cost a full table per size):
+  `node = strike.NodeBlocks[glyph >> 8][(glyph & 255) * 4 + phase]`, 0 when it
+  has none yet.
+- **Made, and its mask rendered, when it is first recorded.** The mask is
+  rendered with the text policy's load flags (section 8) at the node's phase,
+  into the text layer's mask store: an arena of blocks in size classes, each
+  class with a free list. Rendering a coverage mask is the text layer's now,
+  since the mask is part of the glyph's truth: `GlyphMasks`' rendering moves
+  from `bibui-glyphs` into `bibui-text`, and `MaskGamma` goes (section 8).
+  Rule T1 ("draws nothing") stays true in substance (the text layer fills no
+  target and holds no GPU data) and its wording is updated to say a glyph's
+  coverage is data the text layer owns.
+- **Freed after 600 frames unrecorded.** Recording a node moves it to the front
+  of the LRU (once a frame: it compares `LastFrame` first). At `FontsEndFrame`,
+  after the frame's draw list has been drawn, nodes at the back unrecorded for
+  600 frames are freed, a bounded number a frame: their masks go back to the
+  store's free lists and their `Gen` is counted up. A strike unused for 600
+  frames is freed with all its nodes. So a node never changes meaning within
+  a frame, and in an app with a few fixed sizes nothing is ever freed.
+- **Sizing and drawing agree by construction.** Layout measures with the
+  strike's advances; a node's advance is the same number, copied at its
+  making, and its phase is a quarter-pixel offset of that same pen. The four
+  phases of a glyph are four nodes, because they are four different masks.
 
-**The draw list,** per `Glyphs` op, gains the strike's index and generation
-(two `int`s on `DrawOp`); each glyph stays a glyph id and a position. The
-managed and Skia renderers are unchanged by it.
+**Cluster shapes keep glyph ids,** as now. They are keyed by the style, not a
+strike node, and glyph ids do not go stale.
 
-**The cell table (renderer side, in `bibui-glyphs`' atlas), derived:**
+### The `Text` node and the draw list
+
+**Shaping keeps runs; nothing after it does.** HarfBuzz shapes a run of one
+font and style, so the text layer's walk (today `RunsFromChars` →
+`RunsWalk`) still goes run by run inside. What it hands out is glyphs:
 
 ```
-struct AtlasStrike             // Atlas.Strikes[strike index]: parallel to the strike table, grown lazily
+struct TextGlyph               // Fonts.FrameGlyphs: the frame's glyphs, a slice per text
 {
-    uint Gen;                  // the strike generation the cells below were made for
-    ArenaSlice<int> Blocks;    // per 256 glyph ids, a block of 256 × 4 cell indices (one per phase), or 0
+    int Strike;                // the strike it is set in (its style's, or the cluster face's)
+    ushort Glyph;
+    float PenX, PenY;          // from the text's start, physical px, y down (HarfBuzz offsets)
 }
 ```
 
-Per run: `s = Atlas.Strikes[op.Strike]`; if the index is past the array's end,
-or `s.Gen != op.StrikeGen`, every cell `s` holds is freed to the atlas, `s` is
-emptied and its `Gen` set. Per glyph: `cell = block[glyph >> 8][(glyph & 255) * 4 + phase]`;
-0 is a miss, which rasterises the glyph into the atlas (below). The blocks of
-256 ids keep a font of 65,000 glyphs (CJK) from costing a megabyte per strike:
-only the blocks a strike draws from are made.
+- `TextLayer.GlyphsFromChars(fonts, chars, style)` returns a `GlyphSpan` (a slice
+  of the frame's glyphs, with the frame it was made in), replacing
+  `RunsFromChars`/`RunHandle`/`TextRun`. Its width is the last pen plus the
+  last advance, as `WidthOfRuns` computes today.
+- **`Text` holds a `GlyphSpan`** (today `Text.Runs`), made by layout when it
+  measures the text and reused by recording in the same frame, as the runs are
+  today. A style change inside a text is just another strike on some glyphs.
 
-**It is derived, and cannot disagree unnoticed** (S1, the maintainer's
-conditions):
-- The strike table is the only truth. An `AtlasStrike` is a cache of cells
-  made for one generation of one strike node; **every run compares** the
-  generation in the draw list with it. A mismatch or an unseen index means
-  derive again; it never means draw what is there.
-- **Dropping every `AtlasStrike` changes nothing but speed** (S4): the next
-  frame misses on every glyph and draws the same pixels.
-- **Nothing flows back:** the renderer never writes the strike table, and the
-  text layer never reads the atlas. The array grows lazily, by doubling, to
-  the highest strike index seen.
-- **Masks are not stored twice.** A miss rasterises the glyph with FreeType
-  through `bibui-glyphs` **straight into the atlas page's CPU memory**; the page
-  uploads its dirty rows once a frame. The `GlyphMask` objects go.
+**The draw list carries one entry per glyph.** `DrawOpKind.Glyphs` stays only as
+a place in paint order: its range names entries, not a run. Consecutive glyph
+draws with nothing between them extend the same op, so a paragraph, a styled
+field or a whole page of labels is one op.
 
-**What is shared, and what stays separate (the maintainer's question):**
-- *Shared:* the identity of a glyph (strike index and glyph id), handed out by
-  the text layer and used by every renderer; the record per glyph (advance and
-  ink box), used by layout and by renderers for bounds; the node, arena and
-  free-list shapes (`bibui-stdlib`); the hash table (`bibui-stdlib`), for what
-  is found by hash: cluster shapes, wraps and strikes by style key, not glyphs;
-  and the atlas's CPU side (`bibui-glyphs`), which the managed renderer moves
-  onto too, in place of its mask dictionary.
-- *Separate:* masks (the atlas's), GPU objects (the GL renderer's), and the
-  policy that renders masks (`bibui-glyphs`). The text layer holds no pixels
-  and no GPU data (A2); the renderer holds no metrics and writes nothing of
-  the text layer's (A1, A4). Data crosses through the draw list.
+```
+struct GlyphEntry              // DrawList.GlyphEntries: 20 bytes
+{
+    int Node;                  // the glyph node
+    uint Gen;                  // its generation when recorded
+    Vector2 Position;          // the pen, device px: the transform is already applied
+    Rgba Color;
+}
+```
+
+- **Positions are in device pixels.** The node's phase must be chosen where the
+  glyph is recorded, so recording applies the current translation and uniform
+  scale (which the recorder already emits as ops, and now also keeps as one
+  matrix on a stack), picks the strike at the device size, and the phase from
+  the device x. A glyph under a rotation or skew is not drawn, as the managed
+  renderer does not draw it today. Clips still come from the op stream.
+- The glyph table is handed to renderers with the draw list, as a read-only
+  view (`DrawList.GlyphTable`: the nodes and the mask store), as faces and paths
+  are today. Renderers read it; only the text layer writes it.
+
+**Who reads runs today, and what changes for each:**
+
+| Reader | Today | After |
+|---|---|---|
+| Layout (`BibuiRuntime` measuring a `Text`) | `RunsFromChars`, `WidthOfRuns` | `GlyphsFromChars`, the span's width |
+| Recording (`DrawContext.DrawTextTop`, `DrawText`, `DrawGlyphCentered`) | `DrawRuns` pushes a `Glyphs` op per run | walks the span: per glyph the device position, phase, node (made on first use) and an entry |
+| The text layer's own widths and wraps (`WidthFromChars`, `LinesFromText`, word widths) | `WidthOfRuns(RunsFromChars(...))` | the span's width; the fast paths (`GlyphDirect`) are unchanged |
+| The managed renderer | per run: the strike from face and size, `GlyphMasks.PlacedFromGlyphs`, a mask dictionary, `MaskGamma` | per entry: the node's mask, placed at `floor(x + 1/8) + Left`, `floor(y + 0.5) − Top`, blended in linear light (section 8). Its mask dictionary goes |
+| The managed renderer's damage tracking (`DamageFrame`) | hashes a `Glyphs` op's face, size, glyphs and positions | hashes its entries (node, generation, position, colour) |
+| The Skia renderer, while it remains | a blob per run, cached by a hash of face, size and glyphs | groups consecutive entries of one strike and colour into a positioned run per frame, its glyph ids and face from the nodes; its blob cache keeps working with positions now in its key. Skia renders its own masks, so its pixels are as today's |
+| Hit testing, the caret and selection | do not read runs: they measure chars (`ScanCluster`, `WidthFromChars`, `CharAtX`, `StyledText.Measure`) | unchanged |
+
+### The renderer's atlas entry: derived, checked per glyph
+
+```
+struct AtlasEntry              // Atlas.Entries[node index]: grown lazily, by doubling
+{
+    uint Gen;                  // the node generation the cell below was made for
+    int Cell;                  // the atlas cell; 0: none
+}
+```
+
+**It is derived, and cannot disagree unnoticed** (S1):
+- The glyph node is the only truth. An entry is a cache of the cell made from
+  one node at one generation. **Every glyph compares** the generation in its
+  draw-list entry with the atlas entry's. A mismatch, an index past the array's
+  end, or a 0 cell is a miss, which **derives again**: the old cell is freed,
+  the node's mask is copied into a new cell, and `Gen` is set. It never means
+  "draw what is there".
+- **Dropping every atlas entry changes nothing but speed** (S4): the next frame
+  misses on every glyph and draws the same pixels.
+- **Nothing flows back:** the renderer never writes the glyph table, and the
+  text layer never reads the atlas.
+- **The renderer never sees a node freed within a frame:** nodes are freed at
+  `FontsEndFrame`, after the frame is drawn. A draw list held past its frame
+  breaks S5 already; if one is drawn anyway, its generations no longer match
+  and its glyphs miss, rather than draw another glyph.
+
+**What is shared, and what stays separate:**
+- *Shared:* the glyph node, the one record every renderer draws from (the
+  managed renderer directly from its mask, the GL renderer through a cell
+  derived from it, Skia from its glyph id); the node, arena and free-list
+  shapes and the hash table (`bibui-stdlib`; the hash table for what is found by
+  hash: cluster shapes, wraps and strikes by style key, never glyphs).
+- *Separate:* atlas cells and GPU objects (the GL renderer's), and the
+  managed renderer's surface. The text layer holds no GPU data (A2); renderers
+  hold no metrics and write nothing of the text layer's (A1, A4). Data crosses
+  through the draw list.
 
 ### The atlas
 
@@ -549,8 +621,8 @@ evicts by design, while each of its frames needs only ~180 cells.
 1. A class with a free cell uses it.
 2. Else a new shelf for the class, if the page has room.
 3. Else the class's least recently used cell, if it was not drawn this frame.
-   The strike's cell table's reference is cleared: the cell holds its strike
-   index, glyph id and phase, so eviction clears exactly one reference.
+   The cell holds its node index, so eviction clears exactly that atlas
+   entry's `Cell`.
 4. Else the shelf whose newest cell is oldest, if not drawn this frame, is
    emptied (its cells evicted as in 3) and given to this class.
 5. Else every cell on the page is in this frame. The batches so far are drawn
@@ -562,24 +634,26 @@ evicts by design, while each of its frames needs only ~180 cells.
 made only if the benchmark shows one page evicting cells drawn in the last
 few frames in a steady scene; none of the scenes does.
 
-**Uploads, once per page per frame.** Misses write into the mirror and widen
-the page's dirty row band. Before the frame's first draw, each page with a
+**Uploads, once per page per frame.** A miss copies the node's mask into the
+mirror and widens the page's dirty row band. The mirror is upload staging,
+the renderer's; the node's mask stays the truth. Before the frame's first draw, each page with a
 dirty band uploads it with one `glTexSubImage2D` (`GL_UNPACK_ROW_LENGTH` is
 the page's width, core in GLES 3.0). A steady frame uploads nothing.
 
-**Glyphs too large for a cell** (over 255 px a side, at huge sizes) are
-rasterised into a pooled texture of their own each time and drawn as a shape
-instance; the benchmark has none, and they are rare enough not to cache.
+**Glyphs too large for a cell** (over 255 px a side, at huge sizes) are not
+cached in the atlas (decided): each time one is drawn, its node's mask is
+uploaded into a pooled texture and drawn as a shape instance. The benchmark has
+none.
 
 ## 8. The text policy
 
-Decided in the issue; here is how it is implemented, and the pictures.
+Decided in the issue, stem darkening included (#144, "Text policy (decided)"), for every renderer; here is how it is implemented, and the pictures it was decided from.
 
 1. **x: unhinted, at quarter pixels.** The advances are HarfBuzz's and
    FreeType's linear ones, as layout uses today (unchanged), so what is
    measured is what is drawn. A glyph lands at `floor(x + 1/8)` with its phase
    `0..3` moved into the outline (`FT_Outline_Translate`) before rendering, as
-   today. The cell is per (strike, glyph id, phase).
+   today. The phase is part of the glyph node (section 7).
 2. **y: the baseline on a whole device pixel.** `floor(y + 0.5)` of the
    baseline in device px, as today, whatever the box's origin at a fractional
    scale.
@@ -595,8 +669,19 @@ Decided in the issue; here is how it is implemented, and the pictures.
    blending happens in linear light. Colours enter the shader as sRGB and
    are linearised there (the palette and ramps are `SRGB8_ALPHA8` textures, so
    the sampler does it). The mask's coverage is used as it is. **The
-   mask-gamma table and its contrast go** from the GL path.
-5. **Stem darkening:** see the pictures; the decision is open (section 15).
+   mask-gamma table and its contrast go**, from every renderer (below).
+5. **Stem darkening: ⅛ px at 14 device px and below, tapering to none at
+   24 px** (decided). The node's outline is widened on x only with
+   `FT_Outline_EmboldenXY(outline, strength, 0)` before it is rendered, by
+   `strength = 8/64 px` at 14 px and below, `8/64 · (24 − size) / 10` between
+   14 and 24 px, and 0 above: one number per strike, applied when a node's
+   mask is made, the same for every colour, so both themes stay equal in
+   linear light. It is milder than Adobe's curve in FreeType's CFF engine
+   (0.4 px on a stem of 0.5 px or less, 0.275 px on a 1 px stem, none from
+   2.333 px), which FreeType's documentation pairs with linear blending as this
+   policy does; FreeType's autohinter has the same idea, experimental and off
+   by default; macOS dilates by the text's colour instead, which this policy
+   does not do. It is tuned from `bibui-bench quality`.
 
 **The pictures.** #112's measures, redone with `bibui-bench policy` on the CPU:
 the quality line as bibui's text layer lays it out (Inter 400, 14 device px,
@@ -655,17 +740,18 @@ Light theme:
   baselines, is not something these two measures see; the decided policy keeps
   it below 2×.
 
-The recommendation, for the maintainer to decide: **⅛ px of horizontal
-darkening (`FT_Outline_EmboldenXY`, x only) at 14 device px and below,
-tapering to none at 24 device px**, the same for every colour, as the issue
-asks. It is one number in the mask's load, per strike, so changing it later
-is cheap.
+**Decided: D**, ⅛ px of horizontal darkening at 14 device px and below,
+tapering to none at 24 px (item 5 above). It brings the light theme back near
+today's weight without making light text on dark bold.
 
-**The managed renderer:** light hinting goes there too (it fixes its touching
-pairs as well, and one policy keeps measured and drawn the same everywhere).
-Linear blending on the CPU is a decode and encode per pixel; it stays on the
-mask-gamma table until someone measures the cost. Its fixtures are
-re-recorded with the hinting change.
+**Every renderer follows the policy** (decided). The masks are the glyph
+nodes', so the managed renderer draws the same masks as the GL renderer, and
+it moves to linear blending on the CPU: per covered pixel it decodes the
+destination through a 256-entry sRGB-to-linear table, blends, and encodes
+through a 4096-entry linear-to-sRGB table, the cost the benchmark's managed
+scenes then show. `MaskGamma` goes. The Skia renderer, while it remains,
+renders its own masks and keeps its own blending; it is the one exception,
+and goes with `silk-skia-gl`. The fixtures are re-recorded.
 
 ## 9. Paths
 
@@ -816,10 +902,12 @@ is the `GlRenderer`; all of it on the thread whose context is current.
 | Frame tables (GPU): a uniform block for clips and transforms, a palette texture, a ramp texture | renderer | its life; rewritten each frame | GPU |
 | Batch list (program, textures, first instance, count, bounds) | renderer | one frame | the frame arena |
 | Clip and transform stacks | renderer | one frame | the frame arena |
-| Atlas pages (R8; RGBA8 when needed) | atlas (`bibui-glyphs`) for the CPU mirror; renderer for the texture | the renderer's life | mirror: an arena of exactly the page; texture: GPU |
+| Atlas pages (R8; RGBA8 when needed) | renderer: the texture, and its CPU mirror (upload staging) | the renderer's life | mirror: an arena of exactly the page; texture: GPU |
 | Atlas cells | atlas | until evicted, then on the free list | an arena of `AtlasCell` nodes |
-| Strike cell tables (`AtlasStrike`, blocks of 256 glyph ids) | atlas | until the strike's generation changes, then emptied and reused | one array of `AtlasStrike`, doubled; blocks on an arena with a free list |
-| Strike nodes and their glyph records | text layer (`Fonts`) | from first use until unused 600 frames | an arena of `StrikeNode`, free list; records on an arena per strike |
+| Atlas entries (per glyph node) | renderer | grown with the glyph table, never shrunk; an entry is re-derived when its node's generation changes | one array of `AtlasEntry`, doubled |
+| Glyph nodes and their masks | text layer (`Fonts`) | from first recorded until unrecorded for 600 frames, or their strike is freed | an arena of `GlyphNode`, free list; masks in a store of size-class blocks, a free list per class |
+| Strike nodes | text layer (`Fonts`) | from first use until unused 600 frames | an arena of `StrikeNode`, free list; the per-glyph advances and node tables on arenas per strike |
+| The frame's glyphs (`TextGlyph`) and the draw list's entries (`GlyphEntry`) | text layer; core's draw list | one frame | arrays grown, never shrunk, reset each frame |
 | Path fans | path module | until unused 120 frames | one GPU vertex buffer in power-of-two blocks; nodes on an arena |
 | Multisampled coverage target (paths) | path module | the renderer's life; grown to the largest path | GPU renderbuffers |
 | Render-target pool (layers, blur) | renderer | until unused 120 frames | GPU textures and framebuffers, nodes on a free list |
@@ -844,7 +932,7 @@ renderer):
 
 | Case | Works when |
 |---|---|
-| #112's letter pairs | Touching in linear light at most 2 of 48 on each theme at 14 px (C has 1; D 4, if chosen: the bound follows the decision) |
+| #112's letter pairs | Touching in linear light at most 4 of 48 on each theme at 14 px, as the decided policy (D) draws them on the CPU; today 7 |
 | Stem widths | The `l`'s stem in linear light within 0.05 px between bibui-dark and bibui-light |
 | Hairlines and 1 px borders at fractional positions | A 1 px border at x + 0.0, 0.25, 0.5, 0.75 sums to 1.0 ± 0.02 coverage across its columns on every row |
 | Small and large corner radii | Coverage at the corner arc matches the analytic circle within 1/32; radius 0 draws a sharp corner; radius larger than half the side is clamped |
@@ -861,13 +949,16 @@ renderer):
   `GlTarget` (no loader) makes a renderer that draws nothing, as `GlFunctions`'
   zero table does today.
 - **Generations** (the maintainer's three tests):
-  - pixels are byte-identical with every strike cell table dropped between
-    frames, and kept;
-  - 100,000 random steps of strikes being freed and their nodes reused for
-    other faces and sizes, drawing after each, never draw a wrong glyph,
-    checked against masks rendered directly for what the strike node holds now;
-  - a draw list whose run names a strike index with an old generation misses
-    and re-derives (counted), and never draws the old cells.
+  - pixels are byte-identical with every atlas entry dropped between frames,
+    and kept;
+  - 100,000 random steps of glyph nodes (and strikes) being freed and their
+    nodes reused for other glyphs, faces, sizes and phases, drawing after each,
+    never draw a wrong glyph: every drawn cell is checked against the mask of
+    what its node holds now, rendered directly;
+  - a draw list entry holding a freed and reused node's index with its old
+    generation misses and re-derives (counted), and never draws the old cell;
+  - the managed renderer, drawing node masks directly, agrees: an entry whose
+    generation is not its node's draws nothing, and is counted.
 - **The atlas when full:** a scene with more distinct glyphs than a page holds
   (the cold-atlas scene, run long) draws every frame correctly, with evictions
   counted and no flush in a steady frame.
@@ -901,52 +992,79 @@ after on this machine, so no step makes text slower.
    WrapNode>` and a `List` of stale keys) and its strikes by style key (today
    `TextEngine._strikes`). Not used for glyphs (they need none).
 3. **`bibui-text`: strikes as nodes.** `StrikeNode`s on an arena with
-   generations and an LRU (new: today strikes live forever, which the
-   cold-atlas scene shows growing); `GlyphRecord`s per strike in place of
-   `_advances`; cluster shapes, wraps and the strike lookup on stdlib's table;
-   the draw list's `Glyphs` op carries the strike index and generation. The
-   managed and Skia renderers are unchanged; their pixels do not change.
-   Gate: `build` does not get slower in any scene, and fixtures are unchanged.
-4. **`bibui-glyphs`: the atlas's CPU side and the text policy's masks.** Pages,
-   shelves, cells, strike cell tables, LRU, eviction, dirty bands; masks rendered into
-   the page; light hinting. The managed renderer moves onto the atlas (its
-   second caller), which removes its mask dictionary. Fixtures re-recorded for
-   light hinting, with #112's pictures in the PR.
-5. **`bibui-raster-gl`: the renderer's core** (rects, lines, points, glyphs,
+   generations and an LRU that frees a strike unused for 600 frames (new:
+   today strikes live forever, which the cold-atlas scene shows growing);
+   cluster shapes, wraps and the strike lookup on stdlib's table. Nothing
+   outside the text layer changes, and no pixel.
+4. **Glyphs, not runs** (`bibui-text`, `bibui-core`, the managed and Skia
+   renderers): the redesign of section 7, with today's text policy so pixels do
+   not move.
+   - The text layer: `GlyphNode`s with their masks, made when first recorded,
+     freed after 600 frames unrecorded, with generations; the per-strike node
+     tables; mask rendering moved here from `bibui-glyphs` (`GlyphMasks`, with
+     today's load flags and placement); `GlyphsFromChars`/`GlyphSpan` in place
+     of `RunsFromChars`/`RunHandle`/`TextRun`. Rule T1's wording updated.
+   - Core: `Text` holds a `GlyphSpan`; recording keeps the transform and writes
+     one `GlyphEntry` per glyph in device pixels; the `Glyphs` op is a range of
+     entries, extended across consecutive texts; the draw list hands renderers
+     the glyph table.
+   - The managed renderer draws node masks (still through `MaskGamma`, until
+     PR 5); its mask dictionary goes; damage tracking hashes entries. The Skia
+     renderer groups entries into positioned runs.
+   - Tests: the generation tests of section 13 on the managed renderer; layout
+     and the text layer's tests unchanged in what they measure.
+   - Gate: fixtures unchanged, and the benchmark shows no regression beyond
+     noise in any scene on either baseline (build and draw both: build now
+     makes the entries the renderers used to make from runs).
+5. **The text policy, in every renderer:** light hinting below 2×, none from
+   2×, ⅛ px stem darkening tapering to 24 px, in the nodes' masks; the managed
+   renderer blends in linear light; `MaskGamma` goes, and `bibui-glyphs` with it
+   (its package retired, a breaking change in `CHANGELOG.md`). Fixtures
+   re-recorded; #112's pictures and `bibui-bench quality` on both themes in the
+   PR. Gate: the managed renderer's draw no slower than noise allows, after
+   linear blending's cost.
+6. **`bibui-raster-gl`: the renderer's core** (rects, lines, points, glyphs,
    textures, clips, transforms, opacity layers), and the GLES 3.0 context
    (`EglContext` in `bibui-gl`, `EglWindow` on it, the sRGB surface). A
    `Bibui.App.WaylandGl` package (or a property on the Wayland package) to run
    it; `Bibui.App.Wayland` unchanged. The hard cases above for what it
-   draws, the generation tests, the gallery comparison for the pages it can
+   draws, the generation tests on the GL renderer, the gallery comparison for the pages it can
    draw, and the benchmark against the targets in section 2.
-6. **Paths:** the path module (stencil-then-cover into cells), its cache.
-7. **Blur and the other layers:** blend modes, colour matrices, backdrop and
+7. **Paths:** the path module (stencil-then-cover into cells), its cache.
+8. **Blur and the other layers:** blend modes, colour matrices, backdrop and
    image blur.
-8. **The switch:** `Bibui.App.Wayland` draws with the GL renderer; the gallery
+9. **The switch:** `Bibui.App.Wayland` draws with the GL renderer; the gallery
    comparison over every page; `docs/performance.md` updated from the
    benchmark. Then, separately, a Silk host on the GL renderer, and
    `silk-skia-gl`'s future.
 
-## 15. Open questions
+**The gate for every implementation PR** (decided): `bibui-bench run` against
+both baselines, each on its own host, three runs alternating, at the same
+size; no scene slower than its baseline beyond the measured run-to-run noise
+(1–7% of the CPU median on this machine). PRs 2–5 compare with the branch they
+start from; PRs 6–9 also with the targets of section 2.
 
-For the maintainer:
+## 15. Decisions
 
-1. **Stem darkening:** none, ⅛ px (recommended), or ¼ px, at small sizes, the
-   same for every colour (section 8's pictures). Linear blending makes text on
-   light themes visibly lighter than today without it.
-2. **The glyph identity:** per strike, with the generation once per run (chosen,
-   section 7), or per glyph node with a generation per glyph (the shape first
-   suggested)? The measurements make them equally fast; the chosen one keeps
-   the draw list's glyphs at 2 bytes.
-3. **Strike eviction after 600 frames unused:** a new behaviour of the text
-   layer. A text that comes back after 10 s re-measures its glyphs once.
-4. **The managed renderer's blending:** keep the mask-gamma table there (so it
-   no longer matches the GL renderer's weight), or move it to linear blending
-   on the CPU too, at a cost to measure?
-5. **Regression threshold:** from section 2's numbers. The runner reports run
-   to run spread; a threshold under it cannot be held.
-6. **Text over 255 px a side** (a cell's limit): drawn uncached (section 7).
-   Enough, or a page of large cells?
+**Status: ready for the maintainer's approval.** Every question this design
+left open has been answered in the review, and the issue (#144) records each
+answer as the spec, with its reasons ("Text policy (decided)" item 4 and
+"Decided after the design review (#154)"). This document follows them:
+
+1. **Stem darkening:** ⅛ px at 14 device px and below, tapering to none at
+   24 px, the same for every colour (section 8).
+2. **Glyph identity:** a node per drawn glyph, (face, size, glyph id, phase),
+   checked by generation per glyph; the draw list carries one entry per glyph
+   and no runs; `Text` holds glyphs, not runs (section 7).
+3. **Strikes and glyph nodes** unused for 600 frames are freed and reused
+   (section 7).
+4. **The managed renderer** moves to linear blending; `MaskGamma` goes
+   (section 8).
+5. **No regression beyond noise:** each implementation PR is gated by the
+   benchmark against both baselines, each on its own host; the noise is 1–7%
+   of the CPU median (section 14).
+6. **Glyphs over 255 px a side** are drawn without being cached in the atlas
+   (section 7).
 
 ## Appendix: how the numbers were made
 
@@ -978,7 +1096,9 @@ dark, 4 on light) are near #112's (13 of 50, 2 of 50) but not the same test.
 **The lookup micro-benchmark** (section 7), a console program outside the
 repository: 12,000 glyphs a frame from 3 strikes, 100 glyph ids and 4 phases,
 1,194 cells, all hits; the median of 400 frames after 50 warm-up frames, run
-twice.
+twice. Its node variant keeps a cell per phase inside a node per (strike,
+glyph); the decided node is per phase, with one cell, which is the same reads
+less one index.
 
 <details><summary>Its source</summary>
 
