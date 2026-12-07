@@ -45,8 +45,14 @@ internal sealed class PointerFrame(List<WindowEvent> events)
     public float X { get; private set; }
     public float Y { get; private set; }
 
-    /// <summary>True while the pointer is over the surface.</summary>
+    /// <summary>True while the pointer is over the surface: the one place it is kept. The cursor reads it.</summary>
     public bool Inside { get; private set; }
+
+    /// <summary>
+    /// The serial of the enter that brought the pointer in, valid while
+    /// <see cref="Inside"/>: Wayland sets the pointer's image only quoting it.
+    /// </summary>
+    public uint EnterSerial { get; private set; }
 
     // Buttons held now, so a leave can release them; GLFW's state too.
     private readonly List<MouseButton> _held = [];
@@ -71,9 +77,10 @@ internal sealed class PointerFrame(List<WindowEvent> events)
             : 0f;
     }
 
-    public void Enter(float x, float y)
+    public void Enter(uint serial, float x, float y)
     {
         Inside = true;
+        EnterSerial = serial;
         X = x; Y = y;
         _moved = true;
     }

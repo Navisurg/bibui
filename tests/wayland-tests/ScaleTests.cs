@@ -85,7 +85,6 @@ internal static unsafe class ScaleTests
             Assert.Eq(120u, s.Wanted120, "preferred_buffer_scale overrides outputs");
             s.OnFractional(150);
             Assert.Eq(150u, s.Wanted120, "fractional overrides both");
-            Assert.True(s.IsFractional, "fractional");
             s.OnFractional(0);
             s.OnPreferredBufferScale(0);
             Assert.Eq(240u, s.Wanted120, "nonsense falls back");
@@ -178,25 +177,32 @@ internal static unsafe class ScaleTests
         {
             // What each change says to show; (0, Default) and Show false is nothing.
             static (bool, uint, CursorShape) Of(CursorShow s) => (s.Show, s.Serial, s.Shape);
+            // Whether the pointer is inside, and its enter's serial, are the pointer frame's alone.
             var c = new CursorState();
-            Assert.Eq((false, 0u, CursorShape.Default), Of(c.Set(CursorShape.Text)), "outside: nothing sent");
+            var f = new PointerFrame([]);
+            Assert.Eq((false, 0u, CursorShape.Default), Of(c.Set(CursorShape.Text, f.Inside, f.EnterSerial)), "outside: nothing sent");
+            f.Enter(7, 0, 0);
             Assert.Eq((true, 7u, CursorShape.Text), Of(c.Enter(7)), "enter shows the wanted shape with the enter serial");
-            Assert.Eq(false, c.Set(CursorShape.Text).Show, "same shape: not resent");
-            Assert.Eq((true, 7u, CursorShape.Pointer), Of(c.Set(CursorShape.Pointer)), "a change inside reuses the enter serial");
-            c.Leave();
-            Assert.Eq(false, c.Set(CursorShape.Default).Show, "left: nothing sent");
-            Assert.Eq(false, c.Reshow().Show, "left: nothing to show again");
+            Assert.Eq(false, c.Set(CursorShape.Text, f.Inside, f.EnterSerial).Show, "same shape: not resent");
+            Assert.Eq((true, 7u, CursorShape.Pointer), Of(c.Set(CursorShape.Pointer, f.Inside, f.EnterSerial)), "a change inside reuses the enter serial");
+            f.Leave();
+            Assert.Eq(false, c.Set(CursorShape.Default, f.Inside, f.EnterSerial).Show, "left: nothing sent");
+            Assert.Eq(false, c.Reshow(f.Inside, f.EnterSerial).Show, "left: nothing to show again");
+            f.Enter(9, 0, 0);
             Assert.Eq((true, 9u, CursorShape.Default), Of(c.Enter(9)), "the next enter, its own serial");
         });
 
         t.Run("cursor: the feature takes SetCursor and pointer calls with no pointer or connection", () =>
         {
             var f = new WaylandScaleAndCursor();
-            f.SetCursor(CursorShape.Text);
-            f.OnPointerEnter(3);
-            f.OnPointerLeave();
+            var frame = new PointerFrame([]);
+            f.SetCursor(CursorShape.Text, default, frame);
+            frame.Enter(3, 0, 0);
+            f.OnPointerEnter(default, 3);
+            f.SetCursor(CursorShape.Text, default, frame);
+            frame.Leave();
             f.DetachPointer();
-            Assert.Eq(CursorRoute.None, f.Route, "no pointer: no route");
+            Assert.Eq(CursorRoute.None, f.RouteFor(default), "no pointer: no route");
             Assert.Eq(CursorShape.Text, f.Cursor, "remembered for the next enter");
             Assert.Eq(120u, f.Wanted120, "scale 1 until the compositor says otherwise");
             f.Destroy();

@@ -122,12 +122,15 @@ internal static unsafe class HostTests
             Assert.True(pool.FreeFirst is null && pool.BusyFirst is null, "empty");
         });
 
-        t.Run("pool: it makes nothing and destroys nothing itself", () =>
+        t.Run("pool: it makes nothing and destroys nothing itself; an unmade node is on no list", () =>
         {
             var pool = new BufferPool(depth: 2);
             var made = pool.Acquire(10, 10, pool.Depth)!;
             Assert.True(made.Wl.IsNull && made.Width == 10 && made.Height == 10, "handed out unmade, at the size asked");
-            Assert.True(ReferenceEquals(made, pool.Acquire(10, 10, pool.Depth)), "free until submitted, made or not");
+            Assert.True(pool.FreeFirst is null && pool.BusyFirst is null, "on no list until made");
+            pool.Made(made);
+            Assert.True(ReferenceEquals(made, pool.FreeFirst), "made: free");
+            Assert.True(ReferenceEquals(made, pool.Acquire(10, 10, pool.Depth)), "free until submitted");
             pool.Acquire(20, 20, pool.Depth);
             Assert.True(ReferenceEquals(made, pool.Dead), "a new size hands the old free one back to destroy");
         });
@@ -136,6 +139,7 @@ internal static unsafe class HostTests
         {
             var pool = new BufferPool(depth: 2);
             var first = pool.Acquire(10, 10, pool.Depth)!;
+            pool.Made(first);
             pool.Acquire(20, 20, pool.Depth); // first is dead now
             var dead = Sll.Pop(ref pool.Dead)!;
             Sll.Push(ref pool.Unused, dead); // destroyed, as ShmBuffer.DestroyDead does

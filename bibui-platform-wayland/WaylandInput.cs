@@ -37,12 +37,13 @@ namespace Bibui.Platform.Wayland;
 /// <para>Listeners add to <c>events</c>, the host's queue, and do nothing else:
 /// no runtime call from inside dispatch. The serial of the latest input event
 /// is kept (<see cref="LastSerial"/>) for the clipboard to quote, and the
-/// pointer's life, enters and leaves are told to the cursor.</para>
+/// pointer's life and enters are told to the cursor, which reads whether it is
+/// inside from <see cref="Frame"/>.</para>
 /// </summary>
 /// <param name="events">Where events go: the host's queue.</param>
 /// <param name="cursor">
 /// The cursor: told when the pointer is made and released, and of every enter
-/// and leave — the shape is set per enter, quoting its serial.
+/// — the shape is set per enter, quoting its serial.
 /// </param>
 internal sealed unsafe class WaylandInput(List<WindowEvent> events, WaylandScaleAndCursor cursor)
 {
@@ -64,7 +65,9 @@ internal sealed unsafe class WaylandInput(List<WindowEvent> events, WaylandScale
 
     private readonly List<WindowEvent> _events = events;
     private readonly WaylandScaleAndCursor _cursor = cursor;
-    private readonly PointerFrame _frame = new(events);
+
+    /// <summary>The pointer's frame, and the one record of whether it is inside and its enter's serial: the cursor reads them.</summary>
+    public readonly PointerFrame Frame = new(events);
     private readonly KeyRepeat _repeat = new();
     private readonly HashSet<uint> _keysDown = [];
 
@@ -79,18 +82,24 @@ internal sealed unsafe class WaylandInput(List<WindowEvent> events, WaylandScale
 
     /// <summary>
     /// The serial of the latest wl_keyboard.enter, wl_keyboard.key or
-    /// wl_pointer.button, or null before any: what the clipboard quotes in
-    /// wl_data_device.set_selection, which a compositor ignores without a
-    /// recent serial.
+    /// wl_pointer.button, or 0 before any (a compositor's serials start at 1):
+    /// what the clipboard quotes in wl_data_device.set_selection, which a
+    /// compositor ignores without a recent serial.
     /// </summary>
-    public uint? LastSerial { get; private set; }
+    public uint LastSerial { get; private set; }
 
     /// <summary>What the keyboard holds now; nothing while the window does not have it.</summary>
     public KeyModifiers HeldModifiers =>
         _keyboardFocused && _xkb is not null ? _xkb.HeldModifiers : KeyModifiers.None;
 
-    /// <summary>The seat's pointer, or a null proxy while there is none.</summary>
+    /// <summary>The seat's pointer, or a null proxy while there is none: the cursor is shown on it.</summary>
     public WlPointer Pointer => _pointer;
+
+    /// <summary>The seat, or a null proxy while there is none: the clipboard's data device is made on it.</summary>
+    public WlSeat Seat => _seat;
+
+    /// <summary>True when the global <paramref name="name"/> is the seat input bound.</summary>
+    public bool IsSeat(uint name) => !_seat.IsNull && name == _seatName;
 
     /// <summary>The key-repeat timerfd for the host to poll, or -1 while there is none.</summary>
     public int RepeatFd => _timerFd;
@@ -119,7 +128,7 @@ internal sealed unsafe class WaylandInput(List<WindowEvent> events, WaylandScale
 
     public void OnGlobalRemove(uint name)
     {
-        if (_seat.IsNull || name != _seatName) return;
+        if (!IsSeat(name)) return;
         DropKeyboard();
         DropPointer();
         ReleaseSeat();
@@ -174,7 +183,7 @@ internal sealed unsafe class WaylandInput(List<WindowEvent> events, WaylandScale
     private void DropPointer()
     {
         if (_pointer.IsNull) return;
-        _frame.Leave(HeldModifiers);
+        Frame.Leave(HeldModifiers);
         _cursor.DetachPointer();
         if (_pointer.Version >= WlPointer.ReleaseSince) _pointer.Release();
         else _pointer.DestroyProxy();
@@ -240,7 +249,7 @@ internal sealed unsafe class WaylandInput(List<WindowEvent> events, WaylandScale
         ArmRepeat();
         _xkb?.ResetCompose();
         _xkb?.UpdateMask(0, 0, 0, 0);
-        _frame.ReleaseAll(HeldModifiers);
+        Frame.ReleaseAll(HeldModifiers);
         _events.Add(WindowEvent.FocusLost());
     }
 
@@ -376,79 +385,73 @@ internal sealed unsafe class WaylandInput(List<WindowEvent> events, WaylandScale
     private static void OnPointerEnter(void* data, WlPointer pointer, uint serial, WlSurface surface, WlFixed x, WlFixed y) =>
         Guard(data, (serial, x: (float)x.ToDouble(), y: (float)y.ToDouble()), static (s, a) =>
         {
-            s._frame.Enter(a.x, a.y);
-            s._cursor.OnPointerEnter(a.serial);
+            s.Frame.Enter(a.serial, a.x, a.y);
+            s._cursor.OnPointerEnter(s._pointer, a.serial);
         });
 
     [UnmanagedCallersOnly]
     private static void OnPointerLeave(void* data, WlPointer pointer, uint serial, WlSurface surface) =>
-        Guard(data, 0, static (s, _) =>
-        {
-            s._frame.Leave(s.HeldModifiers);
-            s._cursor.OnPointerLeave();
-        });
+        Guard(data, 0, static (s, _) => s.Frame.Leave(s.HeldModifiers));
 
     [UnmanagedCallersOnly]
     private static void OnPointerMotion(void* data, WlPointer pointer, uint time, WlFixed x, WlFixed y) =>
-        Self(data)._frame.Motion((float)x.ToDouble(), (float)y.ToDouble());
+        Guard(data, (x: (float)x.ToDouble(), y: (float)y.ToDouble()), static (s, a) => s.Frame.Motion(a.x, a.y));
 
     [UnmanagedCallersOnly]
-    private static void OnPointerButton(void* data, WlPointer pointer, uint serial, uint time, uint button, WlPointer.ButtonState state)
-    {
-        var s = Self(data);
-        s.LastSerial = serial;
-        s._frame.Button(button, state == WlPointer.ButtonState.Pressed);
-    }
+    private static void OnPointerButton(void* data, WlPointer pointer, uint serial, uint time, uint button, WlPointer.ButtonState state) =>
+        Guard(data, (serial, button, state), static (s, a) =>
+        {
+            s.LastSerial = a.serial;
+            s.Frame.Button(a.button, a.state == WlPointer.ButtonState.Pressed);
+        });
 
     [UnmanagedCallersOnly]
     private static void OnPointerAxis(void* data, WlPointer pointer, uint time, WlPointer.Axis axis, WlFixed value) =>
-        Self(data)._frame.AxisValue(axis == WlPointer.Axis.HorizontalScroll, (float)value.ToDouble());
+        Guard(data, (axis, value: (float)value.ToDouble()), static (s, a) => s.Frame.AxisValue(a.axis == WlPointer.Axis.HorizontalScroll, a.value));
 
     [UnmanagedCallersOnly]
     private static void OnPointerAxisDiscrete(void* data, WlPointer pointer, WlPointer.Axis axis, int discrete) =>
-        Self(data)._frame.AxisDiscrete(axis == WlPointer.Axis.HorizontalScroll, discrete);
+        Guard(data, (axis, discrete), static (s, a) => s.Frame.AxisDiscrete(a.axis == WlPointer.Axis.HorizontalScroll, a.discrete));
 
     [UnmanagedCallersOnly]
     private static void OnPointerAxisValue120(void* data, WlPointer pointer, WlPointer.Axis axis, int value120) =>
-        Self(data)._frame.AxisValue120(axis == WlPointer.Axis.HorizontalScroll, value120);
+        Guard(data, (axis, value120), static (s, a) => s.Frame.AxisValue120(a.axis == WlPointer.Axis.HorizontalScroll, a.value120));
 
     [UnmanagedCallersOnly]
-    private static void OnPointerFrame(void* data, WlPointer pointer)
-    {
-        var s = Self(data);
-        s._frame.Frame(s.HeldModifiers);
-    }
+    private static void OnPointerFrame(void* data, WlPointer pointer) =>
+        Guard(data, 0, static (s, _) => s.Frame.Frame(s.HeldModifiers));
 
     [UnmanagedCallersOnly]
     private static void OnKeyboardKeymap(void* data, WlKeyboard keyboard, WlKeyboard.KeymapFormat format, int fd, uint size) =>
         Guard(data, (format, fd, size), static (s, a) => s.OnKeymap(a.format, a.fd, a.size));
 
     [UnmanagedCallersOnly]
-    private static void OnKeyboardEnter(void* data, WlKeyboard keyboard, uint serial, WlSurface surface, WlArray* keys)
-    {
-        var s = Self(data);
-        s.LastSerial = serial;
-        s.OnKeyboardEnter();
-    }
+    private static void OnKeyboardEnter(void* data, WlKeyboard keyboard, uint serial, WlSurface surface, WlArray* keys) =>
+        Guard(data, serial, static (s, serial) =>
+        {
+            s.LastSerial = serial;
+            s.OnKeyboardEnter();
+        });
 
     [UnmanagedCallersOnly]
     private static void OnKeyboardLeave(void* data, WlKeyboard keyboard, uint serial, WlSurface surface) =>
         Guard(data, 0, static (s, _) => s.OnKeyboardLeave());
 
     [UnmanagedCallersOnly]
-    private static void OnKeyboardKey(void* data, WlKeyboard keyboard, uint serial, uint time, uint key, WlKeyboard.KeyState state)
-    {
-        Self(data).LastSerial = serial;
-        Guard(data, (key, state), static (s, a) => s.OnKey(a.key, a.state));
-    }
+    private static void OnKeyboardKey(void* data, WlKeyboard keyboard, uint serial, uint time, uint key, WlKeyboard.KeyState state) =>
+        Guard(data, (serial, key, state), static (s, a) =>
+        {
+            s.LastSerial = a.serial;
+            s.OnKey(a.key, a.state);
+        });
 
     [UnmanagedCallersOnly]
     private static void OnKeyboardModifiers(void* data, WlKeyboard keyboard, uint serial, uint depressed, uint latched, uint locked, uint group) =>
-        Self(data)._xkb?.UpdateMask(depressed, latched, locked, group);
+        Guard(data, (depressed, latched, locked, group), static (s, a) => s._xkb?.UpdateMask(a.depressed, a.latched, a.locked, a.group));
 
     [UnmanagedCallersOnly]
     private static void OnKeyboardRepeatInfo(void* data, WlKeyboard keyboard, int rate, int delay) =>
-        Self(data)._repeat.SetInfo(rate, delay);
+        Guard(data, (rate, delay), static (s, a) => s.Repeat.SetInfo(a.rate, a.delay));
 }
 
 /// <summary>The libc calls key repeat and the keymap need beyond <see cref="Libc"/>'s.</summary>

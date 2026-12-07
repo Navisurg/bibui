@@ -5,10 +5,12 @@ using Bibui.Stdlib;
 namespace Bibui.WaylandTests;
 
 /// <summary>
-/// Plays the window's part for a <see cref="BufferPool"/> without a
-/// compositor: makes a buffer the pool hands out unmade (a handle, no memory),
-/// destroys the dead ones, and plays the compositor's release, recording what
-/// it made and destroyed.
+/// Plays the window's thin steps for a <see cref="BufferPool"/> without a
+/// compositor, as <c>WaylandWindow.Acquire</c> does them: makes a node the
+/// pool hands out unmade (a handle, no memory) and hands it back made, takes
+/// the dead off their list, and plays the compositor's release. What it
+/// records as destroyed is what the pool put on its dead list: the pool's
+/// data. The decisions are all the pool's.
 /// </summary>
 internal sealed class FakeBuffers
 {
@@ -25,6 +27,7 @@ internal sealed class FakeBuffers
         {
             buffer.Wl = new WlBuffer(_next++);
             Live.Add(buffer);
+            pool.Made(buffer);
         }
         return buffer;
     }

@@ -268,7 +268,7 @@ internal sealed unsafe class XkbKeyboard : IDisposable
                         return 0;
                     case XkbNative.XKB_COMPOSE_COMPOSED:
                     {
-                        int n = XkbNative.xkb_compose_state_get_utf8(_compose, utf8, MaxText);
+                        int n = XkbNative.xkb_compose_state_get_utf8(_compose, utf8, (nuint)utf8.Length);
                         XkbNative.xkb_compose_state_reset(_compose);
                         return SuppressesText ? 0 : Printable(utf8, n);
                     }
@@ -286,7 +286,7 @@ internal sealed unsafe class XkbKeyboard : IDisposable
     public int Text(uint evdev, Span<byte> utf8)
     {
         if (_state == 0 || SuppressesText) return 0;
-        int n = XkbNative.xkb_state_key_get_utf8(_state, evdev + 8, utf8, MaxText);
+        int n = XkbNative.xkb_state_key_get_utf8(_state, evdev + 8, utf8, (nuint)utf8.Length);
         return Printable(utf8, n);
     }
 
@@ -296,10 +296,12 @@ internal sealed unsafe class XkbKeyboard : IDisposable
         if (_compose != 0) XkbNative.xkb_compose_state_reset(_compose);
     }
 
-    // n when the n bytes xkb wrote are text, 0 when they are none, too long or a control character.
+    // n when the n bytes xkb wrote are text, 0 when they are none, too long for
+    // the span (xkb returns the length it needed, and wrote a truncated string)
+    // or a control character.
     private static int Printable(ReadOnlySpan<byte> utf8, int n)
     {
-        if (n <= 0 || n >= MaxText) return 0;
+        if (n <= 0 || n >= utf8.Length) return 0;
         for (var rest = utf8[..n]; !rest.IsEmpty;)
         {
             Rune.DecodeFromUtf8(rest, out var r, out int used);

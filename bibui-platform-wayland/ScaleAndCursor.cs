@@ -74,15 +74,16 @@ internal sealed class Output : IDllClassNode<Output>
 /// </summary>
 internal sealed class ScaleState
 {
-    private uint? _fractional;
-    private int? _preferredBuffer;
+    // What the compositor prefers; 0 while it has said nothing (or nonsense).
+    private uint _fractional;
+    private int _preferredBuffer;
 
     public Output? EnteredFirst, EnteredLast;
     public Output? ElsewhereFirst, ElsewhereLast;
     public Output? Unused;
 
-    public void OnFractional(uint scale120) => _fractional = scale120 > 0 ? scale120 : null;
-    public void OnPreferredBufferScale(int factor) => _preferredBuffer = factor > 0 ? factor : null;
+    public void OnFractional(uint scale120) => _fractional = scale120;
+    public void OnPreferredBufferScale(int factor) => _preferredBuffer = Math.Max(0, factor);
 
     public Output AddOutput(WlOutput wl, uint name)
     {
@@ -141,15 +142,12 @@ internal sealed class ScaleState
         return false;
     }
 
-    /// <summary>True while the scale is fractional-capable (a fractional scale arrived).</summary>
-    public bool IsFractional => _fractional is not null;
-
     public uint Wanted120
     {
         get
         {
-            if (_fractional is uint f) return f;
-            if (_preferredBuffer is int p) return (uint)p * SurfaceScale.One;
+            if (_fractional > 0) return _fractional;
+            if (_preferredBuffer > 0) return (uint)_preferredBuffer * SurfaceScale.One;
             int max = 0;
             foreach (var o in Sll.Each(EnteredFirst)) max = Math.Max(max, o.Scale);
             return max > 0 ? (uint)max * SurfaceScale.One : SurfaceScale.One;
@@ -218,45 +216,38 @@ internal struct CursorShow
 /// with the serial of the enter that brought the pointer in, and the image
 /// is undefined after an enter until the client sets one — so every enter
 /// shows the wanted shape, and a change while inside shows it again with the
-/// same serial. Outside the window nothing is shown. Each change returns what
-/// to show, which the caller sends however the compositor lets it.
+/// same serial. Outside the window nothing is shown. Whether the pointer is
+/// inside, and its enter's serial, are the pointer's (<see cref="PointerFrame"/>):
+/// each call is given them. Each returns what to show, which the caller sends
+/// however the compositor lets it.
 /// </summary>
 internal sealed class CursorState
 {
-    private uint? _serial;
-    private CursorShape? _shown;
+    public CursorShape Wanted;
 
-    public CursorShape Wanted { get; private set; }
-
-    public bool Inside => _serial is not null;
+    // What was shown since the pointer's latest enter: read only while it is inside.
+    private CursorShape _shown;
 
     public CursorShow Enter(uint serial)
     {
-        _serial = serial;
         _shown = Wanted;
         return new CursorShow { Show = true, Serial = serial, Shape = Wanted };
     }
 
-    public void Leave()
-    {
-        _serial = null;
-        _shown = null;
-    }
-
-    public CursorShow Set(CursorShape shape)
+    public CursorShow Set(CursorShape shape, bool inside, uint enterSerial)
     {
         Wanted = shape;
-        if (_serial is not uint s || _shown == shape) return default;
+        if (!inside || _shown == shape) return default;
         _shown = shape;
-        return new CursorShow { Show = true, Serial = s, Shape = shape };
+        return new CursorShow { Show = true, Serial = enterSerial, Shape = shape };
     }
 
     /// <summary>The wanted shape again, while inside — the scale the theme was loaded at changed.</summary>
-    public CursorShow Reshow()
+    public CursorShow Reshow(bool inside, uint enterSerial)
     {
-        if (_serial is not uint s) return default;
+        if (!inside) return default;
         _shown = Wanted;
-        return new CursorShow { Show = true, Serial = s, Shape = Wanted };
+        return new CursorShow { Show = true, Serial = enterSerial, Shape = Wanted };
     }
 }
 
@@ -265,8 +256,8 @@ internal static unsafe partial class WaylandCursorNative
 {
     public const string Library = "libwayland-cursor.so.0";
 
-    /// <summary>True when libwayland-cursor can be loaded on this machine.</summary>
-    public static bool IsAvailable => NativeLibrary.TryLoad(Library, out _);
+    /// <summary>True when libwayland-cursor can be loaded on this machine: asked once.</summary>
+    public static readonly bool IsAvailable = NativeLibrary.TryLoad(Library, out _);
 
     [StructLayout(LayoutKind.Sequential)]
     public struct Image
@@ -316,11 +307,11 @@ internal enum CursorRoute
 /// A fractional scale is only taken when it can be presented, i.e. with a
 /// viewporter.</para>
 ///
-/// <para><b>Cursor.</b> Binds wp_cursor_shape_manager_v1. The pointer is
-/// the input's: it hands it over with <see cref="AttachPointer"/> and reports
-/// <see cref="OnPointerEnter"/> / <see cref="OnPointerLeave"/>; the host's
-/// <see cref="SetCursor"/> sets the wanted shape. <see cref="CursorState"/>
-/// says what to show and <see cref="Route"/> how: without cursor-shape the
+/// <para><b>Cursor.</b> Binds wp_cursor_shape_manager_v1. The pointer, and
+/// whether it is inside, are input's: it is passed to each call that shows a
+/// cursor (<see cref="AttachPointer"/>, <see cref="OnPointerEnter"/>, the
+/// host's <see cref="SetCursor"/>). <see cref="CursorState"/> says what to
+/// show and <see cref="RouteFor"/> how: without cursor-shape the
 /// XCursor theme is drawn instead, loaded at XCURSOR_SIZE × the integer scale
 /// above the surface's and shown at that buffer scale so it is sharp (first
 /// frame only, no animation); without libwayland-cursor either, nothing is set
@@ -338,9 +329,8 @@ internal sealed unsafe class WaylandScaleAndCursor
     private WpFractionalScaleV1 _fractional;
     private WpViewport _viewport;
 
-    // The cursor: which route, and what each route holds.
+    // The cursor: what each route holds.
     private readonly CursorState _cursor = new();
-    private WlPointer _pointer;
     private WpCursorShapeDeviceV1 _shapeDevice; // ShapeDevice
     private nint _theme;                         // Theme: the loaded theme, its scale and our cursor surface
     private int _themeScale;
@@ -362,8 +352,12 @@ internal sealed unsafe class WaylandScaleAndCursor
     /// <summary>The cursor shape asked for last.</summary>
     public CursorShape Cursor => _cursor.Wanted;
 
-    /// <summary>How a cursor is shown now.</summary>
-    public CursorRoute Route { get; private set; }
+    /// <summary>How a cursor is shown on <paramref name="pointer"/> (input's; null while there is none).</summary>
+    public CursorRoute RouteFor(WlPointer pointer) =>
+        pointer.IsNull ? CursorRoute.None
+        : !_shapeDevice.IsNull ? CursorRoute.ShapeDevice
+        : WaylandCursorNative.IsAvailable && !_compositor.IsNull && !_shm.IsNull ? CursorRoute.Theme
+        : CursorRoute.None;
 
     private void* Data
     {
@@ -439,37 +433,27 @@ internal sealed unsafe class WaylandScaleAndCursor
     }
 
     /// <summary>The window's scale was applied: a theme-drawn cursor is redrawn for it.</summary>
-    public void OnScaleApplied()
+    public void OnScaleApplied(WlPointer pointer, PointerFrame frame)
     {
-        if (Route == CursorRoute.Theme) Show(_cursor.Reshow());
+        if (RouteFor(pointer) == CursorRoute.Theme) Show(pointer, _cursor.Reshow(frame.Inside, frame.EnterSerial));
     }
 
     // ── Cursor: what the input calls ─────────────────────────────────────────
 
     /// <summary>
-    /// The seat has a pointer (wl_seat.get_pointer). Call once per
-    /// pointer, before its first enter. <see cref="DetachPointer"/> before
-    /// releasing it.
+    /// The seat has a pointer (wl_seat.get_pointer): its cursor-shape device
+    /// is made. Call once per pointer, before its first enter.
+    /// <see cref="DetachPointer"/> before releasing it.
     /// </summary>
     public void AttachPointer(WlPointer pointer)
     {
         DetachPointer();
-        _pointer = pointer;
-        if (!_cursorShapeManager.IsNull)
-        {
-            _shapeDevice = _cursorShapeManager.GetPointer(pointer);
-            Route = CursorRoute.ShapeDevice;
-        }
-        else if (WaylandCursorNative.IsAvailable && !_compositor.IsNull && !_shm.IsNull)
-        {
-            Route = CursorRoute.Theme;
-        }
+        if (!_cursorShapeManager.IsNull) _shapeDevice = _cursorShapeManager.GetPointer(pointer);
     }
 
     /// <summary>The pointer is going (seat capability lost, or shutdown). Call before wl_pointer.release.</summary>
     public void DetachPointer()
     {
-        _cursor.Leave();
         if (!_shapeDevice.IsNull) _shapeDevice.Destroy();
         _shapeDevice = default;
         if (!_themeSurface.IsNull) _themeSurface.Destroy();
@@ -477,8 +461,6 @@ internal sealed unsafe class WaylandScaleAndCursor
         if (_theme != 0) WaylandCursorNative.wl_cursor_theme_destroy(_theme);
         _theme = 0;
         _themeScale = 0;
-        _pointer = default;
-        Route = CursorRoute.None;
     }
 
     /// <summary>
@@ -486,29 +468,27 @@ internal sealed unsafe class WaylandScaleAndCursor
     /// the wanted cursor, which Wayland requires after every enter. Call from
     /// the enter listener (inside dispatch is fine: it only sends a request).
     /// </summary>
-    public void OnPointerEnter(uint serial) => Show(_cursor.Enter(serial));
-
-    /// <summary>wl_pointer.leave from the window's surface.</summary>
-    public void OnPointerLeave() => _cursor.Leave();
+    public void OnPointerEnter(WlPointer pointer, uint serial) => Show(pointer, _cursor.Enter(serial));
 
     /// <summary>The window's <see cref="WaylandWindow.SetCursor"/>: shown now if the pointer is inside, else on the next enter.</summary>
-    public void SetCursor(CursorShape shape) => Show(_cursor.Set(shape));
+    public void SetCursor(CursorShape shape, WlPointer pointer, PointerFrame frame) =>
+        Show(pointer, _cursor.Set(shape, frame.Inside, frame.EnterSerial));
 
-    private void Show(CursorShow show)
+    private void Show(WlPointer pointer, CursorShow show)
     {
         if (!show.Show) return;
-        switch (Route)
+        switch (RouteFor(pointer))
         {
             case CursorRoute.ShapeDevice:
                 _shapeDevice.SetShape(show.Serial, CursorShapes.ToProtocol(show.Shape));
                 break;
             case CursorRoute.Theme:
-                ShowFromTheme(show.Serial, show.Shape);
+                ShowFromTheme(pointer, show.Serial, show.Shape);
                 break;
         }
     }
 
-    private void ShowFromTheme(uint serial, CursorShape shape)
+    private void ShowFromTheme(WlPointer pointer, uint serial, CursorShape shape)
     {
         int scale = (int)Math.Ceiling(Wanted120 / (double)SurfaceScale.One);
         if (_theme == 0 || scale != _themeScale) LoadTheme(scale);
@@ -533,7 +513,7 @@ internal sealed unsafe class WaylandScaleAndCursor
         _themeSurface.Attach(WlBuffer.FromHandle(buffer), 0, 0);
         _themeSurface.Damage(0, 0, int.MaxValue, int.MaxValue);
         _themeSurface.Commit();
-        _pointer.SetCursor(serial, _themeSurface, (int)image->HotspotX / bufferScale, (int)image->HotspotY / bufferScale);
+        pointer.SetCursor(serial, _themeSurface, (int)image->HotspotX / bufferScale, (int)image->HotspotY / bufferScale);
     }
 
     private void LoadTheme(int scale)

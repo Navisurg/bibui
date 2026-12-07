@@ -17,9 +17,11 @@ namespace Bibui.Platform.Wayland;
 /// destroying a buffer the compositor may still be reading is undefined.
 /// Nothing records that a buffer is retired; its size says so.
 ///
-/// <para>The pool makes and destroys nothing: the caller makes a buffer it
-/// hands out unmade (<see cref="ShmBuffer.Make"/>) and destroys the dead
-/// (<see cref="ShmBuffer.DestroyDead"/>), so it is tested without a
+/// <para>The pool makes and destroys nothing: when no free buffer is left it
+/// hands out an unused node, on no list, which the caller makes
+/// (<see cref="ShmBuffer.Make"/>) and gives back with <see cref="Made"/>; and
+/// the caller destroys the dead (<see cref="ShmBuffer.DestroyDead"/>). So every
+/// buffer on free or busy is made, and the pool is tested without a
 /// compositor. Loop thread only.</para>
 /// </summary>
 internal sealed class BufferPool
@@ -54,9 +56,10 @@ internal sealed class BufferPool
 
     /// <summary>
     /// A buffer of <paramref name="width"/> × <paramref name="height"/> to draw
-    /// into, which stays free until <see cref="Submit"/>: the one freed last,
-    /// else a new one, unmade, while fewer than <paramref name="most"/> of that
-    /// size are busy; else null.
+    /// into, which stays free until <see cref="Submit"/>: the one freed last;
+    /// else, while fewer than <paramref name="most"/> of that size are busy, an
+    /// unused node of that size, on no list, for the caller to make and hand
+    /// to <see cref="Made"/>; else null.
     /// </summary>
     public ShmBuffer? Acquire(int width, int height, int most)
     {
@@ -79,9 +82,11 @@ internal sealed class BufferPool
         made.Width = width;
         made.Height = height;
         made.Pool = this;
-        Dll.PushBack(ref FreeFirst, ref FreeLast, made);
         return made;
     }
+
+    /// <summary>A node <see cref="Acquire"/> handed out was made: it is free, to draw into.</summary>
+    public void Made(ShmBuffer buffer) => Dll.PushBack(ref FreeFirst, ref FreeLast, buffer);
 
     /// <summary>The buffer was attached and committed: the compositor's until it releases it.</summary>
     public void Submit(ShmBuffer buffer)

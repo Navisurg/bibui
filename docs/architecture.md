@@ -234,21 +234,27 @@ itself, so it has two:
   - Buffers (`ShmBuffer`) are nodes, and a buffer's state is the list of the
     `BufferPool` it is on: free, busy (the compositor's until it releases
     it), dead (to destroy), unused (to reuse). A buffer of another size than
-    the window's is retired by that fact alone. The pool hands out a buffer
-    unmade for the window to make, and the window destroys the dead ones; a
-    release's listener data is its node.
+    the window's is retired by that fact alone. When none is free, the pool
+    hands out an unused node, on no list, for the window to make and give
+    back; the window destroys the dead ones; a release's listener data is its
+    node.
   - The wanted cursor (`CursorState`) becomes what to show (`CursorShow`),
-    sent by cursor-shape-v1 or an XCursor theme, chosen by an enum.
+    sent by cursor-shape-v1 or an XCursor theme, chosen by an enum derived
+    from what is bound. Whether the pointer is inside, and its enter's
+    serial, are kept once, by the pointer's frame (`PointerFrame`), and the
+    cursor is given them; so is the pointer, which input holds.
   - The clipboard's offers are nodes too (`SelectionOffers`: alive, dead,
     unused), each holding the best text type it lists; the selection's
-    becomes what to paste. The text we copied is kept once, as the UTF-8
+    becomes what to paste; the data device is made on input's seat. The text
+    we copied is kept once, as the UTF-8
     bytes that serve each `send` (`OwnSelection`). What a paste, a copy, a
     `send` and a selection change do is decided from that data by functions
     (`PasteFromState`: our own text, receive this mime, or nothing), and a
     thin step carries the decision out against the protocol directly. A paste
     is read onto an arena of the clipboard's own, a push per `read`, and is
     one run of bytes (`Arena.BytesSince`), which becomes text
-    (`TextFromUtf8`); the arena is emptied as each frame begins.
+    (`TextFromUtf8`); the arena is made by a frame's first paste and released
+    as the next frame begins.
 
   Each of those transformations is tested on data, without a compositor, in
   `tests/wayland-tests`.
@@ -982,7 +988,10 @@ renderer drawing into memory, a whole app runs headless, in tests and in CI.
 
 A platform's own code is tested separately, on its transformations: tests give
 them the OS's data and check the bibui data that comes out (rule P14). The thin
-steps that carry a decision out against the OS are covered by live probes.
+steps that carry a decision out against the OS are not covered where running
+them would act on the person's session (the Wayland clipboard's copy and
+receive); live probes cover what can run without that, such as binding globals
+and making and tearing down protocol objects.
 
 ### What a PR for an integration shows
 

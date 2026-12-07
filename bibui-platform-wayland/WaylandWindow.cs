@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using Bibui.Core;
 using Bibui.Platform.Wayland.Protocol;
 using Bibui.Core.Runtime.Platform;
+using Bibui.Stdlib;
 
 namespace Bibui.Platform.Wayland;
 
@@ -151,9 +152,8 @@ public sealed unsafe class WaylandWindow : IDisposable
     // over by WaitEvents to Events. Listeners do nothing else.
     private readonly List<WindowEvent> _queue = [];
 
-    // The window's parts. Each binds its own globals; OnGlobal asks the
-    // clipboard before input: it binds a wl_seat proxy of its own and passes
-    // the global on, where input binds it and claims it.
+    // The window's parts. Each binds its own globals; the clipboard makes its
+    // data device on input's seat once both are bound (OnGlobal).
     private readonly WaylandScaleAndCursor _scale = new();
     private readonly WaylandInput _input;
     private readonly WaylandClipboard _clipboard = new();
@@ -183,12 +183,12 @@ public sealed unsafe class WaylandWindow : IDisposable
 
     /// <summary>
     /// The serial of the latest input event the seat delivered to this window
-    /// (wl_keyboard.enter / key, wl_pointer.button), or null before any: the
+    /// (wl_keyboard.enter / key, wl_pointer.button), or 0 before any: the
     /// input's. The clipboard needs it for wl_data_device.set_selection, which
     /// a compositor ignores without a recent serial. Until there is one, a copy
     /// stays in-process.
     /// </summary>
-    internal uint? LastInputSerial => _input.LastSerial;
+    internal uint LastInputSerial => _input.LastSerial;
 
     /// <summary>True when this process can reach a Wayland compositor: libwayland-client loads and WAYLAND_DISPLAY is set.</summary>
     public static bool IsSupported =>
@@ -197,10 +197,10 @@ public sealed unsafe class WaylandWindow : IDisposable
         && WaylandNative.IsAvailable;
 
     /// <summary>Framebuffer size in physical px.</summary>
-    public int FramebufferWidth => SurfaceScale.Physical(_logicalW, _scale120);
+    public int FramebufferWidth => FramebufferSize(_logicalW, _logicalH, _scale120).W;
 
     /// <inheritdoc cref="FramebufferWidth"/>
-    public int FramebufferHeight => SurfaceScale.Physical(_logicalH, _scale120);
+    public int FramebufferHeight => FramebufferSize(_logicalW, _logicalH, _scale120).H;
 
     /// <summary>Physical px per logical px: the scale the frame is drawn at.</summary>
     public float Scale => SurfaceScale.ToFactor(_scale120);
@@ -234,31 +234,25 @@ public sealed unsafe class WaylandWindow : IDisposable
 
     /// <summary>
     /// The selection's text now; empty when it holds none, no text, or the
-    /// read failed. Another client's text is read here, a step at a time,
-    /// pumping the display between steps so the compositor's pings are answered.
+    /// read failed or timed out. Another client's text is read here, a step at
+    /// a time, pumping the display between steps so the compositor's pings are
+    /// answered. A failure of the connection or of a listener during that pump
+    /// is thrown, as <see cref="GetEvents"/> throws it.
     /// </summary>
     public string GetClipboardText()
     {
+        var paste = WaylandClipboard.PasteFromState(_clipboard.Own, _clipboard.HasDevice, _clipboard.Offers.Current);
+        if (paste.Kind == PasteKind.Own) return WaylandClipboard.TextFromUtf8(_clipboard.Own.Bytes);
+        if (paste.Kind == PasteKind.Nothing) return "";
+        var read = _clipboard.BeginReceive(paste);
+        if (read.Fd < 0) return "";
         try
         {
-            var paste = WaylandClipboard.PasteFromState(_clipboard.Own, _clipboard.HasDevice, _clipboard.Offers.Current);
-            if (paste.Kind == PasteKind.Own) return WaylandClipboard.TextFromUtf8(_clipboard.Own.Bytes);
-            if (paste.Kind == PasteKind.Nothing) return "";
-            var read = _clipboard.BeginReceive(paste);
-            if (read.Fd < 0) return "";
-            try
-            {
-                PipeStatus status;
-                while ((status = ClipboardPipe.Read(ref read, _clipboard.Arena)) == PipeStatus.Waiting) Pump(0);
-                return status == PipeStatus.Done ? WaylandClipboard.TextFromUtf8(_clipboard.Arena.Span(ClipboardPipe.Bytes(read, _clipboard.Arena))) : "";
-            }
-            finally { ClipboardPipe.Close(read.Fd); }
+            PipeStatus status;
+            while ((status = ClipboardPipe.Read(ref read, _clipboard.Arena)) == PipeStatus.Waiting) Pump(0);
+            return status == PipeStatus.Done ? WaylandClipboard.TextFromUtf8(_clipboard.Arena.Span(ClipboardPipe.Bytes(read, _clipboard.Arena))) : "";
         }
-        catch (Exception e)
-        {
-            Debug.WriteLine($"bibui: clipboard read failed: {e.Message}");
-            return "";
-        }
+        finally { ClipboardPipe.Close(read.Fd); }
     }
 
     /// <summary>Takes the selection with <paramref name="text"/>, offered as UTF-8 text.</summary>
@@ -268,7 +262,7 @@ public sealed unsafe class WaylandWindow : IDisposable
         if (_display != 0) WaylandNative.wl_display_flush(_display);
     }
     /// <summary>Shows <paramref name="shape"/> while the pointer is over the window.</summary>
-    public void SetCursor(CursorShape shape) => _scale.SetCursor(shape);
+    public void SetCursor(CursorShape shape) => _scale.SetCursor(shape, _input.Pointer, _input.Frame);
 
     // ── Open / Shutdown ──────────────────────────────────────────────────────
 
@@ -486,7 +480,11 @@ public sealed unsafe class WaylandWindow : IDisposable
     {
         var buffer = pool.Acquire(FramebufferWidth, FramebufferHeight, most);
         ShmBuffer.DestroyDead(pool);
-        if (buffer is { Wl.IsNull: true }) ShmBuffer.Make(buffer, _shm);
+        if (buffer is null || !buffer.Wl.IsNull) return buffer; // a free one, or none
+        // An unused node, on no list: made, then free. A failure puts it back.
+        try { ShmBuffer.Make(buffer, _shm); }
+        catch { Sll.Push(ref pool.Unused, buffer); throw; }
+        pool.Made(buffer);
         return buffer;
     }
 
@@ -580,7 +578,7 @@ public sealed unsafe class WaylandWindow : IDisposable
         bool scaleChanged = ScaleChanged;
         _scale120 = _scale.Wanted120;
         _scale.SurfaceSized(_logicalW, _logicalH, _scale120);
-        if (scaleChanged) _scale.OnScaleApplied();
+        if (scaleChanged) _scale.OnScaleApplied(_input.Pointer, _input.Frame);
         _redraw = true;
     }
 
@@ -698,10 +696,10 @@ public sealed unsafe class WaylandWindow : IDisposable
                     h._decorationManager = registry.Bind<ZxdgDecorationManagerV1>(name, 1);
                     return;
             }
-            // The window's parts, the clipboard before input (see the fields).
-            if (h._clipboard.TryBind(registry, name, iface, version)) return;
-            if (h._input.TryBind(registry, name, iface, version)) return;
-            h._scale.TryBind(registry, name, iface, version);
+            // The window's parts; the clipboard's device needs input's seat, whichever came first.
+            if (!h._clipboard.TryBind(registry, name, iface, version) && !h._input.TryBind(registry, name, iface, version))
+                h._scale.TryBind(registry, name, iface, version);
+            h._clipboard.MakeDevice(h._input.Seat);
         }
         catch (Exception e) { h._listenerError ??= e; }
     }
@@ -712,7 +710,7 @@ public sealed unsafe class WaylandWindow : IDisposable
         var h = Host(data);
         try
         {
-            h._clipboard.OnGlobalRemove(name);
+            if (h._input.IsSeat(name)) h._clipboard.DropDevice(); // before input releases the seat it is on
             h._input.OnGlobalRemove(name);
             h._scale.OnGlobalRemove(name);
         }

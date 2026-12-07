@@ -314,7 +314,7 @@ internal static unsafe class InputTests
             Assert.Eq(KeyModifiers.None, input.HeldModifiers);
             Assert.Eq(-1, input.RepeatFd);
             Assert.True(input.Pointer.IsNull, "no pointer");
-            Assert.Eq(null, input.LastSerial, "no serial before any input");
+            Assert.Eq(0u, input.LastSerial, "no serial before any input");
             input.Destroy();
             input.Destroy();
             Assert.Eq(0, events.Count, "no events without a seat");
@@ -368,7 +368,7 @@ internal static unsafe class InputTests
         t.Run("pointer: motions in one frame are one move, to where it ended", () =>
         {
             var (f, ev) = Pointer();
-            f.Enter(10, 10); f.Frame();
+            f.Enter(1, 10, 10); f.Frame();
             f.Motion(11, 12); f.Motion(13.5f, 14.25f); f.Frame();
             Assert.Eq("MouseMove 10,10; MouseMove 13.5,14.25", Describe(ev));
         });
@@ -376,7 +376,7 @@ internal static unsafe class InputTests
         t.Run("pointer: a move and a press together report the move first", () =>
         {
             var (f, ev) = Pointer();
-            f.Enter(0, 0); f.Frame(); ev.Clear();
+            f.Enter(1, 0, 0); f.Frame(); ev.Clear();
             f.Button(BTN_LEFT, true); f.Motion(5, 6); f.Frame();
             f.Button(BTN_LEFT, false); f.Frame();
             Assert.Eq("MouseMove 5,6; MouseDown Left 5,6; MouseUp Left 5,6", Describe(ev));
@@ -385,7 +385,7 @@ internal static unsafe class InputTests
         t.Run("pointer: a press already held is not reported twice; an unheld release not at all", () =>
         {
             var (f, ev) = Pointer();
-            f.Enter(1, 1); f.Frame(); ev.Clear();
+            f.Enter(1, 1, 1); f.Frame(); ev.Clear();
             f.Button(BTN_RIGHT, true); f.Frame();
             f.Button(BTN_RIGHT, true); f.Frame();
             f.Button(BTN_MIDDLE, false); f.Frame();
@@ -395,7 +395,7 @@ internal static unsafe class InputTests
         t.Run("pointer: leave releases what is held, where it was last seen", () =>
         {
             var (f, ev) = Pointer();
-            f.Enter(4, 4); f.Frame();
+            f.Enter(1, 4, 4); f.Frame();
             f.Button(BTN_LEFT, true); f.Motion(8, 9); f.Frame(); ev.Clear();
             f.Leave();
             Assert.Eq("MouseUp Left 8,9", Describe(ev));
@@ -408,7 +408,7 @@ internal static unsafe class InputTests
         t.Run("pointer: a wheel notch is 1.0, wheel up is positive (value120)", () =>
         {
             var (f, ev) = Pointer();
-            f.Enter(3, 4); f.Frame(); ev.Clear();
+            f.Enter(1, 3, 4); f.Frame(); ev.Clear();
             // A notch down, as Hyprland sends it: axis value 15, value120 120.
             f.AxisValue(horizontal: false, 15f); f.AxisValue120(false, 120); f.Frame();
             // A notch up.
@@ -421,7 +421,7 @@ internal static unsafe class InputTests
         t.Run("pointer: axis_discrete before version 8, and the axis value without either", () =>
         {
             var (f, ev) = Pointer();
-            f.Enter(0, 0); f.Frame(); ev.Clear();
+            f.Enter(1, 0, 0); f.Frame(); ev.Clear();
             f.AxisValue(false, 30f); f.AxisDiscrete(false, 2); f.Frame();       // two clicks, v5–7
             f.AxisValue(false, 25f); f.Frame();                                  // a touchpad: px / 10, as GLFW
             Assert.Eq("Scroll 0,-2 @0,0; Scroll 0,-2.5 @0,0", Describe(ev));
@@ -430,7 +430,7 @@ internal static unsafe class InputTests
         t.Run("pointer: both axes of one frame are one scroll; right is negative X, as GLFW", () =>
         {
             var (f, ev) = Pointer();
-            f.Enter(0, 0); f.Frame(); ev.Clear();
+            f.Enter(1, 0, 0); f.Frame(); ev.Clear();
             f.AxisValue(true, 10f); f.AxisValue(false, -20f); f.Frame();
             Assert.Eq("Scroll -1,2 @0,0", Describe(ev));
             ev.Clear();
@@ -441,7 +441,7 @@ internal static unsafe class InputTests
         t.Run("pointer: values in one frame add up; an empty frame says nothing", () =>
         {
             var (f, ev) = Pointer();
-            f.Enter(0, 0); f.Frame(); ev.Clear();
+            f.Enter(1, 0, 0); f.Frame(); ev.Clear();
             f.AxisValue120(false, 60); f.AxisValue120(false, 60); f.AxisValue(false, 15f); f.Frame();
             f.Frame();
             Assert.Eq("Scroll 0,-1 @0,0", Describe(ev));

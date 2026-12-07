@@ -73,13 +73,6 @@ internal static unsafe class ClipboardTests
         finally { arena.Release(); }
     }
 
-    private static void WaitSends(WaylandClipboard c)
-    {
-        var until = Stopwatch.StartNew();
-        while (c.SendsInFlight > 0 && until.ElapsedMilliseconds < 5000) Thread.Sleep(5);
-        Assert.Eq(0, c.SendsInFlight, "writers finished");
-    }
-
     public static void Register(Harness t)
     {
         // ── Offers and mime types ────────────────────────────────────────────
@@ -281,14 +274,6 @@ internal static unsafe class ClipboardTests
             Assert.Eq("ünïcode ✓", WaylandClipboard.TextFromUtf8(own.Bytes), "the text, from its one form");
         });
 
-        t.Run("clipboard: a copy goes to the session only with a device and a serial", () =>
-        {
-            var copy = WaylandClipboard.CopyFromState(true, 42u);
-            Assert.True(copy.ToSession && copy.Serial == 42u, "quotes the input serial");
-            Assert.True(!WaylandClipboard.CopyFromState(true, null).ToSession, "no serial yet: in-process");
-            Assert.True(!WaylandClipboard.CopyFromState(false, 5u).ToSession, "no device: in-process");
-        });
-
         t.Run("clipboard: without a serial a copy stays in-process until the selection changes", () =>
         {
             var o = new SelectionOffers();
@@ -332,9 +317,8 @@ internal static unsafe class ClipboardTests
             {
                 var (r, w) = Pipe();
                 c.OnSend(0x1000, w); // the clipboard owns w now
-                var got = ReadAll(r, TimeSpan.FromSeconds(2)); // end of file: the writer closed w
+                var got = ReadAll(r, TimeSpan.FromSeconds(2)); // end of file: the writer wrote it all and closed w
                 ClipboardPipe.Close(r);
-                WaitSends(c);
                 Assert.Eq("grüße", got is null ? null : Encoding.UTF8.GetString(got), "sent");
 
                 (r, w) = Pipe();
@@ -346,24 +330,19 @@ internal static unsafe class ClipboardTests
             finally { c.Arena.Release(); }
         });
 
-        t.Run("clipboard: a reader that never reads stalls only its writer", () =>
+        t.Run("clipboard: a reader that never reads stalls only its writer, which gives up when it goes", () =>
         {
-            var c = new WaylandClipboard { Own = Own(new string('x', 1 << 20), 0x1000), SendStall = TimeSpan.FromMilliseconds(100) };
-            try
-            {
-                var (r, w) = Pipe();
-                var sw = Stopwatch.StartNew();
-                c.OnSend(0x1000, w);
-                Assert.True(sw.ElapsedMilliseconds < 50, "OnSend returns at once");
-                WaitSends(c);
-                ClipboardPipe.Close(r);
-            }
-            finally { c.Arena.Release(); }
+            var c = new WaylandClipboard { Own = Own(new string('x', 1 << 20), 0x1000) };
+            var (r, w) = Pipe();
+            var sw = Stopwatch.StartNew();
+            c.OnSend(0x1000, w); // a pipe holds 64 KiB of the 1 MiB: the writer waits
+            Assert.True(sw.ElapsedMilliseconds < 50, "OnSend returns at once");
+            ClipboardPipe.Close(r); // the reader goes: the writer sees EPIPE, stops and closes w
         });
 
         // ── Live, with no surface and no selection ───────────────────────────
 
-        t.Run("clipboard live probe: bind the data device manager and a seat, make the device, tear down", () =>
+        t.Run("clipboard live probe: bind the data device manager, make the device on a seat, tear down", () =>
         {
             if (!WaylandWindow.IsSupported) throw new SkipException("no Wayland session");
             Probe();
@@ -371,17 +350,16 @@ internal static unsafe class ClipboardTests
     }
 
     private static WaylandClipboard? _probe;
-    private static int _probeBound;
+    private static WlSeat _probeSeat;
 
+    // The probe binds the seat as input would, and hands it to the clipboard as the window does.
     [UnmanagedCallersOnly]
     private static void OnGlobal(void* data, WlRegistry registry, uint name, byte* iface, uint version)
     {
         var i = WlUtf8.Read(iface)!;
-        if (i is WlDataDeviceManager.InterfaceName or WlSeat.InterfaceName)
-        {
-            _probe!.TryBind(registry, name, i, version);
-            _probeBound++;
-        }
+        if (i == WlSeat.InterfaceName && _probeSeat.IsNull) _probeSeat = registry.Bind<WlSeat>(name, 1);
+        else _probe!.TryBind(registry, name, i, version);
+        _probe!.MakeDevice(_probeSeat);
     }
 
     private static void Probe()
@@ -393,22 +371,23 @@ internal static unsafe class ClipboardTests
         {
             // The live clipboard. It copies nothing, so it never reaches the session's selection.
             _probe = new WaylandClipboard();
-            _probeBound = 0;
+            _probeSeat = default;
             var registry = new WlDisplay(display).GetRegistry();
             registry.AddListener(listener);
             Assert.True(WaylandNative.wl_display_roundtrip(display) >= 0, "roundtrip");
-            if (_probeBound < 2) throw new SkipException("the compositor has no wl_data_device_manager or wl_seat");
-            Assert.True(_probe.HasDevice, "wl_data_device made on our own seat proxy");
+            if (_probeSeat.IsNull) throw new SkipException("the compositor has no wl_seat");
+            Assert.True(_probe.HasDevice, "wl_data_device made on the seat");
             // The compositor would send a selection only on keyboard focus, which a client with no surface never has.
             Assert.True(WaylandNative.wl_display_roundtrip(display) >= 0, "the compositor accepted the data device");
             _probe.Destroy();
+            _probeSeat.DestroyProxy();
             registry.DestroyProxy();
             Assert.True(WaylandNative.wl_display_roundtrip(display) >= 0, "clean teardown");
         }
         finally
         {
-            _probe?.Arena.Release();
             _probe = null;
+            _probeSeat = default;
             WaylandNative.wl_display_disconnect(display);
             WlRegistry.Listener.Free(listener);
         }

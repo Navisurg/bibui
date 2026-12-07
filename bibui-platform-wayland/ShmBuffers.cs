@@ -26,8 +26,8 @@ internal sealed unsafe class ShmBuffer : IDllClassNode<ShmBuffer>
     public WlBuffer Wl;
     public nint Map;
 
-    /// <summary>The pool whose lists it is on: where its release goes.</summary>
-    public BufferPool? Pool;
+    /// <summary>The pool whose node it is, set when the pool hands it out: where its release goes.</summary>
+    public BufferPool Pool = null!;
 
     // The listener's data, so a release names its node. Freed with the pool (FreeNodes).
     private GCHandle _self;
@@ -104,9 +104,9 @@ internal sealed unsafe class ShmBuffer : IDllClassNode<ShmBuffer>
     [UnmanagedCallersOnly]
     private static void OnRelease(void* data, WlBuffer wl)
     {
+        // Only a made buffer has a listener, and only the pool's Acquire hands one out to make.
         var buffer = (ShmBuffer)GCHandle.FromIntPtr((nint)data).Target!;
-        if (buffer.Pool is not { } pool) return;
-        BufferPool.Release(pool, buffer);
-        DestroyDead(pool);
+        BufferPool.Release(buffer.Pool, buffer);
+        DestroyDead(buffer.Pool);
     }
 }
