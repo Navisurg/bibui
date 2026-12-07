@@ -87,6 +87,10 @@ built from the primitives is a widget in that sense.
 
 ## A. Layers and data across boundaries
 
+Where two layers meet, intent crosses as data that the other side interprets
+(A4, A5). When code must call something that has several implementations it
+does not know, it calls a hook (A3), and the hook's call carries data too.
+
 **A1. Dependencies point down. No new cycle between projects or layers.**
 - *Breaks it:* a project reference to a project above; a layer using a type
   from a layer above it; a new pair of layers using each other.
@@ -106,20 +110,27 @@ hold another concern's types because they were convenient to put there.
   which core and the platforms both use.
 - *Advice.* → [Only Downwards Dependent Layer dependencies](architecture.md#only-downwards-dependent-layer-dependencies)
 
-**A3. A layer reaches code it cannot reference only through a hook. Hooks are
-named delegate types, grouped in structs, set up once.** A hook is called only
-through its struct, by the code that holds the struct; it is never passed to a
-function.
-- *Breaks it:* `Func`/`Action` as a hook; a lambda made per frame for a hook;
-  a hook as a lone field instead of in its struct; a function that takes a hook
-  as an argument (see C7).
+**A3. A hook is for calling code whose implementer the caller does not
+know:** platform-independent code reaching what each platform fills in, as
+`OSWindow` does. Hooks only cross layers, never within one. They are named
+delegate types, grouped in a struct, set up once by the implementer. A hook is
+called only through its struct, by the code that holds it; it is never passed
+to a function.
+- *Breaks it:* a hook within a layer, or one whose implementer the caller
+  knows (one implementation, or the same project), for example to let tests
+  swap it; a struct of hooks used as an interface, so each layer or test can
+  implement it; `Func`/`Action` as a hook; a lambda made per frame for a hook;
+  a hook as a lone field instead of in its struct; a hook passed as an argument
+  (see C7).
 - *Known debt:* `Box.Draw` set to a lambda every frame.
 - *Blocking.* → [Layers Are Immediate Mode](architecture.md#layers-are-immediate-mode-and-no-layer-mirrors-anothers-state)
 
 **A4. Information crosses a boundary as a data structure, not through an
 interface.** With data, a side that has nothing to say says nothing (A8). An
 interface makes every implementer answer every member, so a side that cannot
-must pretend or throw.
+must pretend or throw. A hook (A3) is the one kind of call that crosses, and
+its call carries data: what it returns and what it takes are data structures,
+not further calls or objects to call back.
 - *Breaks it:* an interface one side implements and the other calls.
 - *Blocking.* → [Cross Layer Data Flow](architecture.md#cross-layer-data-flow)
 
@@ -467,9 +478,15 @@ returns paths); what the app does next is the app's.
   `Task`-based service API; a service that goes on past the person's part.
 - *Blocking.* → [Desktop services](architecture.md#desktop-services-are-one-project-of-their-own)
 
-**P14. An integration is tested without a real OS:** runtime tests that send
-what a host would, and platform tests against a fake of the OS.
-- *Breaks it:* an integration whose only test needs a real window or a person.
+**P14. A platform is tested on its transformations, without a real OS.**
+Platform tests give the platform's transformations the OS's data (protocol
+events, offers, bytes) and check the bibui data that comes out (`WindowEvent`s,
+what an `OSWindow` call returns). Core and app code are tested with a test
+`OSWindow`. Neither needs a seam inside the platform.
+- *Breaks it:* a fake of the OS's protocol inside a platform that tests swap
+  in, as an interface or a struct of hooks; a test that checks which calls a
+  platform made instead of the data it produced; an integration whose only
+  test needs a real window.
 - *Blocking.* → [What a PR for an integration shows](architecture.md#what-a-pr-for-an-integration-shows)
 
 ## K. bibui-core

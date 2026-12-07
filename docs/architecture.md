@@ -984,9 +984,9 @@ A platform's own OS code is tested separately, against a fake of its OS.
   properties, `InteractionKinds` flags, and the exact meaning of each,
   including its sentinel and what a null hook gives.
 - Tests on both sides, without a real OS: runtime tests that send the
-  `WindowEvent`s a host would and pass the hooks a host would, and platform
-  tests against a fake of the OS (as `tests/wayland-tests` does over its fake
-  wire).
+  `WindowEvent`s a host would through a test `OSWindow`, and platform tests
+  that give the platform's transformations the OS's data and check the bibui
+  data that comes out. A platform has no test seam of its own (rule P14).
 - Which hosts are covered, and what an app sees on the others.
 
 ## bibui-core
