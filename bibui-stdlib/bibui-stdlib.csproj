@@ -3,10 +3,10 @@
   <Import Project="../packaging/PublicPackage.props" />
 
   <!-- bibui-stdlib: the bottom layer. C-style helpers several bibui projects
-       want: the arena, the scratch arena, and the functions intrusive lists
-       need. Depends on nothing in bibui and nothing outside .NET, so any
-       project may reference it. A package since the first package that
-       references it, Bibui.Platform.Wayland. -->
+       want: the arena, the scratch arena, the functions intrusive lists
+       need, and a hash table of node indices. Depends on nothing in bibui and
+       nothing outside .NET, so any project may reference it. A package since
+       the first package that references it, Bibui.Platform.Wayland. -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <AssemblyName>Bibui.Stdlib</AssemblyName>
@@ -18,11 +18,16 @@
     <!-- The arena hands out native memory by pointer; list nodes link by pointer. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <PackageId>Bibui.Stdlib</PackageId>
-    <Description>Bibui.Stdlib, the bottom of bibui's layers: an arena of native memory handed out as spans, a scratch arena per thread for temporary memory, and the functions intrusive lists need, over struct nodes linked by index and sealed class nodes linked by reference. Depends on nothing; no unsafe code is needed to use it.</Description>
-    <PackageTags>$(PackageTags);arena;memory;lists;aot</PackageTags>
+    <Description>Bibui.Stdlib, the bottom of bibui's layers: an arena of native memory handed out as spans, a scratch arena per thread for temporary memory, the functions intrusive lists need (over struct nodes linked by index and sealed class nodes linked by reference), and a hash table from a 64-bit key to a node index, on an arena. Depends on nothing; no unsafe code is needed to use it.</Description>
+    <PackageTags>$(PackageTags);arena;memory;lists;hashtable;aot</PackageTags>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <IsPackable>true</IsPackable>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The table's tests check which keys share a first slot, and its slot count. -->
+    <InternalsVisibleTo Include="stdlib-tests" />
+  </ItemGroup>
 
   <ItemGroup>
     <!-- The licence and the third-party notices travel with the package. -->

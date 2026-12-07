@@ -648,8 +648,8 @@ not a collection wrapped around the nodes. That makes three things easy to see:
 which arena a node lives on, which list it is in, and what happens when it is
 freed: it goes on a free list and the next node of its kind reuses it.
 
-The arena, the scratch arena and the few functions intrusive lists need live in
-`bibui-stdlib`, at the bottom of the layers:
+The arena, the scratch arena, the few functions intrusive lists need and a
+hash table of node indices live in `bibui-stdlib`, at the bottom of the layers:
 
 - `Arena` hands out native memory as spans: `Push<T>(count)` returns a
   `Span<T>` to write into, and `PushSlice<T>(count)` an `ArenaSlice<T>` to keep
@@ -671,6 +671,11 @@ The arena, the scratch arena and the few functions intrusive lists need live in
   through `ISllClassNode<T>` / `IDllClassNode<T>`, so `node.Next.Next` reads
   directly; the same `Sll` and `Dll` functions take them, and
   `Sll.NodeFromFreeList` allocates only when the free list is empty.
+- `NodeHashTable` finds a node by a 64-bit key that is not its index (a hash
+  of content, numbers packed into one): open addressing with linear probing,
+  its slots on the owner's arena, 0 for a key it does not hold. Removed keys
+  leave tombstones, which a rebuild clears: in place through a scratch arena
+  while the keys fit, so keys that come and go push nothing.
 
 None of it needs `unsafe` from the caller (rule M6).
 
