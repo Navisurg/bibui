@@ -12,9 +12,8 @@ namespace Bibui.Platform.Wayland;
 /// the buttons in the order they changed, then at most one
 /// <see cref="WindowEventKind.Scroll"/> carrying both axes.
 ///
-/// <para>A pointer older than version 5 has no frame event; every event is
-/// then a frame of its own, which the input's listener table for such a
-/// pointer says by calling <see cref="Frame"/> after each.</para>
+/// <para>Every pointer has wl_pointer.frame: input takes no seat older than
+/// version 5 (<see cref="WaylandInput.MinSeatVersion"/>).</para>
 ///
 /// <para><b>Scroll units</b> are the Silk host's: GLFW's sign (positive Y is
 /// the wheel turned away from the user — up; positive X is left) and one wheel

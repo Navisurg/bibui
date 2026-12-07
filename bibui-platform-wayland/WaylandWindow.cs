@@ -359,6 +359,8 @@ public sealed unsafe class WaylandWindow : IDisposable
             _decorationManager = default; _wmBase = default; _shm = default; _compositor = default; _registry = default;
             _ackSerial = null;
             UnmapUnshown();
+            _clipboard.Arena.Release();
+            _clipboard.Arena = default;
             if (_self.IsAllocated) _self.Free();
         }
     }
@@ -379,6 +381,7 @@ public sealed unsafe class WaylandWindow : IDisposable
     {
         if (_display == 0) return Events;
         bool haveWork = !wait || _queue.Count > 0 || _configure.HasPending || _closing || ScaleChanged || _redraw;
+        _clipboard.BeginFrame();
         Pump(haveWork ? 0 : -1);
         ApplyConfigure();
         if (ScaleChanged && _configure.EverConfigured) ApplySize(); // moved to an output of another scale
@@ -461,9 +464,6 @@ public sealed unsafe class WaylandWindow : IDisposable
         Cpu.Pixels = _drawing.Pixels;
     }
 
-    // A buffer of the framebuffer's size from the pool, made if the pool hands
-    // it out unmade, while fewer than `most` of that size are busy. The
-    // buffers a resize retired are destroyed first.
     private ShmBuffer? Acquire(BufferPool pool, int most)
     {
         var buffer = pool.Acquire(FramebufferWidth, FramebufferHeight, most);
@@ -472,10 +472,9 @@ public sealed unsafe class WaylandWindow : IDisposable
         return buffer;
     }
 
-    // Memory the size of a frame that is drawn into and not shown: what a renderer
-    // gets when no buffer is free. Mapped the first time it is needed, as an
-    // shm buffer is but private to the process, and mapped again when the
-    // frame's size changes; unmapped with the window. The GC never sees it.
+    // Memory the size of a frame that is drawn into and not shown: what a
+    // renderer gets when no buffer is free. Mapped per frame size, unmapped
+    // with the window; the GC never sees it.
     private nint _unshownMap;
     private nuint _unshownSize;
     private Bibui.Core.Draw.RasterPixels Unshown(int w, int h)
@@ -546,11 +545,9 @@ public sealed unsafe class WaylandWindow : IDisposable
     // ── Buffer size and scale ─────────────────────────────────────────────────
     // The one place the framebuffer is sized. Logical size from the configure,
     // scale from WaylandScaleAndCursor (fractional, else integer, else 1); the
-    // buffer is round(logical × scale) (FramebufferWidth, derived from the two),
-    // drawn at that size and scale (Frame), and presented at the logical size
-    // through the viewport, which is told on every change of either and takes
-    // it with the next commit. A change owes a frame, and the pool retires the
-    // old size's buffers as the compositor releases them.
+    // buffer is round(logical × scale), derived from the two, and presented at
+    // the logical size through the viewport, which is told on every change of
+    // either and takes it with the next commit. A change owes a frame.
 
     private uint _scale120 = SurfaceScale.One;
 
@@ -560,7 +557,6 @@ public sealed unsafe class WaylandWindow : IDisposable
     internal static (int W, int H) FramebufferSize(int logicalW, int logicalH, uint scale120) =>
         (SurfaceScale.Physical(logicalW, scale120), SurfaceScale.Physical(logicalH, scale120));
 
-    /// <summary>The logical size or the wanted scale changed: takes the scale, tells the surface how its buffer maps onto it, and owes a frame.</summary>
     private void ApplySize()
     {
         bool scaleChanged = ScaleChanged;
@@ -612,15 +608,8 @@ public sealed unsafe class WaylandWindow : IDisposable
         }
     }
 
-    /// <summary>What <see cref="WaitFor"/> waits for, besides the window closing.</summary>
-    private enum Until
-    {
-        /// <summary>The last frame's callback, or a configure to answer.</summary>
-        FrameCallback,
-
-        /// <summary>A buffer the compositor has released.</summary>
-        FreeBuffer,
-    }
+    // What WaitFor waits for, besides the window closing: Reached says when.
+    private enum Until { FrameCallback, FreeBuffer }
 
     private bool Reached(Until until) => _closing || until switch
     {

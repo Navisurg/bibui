@@ -83,12 +83,7 @@ internal unsafe interface IWlProxy<TSelf> where TSelf : struct, IWlProxy<TSelf>
 /// <summary>UTF-8, NUL-terminated, in native memory: what a request's string argument is.</summary>
 internal static unsafe class WlUtf8
 {
-    /// <summary>
-    /// <paramref name="s"/> as NUL-terminated UTF-8 pushed on <paramref name="arena"/>,
-    /// for a native call to take; empty for null, which <c>fixed</c> and a
-    /// <c>LibraryImport</c> span both make a null pointer. A request pushes it
-    /// on a scratch arena, so it is freed when the request's scope ends.
-    /// </summary>
+    /// <summary>NUL-terminated; empty for null, which <c>fixed</c> and a <c>LibraryImport</c> span make a null pointer.</summary>
     public static Span<byte> Push(Arena arena, string? s)
     {
         if (s is null) return default;

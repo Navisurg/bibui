@@ -100,23 +100,20 @@ internal static unsafe class ClipboardTests
 
     /// <summary>
     /// Reads <paramref name="fd"/> to end of file as the clipboard does, one
-    /// <see cref="ClipboardPipe.Read"/> at a time on the scratch arena, calling
+    /// <see cref="ClipboardPipe.Read"/> at a time onto an arena of its own, calling
     /// <paramref name="whileWaiting"/> between waits; null when the read fails.
     /// </summary>
     private static byte[]? ReadAll(int fd, TimeSpan timeout, int maxBytes = ClipboardPipe.DefaultMaxBytes, Action? whileWaiting = null)
     {
-        using var scratch = Bibui.Stdlib.Scratch.Begin();
-        var read = ClipboardPipe.BeginRead(fd, timeout, maxBytes);
-        PipeStatus status;
-        while ((status = ClipboardPipe.Read(ref read, scratch.Arena)) == PipeStatus.Waiting) whileWaiting?.Invoke();
-        if (status != PipeStatus.Done) return null;
-        var bytes = new List<byte>();
-        for (var c = read.First; c.Count != 0; c = scratch.Arena.Span(c)[0].Next)
+        var arena = Arena.Create((nuint)maxBytes);
+        try
         {
-            var chunk = scratch.Arena.Span(c)[0];
-            bytes.AddRange(scratch.Arena.Span(chunk.Bytes)[..chunk.Used]);
+            var read = ClipboardPipe.BeginRead(fd, arena, timeout, maxBytes);
+            PipeStatus status;
+            while ((status = ClipboardPipe.Read(ref read, arena)) == PipeStatus.Waiting) whileWaiting?.Invoke();
+            return status == PipeStatus.Done ? arena.Span(ClipboardPipe.Bytes(read, arena)).ToArray() : null;
         }
-        return bytes.ToArray();
+        finally { arena.Release(); }
     }
 
     private static void WaitSends(WaylandClipboard c)

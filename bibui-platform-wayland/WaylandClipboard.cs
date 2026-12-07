@@ -24,8 +24,7 @@ internal sealed class SelectionOffer : IDllClassNode<SelectionOffer>
     // Where PasteMime is in SelectionOffers.TextMimes: a later mime replaces it only when better.
     public int PasteRank;
 
-    // This node, as its wl_data_offer listener's data, so its events name it
-    // without a search. Made once per node, freed with the clipboard.
+    // The listener's data, so the offer's events name the node. Freed with the clipboard.
     public GCHandle Self;
 }
 
@@ -57,7 +56,6 @@ internal sealed class SelectionOffers
     /// <summary>The drag-and-drop offer, or null. Never pasted from.</summary>
     public SelectionOffer? Drag;
 
-    /// <summary>A new offer, alive, listing nothing yet.</summary>
     public SelectionOffer Introduced(nint handle)
     {
         var offer = Sll.NodeFromFreeList(ref Unused);
@@ -102,7 +100,6 @@ internal sealed class SelectionOffers
         Drag = null;
     }
 
-    /// <summary>Every offer dies: teardown.</summary>
     public void Clear()
     {
         while (AliveFirst is { } o) Die(o);
@@ -119,8 +116,6 @@ internal sealed class SelectionOffers
     }
 }
 
-// What the clipboard asks of the protocol, by proxy handle. Each is a hook in
-// ClipboardWire.
 internal delegate nint CreateSourceHook(ReadOnlySpan<string> mimes);
 internal delegate void SetSelectionHook(nint source, uint serial);
 internal delegate void DestroySourceHook(nint source);
@@ -130,24 +125,19 @@ internal delegate void FlushHook();
 internal delegate void DispatchHook();
 
 /// <summary>
-/// The requests <see cref="WaylandClipboard"/> sends, as hooks set up once. The
-/// live ones speak wl_data_device (the clipboard's own, and the window's flush
-/// and dispatch); a test sets its own, so nothing it does reaches the session's
-/// real selection. A hook left null does nothing: a create without one makes no
-/// source (0).
+/// The requests <see cref="WaylandClipboard"/> sends, by proxy handle, as hooks
+/// set up once: the live ones by the clipboard and the window, a fake by a
+/// test, so no test reaches the session's selection. A null hook does nothing.
 /// </summary>
 internal struct ClipboardWire
 {
-    /// <summary>A new wl_data_source offering the mimes, listened on.</summary>
     public CreateSourceHook? CreateSource;
     public SetSelectionHook? SetSelection;
     public DestroySourceHook? DestroySource;
 
-    /// <summary>wl_data_offer.receive: asks the offer's owner to write the mime into the fd.</summary>
     public ReceiveHook? Receive;
     public DestroyOfferHook? DestroyOffer;
 
-    /// <summary>Sends what is queued to the compositor.</summary>
     public FlushHook? Flush;
 
     /// <summary>Dispatches what has arrived, without waiting: a paste's wait keeps answering pings.</summary>
@@ -165,7 +155,7 @@ internal struct ClipboardWire
 /// non-blocking fd with a stall bound, so a slow or absent reader never
 /// touches the frame loop. The text is encoded once, at copy.</item>
 /// <item><b>Paste</b> reads the current selection's offer through a pipe:
-/// <c>receive</c>, flush, then read onto the scratch arena with
+/// <c>receive</c>, flush, then read onto <see cref="Arena"/> with
 /// <see cref="PasteTimeout"/>, dispatching the display between waits. The API
 /// is synchronous; this is the bound.</item>
 /// <item><b>Our own selection</b>: while our source is the selection (not yet
@@ -193,6 +183,15 @@ internal sealed unsafe class WaylandClipboard
 
     /// <summary>True once a data device exists to copy and paste through.</summary>
     public bool HasDevice;
+
+    /// <summary>
+    /// Where a paste's bytes are read to, one run, until they are a string:
+    /// the clipboard's own, so nothing else pushes onto it during a read. Room
+    /// for the largest paste (<see cref="ClipboardPipe.DefaultMaxBytes"/>),
+    /// emptied as each frame begins (<see cref="BeginFrame"/>); the window
+    /// releases it. Its pages are committed as a paste touches them, and stay.
+    /// </summary>
+    public Arena Arena = Arena.Create(ClipboardPipe.DefaultMaxBytes);
 
     private readonly SelectionOffers _offers = new();
 
@@ -245,6 +244,9 @@ internal sealed unsafe class WaylandClipboard
     }
 
     internal SelectionOffers Offers => _offers;
+
+    /// <summary>A frame begins: the last frame's pastes are strings by now.</summary>
+    public void BeginFrame() => Arena.PopTo(0);
 
     /// <summary>True while the selection is the text we copied.</summary>
     public bool OwnsSelection => _ownText is not null;
@@ -304,14 +306,10 @@ internal sealed unsafe class WaylandClipboard
             ClipboardPipe.Close(writeFd);
             writeFd = -1;
 
-            // The text's bytes live on the scratch arena until they are a string.
-            using var scratch = Scratch.Begin();
-            // The limit leaves the chunks' own room (under 1%) and a chunk's slack free.
-            long room = (long)(scratch.Arena.Capacity - scratch.Arena.Pos);
-            var read = ClipboardPipe.BeginRead(readFd, PasteTimeout, (int)Math.Clamp(room - room / 64 - (1 << 15), 0, ClipboardPipe.DefaultMaxBytes));
+            var read = ClipboardPipe.BeginRead(readFd, Arena, PasteTimeout, (int)(Arena.Capacity - Arena.Pos));
             PipeStatus status;
-            while ((status = ClipboardPipe.Read(ref read, scratch.Arena)) == PipeStatus.Waiting) Wire.Dispatch?.Invoke();
-            return status == PipeStatus.Done ? ClipboardPipe.TextFrom(read, scratch.Arena) : "";
+            while ((status = ClipboardPipe.Read(ref read, Arena)) == PipeStatus.Waiting) Wire.Dispatch?.Invoke();
+            return status == PipeStatus.Done ? Encoding.UTF8.GetString(Arena.Span(ClipboardPipe.Bytes(read, Arena))) : "";
         }
         finally
         {
@@ -514,67 +512,55 @@ internal sealed unsafe class WaylandClipboard
         return data == null ? null : GCHandle.FromIntPtr((nint)data).Target as SelectionOffer;
     }
 
-    private static void Failed(Exception e) => Debug.WriteLine($"bibui: clipboard event failed: {e}");
-
-    [UnmanagedCallersOnly]
-    private static void OnDeviceDataOffer(void* data, WlDataDevice device, WlDataOffer offer)
+    // A failure here is the clipboard's alone: it is traced, not thrown into
+    // libwayland. The bodies are static lambdas given their arguments, so
+    // nothing is allocated per event.
+    private static void Guard<T>(void* data, T args, Action<WaylandClipboard, T> body)
     {
-        // Listened on at once, with its node as the data: its mime types follow straight after.
-        try
+        try { body(Of(data), args); }
+        catch (Exception e) { Debug.WriteLine($"bibui: clipboard event failed: {e}"); }
+    }
+
+    // An offer is listened on at once, with its node as the data: its mime types follow straight after.
+    [UnmanagedCallersOnly]
+    private static void OnDeviceDataOffer(void* data, WlDataDevice device, WlDataOffer offer) =>
+        Guard(data, offer, static (c, offer) =>
         {
-            var node = Of(data).OnDataOffer(offer.Handle);
+            var node = c.OnDataOffer(offer.Handle);
             if (!node.Self.IsAllocated) node.Self = GCHandle.Alloc(node);
             offer.AddListener(OfferListener, (void*)GCHandle.ToIntPtr(node.Self));
-        }
-        catch (Exception e) { Failed(e); }
-    }
+        });
 
     [UnmanagedCallersOnly]
     private static void OnOfferOffer(void* data, WlDataOffer offer, byte* mime)
     {
-        var m = WlUtf8.Read(mime);
-        if (m is null) return;
-        try { OnOfferMime((SelectionOffer)GCHandle.FromIntPtr((nint)data).Target!, m); }
-        catch (Exception e) { Failed(e); }
+        if (WlUtf8.Read(mime) is { } m) OnOfferMime((SelectionOffer)GCHandle.FromIntPtr((nint)data).Target!, m);
     }
 
     [UnmanagedCallersOnly]
-    private static void OnDeviceSelection(void* data, WlDataDevice device, WlDataOffer offer)
-    {
-        try { Of(data).OnSelection(OfferOf(offer)); }
-        catch (Exception e) { Failed(e); }
-    }
+    private static void OnDeviceSelection(void* data, WlDataDevice device, WlDataOffer offer) =>
+        Guard(data, OfferOf(offer), static (c, offer) => c.OnSelection(offer));
 
     [UnmanagedCallersOnly]
-    private static void OnDeviceEnter(void* data, WlDataDevice device, uint serial, WlSurface surface, WlFixed x, WlFixed y, WlDataOffer offer)
-    {
-        try { Of(data).OnEnter(OfferOf(offer)); }
-        catch (Exception e) { Failed(e); }
-    }
+    private static void OnDeviceEnter(void* data, WlDataDevice device, uint serial, WlSurface surface, WlFixed x, WlFixed y, WlDataOffer offer) =>
+        Guard(data, OfferOf(offer), static (c, offer) => c.OnEnter(offer));
 
     [UnmanagedCallersOnly]
-    private static void OnDeviceLeave(void* data, WlDataDevice device)
-    {
-        try { Of(data).OnLeave(); }
-        catch (Exception e) { Failed(e); }
-    }
+    private static void OnDeviceLeave(void* data, WlDataDevice device) => Guard(data, 0, static (c, _) => c.OnLeave());
 
+    // The fd is ours: OnSend closes it, or hands it to the thread that does; on a failure it is closed here.
     [UnmanagedCallersOnly]
     private static void OnSourceSend(void* data, WlDataSource source, byte* mime, int fd)
     {
-        var m = WlUtf8.Read(mime) ?? "";
-        try { Of(data).OnSend(source.Handle, m, fd); }
+        try { Of(data).OnSend(source.Handle, WlUtf8.Read(mime) ?? "", fd); }
         catch (Exception e)
         {
-            Failed(e);
+            Debug.WriteLine($"bibui: clipboard send failed: {e}");
             ClipboardPipe.Close(fd);
         }
     }
 
     [UnmanagedCallersOnly]
-    private static void OnSourceCancelled(void* data, WlDataSource source)
-    {
-        try { Of(data).OnCancelled(source.Handle); }
-        catch (Exception e) { Failed(e); }
-    }
+    private static void OnSourceCancelled(void* data, WlDataSource source) =>
+        Guard(data, source.Handle, static (c, source) => c.OnCancelled(source));
 }

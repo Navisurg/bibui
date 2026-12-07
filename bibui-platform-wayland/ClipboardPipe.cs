@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Text;
 using Bibui.Stdlib;
 
 namespace Bibui.Platform.Wayland;
@@ -11,7 +10,7 @@ internal enum PipeStatus
     /// <summary>Nothing arrived within a slice: the caller does its waiting work and reads again.</summary>
     Waiting,
 
-    /// <summary>End of file: every byte is in the read's chunks (<see cref="ClipboardPipe.TextFrom"/>).</summary>
+    /// <summary>End of file: every byte is in <see cref="ClipboardPipe.Bytes"/>.</summary>
     Done,
 
     /// <summary>Timed out, grew past its limit, or the read failed.</summary>
@@ -19,26 +18,10 @@ internal enum PipeStatus
 }
 
 /// <summary>
-/// Bytes a <see cref="PipeRead"/> has read, a chunk at a time: a node on the
-/// arena, linked to the next by its slice (empty: none).
-/// </summary>
-internal struct PipeChunk
-{
-    public ArenaSlice<byte> Bytes;
-    public int Used;
-    public ArenaSlice<PipeChunk> Next;
-}
-
-/// <summary>
-/// A read of a pipe to end of file, a slice of waiting at a time, into chunks
-/// pushed on an arena: the bytes are the list from <see cref="First"/> to
-/// <see cref="Last"/>, and live until the arena is popped back past them. Made
-/// by <see cref="ClipboardPipe.BeginRead"/>.
-///
-/// <para>Chunks, not one run of bytes: <c>bibui-stdlib</c>'s arena has no way
-/// to grow its last push, and pushing a larger copy each time it fills would
-/// take up to twice the room, so a 64 MiB paste would not fit the scratch
-/// arena.</para>
+/// A read of a pipe to end of file, a slice of waiting at a time, onto an
+/// arena nothing else pushes onto while it runs: its bytes are everything
+/// pushed since <see cref="Start"/>, one run, since consecutive byte pushes are
+/// contiguous. Made by <see cref="ClipboardPipe.BeginRead"/>.
 /// </summary>
 internal struct PipeRead
 {
@@ -46,8 +29,7 @@ internal struct PipeRead
     public long Deadline;   // Stopwatch timestamp
     public int MaxBytes;
     public int SliceMs;
-    public ArenaSlice<PipeChunk> First, Last;
-    public int Length;
+    public nuint Start;     // the arena's position when the read began
 }
 
 /// <summary>
@@ -60,9 +42,6 @@ internal struct PipeRead
 /// <para>A read is a step function (<see cref="Read"/>) the caller loops on,
 /// doing its own waiting work (the window dispatches its display) between
 /// steps, rather than a callback handed down.</para>
-///
-/// <para>Its P/Invokes live here rather than in <see cref="Libc"/>, so the
-/// clipboard's edits stay in its own files.</para>
 /// </summary>
 internal static unsafe partial class ClipboardPipe
 {
@@ -78,12 +57,11 @@ internal static unsafe partial class ClipboardPipe
     private const int O_CLOEXEC = 0x80000, O_NONBLOCK = 0x800;
     private const int F_GETFL = 3, F_SETFL = 4;
     private const short POLLERR = 8, POLLHUP = 0x10;
-    public const int EPIPE = 32;
 
     /// <summary>The most a paste reads before giving up on it: 64 MiB.</summary>
     public const int DefaultMaxBytes = 64 << 20;
 
-    // The bytes in a chunk.
+    // The most one read pushes.
     private const int Chunk = 16 * 1024;
 
     /// <summary>
@@ -115,27 +93,17 @@ internal static unsafe partial class ClipboardPipe
         if (fd >= 0) Libc.close(fd);
     }
 
-    /// <summary>
-    /// A read of <paramref name="fd"/> to end of file, which fails when it
-    /// takes longer than <paramref name="timeout"/> in all or grows past
-    /// <paramref name="maxBytes"/>. Each <see cref="Read"/> waits at most
-    /// <paramref name="sliceMs"/>. The read does not close <paramref name="fd"/>.
-    /// </summary>
-    public static PipeRead BeginRead(int fd, TimeSpan timeout, int maxBytes = DefaultMaxBytes, int sliceMs = 10) => new()
+    /// <summary>Fails past <paramref name="timeout"/> in all or <paramref name="maxBytes"/>; does not close <paramref name="fd"/>.</summary>
+    public static PipeRead BeginRead(int fd, Arena arena, TimeSpan timeout, int maxBytes = DefaultMaxBytes, int sliceMs = 10) => new()
     {
         Fd = fd,
         Deadline = Stopwatch.GetTimestamp() + (long)(timeout.TotalSeconds * Stopwatch.Frequency),
         MaxBytes = maxBytes,
         SliceMs = sliceMs,
+        Start = arena.Pos,
     };
 
-    /// <summary>
-    /// Reads what has arrived into <paramref name="read"/>'s last chunk, or a
-    /// new one pushed on <paramref name="arena"/>: <see cref="PipeStatus.Done"/>
-    /// at end of file, <see cref="PipeStatus.Waiting"/> when a slice passed with
-    /// nothing to read, <see cref="PipeStatus.Failed"/> on timeout, past the
-    /// limit, or on an error.
-    /// </summary>
+    /// <summary>Reads what has arrived onto <paramref name="arena"/>, after the bytes read before.</summary>
     public static PipeStatus Read(ref PipeRead read, Arena arena)
     {
         Span<byte> probe = stackalloc byte[1];
@@ -154,17 +122,14 @@ internal static unsafe partial class ClipboardPipe
             if (n == 0 || (pfd.Revents & (Libc.POLLIN | POLLHUP | POLLERR)) == 0) return PipeStatus.Waiting;
 
             // Readable: a pipe's read returns what is there without blocking.
-            // At the limit, one byte more is read onto the stack, to tell end
-            // of file from too much.
-            Span<byte> into = probe;
-            if (read.Length < read.MaxBytes)
-            {
-                if (read.Last.Count == 0 || arena.Span(read.Last)[0].Used == Chunk) PushChunk(ref read, arena);
-                ref var last = ref arena.Span(read.Last)[0];
-                into = arena.Span(last.Bytes)[last.Used..];
-                if (into.Length > read.MaxBytes - read.Length) into = into[..(read.MaxBytes - read.Length)];
-            }
+            // Room for it is pushed, and what the read leaves unfilled popped
+            // again. At the limit, one byte more is read onto the stack, to
+            // tell end of file from too much.
+            nuint pos = arena.Pos;
+            int room = Math.Min(Chunk, read.MaxBytes - (int)(pos - read.Start));
+            Span<byte> into = room > 0 ? arena.Push<byte>(room) : probe;
             nint got = ReadInto(read.Fd, into, (nuint)into.Length);
+            if (room > 0) arena.PopTo(pos + (nuint)Math.Max(got, 0));
             if (got < 0)
             {
                 int errno = Libc.Errno;
@@ -172,45 +137,11 @@ internal static unsafe partial class ClipboardPipe
                 return PipeStatus.Failed;
             }
             if (got == 0) return PipeStatus.Done; // end of file: the source closed its end
-            if (read.Length == read.MaxBytes) return PipeStatus.Failed;
-            arena.Span(read.Last)[0].Used += (int)got;
-            read.Length += (int)got;
+            if (room == 0) return PipeStatus.Failed;
         }
     }
 
-    private static void PushChunk(ref PipeRead read, Arena arena)
-    {
-        var node = arena.PushSlice<PipeChunk>(1);
-        arena.Span(node)[0].Bytes = arena.PushSlice<byte>(Chunk);
-        if (read.Last.Count == 0) read.First = node;
-        else arena.Span(read.Last)[0].Next = node;
-        read.Last = node;
-    }
-
-    /// <summary>
-    /// The UTF-8 text <paramref name="read"/> has read onto <paramref name="arena"/>,
-    /// decoded across its chunks as one run of bytes would be.
-    /// </summary>
-    public static string TextFrom(in PipeRead read, Arena arena)
-    {
-        var decoder = Encoding.UTF8.GetDecoder();
-        int chars = 0;
-        for (var c = read.First; c.Count != 0; c = arena.Span(c)[0].Next)
-        {
-            ref var chunk = ref arena.Span(c)[0];
-            chars += decoder.GetCharCount(arena.Span(chunk.Bytes)[..chunk.Used], flush: chunk.Next.Count == 0);
-        }
-        decoder.Reset();
-        return string.Create(chars, (read.First, arena, decoder), static (text, s) =>
-        {
-            for (var c = s.First; c.Count != 0; c = s.arena.Span(c)[0].Next)
-            {
-                ref var chunk = ref s.arena.Span(c)[0];
-                int n = s.decoder.GetChars(s.arena.Span(chunk.Bytes)[..chunk.Used], text, flush: chunk.Next.Count == 0);
-                text = text[n..];
-            }
-        });
-    }
+    public static ArenaSlice<byte> Bytes(in PipeRead read, Arena arena) => arena.BytesSince(read.Start);
 
     /// <summary>
     /// Writes all of <paramref name="data"/> to <paramref name="fd"/>, which is

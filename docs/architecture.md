@@ -242,8 +242,9 @@ itself, so it has two:
   - The clipboard's offers are nodes too (`SelectionOffers`: alive, dead,
     unused), each holding the best text type it lists; the selection's
     becomes what to paste. The clipboard's requests go through one hook
-    struct (`ClipboardWire`), which tests fill with a fake, and a paste is
-    read onto the scratch arena in chunks.
+    struct (`ClipboardWire`), which tests fill with a fake. A paste is read
+    onto an arena of the clipboard's own, a push per `read`, and is one run of
+    bytes (`Arena.BytesSince`); the arena is emptied as each frame begins.
 
   Each of those is tested without a compositor in `tests/wayland-tests`.
 
@@ -575,7 +576,9 @@ The arena, the scratch arena and the few functions intrusive lists need live in
 
 - `Arena` hands out native memory as spans: `Push<T>(count)` returns a
   `Span<T>` to write into, and `PushSlice<T>(count)` an `ArenaSlice<T>` to keep
-  in a field and turn back into a span with `arena.Span(slice)`. A native call
+  in a field and turn back into a span with `arena.Span(slice)`.
+  `BytesSince(pos)` is everything pushed since a position, as one slice:
+  bytes pushed a piece at a time are contiguous. A native call
   takes the span, or a `ref T`, through `LibraryImport`, which pins nothing
   (the memory never moves) and makes the pointer itself.
 - `Scratch` is a `using` scope on the thread's scratch arena.

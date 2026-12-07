@@ -45,14 +45,12 @@ internal sealed class Output : IDllClassNode<Output>
 
     public WlOutput Wl;
 
-    /// <summary>The registry name it was bound by, which its removal names.</summary>
-    public uint Name;
+    public uint Name; // the registry's, which a global's removal names
 
     public int Scale;
     public int RefreshMilliHz;
 
-    // This node, as its wl_output listener's data, and what a surface's
-    // enter and leave name (the proxy's user data). Made once per node.
+    // The listener's data, so a surface's enter and leave name the node.
     public GCHandle Self;
 }
 
@@ -86,7 +84,6 @@ internal sealed class ScaleState
     public void OnFractional(uint scale120) => _fractional = scale120 > 0 ? scale120 : null;
     public void OnPreferredBufferScale(int factor) => _preferredBuffer = factor > 0 ? factor : null;
 
-    /// <summary>A new output, which the surface is not on yet.</summary>
     public Output AddOutput(WlOutput wl, uint name)
     {
         var output = Sll.NodeFromFreeList(ref Unused);
@@ -131,7 +128,6 @@ internal sealed class ScaleState
         Sll.Push(ref Unused, output);
     }
 
-    /// <summary>The output bound by registry name <paramref name="name"/>, or null.</summary>
     public Output? OutputNamed(uint name)
     {
         foreach (var o in Sll.Each(EnteredFirst)) if (o.Name == name) return o;
@@ -378,7 +374,6 @@ internal sealed unsafe class WaylandScaleAndCursor
         }
     }
 
-    /// <summary>Binds <paramref name="iface"/> if it is one of scale's or the cursor's. True when it did.</summary>
     public bool TryBind(WlRegistry registry, uint name, string iface, uint version)
     {
         switch (iface)
@@ -401,7 +396,6 @@ internal sealed unsafe class WaylandScaleAndCursor
         return false;
     }
 
-    /// <summary>A global went away: an output unplugged.</summary>
     public void OnGlobalRemove(uint name)
     {
         if (State.OutputNamed(name) is not { } output) return;
@@ -616,8 +610,7 @@ internal sealed unsafe class WaylandScaleAndCursor
         if (OutputOf(output) is { } o) Self(data).State.OnLeave(o);
     }
 
-    // The node a wl_output names: its listener's data, which is the proxy's
-    // user data. Null for an output we did not bind (one too old to listen on).
+    // Null for an output we did not bind (one too old to listen on).
     private static Output? OutputOf(WlOutput output)
     {
         if (output.IsNull) return null;

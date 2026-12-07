@@ -10,43 +10,33 @@ namespace Bibui.Platform.Wayland;
 /// lies, so a frame is drawn where it is presented from — no copy. BGRA8888
 /// premultiplied is wl_shm's ARGB8888 on a little-endian machine.
 ///
-/// <para>A node of a <see cref="BufferPool"/>: which of the pool's lists it is
-/// on is its state (free, busy, dead, unused). The pool gives it its size;
-/// <see cref="Make"/> gives it memory and a protocol object, a memfd of its own
-/// shared with the compositor as a one-buffer wl_shm_pool, so a buffer retired
-/// by a resize frees its memory on its own release without moving any other;
-/// <see cref="Destroy"/> takes both away again, and the node is reused.</para>
+/// <para>A node of a <see cref="BufferPool"/>, whose list is its state. The
+/// pool gives it its size; <see cref="Make"/> gives it a memfd of its own,
+/// shared as a one-buffer wl_shm_pool, so a buffer retired by a resize frees
+/// its memory on its own release without moving any other.</para>
 /// </summary>
 internal sealed unsafe class ShmBuffer : IDllClassNode<ShmBuffer>
 {
     public ShmBuffer? Next { get; set; }
     public ShmBuffer? Prev { get; set; }
 
-    /// <summary>The size the pool handed it out at.</summary>
     public int Width, Height;
 
-    /// <summary>The protocol object and the mapped memory: null and 0 until <see cref="Make"/>, and again after <see cref="Destroy"/>.</summary>
+    /// <summary>Null and 0 until <see cref="Make"/>, and again after <see cref="Destroy"/>.</summary>
     public WlBuffer Wl;
     public nint Map;
 
     /// <summary>The pool whose lists it is on: where its release goes.</summary>
     public BufferPool? Pool;
 
-    // This node, as the data of its wl_buffer's listener, so a release names
-    // its node without a search. Made the first time the node is made, freed
-    // with the pool (FreeNodes).
+    // The listener's data, so a release names its node. Freed with the pool (FreeNodes).
     private GCHandle _self;
 
     public nuint Size => (nuint)Width * (nuint)Height * 4;
 
-    /// <summary>The mapped memory, as a renderer draws into it.</summary>
     public RasterPixels Pixels => new(Map, Width, Height, Width * 4);
 
-    /// <summary>
-    /// Gives <paramref name="buffer"/> memory of its size on <paramref name="shm"/>
-    /// and a wl_buffer whose release returns it to its pool. Throws when the OS
-    /// refuses the memory: a failure at the process's boundary.
-    /// </summary>
+    /// <summary>Throws when the OS refuses the memory: a failure at the process's boundary.</summary>
     public static void Make(ShmBuffer buffer, WlShm shm)
     {
         int stride = buffer.Width * 4;
@@ -81,7 +71,6 @@ internal sealed unsafe class ShmBuffer : IDllClassNode<ShmBuffer>
         }
     }
 
-    /// <summary>Destroys the protocol object and unmaps the memory; the node keeps nothing. Nothing for a node never made.</summary>
     public static void Destroy(ShmBuffer buffer)
     {
         if (!buffer.Wl.IsNull) buffer.Wl.Destroy();
@@ -90,7 +79,6 @@ internal sealed unsafe class ShmBuffer : IDllClassNode<ShmBuffer>
         buffer.Map = 0;
     }
 
-    /// <summary>Destroys every buffer on <paramref name="pool"/>'s dead list, and keeps its node for reuse.</summary>
     public static void DestroyDead(BufferPool pool)
     {
         while (Sll.Pop(ref pool.Dead) is { } dead)
@@ -100,11 +88,7 @@ internal sealed unsafe class ShmBuffer : IDllClassNode<ShmBuffer>
         }
     }
 
-    /// <summary>
-    /// The pool is going: frees what its nodes hold of their own. Call after
-    /// <see cref="BufferPool.Clear"/> and <see cref="DestroyDead"/>, when every
-    /// node is unused.
-    /// </summary>
+    /// <summary>The pool is going. After <see cref="BufferPool.Clear"/> and <see cref="DestroyDead"/>: every node is unused.</summary>
     public static void FreeNodes(BufferPool pool)
     {
         foreach (var node in Sll.Each(pool.Unused))
@@ -112,11 +96,8 @@ internal sealed unsafe class ShmBuffer : IDllClassNode<ShmBuffer>
         pool.Unused = null;
     }
 
-    // ── The release listener ─────────────────────────────────────────────────
-    // On the loop thread, inside dispatch. A release moves the buffer back to
-    // free, or to dead when it is of an old size, which is destroyed at once:
-    // destroying a buffer the compositor may still read is undefined, and it
-    // has just said it no longer does.
+    // A retired buffer dies on its release, at once: the compositor has just
+    // said it no longer reads it.
 
     private static readonly WlBuffer.Listener* ReleaseListener = WlBuffer.Listener.Create(new() { Release = &OnRelease });
 

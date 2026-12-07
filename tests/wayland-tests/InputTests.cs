@@ -447,15 +447,13 @@ internal static unsafe class InputTests
             Assert.Eq("Scroll 0,-1 @0,0", Describe(ev));
         });
 
-        t.Run("pointer: before version 5 every event is its own frame", () =>
+        t.Run("input: a seat older than version 5 (no wl_pointer.frame) is refused at bind", () =>
         {
-            // As the listener table for an old pointer calls it: each event, then its frame.
-            var (f, ev) = Pointer();
-            f.Enter(1, 2); f.Frame();
-            f.Motion(3, 4); f.Frame();
-            f.Button(BTN_LEFT, true); f.Frame();
-            f.AxisValue(false, 10f); f.Frame();
-            Assert.Eq("MouseMove 1,2; MouseMove 3,4; MouseDown Left 3,4; Scroll 0,-1 @3,4", Describe(ev));
+            Assert.Eq(5u, WaylandInput.MinSeatVersion, "wl_pointer.frame's version");
+            Assert.Eq(5u, WaylandInput.SeatVersionFor(5), "5 is taken");
+            Assert.Eq(WaylandInput.SeatVersion, WaylandInput.SeatVersionFor(10), "capped at the highest asked for");
+            var e = Assert.Throws<InvalidOperationException>(() => WaylandInput.SeatVersionFor(4));
+            Assert.Contains(e.Message, "wl_seat version 4");
         });
     }
 

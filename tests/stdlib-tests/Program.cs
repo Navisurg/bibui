@@ -92,6 +92,21 @@ Run("PopTo frees what came after, and the next push reuses it, zeroed", () =>
     arena.Release();
 });
 
+Run("BytesSince: bytes pushed a piece at a time are one slice", () =>
+{
+    var arena = Arena.Create(4096);
+    arena.Push<long>(1);
+    nuint mark = arena.Pos;
+    "abc"u8.CopyTo(arena.Push<byte>(3));
+    "de"u8.CopyTo(arena.Push<byte>(2));
+    var all = arena.BytesSince(mark);
+    Eq(5, all.Count, "count");
+    Eq(mark, all.Offset, "offset");
+    Eq("abcde", System.Text.Encoding.ASCII.GetString(arena.Span(all)), "the pieces, in order");
+    Eq(0, arena.BytesSince(arena.Pos).Count, "nothing since now");
+    arena.Release();
+});
+
 Run("PopTo a position at Pos changes nothing; PopTo(0) frees everything", () =>
 {
     var arena = Arena.Create(4096);

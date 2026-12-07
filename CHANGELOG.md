@@ -8,7 +8,8 @@ All notable changes to bibui are recorded here. The format is based on
 
 ### Added
 
-- **`Bibui.Stdlib`**, a package of its own: the arena (`Arena`, `ArenaSlice<T>`),
+- **`Bibui.Stdlib`**, a package of its own: the arena (`Arena`, `ArenaSlice<T>`,
+  and `Arena.BytesSince`, the bytes pushed since a position as one slice),
   the thread's scratch arena (`Scratch`), and the functions intrusive lists
   need (`Sll`, `Dll`, over struct nodes linked by index and sealed class nodes
   linked by reference). It depends on nothing. `Bibui.Platform.Wayland` now
@@ -79,6 +80,10 @@ All notable changes to bibui are recorded here. The format is based on
   hands to native code comes from `Bibui.Stdlib`'s arenas instead of an
   allocation per call, and a steady frame allocates no managed memory in the
   platform (a closure per frame and one per buffer release are gone).
+- **Breaking:** the Wayland window needs a compositor that offers `wl_seat`
+  version 5 or later (`wl_pointer.frame`, from 2016). With an older one,
+  `WaylandWindow.Open` throws an exception that says so, rather than reporting
+  pointer events one at a time.
 
 ### Removed
 
