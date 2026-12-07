@@ -82,11 +82,13 @@ public sealed record WaylandHostOptions
 /// <list type="bullet">
 /// <item><b>Drawing</b>: <see cref="Gl"/> is the window's GL framebuffer, on
 /// an EGL context made with the window (<see cref="EglWindow"/>). A renderer
-/// bound to it draws there between <see cref="BeginDraw"/> (the context
-/// current, the framebuffer its size now) and <see cref="EndDraw"/> (the
-/// swap, which attaches the driver's buffer and commits). A renderer that
-/// draws on the CPU draws into <c>Bibui.Gl</c>'s <c>GlCpuFramebuffer</c>,
-/// which shows its memory on <see cref="Gl"/> as one texture.</item>
+/// bound to it draws there between <see cref="BeginDraw"/> and
+/// <see cref="EndDraw"/> (the swap, which attaches the driver's buffer and
+/// commits). The context is current on the loop's thread from <c>Open</c> on,
+/// and <see cref="Gl"/> is sized when the window's size or scale changes. A
+/// renderer that draws on the CPU draws into <c>Bibui.Gl</c>'s
+/// <c>GlCpuFramebuffer</c>, which shows its memory on <see cref="Gl"/> as one
+/// texture.</item>
 /// <item><b>Pacing</b>: <see cref="GetEvents"/> without waiting waits for the
 /// previous frame's callback, so the compositor sets the frame rate, as vsync
 /// would (<see cref="PacesFrames"/>). The swap interval is 0, so the swap
@@ -398,7 +400,7 @@ public sealed unsafe class WaylandWindow : IDisposable
         Gl.GetProcAddress = EglWindow.Loader();
         Gl.Framebuffer = 0;
         Gl.StencilBits = 0;
-        (Gl.Width, Gl.Height) = (_egl.Width, _egl.Height);
+        (Gl.Width, Gl.Height) = (FramebufferWidth, FramebufferHeight);
     }
 
     /// <summary>Destroys the window and disconnects from the compositor.</summary>
@@ -432,6 +434,7 @@ public sealed unsafe class WaylandWindow : IDisposable
         {
             _display = 0;
             _egl = default;
+            _swapError = 0;
             (Gl.GetProcAddress, Gl.Width, Gl.Height) = (0, 0, 0);
             // Text copied without a connection is the clipboard's; with one, the worker's until it stops.
             _clipboard.Disown();
@@ -466,6 +469,12 @@ public sealed unsafe class WaylandWindow : IDisposable
     public List<WindowEvent> GetEvents(bool wait)
     {
         if (_display == 0) return Events;
+        if (_swapError != 0)
+        {
+            int error = _swapError;
+            _swapError = 0;
+            throw new InvalidOperationException($"eglSwapBuffers failed: EGL error 0x{error:X4}. Nothing was shown.");
+        }
         bool haveWork = !wait || _queue.Count > 0 || _configure.HasPending || _closing || ScaleChanged || _redraw;
         _clipboard.BeginFrame();
         Pump(haveWork ? 0 : -1);
@@ -529,11 +538,12 @@ public sealed unsafe class WaylandWindow : IDisposable
     /// Shows what was drawn into <see cref="Gl"/>: acks a configure, asks for
     /// the next frame callback, and swaps, which attaches the driver's buffer,
     /// damages it and commits the surface with all of that. Nothing without
-    /// EGL (closed, or never opened).
+    /// EGL (closed, or never opened), and nothing once the window is closing:
+    /// a closing frame is drawn and not shown, as with the shm buffers.
     /// </summary>
     internal void Present()
     {
-        if (_display == 0 || _egl.Surface == 0) return;
+        if (_display == 0 || _egl.Surface == 0 || _closing) return;
         if (_ackSerial is uint serial)
         {
             _xdgSurface.AckConfigure(serial);
@@ -541,9 +551,22 @@ public sealed unsafe class WaylandWindow : IDisposable
         }
         _frameCallback = _surface.Frame();
         _frameCallback.AddListener(FrameListener, PartHandles.Data(_handles.Window));
-        EglWindow.Swap(_egl);
+        int error = EglWindow.Swap(_egl);
+        if (error != Egl.EGL_SUCCESS)
+        {
+            // Nothing was committed, so the callback will never come: drop it
+            // rather than wait FrameWait for it. GetEvents throws the error.
+            _swapError = error;
+            _frameCallback.DestroyProxy();
+            _frameCallback = default;
+        }
         WaylandNative.wl_display_flush(_display);
     }
+
+    // The EGL error of the last swap, 0 when it showed the frame. Written by
+    // Present, thrown and cleared by the next GetEvents (rule C6): a failed
+    // swap is a failure of the window, as a lost connection is.
+    private int _swapError;
 
     // ── Configure ────────────────────────────────────────────────────────────
 
@@ -585,6 +608,11 @@ public sealed unsafe class WaylandWindow : IDisposable
         bool scaleChanged = ScaleChanged;
         _scale120 = _scale.Wanted120;
         _scale.SurfaceSized(_logicalW, _logicalH, _scale120);
+        // The driver's next buffer, and the GL target a renderer reads, at the
+        // derived size. Before EGL exists (the first configure, in Open) there
+        // is nothing to resize, and Open makes it at this size.
+        EglWindow.Resize(_egl, FramebufferWidth, FramebufferHeight);
+        (Gl.Width, Gl.Height) = (FramebufferWidth, FramebufferHeight);
         if (scaleChanged) _scale.OnScaleApplied(_input.Pointer, _input.Frame);
         _redraw = true;
     }
@@ -754,15 +782,14 @@ public sealed unsafe class WaylandWindow : IDisposable
     }
 
     /// <summary>
-    /// Makes the window's GL context current and <see cref="Gl"/> the
-    /// framebuffer's size now, to draw this frame into: after the build, before
-    /// the renderer draws.
+    /// Opens this frame's drawing into <see cref="Gl"/>, after the build and
+    /// before the renderer draws. There is nothing to do on Wayland: the
+    /// context is current on the loop's thread from <c>Open</c> to
+    /// <c>Dispose</c>, nothing unbinds it, and <see cref="Gl"/> is sized when
+    /// the window's size or scale changes. It stays so the drawing is
+    /// bracketed the same way on every platform.
     /// </summary>
-    public static void BeginDraw(WaylandWindow window)
-    {
-        EglWindow.BeginDraw(ref window._egl, window.FramebufferWidth, window.FramebufferHeight);
-        (window.Gl.Width, window.Gl.Height) = (window._egl.Width, window._egl.Height);
-    }
+    public static void BeginDraw(WaylandWindow window) { }
 
     /// <summary>Shows what was drawn into <see cref="Gl"/>: swaps, with the frame's configure ack and frame callback.</summary>
     public static void EndDraw(WaylandWindow window) => window.Present();

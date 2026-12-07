@@ -27,10 +27,13 @@ internal static partial class WaylandEglNative
 ///
 /// <para><b>Who owns it.</b> The window's loop, on its thread, as one field:
 /// made by <see cref="Open"/> once the first configure has given the window a
-/// size, resized by <see cref="BeginDraw"/>, swapped by the window's commit,
-/// and destroyed by <see cref="Destroy"/> before the surface it is on. The
-/// context is current on that thread from <see cref="Open"/> on. Nothing here
-/// has a listener or a callback. The zero value is no EGL: every handle 0.</para>
+/// size, resized by <see cref="Resize"/> when the window's size or scale
+/// changes (the window's <c>ApplySize</c>, the one place it is sized), swapped
+/// by the window's present, and destroyed by <see cref="Destroy"/> before the
+/// surface it is on. The context is made current on the loop's thread by
+/// <see cref="Open"/>, and nothing unbinds it until <see cref="Destroy"/>.
+/// Nothing here has a listener or a callback. It keeps no size: the window
+/// derives it. The zero value is no EGL: every handle 0.</para>
 ///
 /// <para><b>Pacing.</b> The swap interval is 0, so a swap never waits for the
 /// compositor: with 1, Mesa's swap blocks while the window is hidden, the
@@ -40,11 +43,9 @@ internal static partial class WaylandEglNative
 internal unsafe struct EglWindow
 {
     public nint Display;  // EGLDisplay on the window's wl_display
-    public nint Config;   // EGLConfig: 8-bit RGBA, a window surface, desktop GL
-    public nint Context;  // EGLContext: GL 3.3 core
+    public nint Context;  // EGLContext: GL 3.3 core, on an 8-bit RGBA config
     public nint Surface;  // EGLSurface on Native
     public nint Native;   // wl_egl_window on the window's wl_surface
-    public int Width, Height; // the size Native was made or last resized to: the next buffer's
 
     /// <summary>The client extension a display on the Wayland connection needs.</summary>
     public static ReadOnlySpan<byte> WaylandPlatform => "EGL_KHR_platform_wayland"u8;
@@ -52,15 +53,19 @@ internal unsafe struct EglWindow
     /// <summary>The client extension a display with no window system needs (a test's).</summary>
     public static ReadOnlySpan<byte> SurfacelessPlatform => "EGL_MESA_platform_surfaceless"u8;
 
+    // libEGL's handle, loaded once per process; 0 when it does not load.
+    private static readonly nint LibEgl = NativeLibrary.TryLoad(Library, out var handle) ? handle : 0;
+
     /// <summary>True when libEGL and libwayland-egl load: asked once per process.</summary>
-    public static readonly bool IsAvailable =
-        NativeLibrary.TryLoad(Library, out _) && NativeLibrary.TryLoad(WaylandEglNative.Library, out _);
+    public static readonly bool IsAvailable = LibEgl != 0 && NativeLibrary.TryLoad(WaylandEglNative.Library, out _);
 
     /// <summary>
     /// The address of libEGL's <c>eglGetProcAddress</c>: the loader a
-    /// <c>GlTarget</c> hands bibui-gl (and Skia), as a native function.
+    /// <c>GlTarget</c> hands bibui-gl (and Skia), as a native function. 0 when
+    /// libEGL does not load.
     /// </summary>
-    public static nint Loader() => NativeLibrary.GetExport(NativeLibrary.Load(Library), "eglGetProcAddress");
+    public static nint Loader() =>
+        LibEgl != 0 && NativeLibrary.TryGetExport(LibEgl, "eglGetProcAddress", out var at) ? at : 0;
 
     // ── What EGL must have, checked once at start-up ─────────────────────────
 
@@ -153,11 +158,11 @@ internal unsafe struct EglWindow
         var egl = new EglWindow { Display = DisplayFor(EGL_PLATFORM_WAYLAND_KHR, wlDisplay, WaylandPlatform) };
         try
         {
-            (egl.Config, egl.Context) = ContextFor(egl.Display, EGL_WINDOW_BIT);
-            (egl.Width, egl.Height) = (Math.Max(1, width), Math.Max(1, height));
-            egl.Native = WaylandEglNative.wl_egl_window_create(surface.Handle, egl.Width, egl.Height);
+            nint config;
+            (config, egl.Context) = ContextFor(egl.Display, EGL_WINDOW_BIT);
+            egl.Native = WaylandEglNative.wl_egl_window_create(surface.Handle, Math.Max(1, width), Math.Max(1, height));
             if (egl.Native == 0) throw new InvalidOperationException("wl_egl_window_create failed.");
-            egl.Surface = eglCreatePlatformWindowSurface(egl.Display, egl.Config, (void*)egl.Native, null);
+            egl.Surface = eglCreatePlatformWindowSurface(egl.Display, config, (void*)egl.Native, null);
             if (egl.Surface == EGL_NO_SURFACE) throw Failed("eglCreatePlatformWindowSurface");
             if (eglMakeCurrent(egl.Display, egl.Surface, egl.Surface, egl.Context) == EGL_FALSE) throw Failed("eglMakeCurrent");
             if (eglSwapInterval(egl.Display, 0) == EGL_FALSE) throw Failed("eglSwapInterval(0)");
@@ -170,33 +175,28 @@ internal unsafe struct EglWindow
         }
     }
 
-    // ── Each frame ───────────────────────────────────────────────────────────
+    // ── Size and frames ──────────────────────────────────────────────────────
 
     /// <summary>
-    /// Makes the context current here, when it is not, and the next buffer
-    /// <paramref name="width"/> × <paramref name="height"/>: before anything
-    /// is drawn this frame, so the driver takes the size with its next buffer.
+    /// The size of the driver's next buffer, in physical px: told when the
+    /// window's size or scale changes, before that frame is drawn. The driver
+    /// takes it with the next buffer it draws into; the same size again costs
+    /// nothing. Nothing without EGL.
     /// </summary>
-    public static void BeginDraw(ref EglWindow egl, int width, int height)
+    public static void Resize(in EglWindow egl, int width, int height)
     {
-        if (egl.Surface == EGL_NO_SURFACE) return;
-        if (eglGetCurrentContext() != egl.Context) eglMakeCurrent(egl.Display, egl.Surface, egl.Surface, egl.Context);
-        (width, height) = (Math.Max(1, width), Math.Max(1, height));
-        if (width == egl.Width && height == egl.Height) return;
-        WaylandEglNative.wl_egl_window_resize(egl.Native, width, height, 0, 0);
-        (egl.Width, egl.Height) = (width, height);
+        if (egl.Native != 0) WaylandEglNative.wl_egl_window_resize(egl.Native, Math.Max(1, width), Math.Max(1, height), 0, 0);
     }
 
     /// <summary>
     /// Shows what was drawn: the driver attaches its buffer, damages it whole and
     /// commits the surface, with whatever else the window set on it this frame.
-    /// A failed swap shows nothing; a lost connection is thrown by the window's
-    /// next dispatch.
+    /// Returns <c>EGL_SUCCESS</c>, or the EGL error of a failed swap, which
+    /// committed nothing: the window keeps it and its loop throws it once
+    /// (rule C6). Nothing, and <c>EGL_SUCCESS</c>, without EGL.
     /// </summary>
-    public static void Swap(in EglWindow egl)
-    {
-        if (egl.Surface != EGL_NO_SURFACE) eglSwapBuffers(egl.Display, egl.Surface);
-    }
+    public static int Swap(in EglWindow egl) =>
+        egl.Surface == EGL_NO_SURFACE || eglSwapBuffers(egl.Display, egl.Surface) != EGL_FALSE ? EGL_SUCCESS : eglGetError();
 
     /// <summary>Destroys what <see cref="Open"/> made, in reverse, and leaves the zero value; nothing when it made nothing.</summary>
     public static void Destroy(ref EglWindow egl)

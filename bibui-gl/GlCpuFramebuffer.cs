@@ -15,7 +15,7 @@ namespace Bibui.Gl;
 /// using var shown = new GlCpuFramebuffer(window.Gl);   // or SilkGl.Target(window)
 /// using var managed = new ManagedRenderer(shown.Cpu);
 /// // each frame, after the build:
-/// WaylandWindow.BeginDraw(window);    // the context current, the target its size now
+/// WaylandWindow.BeginDraw(window);    // (SilkGl.BeginDraw: the context current, the target its size now)
 /// shown.BeginDraw();                  // the memory at the framebuffer's size now
 /// managed.Draw(runtime.DrawList);
 /// shown.EndDraw();                    // upload, blit onto the framebuffer
@@ -30,6 +30,13 @@ namespace Bibui.Gl;
 /// three and makes them again. The memory is one arena of exactly the frame's
 /// bytes (rule M4); the GC never sees it. A steady frame makes and frees
 /// nothing: it uploads the same memory into the same texture.</para>
+///
+/// <para><b>What it costs.</b> Every frame, the whole frame is copied from this
+/// memory into the texture by the driver, on the CPU: about 0.96 ms at
+/// 2832×1700 (19 MB) on amdgpu with Mesa 26.2, measured for #141. Before the
+/// Wayland window presented through EGL, the compositor made that copy out of
+/// a <c>wl_shm</c> buffer. It lasts until #144's renderer draws with GL
+/// itself and nothing is drawn on the CPU.</para>
 /// </summary>
 public sealed unsafe class GlCpuFramebuffer : IDisposable
 {
@@ -76,7 +83,7 @@ public sealed unsafe class GlCpuFramebuffer : IDisposable
         _pixels = _memory.PushSlice<byte>(bytes);
         nint at = (nint)Unsafe.AsPointer(ref MemoryMarshal.GetReference(_memory.Span(_pixels)));
         Cpu.Pixels = new RasterPixels(at, Math.Max(1, w), Math.Max(1, h), Math.Max(1, w) * 4);
-        if (w <= 0 || h <= 0) return;   // minimised: nothing to show
+        if (w <= 0 || h <= 0) return;   // minimised (GLFW reports 0; the Wayland window never does): nothing to show
         _texture = GlTextures.Create(_gl, TextureFormat.BGRA8, w, h);
         uint framebuffer = _readFramebuffer;
         if (framebuffer == 0) _gl.glGenFramebuffers(1, &framebuffer);

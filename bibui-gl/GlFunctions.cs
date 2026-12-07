@@ -8,7 +8,9 @@ namespace Bibui.Gl;
 /// them; <c>tools/khronos-scanner</c> makes it from Khronos' <c>gl.xml</c>).
 /// Its fields are internal: a caller holds the table and passes it to
 /// <see cref="GlTextures"/>, which makes the calls. Valid while the context it
-/// was loaded on lives, on the thread where that context is current.
+/// was loaded on lives, on the thread where that context is current. The zero
+/// table has nothing loaded, and <see cref="GlTextures"/> does nothing with it
+/// (<see cref="Loaded"/>).
 /// </summary>
 public unsafe partial struct GlFunctions
 {
@@ -26,6 +28,13 @@ public unsafe partial struct GlFunctions
         if (missing.Length > 0) throw new InvalidOperationException($"The GL context has no {missing}.");
         return f;
     }
+
+    /// <summary>
+    /// Whether <paramref name="f"/> was loaded. A table comes only from
+    /// <see cref="FromTarget"/>, whole, or is the zero table, so its first
+    /// function says which.
+    /// </summary>
+    public static bool Loaded(in GlFunctions f) => f.glGenTextures != null;
 
     /// <summary>
     /// <paramref name="name"/>'s address from <paramref name="target"/>'s loader, 0

@@ -251,8 +251,10 @@ itself, so it has two:
     framebuffer's size. It is made once the first configure has sized the
     window, after checking once that EGL is 1.5 with `EGL_KHR_platform_wayland`
     and desktop OpenGL (functions from the strings EGL answers to what it
-    lacks, tested on data); it is resized as a frame begins, swapped as one
-    ends, and destroyed before the surface. The driver owns the buffers and
+    lacks, tested on data); it is told the derived size where the window is
+    sized (`ApplySize`), and keeps no size of its own; it is swapped as a
+    frame ends, a failed swap being thrown once by the next `GetEvents`; and
+    it is destroyed before the surface. The driver owns the buffers and
     attaches and commits one at each swap, so nothing of theirs is tracked
     here. The swap interval is 0: the window paces itself on
     `wl_surface.frame`, so a hidden window's swap never blocks and its pings

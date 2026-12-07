@@ -60,8 +60,9 @@ All notable changes to bibui are recorded here. The format is based on
   surface on a `wl_egl_window`, and checks once that EGL is 1.5 with
   `EGL_KHR_platform_wayland` and desktop OpenGL, failing there with a message
   that says what is missing. `window.Gl` (a `GlTarget`) is the window's GL
-  framebuffer; `WaylandWindow.BeginDraw` makes the context current and sizes
-  it, and `EndDraw` swaps. The swap interval is 0 and frames are still paced
+  framebuffer, current on the loop's thread from `Open` on and sized when the
+  window's size or scale changes; `EndDraw` swaps, and a failed swap is
+  thrown by the next `GetEvents`. The swap interval is 0 and frames are still paced
   on the compositor's frame callbacks, so a hidden window still answers the
   compositor's pings. `window.Cpu` and `WaylandHostOptions.Buffers` are
   removed: a renderer that draws on the CPU draws into a `GlCpuFramebuffer`

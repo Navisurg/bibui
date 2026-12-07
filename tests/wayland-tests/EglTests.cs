@@ -55,6 +55,15 @@ internal static unsafe class EglTests
             Assert.Eq((nint)0, GlFunctions.ProcAddress(new GlTarget(), "glGenTextures"), "no loader: no address");
         });
 
+        t.Run("gl: the zero table is valid: no texture is made, and upload and delete do nothing", () =>
+        {
+            var none = default(GlFunctions);
+            Assert.True(!GlFunctions.Loaded(none), "nothing loaded");
+            Assert.Eq(0u, GlTextures.Create(none, TextureFormat.BGRA8, 4, 4), "no texture");
+            GlTextures.Upload(none, 7, TextureFormat.BGRA8, 1, 1, new byte[4], 4);
+            GlTextures.Delete(none, 7);
+        });
+
         // ── On a real EGL, with no window ────────────────────────────────────
 
         t.Run("egl: a surfaceless display, a GL 3.3 core context, and every bound function called", () =>
@@ -93,17 +102,64 @@ internal static unsafe class EglTests
             GlTextures.Upload(gl, texture, TextureFormat.R8, 3, 2, new byte[] { 1, 2, 3, 4, 5, 6 }, rowBytes: 3);
             GlTextures.Delete(gl, texture);
 
-            // The CPU frame's memory, texture, read framebuffer and blit. With no
-            // surface the blit has no framebuffer to land on, and GL ignores it.
-            using (var shown = new GlCpuFramebuffer(target))
+            // The CPU frame's memory, texture, read framebuffer and blit, onto a
+            // framebuffer of the test's own (there is no window), read back.
+            var get = (delegate* unmanaged<uint>)GlFunctions.ProcAddress(target, "glGetError");
+            var genFramebuffers = (delegate* unmanaged<int, uint*, void>)GlFunctions.ProcAddress(target, "glGenFramebuffers");
+            var deleteFramebuffers = (delegate* unmanaged<int, uint*, void>)GlFunctions.ProcAddress(target, "glDeleteFramebuffers");
+            var bindFramebuffer = (delegate* unmanaged<uint, uint, void>)GlFunctions.ProcAddress(target, "glBindFramebuffer");
+            var attach = (delegate* unmanaged<uint, uint, uint, uint, int, void>)GlFunctions.ProcAddress(target, "glFramebufferTexture2D");
+            var status = (delegate* unmanaged<uint, uint>)GlFunctions.ProcAddress(target, "glCheckFramebufferStatus");
+            var readPixels = (delegate* unmanaged<int, int, int, int, uint, uint, void*, void>)GlFunctions.ProcAddress(target, "glReadPixels");
+            Assert.True(get != null && readPixels != null && status != null, "the test's own GL functions");
+            const uint FramebufferComplete = 0x8CD5;
+
+            uint screen = GlTextures.Create(gl, TextureFormat.RGBA8, 8, 4), fbo = 0;
+            genFramebuffers(1, &fbo);
+            bindFramebuffer(GlFunctions.GL_FRAMEBUFFER, fbo);
+            attach(GlFunctions.GL_FRAMEBUFFER, GlFunctions.GL_COLOR_ATTACHMENT0, GlFunctions.GL_TEXTURE_2D, screen, 0);
+            Assert.Eq(FramebufferComplete, status(GlFunctions.GL_FRAMEBUFFER), "the test's framebuffer is complete");
+            target.Framebuffer = fbo;
+            try
             {
-                shown.BeginDraw();
-                Assert.Eq((8, 4, 32), (shown.Cpu.Pixels.Width, shown.Cpu.Pixels.Height, shown.Cpu.Pixels.RowBytes), "memory at the target's size");
-                shown.EndDraw();
-                (target.Width, target.Height) = (5, 3);
-                shown.BeginDraw();
-                Assert.Eq((5, 3), (shown.Cpu.Pixels.Width, shown.Cpu.Pixels.Height), "remade at the new size");
-                shown.EndDraw();
+                using (var shown = new GlCpuFramebuffer(target))
+                {
+                    shown.BeginDraw();
+                    var px = shown.Cpu.Pixels;
+                    Assert.Eq((8, 4, 32), (px.Width, px.Height, px.RowBytes), "memory at the target's size");
+                    // An asymmetric pattern, every byte of every pixel distinct by
+                    // place, in memory order (rows top-down, B G R A).
+                    var memory = new Span<byte>((void*)px.Address, px.RowBytes * px.Height);
+                    for (int y = 0; y < 4; y++)
+                        for (int x = 0; x < 8; x++)
+                        {
+                            int at = y * px.RowBytes + x * 4;
+                            (memory[at], memory[at + 1], memory[at + 2], memory[at + 3]) = ((byte)(x * 16 + y), (byte)(100 + x), (byte)(200 + y), (byte)(255 - x));
+                        }
+                    shown.EndDraw();
+                    Assert.Eq(0u, get(), "no GL error from the upload and the blit");
+
+                    // GL's rows run bottom-up: its row 0 is memory's last row.
+                    var back = new byte[8 * 4 * 4];
+                    bindFramebuffer(GlFunctions.GL_READ_FRAMEBUFFER, fbo);
+                    fixed (byte* b = back) readPixels(0, 0, 8, 4, GlFunctions.GL_BGRA, GlFunctions.GL_UNSIGNED_BYTE, b);
+                    Assert.Eq(0u, get(), "no GL error from the read");
+                    for (int glRow = 0; glRow < 4; glRow++)
+                        Assert.True(back.AsSpan(glRow * 32, 32).SequenceEqual(memory.Slice((3 - glRow) * 32, 32)),
+                            $"GL row {glRow} is memory row {3 - glRow}, byte for byte (BGRA order, flipped)");
+
+                    (target.Width, target.Height) = (5, 3);
+                    shown.BeginDraw();
+                    Assert.Eq((5, 3), (shown.Cpu.Pixels.Width, shown.Cpu.Pixels.Height), "remade at the new size");
+                    shown.EndDraw();
+                    Assert.Eq(0u, get(), "no GL error at the new size");
+                }
+            }
+            finally
+            {
+                bindFramebuffer(GlFunctions.GL_FRAMEBUFFER, 0);
+                deleteFramebuffers(1, &fbo);
+                GlTextures.Delete(gl, screen);
             }
             Assert.Eq(EGL_SUCCESS, eglGetError(), "no EGL error");
         }

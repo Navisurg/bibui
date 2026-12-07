@@ -12,6 +12,11 @@ namespace Bibui.Gl;
 /// <see cref="GlFunctions"/>. Each call moves the texture binding and the pixel
 /// store: a renderer that caches GL state (Skia) resets it before it draws
 /// again.</para>
+///
+/// <para>The zero table (<c>default(GlFunctions)</c>, nothing loaded) is a
+/// valid argument (rule A8): <see cref="Create"/> makes no texture and returns
+/// 0, and <see cref="Upload"/> and <see cref="Delete"/> do nothing. Each checks
+/// it once, at its entry.</para>
 /// </summary>
 public static unsafe class GlTextures
 {
@@ -22,6 +27,7 @@ public static unsafe class GlTextures
     /// </summary>
     public static uint Create(in GlFunctions gl, TextureFormat format, int width, int height)
     {
+        if (!GlFunctions.Loaded(gl)) return 0;
         uint id;
         gl.glGenTextures(1, &id);
         gl.glBindTexture(GL_TEXTURE_2D, id);
@@ -38,6 +44,7 @@ public static unsafe class GlTextures
     /// <summary>Overwrites the whole texture with <paramref name="pixels"/>, rows <paramref name="rowBytes"/> apart.</summary>
     public static void Upload(in GlFunctions gl, uint texture, TextureFormat format, int width, int height, ReadOnlySpan<byte> pixels, int rowBytes)
     {
+        if (!GlFunctions.Loaded(gl)) return;
         gl.glBindTexture(GL_TEXTURE_2D, texture);
         // Rows of a 1- or 2-byte format need not start on 4 bytes.
         gl.glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
@@ -48,7 +55,10 @@ public static unsafe class GlTextures
         gl.glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     }
 
-    public static void Delete(in GlFunctions gl, uint texture) => gl.glDeleteTextures(1, &texture);
+    public static void Delete(in GlFunctions gl, uint texture)
+    {
+        if (GlFunctions.Loaded(gl)) gl.glDeleteTextures(1, &texture);
+    }
 
     /// <summary>The sized format a texture of <paramref name="format"/> is stored as (a GL enum). A8 is one red channel, read as alpha by whoever samples it.</summary>
     public static uint InternalFormat(TextureFormat format) => format switch
