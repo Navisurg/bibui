@@ -616,7 +616,7 @@ static partial class GlRendererTests
     static double Coverage(byte[] rgba, int width, int x, int y) => GlHarness.Linear(rgba[(y * width + x) * 4]);
 
     // An sRGB byte's step in linear light near v: what reading back can be off by.
-    static double Quantum(double v) => Math.Abs(GlHarness.Linear((byte)Math.Min(255, Encode(v) + 1)) - v);
+    internal static double Quantum(double v) => Math.Abs(GlHarness.Linear((byte)Math.Min(255, Encode(v) + 1)) - v);
 
     static int Encode(double v)
     {

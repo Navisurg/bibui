@@ -24,8 +24,7 @@ namespace Bibui.Raster.Gl;
 /// path module (<see cref="PathModule"/>, section 9): stencil-then-cover into
 /// coverage cells, drawn as a glyph's are; layers composited at an opacity,
 /// through a colour matrix or by any blend mode; backdrop blur and image blur,
-/// by the blur program (GlLayers.cs). A path with a mask blur draws
-/// nothing yet.</para>
+/// and a path's mask blur, by the blur program (GlLayers.cs).</para>
 ///
 /// <para><b>Colour.</b> It blends in linear light: the target is an sRGB
 /// framebuffer (<see cref="GlContextKind.Gles30Srgb"/>, or desktop GL with
@@ -1197,7 +1196,7 @@ public sealed unsafe partial class GlRenderer : IDisposable
         int ua = 0, va = 0, ub = texture.Width, vb = texture.Height;
         if (plan.Step != 0)
         {
-            int result = BlurredTexture(plan, kind, source, lookupTable, format, extra, texture.Width, texture.Height);
+            int result = BlurredTexture(plan, kind, source, lookupTable, format, extra, 0, 0, texture.Width, texture.Height);
             (kind, format, source, lookupTable, extra, nearest) = (GlShaders.KindImage, GlShaders.FormatLayer, FrameList<RenderTarget>.Span(_targets)[result].Texture, 0, 0, false);
             // A target's rows are bottom up; the halved result's outer texel is left out.
             (ua, va, ub, vb) = (1, plan.Height / plan.Step - 1, plan.Width / plan.Step - 1, 1);
@@ -1512,11 +1511,9 @@ public sealed unsafe partial class GlRenderer : IDisposable
     // A path, as the path module covers it (#144, section 9): the draw list's
     // path, its fill rule (non-zero: the list carries no other), the paint's
     // stroke and the transform go in; a coverage cell comes out, drawn with the
-    // paint. A path's mask blur is item 9's: until it lands, such a path draws
-    // nothing, rather than a sharp shadow.
+    // paint, blurred first by the paint's mask blur (section 10).
     private void Path(in DrawOp op, DrawList list)
     {
-        if (op.MaskBlurSigma > 0f) return;
         var input = new PathInput { Stroke = StrokeOf(op), Transform = _state.Matrix };
         if (op.Resource >= 0) input.Kept = list.PathAt(op.Resource);
         else
@@ -1532,7 +1529,6 @@ public sealed unsafe partial class GlRenderer : IDisposable
     // is one fan, wherever it is.
     private void DashedLine(float ax, float ay, float bx, float by, in DrawOp op, DrawList list)
     {
-        if (op.MaskBlurSigma > 0f) return;
         ReadOnlySpan<PathVerb> verbs = [PathVerb.Move, PathVerb.Line];
         Span<float> args = [0f, 0f, bx - ax, by - ay];
         var stroke = StrokeOf(op);
@@ -1546,7 +1542,6 @@ public sealed unsafe partial class GlRenderer : IDisposable
     // path from the top-left corner moved there by the transform.
     private void DashedRect(float x0, float y0, float x1, float y1, float rx, float ry, in DrawOp op, DrawList list)
     {
-        if (op.MaskBlurSigma > 0f) return;
         Clamp(x0, y0, x1, y1, ref rx, ref ry);
         float w = x1 - x0, h = y1 - y0;
         Span<PathVerb> verbs = stackalloc PathVerb[10];
@@ -1605,24 +1600,48 @@ public sealed unsafe partial class GlRenderer : IDisposable
 
     // The input's coverage cell, drawn with the op's paint: one shape instance
     // of the cell kind over its device rect, the paint's gradient in device px.
-    // What the input may cover is the clip within the framebuffer: a path
-    // larger than a cell is covered only there. A transient cell is drawn at
-    // once, as the module's next one overwrites it.
+    // What the input may cover is the clip within the framebuffer, grown by a
+    // mask blur's reach: a path larger than a cell is covered only there. A
+    // transient cell is drawn at once, as the module's next one overwrites it.
+    // With a mask blur (section 10), the cell is blurred into a pooled target
+    // grown by the blur's reach, and that is drawn in its place, sampled
+    // between its texels (a halved blur's result is drawn scaled up). Sigma is
+    // mapped through the transform as a rect's shadow is.
     private void Covered(ref PathInput input, in DrawOp op, DrawList list)
     {
+        float sigma = op.MaskBlurSigma > 0f ? op.MaskBlurSigma * _state.Scale : 0f;
+        int reach = sigma > 0f && float.IsFinite(sigma) ? (int)MathF.Ceiling(3f * MathF.Min(sigma, 532f)) : 0;
         var (fx, fy, fw, fh) = FramebufferRect();
         int vx0 = Math.Max(fx, (int)MathF.Floor(_state.ClipX0)), vy0 = Math.Max(fy, (int)MathF.Floor(_state.ClipY0));
         int vx1 = Math.Min(fx + fw, (int)MathF.Ceiling(_state.ClipX1)), vy1 = Math.Min(fy + fh, (int)MathF.Ceiling(_state.ClipY1));
         if (vx1 <= vx0 || vy1 <= vy0) return;
-        input.Visible = new PixelRect(vx0, vy0, vx1, vy1);
+        input.Visible = new PixelRect(vx0 - reach, vy0 - reach, vx1 + reach, vy1 + reach);
         long renders = _paths.Renders;
         var cell = PathModule.PathCoverage(ref _paths, _gl, input);
         if (_paths.Renders != renders) BindFramebuffer();   // the module drew into its own target
         if (cell.W <= 0 || cell.H <= 0) return;
 
-        if (TableFull(4)) TableReset();   // the gradient's row and the clip's, in one table
         var paint = op.Paint;
         int flags = paint.IsAntialias ? 0 : GlShaders.FlagAliased;
+        uint texture = cell.Texture | NearestBit;
+        int x0 = cell.X, y0 = cell.Y, x1 = cell.X + cell.W, y1 = cell.Y + cell.H;
+        int u0 = cell.U, v0 = cell.V, u1 = cell.U + cell.W, v1 = cell.V + cell.H;
+        bool transient = cell.Transient;
+        var plan = reach > 0 ? BlurPlanFor(sigma, cell.W, cell.H) : default;
+        if (plan.Step != 0)
+        {
+            int result = BlurredTexture(plan, GlShaders.KindCell, texture, 0, 0, 0, cell.U, cell.V, cell.W, cell.H);
+            texture = FrameList<RenderTarget>.Span(_targets)[result].Texture;
+            flags |= GlShaders.FlagFiltered;
+            // The cell grown by the pad, less one texel of the halved result (nothing is in it); a target's rows are bottom up.
+            (x0, y0) = (cell.X - plan.Pad + plan.Step, cell.Y - plan.Pad + plan.Step);
+            (x1, y1) = (x0 + plan.Width - 2 * plan.Step, y0 + plan.Height - 2 * plan.Step);
+            (u0, v0, u1, v1) = (1, plan.Height / plan.Step - 1, plan.Width / plan.Step - 1, 1);
+            transient = false;      // drawn into the target already
+            GiveBack(result);
+        }
+
+        if (TableFull(4)) TableReset();   // the gradient's row and the clip's, in one table
         ushort ramp = 0;
         uint extra = 0;
         if (op.Shading is { Present: true, ColorCount: > 0 } shading)
@@ -1632,8 +1651,7 @@ public sealed unsafe partial class GlRenderer : IDisposable
             extra = GradientRow(shading, device: true);
         }
         ushort clip = ClipRow();
-        int x0 = cell.X, y0 = cell.Y, x1 = cell.X + cell.W, y1 = cell.Y + cell.H;
-        ref var batch = ref ShapeBatch(x0, y0, x1, y1, cell.Texture | NearestBit, 0, out int slot, out _);
+        ref var batch = ref ShapeBatch(x0, y0, x1, y1, texture, 0, out int slot, out _);
         var s = NewShape(ref batch);
         (s->X0, s->Y0, s->X1, s->Y1) = (x0, y0, x1, y1);
         s->Rx = s->Ry = s->Stroke = s->Soft = default;
@@ -1642,9 +1660,9 @@ public sealed unsafe partial class GlRenderer : IDisposable
         s->Clip = clip;
         s->Paint = ramp;
         s->Transform = 0;
-        (s->U0, s->V0, s->U1, s->V1) = ((ushort)cell.U, (ushort)cell.V, (ushort)(cell.U + cell.W), (ushort)(cell.V + cell.H));
+        (s->U0, s->V0, s->U1, s->V1) = ((ushort)u0, (ushort)v0, (ushort)u1, (ushort)v1);
         s->Extra = extra | (uint)slot << 16;
-        if (cell.Transient) Flush();
+        if (transient) Flush();
     }
 
     /// <summary>Drops the path module's fans and cells: every path is flattened and covered again. Changes nothing but speed.</summary>

@@ -43,6 +43,7 @@ internal static class GlShaders
     public const int FlagRound = 8;     // a segment's caps are round
     public const int FlagSquare = 16;   // a segment's caps are square
     public const int FlagNearest = 32;  // the image is sampled nearest (the slot's sampler says so too)
+    public const int FlagFiltered = 64; // a cell is sampled between its texels, its coverage in red: a path's mask blur, drawn scaled up
 
     // An image's format, in the paint word's bits 8..11: how its texels become colour.
     public const int FormatRgba8 = 0, FormatR8 = 1, FormatRg8 = 2, FormatA8 = 3, FormatBgra8 = 4, FormatLayer = 5;
@@ -123,6 +124,7 @@ internal static class GlShaders
         #define F_RADIAL 4
         #define F_ROUND 8
         #define F_SQUARE 16
+        #define F_FILTERED 64
         #define F_GENERAL 128
         #define M_MULTIPLY 1
         #define M_OVERLAY 4
@@ -508,8 +510,13 @@ internal static class GlShaders
             else if (v_kind == K_SHADOW)
                 cov = shadowCov(p, v_rect, min(v_shape.x, v_shape.y), v_shape.w);
             else if (v_kind == K_CELL)
+            {
                 // Its slot in the extra word's high half (the paint word is a gradient's); nothing outside its rect.
-                cov = slotFetch((v_paint.y >> 16) & 15, ivec2(floor(v_uv))).r * boxCov(p, v_rect);
+                // A blurred cell (a target holding white's coverage) is filtered: it may be drawn scaled up.
+                int slot = (v_paint.y >> 16) & 15;
+                vec4 t = (v_flags & F_FILTERED) != 0 ? slotSample(slot, v_uv) : slotFetch(slot, ivec2(floor(v_uv)));
+                cov = t.r * boxCov(p, v_rect);
+            }
             else
             {
                 // An image, plainly or through a table: its rect's coverage, and its texels as colour.

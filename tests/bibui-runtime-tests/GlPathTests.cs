@@ -337,6 +337,61 @@ static class GlPathTests
             Check(h.Error() == 0 && r.GlError() == 0, "no GL error");
         });
 
+        // ── Mask blur (section 10) ───────────────────────────────────────────
+
+        run("GL paths: a path's mask blur is its coverage blurred by the Gaussian, halved or not, reaching into the clip from outside it", () =>
+        {
+            using var h = Open(160, 96);
+            if (h is null) return;
+            using var r = new GlRenderer(h.Target);
+            var square = Kept(p => { p.MoveTo(40, 8); p.LineTo(120, 8); p.LineTo(120, 88); p.LineTo(40, 88); p.Close(); });
+            foreach (float sigma in (float[])[1.5f, 2.5f, 6.5f])
+            {
+                var list = Cleared(Rgba.Black);
+                PathOp(list, square, PaintSpec.Fill(Rgba.White)).MaskBlurSigma = sigma;
+                long passes = r.BlurPasses;
+                r.Draw(list);
+                var px = h.Read();
+                // The square's coverage times the Gaussian, across and down: within 2/255 beyond a byte's step.
+                double down = GlRendererTests.Cdf((48.5 - 8) / sigma) - GlRendererTests.Cdf((48.5 - 88) / sigma);
+                for (int x = 40 - (int)(3 * sigma) - 2; x < 40 + (int)(3 * sigma) + 2; x++)
+                {
+                    double want = (GlRendererTests.Cdf((x + 0.5 - 40) / sigma) - GlRendererTests.Cdf((x + 0.5 - 120) / sigma)) * down;
+                    double got = Coverage(px, 160, x, 48);
+                    Check(Math.Abs(got - want) <= 2.0 / 255 + GlRendererTests.Quantum(want), $"σ {sigma} at x {x}: {got:0.0000}, the Gaussian's {want:0.0000}");
+                }
+                Check(Coverage(px, 160, 40 - (int)MathF.Ceiling(3 * sigma) - 2, 48) == 0, $"σ {sigma}: nothing beyond its reach");
+                int halvings = sigma > 4f ? 1 : 0;
+                Check(r.BlurPasses - passes == 2 + halvings, $"σ {sigma}: {halvings} halvings and two passes, not {r.BlurPasses - passes}");
+            }
+
+            // A path larger than a cell, wholly left of the clip: its blur still reaches into it.
+            var wide = Kept(p => { p.MoveTo(-400, 8); p.LineTo(120, 8); p.LineTo(120, 88); p.LineTo(-400, 88); p.Close(); });
+            var clipped = Cleared(Rgba.Black);
+            clipped.Push(DrawOpKind.PushClip).Rect = new RectF(124, 0, 160, 96);
+            PathOp(clipped, wide, PaintSpec.Fill(Rgba.White)).MaskBlurSigma = 2.5f;
+            clipped.Push(DrawOpKind.Pop);
+            r.Draw(clipped);
+            var cp = h.Read();
+            for (int x = 124; x < 130; x++)
+            {
+                double want = 1 - GlRendererTests.Cdf((x + 0.5 - 120) / 2.5);
+                double got = Coverage(cp, 160, x, 48);
+                Check(Math.Abs(got - want) <= 2.0 / 255 + GlRendererTests.Quantum(want), $"the clipped tail at x {x}: {got:0.0000}, the Gaussian's {want:0.0000}");
+            }
+            Check(Coverage(cp, 160, 118, 48) == 0, "nothing outside the clip");
+
+            // Steady frames make no target and allocate nothing.
+            var steady = Cleared(Rgba.Black);
+            PathOp(steady, square, Stroke(Rgba.White, 3, StrokeCap.Round, StrokeJoin.Round)).MaskBlurSigma = 3f;
+            for (int i = 0; i < 20; i++) r.Draw(steady);
+            long made = r.TargetsMade, before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 100; i++) r.Draw(steady);
+            long drawn = GC.GetAllocatedBytesForCurrentThread() - before;
+            Check(drawn == 0 && r.TargetsMade == made, $"steady: {drawn} bytes and {r.TargetsMade - made} targets over 100 frames");
+            Check(h.Error() == 0 && r.GlError() == 0, "no GL error");
+        });
+
         run("GL paths: steady frames of icons, a spinner and a chart allocate nothing; nor do frames whose payload path changes each frame", () =>
         {
             var rt = BibuiRuntime.Create();

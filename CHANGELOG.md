@@ -87,7 +87,6 @@ All notable changes to bibui are recorded here. The format is based on
   atlas (on `ShelfPacker`) and checked by its generation on every use.
   `CreateTexture`, `UpdateTexture` and `ReleaseTexture` as on every renderer;
   a texture larger than the context allows is refused (`TextureHandle.None`).
-  Not yet drawn: a path's mask blur.
 - **Paths in the GL renderer** (#144): vector paths, and dashed lines and
   borders, are drawn by stencil-then-cover into cells of coverage, which the
   renderer draws as it draws glyphs, with the op's paint. A path is flattened
@@ -102,7 +101,9 @@ All notable changes to bibui are recorded here. The format is based on
   Screen and Plus by blending), colour matrices (on straight sRGB values, as
   the other renderers apply them), and backdrop and image blur by a blur
   program of its own: a separable Gaussian in two passes, on a copy halved by
-  a box while sigma is over 4 px, transparent beyond its source. Layers and
+  a box while sigma is over 4 px, transparent beyond its source. A path's mask
+  blur is its coverage cell blurred the same way, into a cell grown by the
+  blur's reach. Layers and
   blurs draw into pooled targets, given back as soon as they are drawn from.
   `Bibui.Gl.GlFunctions` gains the constants `GL_ZERO` and
   `GL_ONE_MINUS_SRC_COLOR`.

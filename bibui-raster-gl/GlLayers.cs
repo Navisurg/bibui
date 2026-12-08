@@ -7,7 +7,7 @@ using static Bibui.Gl.GlFunctions;
 namespace Bibui.Raster.Gl;
 
 // Layers and blur (#144, section 10): what a layer is composited with, and the
-// blur program's passes for backdrop blur and image blur. Every target here is
+// blur program's passes for backdrop blur, image blur and a path's mask blur. Every target here is
 // the renderer's pool's (GlRenderer.TakeTarget), RGBA8 sRGB, holding linear
 // premultiplied colour; every weight and matrix is rows of the frame table.
 public sealed unsafe partial class GlRenderer
@@ -21,22 +21,7 @@ public sealed unsafe partial class GlRenderer
 
     private void MakeBlur(string version)
     {
-        uint vs = Shader(GL_VERTEX_SHADER, version + GlShaders.Blur + "\n" + GlShaders.BlurVertex);
-        uint fs = Shader(GL_FRAGMENT_SHADER, version + GlShaders.Blur + "\n" + GlShaders.BlurFragment);
-        uint p = _gl.glCreateProgram();
-        _gl.glAttachShader(p, vs);
-        _gl.glAttachShader(p, fs);
-        _gl.glLinkProgram(p);
-        _gl.glDeleteShader(vs);
-        _gl.glDeleteShader(fs);
-        int ok;
-        _gl.glGetProgramiv(p, GL_LINK_STATUS, &ok);
-        if (ok == 0)
-        {
-            string log = Log(p, program: true);
-            _gl.glDeleteProgram(p);
-            throw new InvalidOperationException($"The GL renderer's blur program did not link: {log}");
-        }
+        uint p = Linked(version + GlShaders.Blur + "\n" + GlShaders.BlurVertex, version + GlShaders.Blur + "\n" + GlShaders.BlurFragment);
         _blurProgram = p;
         _gl.glUseProgram(p);
         _gl.glUniform1i(Uniform(p, "u_source\0"u8), 1);
@@ -292,13 +277,15 @@ public sealed unsafe partial class GlRenderer
     }
 
     /// <summary>
-    /// An image blur's source (#144, section 10): the texture drawn with its
-    /// look (or through its table) into a pooled target, pad texels in from
-    /// its top left, at one texel a texel and full alpha, then blurred. The
-    /// result's target comes back in use, laid out as <see cref="Blur"/>
-    /// says; the framebuffer drawn into before is bound again.
+    /// A blur's source (#144, section 10): an image blur's texture, drawn
+    /// with its look (or through its table), or a path's coverage cell, drawn
+    /// as coverage of white. Its texels from (u, v), width × height of them,
+    /// go into a pooled target, pad texels in from its top left, at one texel
+    /// a texel and full alpha, and are blurred. The result's target comes
+    /// back in use, laid out as <see cref="Blur"/> says; the framebuffer drawn
+    /// into before is bound again.
     /// </summary>
-    private int BlurredTexture(in BlurPlan plan, int kind, uint source, uint table, int format, uint extra, int width, int height)
+    private int BlurredTexture(in BlurPlan plan, int kind, uint source, uint table, int format, uint extra, int u, int v, int width, int height)
     {
         Flush();
         IssueClear();
@@ -313,13 +300,14 @@ public sealed unsafe partial class GlRenderer
         var s = NewShape(ref batch);
         (s->X0, s->Y0, s->X1, s->Y1) = (x0, y0, x0 + width, y0 + height);
         s->Rx = s->Ry = s->Stroke = s->Soft = default;
-        s->Color = 0xFF000000u;
+        s->Color = 0xFFFFFFFFu;
         s->Kind = (ushort)kind;
         s->Clip = 0;
         s->Paint = (ushort)(slot | tableSlot << 4 | format << 8);
         s->Transform = 0;
-        (s->U0, s->V0, s->U1, s->V1) = (0, 0, (ushort)width, (ushort)height);
-        s->Extra = extra;
+        (s->U0, s->V0, s->U1, s->V1) = ((ushort)u, (ushort)v, (ushort)(u + width), (ushort)(v + height));
+        // A cell names its slot in the extra word's high half (its paint word is a gradient's).
+        s->Extra = kind == GlShaders.KindCell ? (uint)slot << 16 : extra;
         Flush();
         int result = Blur(target, plan);
         BindFramebuffer();

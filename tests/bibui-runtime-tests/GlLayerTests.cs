@@ -271,7 +271,7 @@ static partial class GlRendererTests
     static void Opacity(DrawList list, byte alpha) => Matrix(list, [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, alpha / 255f, 0]);
 
     // The standard normal's CDF.
-    static double Cdf(double x) => 0.5 * (1 + Erf(x / Math.Sqrt(2)));
+    internal static double Cdf(double x) => 0.5 * (1 + Erf(x / Math.Sqrt(2)));
 
     static double LinearOf(double c) => c <= 0.04045 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4);
 
