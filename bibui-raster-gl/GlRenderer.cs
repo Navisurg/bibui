@@ -18,14 +18,12 @@ namespace Bibui.Raster.Gl;
 /// Text is drawn from the text layer's glyph nodes, each rasterised once into
 /// this renderer's atlas and checked by generation on every use.
 ///
-/// <para><b>What it draws</b> (this is the renderer's core, section 14 item
-/// 7): rects, rounded rects, borders and shadows, lines, points, gradients,
-/// glyphs, textures and texture lookups, clips, transforms and opacity
-/// layers. Until the path module and the blur and layer work land (items 8 and
-/// 9), a <c>Path</c> op and a <c>BackdropBlur</c> draw nothing, an image blur
-/// draws the image unblurred, a dashed stroke is drawn solid, a blend mode
-/// other than SrcOver composites as SrcOver, and a colour matrix that is not an
-/// opacity draws its group without the matrix.</para>
+/// <para><b>What it draws</b> (sections 14 items 7 and 9): rects, rounded
+/// rects, borders and shadows, lines, points, gradients, glyphs, textures and
+/// texture lookups, clips, transforms; layers composited at an opacity,
+/// through a colour matrix or by any blend mode; backdrop blur and image blur,
+/// by the blur program (GlLayers.cs). Until the path module lands (item 8), a
+/// <c>Path</c> op draws nothing and a dashed stroke is drawn solid.</para>
 ///
 /// <para><b>Colour.</b> It blends in linear light: the target is an sRGB
 /// framebuffer (<see cref="GlContextKind.Gles30Srgb"/>, or desktop GL with
@@ -36,9 +34,9 @@ namespace Bibui.Raster.Gl;
 /// made in one place and deleted in <see cref="Dispose"/>: the two programs,
 /// two vertex arrays, two instance buffers (orphaned each frame, grown and
 /// never shrunk), two samplers, the frame table's uniform buffer and the ramp
-/// texture (rewritten each frame), the glyph page, the pooled layer targets
-/// (deleted after 120 frames unused) and the app's textures (the app's to
-/// release). Per-frame data
+/// texture (rewritten each frame), the glyph page, the blur program and its
+/// empty vertex array, the pooled targets of layers and blurs (deleted after
+/// 120 frames unused) and the app's textures (the app's to release). Per-frame data
 /// (batches, the state stack, the frame table, the ramps, the open layers) is
 /// on lists that grow and are popped to empty as each frame starts. A steady
 /// frame allocates nothing managed. On the thread where the GL context is
@@ -47,7 +45,7 @@ namespace Bibui.Raster.Gl;
 /// <para>The zero target (no loader) makes a renderer that draws nothing and
 /// makes no texture (rule A8).</para>
 /// </summary>
-public sealed unsafe class GlRenderer : IDisposable
+public sealed unsafe partial class GlRenderer : IDisposable
 {
     /// <summary>
     /// A renderer on <paramref name="target"/>, whose context must be current on
@@ -112,7 +110,7 @@ public sealed unsafe class GlRenderer : IDisposable
     private int _usedFirst, _usedLast, _pooledFirst, _pooledLast, _deadFirst;
 
     // Counted for the tests and the benchmark.
-    internal long Flushes, Draws, LastFrameDraws, StreamGrows, TableResets;
+    internal long Flushes, Draws, LastFrameDraws, StreamGrows, TableResets, BlurPasses, TargetsMade;
     private long _drawsAtFrameStart;
 
     private const ulong KeepTargetFrames = 120;
@@ -130,6 +128,7 @@ public sealed unsafe class GlRenderer : IDisposable
         string version = GlShaders.VersionFor(_desktop) + $"#define TABLE_ROWS {_tableRows}\n";
         _shapeProgram = Program(version + GlShaders.Common, out _shapeView);
         _glyphProgram = Program(version + "#define GLYPH_STREAM\n" + GlShaders.Common, out _glyphView);
+        MakeBlur(version);
 
         uint a;
         _gl.glGenBuffers(1, &a);
@@ -272,27 +271,31 @@ public sealed unsafe class GlRenderer : IDisposable
                 case DrawOpKind.PushClip: PushClip(op.Rect); break;
                 case DrawOpKind.PushTransform: PushTransform(op.Matrix); break;
                 case DrawOpKind.PushBlendMode:
-                    // Until the blend layers (#144, item 9): every mode composites as SrcOver.
+                    // SrcOver composites as if there were no layer: none is made.
                     Push();
+                    if (op.Blend != BlendMode.SrcOver) OpenLayer(255, op.Blend, -1);
                     break;
                 case DrawOpKind.PushColorMatrix:
                 {
                     var m = list.Floats.Slice(op.Start, op.Count);
                     Push();
-                    // Opacity is a layer; another matrix draws its group plainly until item 9.
-                    if (!ColorMatrices.IsIdentity(m) && ColorMatrices.IsOpacity(m, out byte alpha) && alpha < 255) OpenLayer(alpha);
+                    // The identity is no layer; an opacity is a layer at an alpha; another matrix a layer through it.
+                    if (ColorMatrices.IsIdentity(m)) break;
+                    if (ColorMatrices.IsOpacity(m, out byte alpha)) { if (alpha < 255) OpenLayer(alpha, BlendMode.SrcOver, -1); }
+                    else OpenLayer(Finite(m) ? (byte)255 : (byte)0, BlendMode.SrcOver, op.Start);
                     break;
                 }
-                case DrawOpKind.Pop: Pop(); break;
+                case DrawOpKind.Pop: Pop(list); break;
                 case DrawOpKind.Rect: Rect(op, list); break;
                 case DrawOpKind.Line: Line(op.A, op.B, op.C, op.D, op, list); break;
                 case DrawOpKind.Points: Points(op, list); break;
                 case DrawOpKind.Texture: Texture(op, list); break;
                 case DrawOpKind.Glyphs: Glyphs(op, list); break;
-                // Path (#144, item 8) and BackdropBlur (item 9): nothing yet.
+                case DrawOpKind.BackdropBlur: BackdropBlur(op); break;
+                // Path (#144, item 8): nothing yet.
             }
         }
-        while (_stack.Count > 0) Pop();
+        while (_stack.Count > 0) Pop(list);
         Flush();
         IssueClear();
         EndFrame();
@@ -354,14 +357,14 @@ public sealed unsafe class GlRenderer : IDisposable
 
     private void Push() => FrameList<DrawState>.Push(ref _stack) = _state;
 
-    private void Pop()
+    private void Pop(DrawList list)
     {
         if (_stack.Count == 0) return;   // a pop past the pushes does nothing
         var below = FrameList<DrawState>.Span(_stack)[_stack.Count - 1];
         FrameList<DrawState>.PopTo(ref _stack, _stack.Count - 1);
         int layer = _state.Layer;
         _state = below;
-        if (layer != below.Layer) CloseLayer(layer);
+        if (layer != below.Layer) CloseLayer(layer, list);
     }
 
     private void PushClip(RectF rect)
@@ -392,9 +395,10 @@ public sealed unsafe class GlRenderer : IDisposable
         }
     }
 
-    // An opacity layer over the clip's device rect: what is drawn to its pop
-    // goes into a pooled target, composited at the pop with the alpha.
-    private void OpenLayer(byte alpha)
+    // A layer over the clip's device rect: what is drawn to its pop goes into
+    // a pooled target, composited at the pop at the alpha, through the colour
+    // matrix at matrix in the list's floats (-1: none), by the mode.
+    private void OpenLayer(byte alpha, BlendMode mode, int matrix)
     {
         var (fx, fy, fw, fh) = FramebufferRect();
         int x0 = Math.Max(fx, (int)MathF.Floor(_state.ClipX0)), y0 = Math.Max(fy, (int)MathF.Floor(_state.ClipY0));
@@ -402,33 +406,50 @@ public sealed unsafe class GlRenderer : IDisposable
         Flush();
         IssueClear();
         int target = TakeTarget(Math.Max(1, x1 - x0), Math.Max(1, y1 - y0));
-        FrameList<OpenLayer>.Push(ref _layers) = new OpenLayer { Target = target, X = x0, Y = y0, W = Math.Max(1, x1 - x0), H = Math.Max(1, y1 - y0), Alpha = alpha };
+        FrameList<OpenLayer>.Push(ref _layers) = new OpenLayer
+        {
+            Target = target, X = x0, Y = y0, W = Math.Max(1, x1 - x0), H = Math.Max(1, y1 - y0),
+            Alpha = alpha, Mode = mode, HasMatrix = matrix >= 0, MatrixStart = matrix,
+        };
         _state.Layer = _layers.Count;
         BindFramebuffer();
         _gl.glClearColor(0f, 0f, 0f, 0f);
         _gl.glClear(GL_COLOR_BUFFER_BIT);
     }
 
-    // Draws what the layer holds into the framebuffer below it, with its alpha, through the clip below it.
-    private void CloseLayer(int layer)
+    // Draws what the layer holds into the framebuffer below it, through the
+    // clip below it: at its alpha and through its matrix, batched as SrcOver;
+    // by another mode drawn at once with that mode's blending, from a copy of
+    // what is under it when the mode reads it. Its target goes back to the
+    // pool: a target is taken only after a flush, so it is not written again
+    // before the batch that samples it is drawn.
+    private void CloseLayer(int layer, DrawList list)
     {
         Flush();
         IssueClear();
         BindFramebuffer();
         var l = FrameList<OpenLayer>.Span(_layers)[layer - 1];
-        uint texture = FrameList<RenderTarget>.Span(_targets)[l.Target].Texture;
+        int under = 0;
+        if (Replaces(l.Mode))
+        {
+            under = TakeTarget(l.W, l.H);
+            CopyFramebuffer(CurrentFramebuffer(), FramebufferRect(), l.X, l.Y, l.W, l.H, under, 0, 0);
+        }
+        if (TableFull(6)) TableReset();   // the matrix's rows and the clip's, in one table
+        ushort matrix = l.HasMatrix ? MatrixRows(list.Floats.Slice(l.MatrixStart, 20)) : (ushort)0;
         ushort clip = ClipRow();
-        ref var batch = ref ShapeBatch(l.X, l.Y, l.X + l.W, l.Y + l.H, texture | NearestBit, 0, out int slot, out _);
-        var s = NewShape(ref batch);
-        s->X0 = l.X; s->Y0 = l.Y; s->X1 = l.X + l.W; s->Y1 = l.Y + l.H;
-        s->Rx = s->Ry = s->Stroke = s->Soft = default;
-        s->Color = (uint)l.Alpha << 24;
-        s->Kind = GlShaders.KindImage | GlShaders.FlagNearest << 8;
-        s->Clip = clip;
-        s->Paint = (ushort)(slot | GlShaders.FormatLayer << 8);
-        s->Transform = 0;
-        (s->U0, s->V0, s->U1, s->V1) = (0, (ushort)l.H, (ushort)l.W, 0);
-        s->Extra = 0;
+        var targets = FrameList<RenderTarget>.Span(_targets);
+        Image(l.X, l.Y, l.X + l.W, l.Y + l.H, targets[l.Target].Texture | NearestBit, under == 0 ? 0 : targets[under].Texture | NearestBit,
+            0, l.H, l.W, 0, clip, l.Alpha, (uint)l.Mode | (uint)matrix << 8);
+        if (l.Mode != BlendMode.SrcOver)
+        {
+            // Screen is s + d·(1 − s), alpha too; Plus clamps in the framebuffer; a mode that reads d had the shader write the result.
+            _gl.glBlendFunc(GL_ONE, l.Mode == BlendMode.Screen ? GL_ONE_MINUS_SRC_COLOR : l.Mode == BlendMode.Plus ? GL_ONE : GL_ZERO);
+            Flush();
+            _gl.glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        }
+        GiveBack(l.Target);
+        if (under != 0) GiveBack(under);
     }
 
     // The framebuffer drawn into now (the window's, or the innermost layer's), as a device rect.
@@ -439,12 +460,14 @@ public sealed unsafe class GlRenderer : IDisposable
         return (l.X, l.Y, l.W, l.H);
     }
 
+    // The GL framebuffer drawn into now: the window's, or the innermost layer's.
+    private uint CurrentFramebuffer() => _state.Layer == 0 ? _target.Framebuffer
+        : FrameList<RenderTarget>.Span(_targets)[FrameList<OpenLayer>.Span(_layers)[_state.Layer - 1].Target].Framebuffer;
+
     private void BindFramebuffer()
     {
         var (x, y, w, h) = FramebufferRect();
-        uint framebuffer = _state.Layer == 0 ? _target.Framebuffer
-            : FrameList<RenderTarget>.Span(_targets)[FrameList<OpenLayer>.Span(_layers)[_state.Layer - 1].Target].Framebuffer;
-        _gl.glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+        _gl.glBindFramebuffer(GL_FRAMEBUFFER, CurrentFramebuffer());
         _gl.glViewport(0, 0, w, h);
         _view = new Vector4(x, y, w, h);
         _viewGen++;
@@ -452,6 +475,9 @@ public sealed unsafe class GlRenderer : IDisposable
 
     private Vector4 _view;
 
+    // A pooled target of at least width × height, in use until given back
+    // (GiveBack) or the frame ends. Taken only after a flush: no batch not
+    // yet drawn samples a target in the pool.
     private int TakeTarget(int width, int height)
     {
         int w = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(width, 64));
@@ -474,6 +500,7 @@ public sealed unsafe class GlRenderer : IDisposable
         targets = FrameList<RenderTarget>.Span(_targets);
         ref var target = ref targets[node];
         target = new RenderTarget { Width = w, Height = h };
+        TargetsMade++;
         uint texture, framebuffer;
         _gl.glGenTextures(1, &texture);
         _gl.glBindTexture(GL_TEXTURE_2D, texture);
@@ -1110,7 +1137,9 @@ public sealed unsafe class GlRenderer : IDisposable
     // ── Textures ─────────────────────────────────────────────────────────────
 
     // A texture into its rect, plainly or through a table; a released texture
-    // or table draws nothing. The paint's alpha modulates it.
+    // or table draws nothing. The paint's alpha modulates it. With an image
+    // blur, what is drawn is the blur of the texture's look, a pooled target
+    // grown by the blur's reach (GlLayers.cs).
     private void Texture(in DrawOp op, DrawList list)
     {
         if (_textures.Get(op.Texture) is not { } texture) return;
@@ -1121,10 +1150,32 @@ public sealed unsafe class GlRenderer : IDisposable
         float x0 = MathF.Min(r.Left, r.Right), x1 = MathF.Max(r.Left, r.Right);
         float y0 = MathF.Min(r.Top, r.Bottom), y1 = MathF.Max(r.Top, r.Bottom);
         if (!(x1 > x0 && y1 > y0) || !float.IsFinite(x0 + y0 + x1 + y1)) return;
+        var plan = op.ImageBlurSigma > 0f ? BlurPlanFor(op.ImageBlurSigma * texture.Width / (x1 - x0), texture.Width, texture.Height) : default;
+        if (plan.Step != 0)
+        {
+            // The result's rect: the texture's grown by the pad, less one texel of the halved result (nothing is in it).
+            float px = (x1 - x0) / texture.Width, py = (y1 - y0) / texture.Height;
+            (x0, y0) = (x0 - (plan.Pad - plan.Step) * px, y0 - (plan.Pad - plan.Step) * py);
+            (x1, y1) = (x0 + (plan.Width - 2 * plan.Step) * px, y0 + (plan.Height - 2 * plan.Step) * py);
+        }
         var (bx0, by0, bx1, by1) = DeviceBounds(x0, y0, x1, y1, 1f);
         if (bx1 <= _state.ClipX0 || by1 <= _state.ClipY0 || bx0 >= _state.ClipX1 || by0 >= _state.ClipY1) return;
 
         bool nearest = op.Paint.FilterQuality == FilterQuality.None;
+        int kind = table is null ? GlShaders.KindImage : GlShaders.KindLookup, format = FormatOf(texture.Format);
+        uint source = texture.Name | (nearest ? NearestBit : 0), lookupTable = table is null ? 0 : table.Name | NearestBit;
+        uint extra = table is null ? 0u : (uint)lookup.X | (uint)lookup.Y << 8;
+        // Its texels across the rect, left to right and top to bottom.
+        int ua = 0, va = 0, ub = texture.Width, vb = texture.Height;
+        if (plan.Step != 0)
+        {
+            int result = BlurredTexture(plan, kind, source, lookupTable, format, extra, texture.Width, texture.Height);
+            (kind, format, source, lookupTable, extra, nearest) = (GlShaders.KindImage, GlShaders.FormatLayer, FrameList<RenderTarget>.Span(_targets)[result].Texture, 0, 0, false);
+            // A target's rows are bottom up; the halved result's outer texel is left out.
+            (ua, va, ub, vb) = (1, plan.Height / plan.Step - 1, plan.Width / plan.Step - 1, 1);
+            GiveBack(result);
+        }
+
         int flags = (op.Paint.IsAntialias ? 0 : GlShaders.FlagAliased) | (nearest ? GlShaders.FlagNearest : 0);
         if (TableFull(3)) TableReset();   // the transform's rows and the clip's, in one table
         ushort transform = 0;
@@ -1136,8 +1187,7 @@ public sealed unsafe class GlRenderer : IDisposable
             (y0, y1) = (y0 * m.M22 + m.M32, y1 * m.M22 + m.M32);
         }
         ushort clip = ClipRow();
-        uint source = texture.Name | (nearest ? NearestBit : 0);
-        ref var batch = ref ShapeBatch(bx0, by0, bx1, by1, source, table is null ? 0 : table.Name | NearestBit, out int slot, out int tableSlot);
+        ref var batch = ref ShapeBatch(bx0, by0, bx1, by1, source, lookupTable, out int slot, out int tableSlot);
         var s = NewShape(ref batch);
         // A folded transform that flips an axis flips the texels with it.
         bool flipX = x1 < x0, flipY = y1 < y0;
@@ -1145,13 +1195,13 @@ public sealed unsafe class GlRenderer : IDisposable
         (s->Y0, s->Y1) = flipY ? (y1, y0) : (y0, y1);
         s->Rx = s->Ry = s->Stroke = s->Soft = default;
         s->Color = Bytes(op.Paint.Color);
-        s->Kind = (ushort)((table is null ? GlShaders.KindImage : GlShaders.KindLookup) | flags << 8);
+        s->Kind = (ushort)(kind | flags << 8);
         s->Clip = clip;
-        s->Paint = (ushort)(slot | tableSlot << 4 | FormatOf(texture.Format) << 8);
+        s->Paint = (ushort)(slot | tableSlot << 4 | format << 8);
         s->Transform = transform;
-        (s->U0, s->U1) = flipX ? ((ushort)texture.Width, (ushort)0) : ((ushort)0, (ushort)texture.Width);
-        (s->V0, s->V1) = flipY ? ((ushort)texture.Height, (ushort)0) : ((ushort)0, (ushort)texture.Height);
-        s->Extra = table is null ? 0u : (uint)lookup.X | (uint)lookup.Y << 8;
+        (s->U0, s->U1) = flipX ? ((ushort)ub, (ushort)ua) : ((ushort)ua, (ushort)ub);
+        (s->V0, s->V1) = flipY ? ((ushort)vb, (ushort)va) : ((ushort)va, (ushort)vb);
+        s->Extra = extra;
     }
 
     private static int FormatOf(TextureFormat format) => format switch
@@ -1505,6 +1555,7 @@ public sealed unsafe class GlRenderer : IDisposable
             }
             if (_shapeProgram != 0) _gl.glDeleteProgram(_shapeProgram);
             if (_glyphProgram != 0) _gl.glDeleteProgram(_glyphProgram);
+            DisposeBlur();
         }
         (_shapes, _glyphs) = (default, default);
         (_tableBuffer, _rampTexture, _bigTexture, _linear, _nearest, _shapeArray, _glyphArray, _shapeProgram, _glyphProgram) = (0, 0, 0, 0, 0, 0, 0, 0, 0);

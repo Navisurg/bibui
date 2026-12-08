@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
 using Bibui.Core;
+using Bibui.Core.Draw;
 using Bibui.Stdlib;
 
 namespace Bibui.Raster.Gl;
@@ -79,14 +80,36 @@ internal struct DrawState
 }
 
 /// <summary>
-/// An opacity layer opened in this frame: the pooled target it draws into,
-/// the device rect it covers and the alpha it is composited with.
+/// A layer opened in this frame (#144, section 10): the pooled target it
+/// draws into, the device rect it covers, and how it is composited at its
+/// pop: at an alpha (opacity), through a colour matrix, by a blend mode.
 /// </summary>
 internal struct OpenLayer
 {
     public int Target;              // a node of the target pool
     public int X, Y, W, H;          // device px
     public byte Alpha;
+    public BlendMode Mode;          // SrcOver for an opacity or a matrix
+    public bool HasMatrix;
+    public int MatrixStart;         // the matrix's 20 floats in the draw list's, when HasMatrix
+}
+
+/// <summary>
+/// How a blur of sigma is drawn (#144, section 10): halved
+/// <see cref="Halvings"/> times by a box, so the Gaussian left is at most 4
+/// texels, then blurred across and down. The source sits <see cref="Pad"/>
+/// texels inside an extent of <see cref="Width"/> × <see cref="Height"/>
+/// (multiples of <see cref="Step"/>) with nothing around it, so the blur
+/// spreads into transparency, never past the extent. Made by
+/// <c>GlRenderer.BlurPlanFor</c>; the zero plan blurs nothing.
+/// </summary>
+internal struct BlurPlan
+{
+    public int Halvings;
+    public int Step;                // 2^Halvings: source texels per texel of the blurred result
+    public int Pad;                 // texels around the source: its reach, a multiple of Step
+    public int Width, Height;       // the extent, in source texels
+    public float Sigma;             // the Gaussian's sigma at the halved size, in its texels
 }
 
 /// <summary>

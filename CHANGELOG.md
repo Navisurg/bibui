@@ -87,8 +87,16 @@ All notable changes to bibui are recorded here. The format is based on
   atlas (on `ShelfPacker`) and checked by its generation on every use.
   `CreateTexture`, `UpdateTexture` and `ReleaseTexture` as on every renderer;
   a texture larger than the context allows is refused (`TextureHandle.None`).
-  Not yet drawn: vector paths and backdrop and image blur; blend modes other
-  than SrcOver composite as SrcOver.
+  Not yet drawn: vector paths.
+- **Layers and blur in the GL renderer** (#144): every blend mode the draw list
+  has (Multiply, Overlay and Src from a copy of what is under the layer;
+  Screen and Plus by blending), colour matrices (on straight sRGB values, as
+  the other renderers apply them), and backdrop and image blur by a blur
+  program of its own: a separable Gaussian in two passes, on a copy halved by
+  a box while sigma is over 4 px, transparent beyond its source. Layers and
+  blurs draw into pooled targets, given back as soon as they are drawn from.
+  `Bibui.Gl.GlFunctions` gains the constants `GL_ZERO` and
+  `GL_ONE_MINUS_SRC_COLOR`.
 - **`Bibui.App.WaylandGl`**: the Wayland window on OpenGL ES 3.0 with an sRGB
   surface, drawn by the GL renderer. `Bibui.App.Wayland` is unchanged. Samples
   build on it with `-p:App=WaylandGl`.

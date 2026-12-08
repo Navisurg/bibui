@@ -8635,6 +8635,7 @@ GlyphTests.Register(Run);
 Console.WriteLine();
 Console.WriteLine("The GL renderer, with no window");
 GlRendererTests.Register(Run);
+GlRendererTests.RegisterLayers(Run);
 Console.WriteLine();
 Console.WriteLine("Motion");
 MotionTests.Register(Run);
