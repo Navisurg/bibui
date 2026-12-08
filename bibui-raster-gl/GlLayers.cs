@@ -7,9 +7,10 @@ using static Bibui.Gl.GlFunctions;
 namespace Bibui.Raster.Gl;
 
 // Layers and blur (#144, section 10): what a layer is composited with, and the
-// blur program's passes for backdrop blur, image blur and a path's mask blur. Every target here is
-// the renderer's pool's (GlRenderer.TakeTarget), RGBA8 sRGB, holding linear
-// premultiplied colour; every weight and matrix is rows of the frame table.
+// blur program's passes for backdrop blur, image blur and a path's mask blur.
+// Every target here is the renderer's pool's (GlRenderer.TakeTarget), RGBA8
+// sRGB, holding linear premultiplied colour; every weight and matrix is rows
+// of the frame table.
 public sealed unsafe partial class GlRenderer
 {
     // The blur program and the vertex array its quad is drawn with (it reads no attribute): made by Make, deleted by Dispose.
