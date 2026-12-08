@@ -22,12 +22,12 @@ One app, on any `Bibui.App` package, chosen when it is built (`-p:App=...`,
 # Cross-platform: GLFW window, OpenGL, Skia raster (Bibui.App.SilkSkiaGl)
 dotnet run --project samples/showcase -c Release
 
-# Linux, pure managed: raw Wayland, managed raster with FreeType/HarfBuzz text
+# Linux: raw Wayland, bibui's GL renderer with FreeType/HarfBuzz text
 dotnet run --project samples/showcase -c Release -p:App=Wayland
 ```
 
-On Wayland + managed it publishes as one Native AOT executable, with no Silk
-or Skia in it:
+On Wayland it publishes as one Native AOT executable, with no Silk or Skia in
+it:
 
 ```bash
 dotnet publish samples/showcase -c Release -r linux-x64 \
@@ -35,8 +35,8 @@ dotnet publish samples/showcase -c Release -r linux-x64 \
 out/showcase/showcase
 ```
 
-That binary is about 5.2 MB, and reaches its first rendered 1440×900 frame
-about 30 ms after it is spawned.
+That binary is about 7.0 MB, and renders its first 1440×900 frame (headless,
+`--first-frame`) about 26 ms after it starts.
 
 Without a window:
 

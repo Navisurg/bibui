@@ -5,8 +5,10 @@ no Skia. `GlRenderer` is bound to the window's `GlTarget` (`Bibui.Gl`) and
 draws a frame with one broad instanced shader: rectangles, rounded
 rectangles, borders and shadows (a blurred rounded rectangle in closed form),
 lines, points, gradients, textures and texture lookups, glyphs, clips,
-transforms and opacity layers, in a few draw calls. It blends in linear light
-on an sRGB framebuffer.
+transforms, in a few draw calls. Layers (opacity, colour matrices and every
+blend mode) and blur (backdrop, image, and a path's mask blur) draw into
+pooled targets, the blur by a separable Gaussian program of its own. It blends
+in linear light on an sRGB framebuffer.
 
 ```csharp
 using var window = WaylandWindow.Open(new PlatformWindowOptions("My app", 960, 640),
@@ -26,11 +28,8 @@ on the GPU, so an unchanged icon costs what a glyph does. Textures are made,
 updated and released with `CreateTexture`, `UpdateTexture` and
 `ReleaseTexture`, as on every bibui renderer.
 
-Not yet drawn: backdrop and image blur, and a path's mask blur; blend modes
-other than SrcOver composite as SrcOver, and a colour matrix that is not an
-opacity draws its group without it. Most apps take it through
-`Bibui.App.WaylandGl`. It needs a GL context of OpenGL ES 3.0 (or desktop
-OpenGL 3.3 core) at run time.
+Most apps take it through `Bibui.App.Wayland`. It needs a GL context of
+OpenGL ES 3.0 (or desktop OpenGL 3.3 core) at run time.
 
 Part of bibui, a code-first native UI library for .NET:
 <https://github.com/Navisurg/bibui>. Licensed under Apache-2.0.

@@ -2,7 +2,6 @@ extern alias SilkSkiaGl;
 extern alias SilkSkiaCpu;
 extern alias SilkManaged;
 extern alias Wayland;
-extern alias WaylandGl;
 
 using System.Reflection;
 
@@ -16,7 +15,6 @@ var packages = new (string Name, Type App, Type Options)[]
     ("SilkSkiaCpu", typeof(SilkSkiaCpu::Bibui.App.BibuiApp), typeof(SilkSkiaCpu::Bibui.App.BibuiAppOptions)),
     ("SilkManaged", typeof(SilkManaged::Bibui.App.BibuiApp), typeof(SilkManaged::Bibui.App.BibuiAppOptions)),
     ("Wayland", typeof(Wayland::Bibui.App.BibuiApp), typeof(Wayland::Bibui.App.BibuiAppOptions)),
-    ("WaylandGl", typeof(WaylandGl::Bibui.App.BibuiApp), typeof(WaylandGl::Bibui.App.BibuiAppOptions)),
 };
 
 static string TypeName(Type t) =>
@@ -91,7 +89,7 @@ foreach (var (name, app, options) in packages.Skip(1))
 }
 
 // The renderer and window really are the package's: what the name promises.
-string[] expected = ["SkiaGlRenderer/SilkWindow", "SkiaCpuRenderer/SilkWindow", "ManagedRenderer/SilkWindow", "ManagedRenderer/WaylandWindow", "GlRenderer/WaylandWindow"];
+string[] expected = ["SkiaGlRenderer/SilkWindow", "SkiaCpuRenderer/SilkWindow", "ManagedRenderer/SilkWindow", "GlRenderer/WaylandWindow"];
 for (int i = 0; i < packages.Length; i++)
 {
     var got = $"{packages[i].App.GetField("Renderer")!.FieldType.Name}/{packages[i].App.GetField("Window")!.FieldType.Name}";

@@ -22,7 +22,7 @@ using Bibui.Text;
 //   dotnet run             → opens interactive window (Silk + Skia on the GPU)
 //   dotnet run -p:App=Wayland
 //                          → on another Bibui.App package: here raw Wayland and the
-//                            managed rasterizer (samples/BibuiApp.props lists them)
+//                            GL renderer (samples/BibuiApp.props lists them)
 //   dotnet run -- reference → renders every page, and its open state, to reference/
 //   dotnet run -- check    → lays every page out at several window sizes and
 //                            reports anything cut, spilling, or off the window

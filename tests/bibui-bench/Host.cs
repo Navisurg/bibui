@@ -14,12 +14,17 @@ namespace BibuiBench;
 /// <summary>The stacks the runner measures: the GL renderer, and the two it is compared with.</summary>
 internal enum HostKind
 {
-    /// <summary>Bibui.App.Wayland: the managed rasterizer on the CPU, its frame uploaded and blitted through EGL.</summary>
+    /// <summary>Bibui.App.Wayland: the GL renderer on the Wayland window's OpenGL ES 3.0 context, sRGB.</summary>
     Wayland,
     /// <summary>Bibui.App.SilkSkiaGl: a GLFW window drawn by Skia on its GL context.</summary>
     SilkSkiaGl,
-    /// <summary>Bibui.App.WaylandGl: the GL renderer on the Wayland window's OpenGL ES 3.0 context, sRGB.</summary>
-    WaylandGl,
+    /// <summary>
+    /// What Bibui.App.Wayland was before the GL renderer (#141): the managed
+    /// rasterizer on the CPU, its frame uploaded and blitted through EGL on a
+    /// desktop GL 3.3 context. No package any more; here as the baseline the
+    /// GL renderer replaced.
+    /// </summary>
+    WaylandManaged,
     /// <summary>
     /// The GL renderer on a Silk window's desktop GL 3.3 core context: no
     /// package yet, here to time it on Skia's host, as the design compares
@@ -44,15 +49,15 @@ internal sealed class Host : IDisposable
     public GlTarget Gl = null!;
     public BenchGl GlCalls;
 
-    // Wayland: the window, the frame's CPU memory shown through GL, and the managed renderer drawing into it.
+    // Wayland: the window, and the GL renderer on its context.
     public WaylandWindow? Wayland;
+    public GlRenderer? GlRenderer;
+    // WaylandManaged: the Wayland window (above), the frame's CPU memory shown through GL, and the managed renderer drawing into it.
     public GlCpuFramebuffer? Shown;
     public ManagedRenderer? Managed;
-    // Silk: the window and Skia on its context.
+    // Silk: the window, and Skia or the GL renderer (above) on its context.
     public SilkWindow? Silk;
     public SkiaGlRenderer? Skia;
-    // WaylandGl: the Wayland window (above) and the GL renderer on its context.
-    public GlRenderer? GlRenderer;
 
     public static Host Open(HostKind kind, BibuiRuntime runtime, int width, int height)
     {
@@ -61,18 +66,18 @@ internal sealed class Host : IDisposable
         var options = new PlatformWindowOptions("bibui-bench", width, height);
         if (kind == HostKind.Wayland)
         {
+            host.Wayland = WaylandWindow.Open(options, new WaylandHostOptions { AppId = "bibui-bench", Gl = GlContextKind.Gles30Srgb });
+            runtime.OS = host.Wayland.OS;
+            host.Gl = host.Wayland.Gl;
+            host.GlRenderer = new GlRenderer(host.Gl);
+        }
+        else if (kind == HostKind.WaylandManaged)
+        {
             host.Wayland = WaylandWindow.Open(options, new WaylandHostOptions { AppId = "bibui-bench" });
             runtime.OS = host.Wayland.OS;
             host.Gl = host.Wayland.Gl;
             host.Shown = new GlCpuFramebuffer(host.Gl);
             host.Managed = new ManagedRenderer(host.Shown.Cpu);
-        }
-        else if (kind == HostKind.WaylandGl)
-        {
-            host.Wayland = WaylandWindow.Open(options, new WaylandHostOptions { AppId = "bibui-bench", Gl = GlContextKind.Gles30Srgb });
-            runtime.OS = host.Wayland.OS;
-            host.Gl = host.Wayland.Gl;
-            host.GlRenderer = new GlRenderer(host.Gl);
         }
         else
         {

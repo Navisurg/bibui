@@ -94,7 +94,7 @@ app code                 builds the UI every frame, from state it holds
 bibui-core               the UI: boxes and text, layout, interaction, the DrawList
    |
    +--> bibui-text       called with its own state (Fonts): widths, glyphs, lines
-   +--> renderer         Skia (CPU or GL) or managed: interprets the DrawList
+   +--> renderer         GL, Skia (CPU or GL) or managed: interprets the DrawList
    +--> window layer     a platform (Silk, Wayland, browser): the OS's window
 
 bibui-apps               the loop that joins one platform and one renderer,
@@ -288,8 +288,11 @@ itself, so it has two:
     here. The swap interval is 0: the window paces itself on
     `wl_surface.frame`, so a hidden window's swap never blocks and its pings
     are answered. The window's GL framebuffer is a `GlTarget`
-    (`bibui-gl`), whose loader is `eglGetProcAddress`; a renderer that draws
-    on the CPU draws into a `GlCpuFramebuffer`, whose memory (one arena per
+    (`bibui-gl`), whose loader is `eglGetProcAddress`. `Bibui.App.Wayland`
+    opens it as OpenGL ES 3.0 on an sRGB surface and draws it with the GL
+    renderer (`bibui-raster-gl`), which blends in linear light there. A
+    renderer that draws on the CPU, on the default desktop GL 3.3 context,
+    draws into a `GlCpuFramebuffer` instead, whose memory (one arena per
     size) is uploaded into one texture and blitted onto the framebuffer.
   - The wanted cursor (`CursorState`) becomes what to show (`CursorShow`),
     sent by cursor-shape-v1 or an XCursor theme, chosen by an enum derived
@@ -358,15 +361,25 @@ us issues.
 
 ### Render layer
 
-Builtin to bibui are four renderers in their own project:
+Builtin to bibui are three renderers, each in its own project:
 
+- [bibui-raster-gl](../bibui-raster-gl) draws with OpenGL ES 3.0 (or desktop
+  GL 3.3) itself, on a window's `GlTarget` ([the design](proposals/gl-renderer.md)).
+  One broad instanced shader draws rects, borders, shadows, lines, gradients,
+  textures, glyphs and coverage cells; its text comes from its own atlas of
+  the text layer's glyph nodes; its paths by stencil-then-cover into cells of
+  coverage, stroked by the managed rasterizer's stroker; layers (opacity,
+  colour matrices, blend modes) and blur (a separable Gaussian program) draw
+  into pooled targets. It blends in linear light on an sRGB framebuffer.
+  `Bibui.App.Wayland` draws with it.
 - [bibui-raster-skia](../bibui-raster-skia/) renders using Skia.
-Together with the platform, this can render either on the CPU or OpenGL
-- [bibui-raster-managed](../bibui-raster-managed) uses a simple c# rasterizer
-- [bibui-raster-gl](../bibui-raster-gl) draws with OpenGL ES 3.0 itself,
-through one broad instanced shader, its text from its own atlas of the text
-layer's glyph nodes, its paths by stencil-then-cover into cells of coverage,
-stroked by the managed rasterizer's stroker ([the design](proposals/gl-renderer.md))
+  Together with the platform, this can render either on the CPU or OpenGL.
+  The Silk packages draw with it.
+- [bibui-raster-managed](../bibui-raster-managed) is a C# rasterizer on the
+  CPU, into memory: the renderer that needs no GPU, for tests, headless
+  pictures, the test server's screenshots on a GPU host, the browser, and
+  `Bibui.App.SilkManaged`. It shares data and code with the GL renderer (the
+  glyph nodes, `ShelfPacker`, the stroker and dasher), not pixels.
 
 The pattern for a rasterizer is again that it translates the `DrawOp`s from the
 `Draw` layer of `bibui-core` to draw calls that makes sense in that layer.
@@ -381,6 +394,9 @@ into something the rasterizer has.
 #### What crosses its boundaries
 
 - **In, from core:** the frame's `DrawList`, through the loop.
+- **In, from the text layer:** the glyph table, read only, and each glyph
+  node's raster, written into the renderer's own atlas
+  (`TextLayer.GlyphRasterInto`).
 - **Out, to the app:** a `TextureHandle` for each texture the app creates on
   the renderer; core carries the handle inside `DrawOp`s without knowing what
   it refers to.

@@ -15,6 +15,5 @@
     <ProjectReference Include="../../bibui-apps/silk-skia-cpu/bibui-app-silk-skia-cpu.csproj" Aliases="SilkSkiaCpu" />
     <ProjectReference Include="../../bibui-apps/silk-managed/bibui-app-silk-managed.csproj" Aliases="SilkManaged" />
     <ProjectReference Include="../../bibui-apps/wayland/bibui-app-wayland.csproj" Aliases="Wayland" />
-    <ProjectReference Include="../../bibui-apps/wayland-gl/bibui-app-wayland-gl.csproj" Aliases="WaylandGl" />
   </ItemGroup>
 </Project>

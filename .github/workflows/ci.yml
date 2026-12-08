@@ -83,7 +83,6 @@ jobs:
             bibui-apps/silk-skia-cpu/bibui-app-silk-skia-cpu.csproj \
             bibui-apps/silk-managed/bibui-app-silk-managed.csproj \
             bibui-apps/wayland/bibui-app-wayland.csproj \
-            bibui-apps/wayland-gl/bibui-app-wayland-gl.csproj \
             bibui-all/bibui-all.csproj \
             tools/wayland-scanner/wayland-scanner.csproj \
             bibui-raster-managed/tests/Bibui.Raster.Managed.Tests.csproj \
@@ -149,14 +148,12 @@ jobs:
           # The gallery on another Bibui.App package, chosen at build time.
           dotnet run --project samples/component-gallery/component-gallery.csproj --configuration Release \
             -p:App=Wayland -- --first-frame
-          dotnet run --project samples/component-gallery/component-gallery.csproj --configuration Release \
-            -p:App=WaylandGl -- --first-frame
           first_frame tests/wayland-hello/wayland-hello.csproj
 
-      # An app on the raw Wayland host and the managed rasterizer publishes with
-      # Native AOT. Trim and AOT analysis (IL2xxx, IL3xxx) runs only on a
-      # publish, so the build above cannot catch a regression; this does, with
-      # every warning an error. Then the binary renders its first frame.
+      # An app on the raw Wayland host publishes with Native AOT. Trim and AOT
+      # analysis (IL2xxx, IL3xxx) runs only on a publish, so the build above
+      # cannot catch a regression; this does, with every warning an error. Then
+      # the binary renders its first frame.
       - name: Native AOT publish of wayland-hello
         shell: bash
         run: |

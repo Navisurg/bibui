@@ -105,7 +105,7 @@ but you may reference any of the below builtin app packages instead of
 | `Bibui.App.SilkSkiaGl` | Silk (GLFW) | Skia on the GPU (OpenGL) | No, JIT only for now |
 | `Bibui.App.SilkSkiaCpu` | Silk (GLFW) | Skia on the CPU | No, JIT only for now |
 | `Bibui.App.SilkManaged` | Silk (GLFW) | managed rasterizer, on the CPU | No, JIT only for now |
-| `Bibui.App.Wayland` | Wayland, presented through EGL | managed rasterizer, on the CPU, shown as a GL texture | Yes |
+| `Bibui.App.Wayland` | Wayland, EGL and OpenGL ES 3.0 | bibui's GL renderer, on the GPU | Yes |
 
 ```bash
 dotnet add package Bibui.App.Wayland   # no third-party NuGet dependencies, and Native AOT
@@ -192,13 +192,15 @@ decides which other dependencies it needs. In every case the dependency tree is 
 | `Bibui.Raster.Skia` | `SkiaSharp` (with its Linux native assets), `Bibui.Gl` | `libfontconfig1` |
 | `Bibui.Gl` | none (`Bibui.Stdlib`): its GL bindings are its own, written from Khronos' `glcorearb.h` | an OpenGL driver |
 | `Bibui.Platform.Silk` | `Silk.NET` windowing, input and OpenGL (GLFW), `Bibui.Gl`, `TextCopy` | an OpenGL driver; GLFW itself ships with Silk.NET |
-| `Bibui.Platform.Wayland` | none (`Bibui.Stdlib`, `Bibui.Gl`) | `libwayland-client`, `libwayland-egl`, `libEGL` (EGL 1.5 and desktop OpenGL 3.3, as Mesa has), `libwayland-cursor`, `libxkbcommon` |
+| `Bibui.Platform.Wayland` | none (`Bibui.Stdlib`, `Bibui.Gl`) | `libwayland-client`, `libwayland-egl`, `libEGL` (EGL 1.5 and OpenGL ES 3.0 or desktop OpenGL 3.3, as Mesa has), `libwayland-cursor`, `libxkbcommon` |
 | `Bibui.Platform.Portal` | none | none: it speaks D-Bus to the session bus itself; the file chooser needs `xdg-desktop-portal` and a backend |
 | `Bibui.Imaging` | none | `libturbojpeg`, `libwebp7`, loaded on the first JPEG or WebP decode; without them an app still starts and PNG still decodes |
 | `Bibui.Platform.Browser` | none | none: FreeType and HarfBuzz ship inside it, built for the browser; building an app needs the `wasm-tools` workload |
 | `Bibui.Raster.Managed.Backend` | none (`Bibui.Raster.Managed`, `Bibui.Glyphs`) | none beyond `Bibui.Core`'s |
+| `Bibui.Raster.Gl` | none (`Bibui.Gl`, `Bibui.Raster.Managed`) | an OpenGL ES 3.0 (or desktop OpenGL 3.3) driver |
 
-The Wayland + managed route has no third-party NuGet dependencies at all, and
+The Wayland route (`Bibui.App.Wayland`: the Wayland window and the GL
+renderer) has no third-party NuGet dependencies at all, and
 it is the route that publishes with Native AOT; Silk.NET keeps the others on the
 JIT for now.
 

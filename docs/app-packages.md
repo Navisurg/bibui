@@ -63,8 +63,7 @@ references the same version.
 | `Bibui.App.SilkSkiaGl` | Silk (GLFW), OpenGL | Skia, on the GPU | No |
 | `Bibui.App.SilkSkiaCpu` | Silk (GLFW), OpenGL | Skia, on the CPU | No |
 | `Bibui.App.SilkManaged` | Silk (GLFW), OpenGL | bibui's managed rasterizer, on the CPU | No |
-| `Bibui.App.Wayland` | Wayland, EGL and OpenGL | bibui's managed rasterizer, on the CPU | Yes |
-| `Bibui.App.WaylandGl` | Wayland, EGL and OpenGL ES 3.0 | bibui's GL renderer, on the GPU | Yes |
+| `Bibui.App.Wayland` | Wayland, EGL and OpenGL ES 3.0 | bibui's GL renderer, on the GPU | Yes |
 
 Where they differ:
 
@@ -74,19 +73,16 @@ Where they differ:
   monitor's refresh rate; `app.Frame` keeps the window drawing while it is
   resized on Windows and macOS, where the OS holds the loop.
 - **The Wayland package** talks to the compositor directly, with no GLFW and
-  no Silk.NET, and presents through EGL and OpenGL: the managed rasterizer
-  draws the frame on the CPU into memory, which is shown on the window's GL
-  framebuffer as one texture. The compositor's frame callback paces the loop,
-  as vsync would, and a configure or a new scale draws a frame. A hidden
-  window draws nothing until it is shown. `WaylandGl` is the same window on
-  an OpenGL ES 3.0 context with an sRGB surface, drawn on the GPU by bibui's
-  GL renderer (`Bibui.Raster.Gl`), which blends in linear light; until the
-  renderer's path module and blur land, it draws no vector paths (icons) and
-  no backdrop blur. The
+  no Silk.NET, and draws on the GPU: the window is an OpenGL ES 3.0 context
+  on EGL with an sRGB surface, and bibui's GL renderer (`Bibui.Raster.Gl`)
+  draws the frame on it, blending in linear light. The compositor's frame
+  callback paces the loop, as vsync would, and a configure or a new scale
+  draws a frame. A hidden window draws nothing until it is shown. The
   compositor groups and themes windows by an application id:
   `new BibuiAppOptions { AppId = "dev.example.app" }`.
   It publishes with Native AOT as one binary whose native dependencies are
-  the system's libwayland-client, libwayland-egl, libEGL and libxkbcommon. The
+  the system's libwayland-client, libwayland-egl, libEGL (with OpenGL ES 3.0
+  and `EGL_KHR_gl_colorspace`) and libxkbcommon. The
   Silk packages run on the JIT: Silk.NET is not trim-safe.
 - **There is no `Bibui.App` package for the browser.** `BibuiApp` is a loop
   the app owns (`while (app.WaitForFrame())`), and a page may not block: in the
@@ -95,7 +91,7 @@ Where they differ:
   `Bibui.Platform.Browser` and a renderer, as [bibui in the
   browser](https://github.com/Navisurg/bibui/blob/main/docs/browser.md) shows.
 - **Test-server screenshots** are drawn by the app's own renderer, so they hold
-  its textures, except on `SilkSkiaGl` and `WaylandGl`, where the GPU draws
+  its textures, except on `SilkSkiaGl` and `Wayland`, where the GPU draws
   into the window and a separate CPU renderer draws the screenshots.
 
 The counter is one app, [`samples/counter`](https://github.com/Navisurg/bibui/tree/main/samples/counter),

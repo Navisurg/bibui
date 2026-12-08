@@ -12,7 +12,6 @@
     <_BibuiAppProject Condition="'$(App)' == 'SilkSkiaCpu'">silk-skia-cpu/bibui-app-silk-skia-cpu.csproj</_BibuiAppProject>
     <_BibuiAppProject Condition="'$(App)' == 'SilkManaged'">silk-managed/bibui-app-silk-managed.csproj</_BibuiAppProject>
     <_BibuiAppProject Condition="'$(App)' == 'Wayland'">wayland/bibui-app-wayland.csproj</_BibuiAppProject>
-    <_BibuiAppProject Condition="'$(App)' == 'WaylandGl'">wayland-gl/bibui-app-wayland-gl.csproj</_BibuiAppProject>
     <DefineConstants Condition="'$(App)' == 'SilkSkiaGl' Or '$(App)' == 'SilkSkiaCpu'">$(DefineConstants);APP_SKIA</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
@@ -20,6 +19,6 @@
   </ItemGroup>
   <Target Name="_CheckBibuiApp" BeforeTargets="PrepareForBuild">
     <Error Condition="'$(_BibuiAppProject)' == ''"
-           Text="App=$(App) is no Bibui.App package: SilkSkiaGl, SilkSkiaCpu, SilkManaged, Wayland or WaylandGl." />
+           Text="App=$(App) is no Bibui.App package: SilkSkiaGl, SilkSkiaCpu, SilkManaged or Wayland." />
   </Target>
 </Project>

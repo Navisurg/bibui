@@ -107,9 +107,6 @@ All notable changes to bibui are recorded here. The format is based on
   blurs draw into pooled targets, given back as soon as they are drawn from.
   `Bibui.Gl.GlFunctions` gains the constants `GL_ZERO` and
   `GL_ONE_MINUS_SRC_COLOR`.
-- **`Bibui.App.WaylandGl`**: the Wayland window on OpenGL ES 3.0 with an sRGB
-  surface, drawn by the GL renderer. `Bibui.App.Wayland` is unchanged. Samples
-  build on it with `-p:App=WaylandGl`.
 - **`EglContext`** in `Bibui.Gl`: an EGL display, config and context (desktop
   OpenGL 3.3 core, or OpenGL ES 3.0 with an sRGB window surface:
   `GlContextKind`), and a window surface on a platform's native window. The
@@ -117,7 +114,7 @@ All notable changes to bibui are recorded here. The format is based on
   with no window. `GlTarget.Kind` says which a framebuffer is.
 - **`WaylandHostOptions.Gl`**: the GL context the Wayland window presents
   with, desktop OpenGL 3.3 core (the default, as before) or OpenGL ES 3.0 on
-  an sRGB surface.
+  an sRGB surface, which `Bibui.App.Wayland` asks for.
 
 ### Changed
 
@@ -164,6 +161,26 @@ All notable changes to bibui are recorded here. The format is based on
   `Bibui.App.WaylandSkiaCpu`: the managed rasterizer draws the frame on the
   CPU and the window shows it through EGL as one GL texture. No Wayland
   package uses Skia. It publishes with Native AOT as before.
+- **Breaking: `Bibui.App.Wayland` draws with the GL renderer** (#144), on the
+  GPU, where the managed rasterizer drew the frame on the CPU and
+  `GlCpuFramebuffer` showed it. The window is an OpenGL ES 3.0 context with an
+  sRGB surface (`GlContextKind.Gles30Srgb`), and the package's `Renderer` is
+  `Bibui.Raster.Gl`'s `GlRenderer`, with the same texture calls. It needs
+  OpenGL ES 3.0 and `EGL_KHR_gl_colorspace` through EGL, as Mesa has;
+  `WaylandWindow.Open` fails without them, naming what is missing.
+  - **Pixels change:** everything blends in linear light, so translucent
+    colour over the page (a dialog's scrim) darkens it less than before, and
+    text, shapes and paths are antialiased by the GL renderer.
+  - **Test-server screenshots** are drawn by a managed renderer of the
+    package's own, as on `SilkSkiaGl`, so they do not hold the app's
+    textures.
+  - It still publishes with Native AOT (`samples/counter-wayland`).
+  - The managed rasterizer stays, for tests, headless pictures and a loop
+    written by hand on the Wayland window (a `GlCpuFramebuffer` on its default
+    desktop GL 3.3 context).
+  - `Bibui.App.WaylandGl`, which drew this way beside `Bibui.App.Wayland`
+    before this release, is gone: it is `Bibui.App.Wayland` now. Build with
+    `-p:App=Wayland` where you built with `-p:App=WaylandGl`.
 - **Breaking: `Bibui.Gl` has its own GL bindings** and no longer depends on
   `Silk.NET.OpenGL`. They are written by hand from Khronos'
   `GL/glcorearb.h`, at a named commit, for only the functions bibui calls,
