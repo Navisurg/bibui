@@ -16,7 +16,7 @@
     <!-- GL's functions are function pointers, and instances are written into mapped GL memory. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <PackageId>Bibui.Raster.Gl</PackageId>
-    <Description>Draws Bibui's DrawList with OpenGL ES 3.0 itself, through one broad instanced shader: rects, borders, shadows, lines, gradients, textures, glyphs from its own atlas, clips, transforms and opacity layers, blended in linear light. No Skia.</Description>
+    <Description>Draws Bibui's DrawList with OpenGL ES 3.0 itself, through one broad instanced shader: rects, borders, shadows, lines, gradients, textures, glyphs from its own atlas, paths by stencil-then-cover into coverage cells, clips, transforms and opacity layers, blended in linear light. No Skia.</Description>
     <PackageTags>$(PackageTags);opengl;gles;gpu;rendering;aot</PackageTags>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <IsPackable>true</IsPackable>
@@ -28,6 +28,8 @@
     <!-- The glyph nodes and GlyphRasterInto; ShelfPacker, the arena and the lists. -->
     <ProjectReference Include="../bibui-text/bibui-text.csproj" />
     <ProjectReference Include="../bibui-stdlib/bibui-stdlib.csproj" />
+    <!-- The path module's stroker, dasher and conic split (#144, section 3): the managed rasterizer's. -->
+    <ProjectReference Include="../bibui-raster-managed/src/Bibui.Raster.Managed.csproj" />
   </ItemGroup>
 
   <ItemGroup>

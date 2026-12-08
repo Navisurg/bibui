@@ -20,11 +20,13 @@ WaylandWindow.EndDraw(window);
 
 Text is drawn as it is measured: each glyph the text layer records is a glyph
 node, rasterised once by the text layer (FreeType) into this renderer's atlas
-and checked by its generation on every use. Textures are made, updated and
-released with `CreateTexture`, `UpdateTexture` and `ReleaseTexture`, as on
-every bibui renderer.
+and checked by its generation on every use. Vector paths (icons, charts,
+dashed strokes) are drawn by stencil-then-cover into cells of coverage, kept
+on the GPU, so an unchanged icon costs what a glyph does. Textures are made,
+updated and released with `CreateTexture`, `UpdateTexture` and
+`ReleaseTexture`, as on every bibui renderer.
 
-Not yet drawn: vector paths (icons) and backdrop and image blur; blend modes
+Not yet drawn: backdrop and image blur, and a path's mask blur; blend modes
 other than SrcOver composite as SrcOver, and a colour matrix that is not an
 opacity draws its group without it. Most apps take it through
 `Bibui.App.WaylandGl`. It needs a GL context of OpenGL ES 3.0 (or desktop

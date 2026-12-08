@@ -35,7 +35,7 @@ internal static class GlShaders
     public const int KindLookup = 4;    // a texture slot drawn through a table slot (TextureLookup)
     public const int KindShadow = 5;    // a rounded rect blurred by soft (a Gaussian's sigma), in closed form
     public const int KindGlyph = 6;     // a glyph stream instance: an atlas cell's coverage
-    public const int KindCell = 7;      // a coverage cell in a texture slot (a glyph too large for the atlas)
+    public const int KindCell = 7;      // a coverage cell in a texture slot named in Extra's bits 16..19: a path's, or a glyph too large for the atlas
 
     public const int FlagAliased = 1;   // coverage is all or nothing, as an unantialiased paint draws
     public const int FlagLinear = 2;    // the colour is a linear gradient's ramp row
@@ -187,7 +187,7 @@ internal static class GlShaders
             if (kind == K_IMAGE || kind == K_LOOKUP || kind == K_CELL)
                 v_uv = mix(vec2(a_uv.xy), vec2(a_uv.zw), (local - a_rect.xy) / max(a_rect.zw - a_rect.xy, vec2(1e-6)));
             v_paint = ivec4(int(a_ids.z), int(a_extra), 0, 0);
-            v_grad = (flags & (F_LINEAR | F_RADIAL)) != 0 ? tableAt(a_extra) : vec4(0.0);
+            v_grad = (flags & (F_LINEAR | F_RADIAL)) != 0 ? tableAt(a_extra & 0xFFFFu) : vec4(0.0);
         }
         #endif
         """;
@@ -410,7 +410,8 @@ internal static class GlShaders
             else if (v_kind == K_SHADOW)
                 cov = shadowCov(p, v_rect, min(v_shape.x, v_shape.y), v_shape.w);
             else if (v_kind == K_CELL)
-                cov = slotFetch(v_paint.x & 15, ivec2(floor(v_uv))).r;
+                // Its slot in the extra word's high half (the paint word is a gradient's); nothing outside its rect.
+                cov = slotFetch((v_paint.y >> 16) & 15, ivec2(floor(v_uv))).r * boxCov(p, v_rect);
             else
             {
                 // An image, plainly or through a table: its rect's coverage, and its texels as colour.

@@ -24,6 +24,10 @@
     <InternalsVisibleTo Include="Bibui.Raster.Managed.Tests" />
     <!-- Damage tracking hashes and copies paths by their verbs and points. -->
     <InternalsVisibleTo Include="Bibui.Raster.Managed.Backend" />
+    <!-- The GL renderer's path module strokes and dashes with this stroker and
+         dasher, and flattens their outlines: it reads a path's verbs, points
+         and conic weights, and splits conics as the flattener here does. -->
+    <InternalsVisibleTo Include="Bibui.Raster.Gl" />
   </ItemGroup>
 
   <ItemGroup>

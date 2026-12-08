@@ -24,7 +24,7 @@ internal struct ShapeInstance
     public ushort Paint;            // a gradient's ramp row; an image's slots and format
     public ushort Transform;        // the frame table's transform row; 0: none (folded into the coordinates)
     public ushort U0, V0, U1, V1;   // texels of the slot's texture across the rect
-    public uint Extra;              // a gradient's geometry row; a lookup's channels
+    public uint Extra;              // a gradient's geometry row (low half); a lookup's channels; a cell's texture slot (bits 16..19)
 }
 
 /// <summary>

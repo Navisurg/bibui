@@ -4,7 +4,7 @@ using Bibui.Text;
 
 namespace BibuiBench;
 
-/// <summary>The text scenes, from #144's benchmark. Each is one case of <see cref="Scenes.Build"/>.</summary>
+/// <summary>The text scenes, from #144's benchmark, and one of paths. Each is one case of <see cref="Scenes.Build"/>.</summary>
 internal enum SceneKind
 {
     /// <summary>A large text streamed through a view: a new page of lines every frame, to the end.</summary>
@@ -21,6 +21,12 @@ internal enum SceneKind
     Changing,
     /// <summary>A page of text at a size no frame before it used: every glyph is new.</summary>
     ColdAtlas,
+    /// <summary>
+    /// Paths (#144, section 9): a grid of icons, as a toolbar or a list shows
+    /// them, unchanged from frame to frame, and three spinners, whose arcs
+    /// are new paths every frame.
+    /// </summary>
+    Paths,
 }
 
 /// <summary>
@@ -110,6 +116,15 @@ internal sealed class BenchData
 internal static class Scenes
 {
     public const float TextPx = 13f;
+
+    // The paths scene's icons: the registry's, stroked as an app shows them.
+    private static readonly string[] Icons =
+    [
+        "chevron-down", "plus", "minus", "x", "check", "trash", "edit", "pencil", "copy", "save", "upload", "download",
+        "search", "play", "pause", "stop", "skip-forward", "skip-back", "settings", "sliders", "user", "users", "log-out",
+        "log-in", "home", "menu", "more-horizontal", "more-vertical", "external-link", "link", "filter", "refresh-cw",
+        "alert-circle", "info", "check-circle", "eye", "eye-off", "camera", "image",
+    ];
     public const int StreamLinesPerFrame = 40;
 
     /// <summary>The frames a scene measures by default; the throughput scene measures until its text is shown.</summary>
@@ -182,6 +197,19 @@ internal static class Scenes
                 frame.TryFormat(counter[6..], out int n);
                 r.Text(counter[..(6 + n)], FontSize.Px(20f), weight: FontWeight.Bold);
                 for (int i = 0; i < d.Page.Length; i++) r.Text(d.Page[i], FontSize.Px(TextPx));
+                break;
+            }
+            case SceneKind.Paths:
+            {
+                for (int row = 0; row < 12; row++)
+                {
+                    var line = r.BeginParent(r.Row().Sized(Size.Fill, Size.Fit));
+                    for (int i = 0; i < 40; i++) r.Icon(Icons[(row * 40 + i) % Icons.Length], 20f);
+                    r.EndParent(line);
+                }
+                var spinners = r.BeginParent(r.Row().Sized(Size.Fill, Size.Fit));
+                for (int i = 0; i < 3; i++) r.Spinner(24f + 8f * i);
+                r.EndParent(spinners);
                 break;
             }
             case SceneKind.ColdAtlas:

@@ -87,8 +87,17 @@ All notable changes to bibui are recorded here. The format is based on
   atlas (on `ShelfPacker`) and checked by its generation on every use.
   `CreateTexture`, `UpdateTexture` and `ReleaseTexture` as on every renderer;
   a texture larger than the context allows is refused (`TextureHandle.None`).
-  Not yet drawn: vector paths and backdrop and image blur; blend modes other
-  than SrcOver composite as SrcOver.
+  Not yet drawn: backdrop and image blur, and a path's mask blur; blend modes
+  other than SrcOver composite as SrcOver.
+- **Paths in the GL renderer** (#144): vector paths, and dashed lines and
+  borders, are drawn by stencil-then-cover into cells of coverage, which the
+  renderer draws as it draws glyphs, with the op's paint. A path is flattened
+  to a quarter of a device pixel, a stroke expanded first by the managed
+  rasterizer's stroker and dasher (so `Bibui.Raster.Gl` now depends on
+  `Bibui.Raster.Managed`), its fans counted into a 4× multisampled stencil and
+  covered. The flattened fans are kept on the GPU by the path and its scale,
+  and their cells by the transform and the quarter pixel, so an unchanged
+  icon is one instance a frame; unused entries are dropped after 120 frames.
 - **`Bibui.App.WaylandGl`**: the Wayland window on OpenGL ES 3.0 with an sRGB
   surface, drawn by the GL renderer. `Bibui.App.Wayland` is unchanged. Samples
   build on it with `-p:App=WaylandGl`.
@@ -105,8 +114,8 @@ All notable changes to bibui are recorded here. The format is based on
 
 - `GlFunctions.FromTarget` (`Bibui.Gl`) also loads the functions the GL
   renderer draws with (programs, buffers, vertex arrays, samplers, instanced
-  draws; all in GL 3.3 core and GLES 3.0): a context without one fails there,
-  naming it.
+  draws, the stencil, renderbuffers, buffer copies; all in GL 3.3 core and
+  GLES 3.0): a context without one fails there, naming it.
 - **Breaking: `FontStrike` is a handle** (`Bibui.Text`), a struct, where it was
   a class kept for the engine's life. The strike it names is a node of its
   engine's, on an arena, and a strike nobody asks for in 600 frames is freed

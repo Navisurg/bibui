@@ -83,6 +83,23 @@ public unsafe struct GlFunctions
     public const uint GL_UNIFORM_BUFFER = 0x8A11;
     public const uint GL_MAX_UNIFORM_BLOCK_SIZE = 0x8A30;
     public const uint GL_INVALID_INDEX = 0xFFFFFFFF;
+    public const uint GL_TRIANGLES = 0x0004;
+    public const uint GL_DYNAMIC_DRAW = 0x88E8;
+    public const uint GL_COPY_READ_BUFFER = 0x8F36;
+    public const uint GL_COPY_WRITE_BUFFER = 0x8F37;
+    public const uint GL_RENDERBUFFER = 0x8D41;
+    public const uint GL_DEPTH24_STENCIL8 = 0x88F0;
+    public const uint GL_DEPTH_STENCIL_ATTACHMENT = 0x821A;
+    public const uint GL_MAX_SAMPLES = 0x8D57;
+    public const uint GL_FRONT = 0x0404;
+    public const uint GL_BACK = 0x0405;
+    public const uint GL_FRONT_AND_BACK = 0x0408;
+    public const uint GL_ALWAYS = 0x0207;
+    public const uint GL_NOTEQUAL = 0x0205;
+    public const uint GL_KEEP = 0x1E00;
+    public const uint GL_INVERT = 0x150A;
+    public const uint GL_INCR_WRAP = 0x8507;
+    public const uint GL_DECR_WRAP = 0x8508;
 
     internal delegate* unmanaged<int, uint*, void> glGenTextures;                                        // (GLsizei n, GLuint *textures)
     internal delegate* unmanaged<int, uint*, void> glDeleteTextures;                                     // (GLsizei n, const GLuint *textures)
@@ -149,6 +166,20 @@ public unsafe struct GlFunctions
     internal delegate* unmanaged<int, uint*, void> glDeleteSamplers;                                     // (GLsizei count, const GLuint *samplers)
     internal delegate* unmanaged<uint, uint, void> glBindSampler;                                        // (GLuint unit, GLuint sampler)
     internal delegate* unmanaged<uint, uint, int, void> glSamplerParameteri;                             // (GLuint sampler, GLenum pname, GLint param)
+
+    // What the GL renderer's path module calls besides (stencil-then-cover into
+    // a multisampled target, resolved into a cell): the stencil, colour writes,
+    // plain draws, renderbuffers and a buffer copy to grow its vertex buffer.
+    internal delegate* unmanaged<uint, int, uint, void> glStencilFunc;                                   // (GLenum func, GLint ref, GLuint mask)
+    internal delegate* unmanaged<uint, uint, uint, uint, void> glStencilOpSeparate;                      // (GLenum face, GLenum sfail, GLenum dpfail, GLenum dppass)
+    internal delegate* unmanaged<byte, byte, byte, byte, void> glColorMask;                              // (GLboolean red, green, blue, alpha)
+    internal delegate* unmanaged<uint, int, int, void> glDrawArrays;                                     // (GLenum mode, GLint first, GLsizei count)
+    internal delegate* unmanaged<int, uint*, void> glGenRenderbuffers;                                   // (GLsizei n, GLuint *renderbuffers)
+    internal delegate* unmanaged<int, uint*, void> glDeleteRenderbuffers;                                // (GLsizei n, const GLuint *renderbuffers)
+    internal delegate* unmanaged<uint, uint, void> glBindRenderbuffer;                                   // (GLenum target, GLuint renderbuffer)
+    internal delegate* unmanaged<uint, int, uint, int, int, void> glRenderbufferStorageMultisample;      // (GLenum target, GLsizei samples, GLenum internalformat, GLsizei width, GLsizei height)
+    internal delegate* unmanaged<uint, uint, uint, uint, void> glFramebufferRenderbuffer;                // (GLenum target, GLenum attachment, GLenum renderbuffertarget, GLuint renderbuffer)
+    internal delegate* unmanaged<uint, uint, nint, nint, nint, void> glCopyBufferSubData;                // (GLenum readTarget, GLenum writeTarget, GLintptr readOffset, GLintptr writeOffset, GLsizeiptr size)
 
     /// <summary>
     /// The table, from <paramref name="target"/>'s loader. Throws, naming the
@@ -224,6 +255,16 @@ public unsafe struct GlFunctions
         f.glDeleteSamplers = (delegate* unmanaged<int, uint*, void>)Need(load, "glDeleteSamplers\0"u8, ref missing);
         f.glBindSampler = (delegate* unmanaged<uint, uint, void>)Need(load, "glBindSampler\0"u8, ref missing);
         f.glSamplerParameteri = (delegate* unmanaged<uint, uint, int, void>)Need(load, "glSamplerParameteri\0"u8, ref missing);
+        f.glStencilFunc = (delegate* unmanaged<uint, int, uint, void>)Need(load, "glStencilFunc\0"u8, ref missing);
+        f.glStencilOpSeparate = (delegate* unmanaged<uint, uint, uint, uint, void>)Need(load, "glStencilOpSeparate\0"u8, ref missing);
+        f.glColorMask = (delegate* unmanaged<byte, byte, byte, byte, void>)Need(load, "glColorMask\0"u8, ref missing);
+        f.glDrawArrays = (delegate* unmanaged<uint, int, int, void>)Need(load, "glDrawArrays\0"u8, ref missing);
+        f.glGenRenderbuffers = (delegate* unmanaged<int, uint*, void>)Need(load, "glGenRenderbuffers\0"u8, ref missing);
+        f.glDeleteRenderbuffers = (delegate* unmanaged<int, uint*, void>)Need(load, "glDeleteRenderbuffers\0"u8, ref missing);
+        f.glBindRenderbuffer = (delegate* unmanaged<uint, uint, void>)Need(load, "glBindRenderbuffer\0"u8, ref missing);
+        f.glRenderbufferStorageMultisample = (delegate* unmanaged<uint, int, uint, int, int, void>)Need(load, "glRenderbufferStorageMultisample\0"u8, ref missing);
+        f.glFramebufferRenderbuffer = (delegate* unmanaged<uint, uint, uint, uint, void>)Need(load, "glFramebufferRenderbuffer\0"u8, ref missing);
+        f.glCopyBufferSubData = (delegate* unmanaged<uint, uint, nint, nint, nint, void>)Need(load, "glCopyBufferSubData\0"u8, ref missing);
         if (missing.Length > 0) throw new InvalidOperationException($"The GL context has no {missing}.");
         return f;
     }

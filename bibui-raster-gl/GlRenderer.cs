@@ -18,14 +18,15 @@ namespace Bibui.Raster.Gl;
 /// Text is drawn from the text layer's glyph nodes, each rasterised once into
 /// this renderer's atlas and checked by generation on every use.
 ///
-/// <para><b>What it draws</b> (this is the renderer's core, section 14 item
-/// 7): rects, rounded rects, borders and shadows, lines, points, gradients,
-/// glyphs, textures and texture lookups, clips, transforms and opacity
-/// layers. Until the path module and the blur and layer work land (items 8 and
-/// 9), a <c>Path</c> op and a <c>BackdropBlur</c> draw nothing, an image blur
-/// draws the image unblurred, a dashed stroke is drawn solid, a blend mode
-/// other than SrcOver composites as SrcOver, and a colour matrix that is not an
-/// opacity draws its group without the matrix.</para>
+/// <para><b>What it draws</b> (section 14, items 7 and 8): rects, rounded
+/// rects, borders and shadows, lines, points, gradients, glyphs, textures and
+/// texture lookups, clips, transforms, opacity layers, and paths and dashed
+/// strokes, through the path module (<see cref="PathModule"/>, section 9):
+/// stencil-then-cover into coverage cells, drawn as a glyph's are. Until the
+/// blur and layer work lands (item 9), a <c>BackdropBlur</c> draws nothing,
+/// an image blur draws the image unblurred, a path with a mask blur draws
+/// nothing, a blend mode other than SrcOver composites as SrcOver, and a colour
+/// matrix that is not an opacity draws its group without the matrix.</para>
 ///
 /// <para><b>Colour.</b> It blends in linear light: the target is an sRGB
 /// framebuffer (<see cref="GlContextKind.Gles30Srgb"/>, or desktop GL with
@@ -37,8 +38,9 @@ namespace Bibui.Raster.Gl;
 /// two vertex arrays, two instance buffers (orphaned each frame, grown and
 /// never shrunk), two samplers, the frame table's uniform buffer and the ramp
 /// texture (rewritten each frame), the glyph page, the pooled layer targets
-/// (deleted after 120 frames unused) and the app's textures (the app's to
-/// release). Per-frame data
+/// (deleted after 120 frames unused), the path module's (its program, vertex
+/// buffer, multisampled target, page and transient texture) and the app's
+/// textures (the app's to release). Per-frame data
 /// (batches, the state stack, the frame table, the ramps, the open layers) is
 /// on lists that grow and are popped to empty as each frame starts. A steady
 /// frame allocates nothing managed. On the thread where the GL context is
@@ -81,8 +83,9 @@ public sealed unsafe class GlRenderer : IDisposable
     private uint _rampTexture, _bigTexture;
     private int _rampRows, _bigWidth, _bigHeight;
 
-    // The glyph atlas (GlAtlas.cs) and the app's textures.
+    // The glyph atlas (GlAtlas.cs), the path module (GlPaths.cs) and the app's textures.
     internal GlAtlas _atlas;
+    internal PathModule _paths;
     private readonly TextureTable<GlTexture> _textures = new();
 
     // ── The frame ────────────────────────────────────────────────────────────
@@ -130,6 +133,8 @@ public sealed unsafe class GlRenderer : IDisposable
         string version = GlShaders.VersionFor(_desktop) + $"#define TABLE_ROWS {_tableRows}\n";
         _shapeProgram = Program(version + GlShaders.Common, out _shapeView);
         _glyphProgram = Program(version + "#define GLYPH_STREAM\n" + GlShaders.Common, out _glyphView);
+        string line = GlShaders.VersionFor(_desktop);
+        PathModule.Make(ref _paths, _gl, Linked(line + PathModule.VertexSource, line + PathModule.FragmentSource));
 
         uint a;
         _gl.glGenBuffers(1, &a);
@@ -160,22 +165,7 @@ public sealed unsafe class GlRenderer : IDisposable
     // uniform buffer binding 0.
     private uint Program(string source, out int view)
     {
-        uint vs = Shader(GL_VERTEX_SHADER, source + GlShaders.Vertex);
-        uint fs = Shader(GL_FRAGMENT_SHADER, source + GlShaders.Fragment);
-        uint p = _gl.glCreateProgram();
-        _gl.glAttachShader(p, vs);
-        _gl.glAttachShader(p, fs);
-        _gl.glLinkProgram(p);
-        _gl.glDeleteShader(vs);
-        _gl.glDeleteShader(fs);
-        int ok;
-        _gl.glGetProgramiv(p, GL_LINK_STATUS, &ok);
-        if (ok == 0)
-        {
-            string log = Log(p, program: true);
-            _gl.glDeleteProgram(p);
-            throw new InvalidOperationException($"The GL renderer's program did not link: {log}");
-        }
+        uint p = Linked(source + GlShaders.Vertex, source + GlShaders.Fragment);
         _gl.glUseProgram(p);
         _gl.glUniform1i(Uniform(p, "u_atlas\0"u8), 0);
         fixed (byte* block = "FrameTable\0"u8)
@@ -194,6 +184,29 @@ public sealed unsafe class GlRenderer : IDisposable
         }
         view = Uniform(p, "u_view\0"u8);
         _gl.glUseProgram(0);
+        return p;
+    }
+
+    // A program of the two stages' sources, its shaders deleted once linked: a
+    // context that cannot compile or link it is found here, at the entry (C6).
+    private uint Linked(string vertex, string fragment)
+    {
+        uint vs = Shader(GL_VERTEX_SHADER, vertex);
+        uint fs = Shader(GL_FRAGMENT_SHADER, fragment);
+        uint p = _gl.glCreateProgram();
+        _gl.glAttachShader(p, vs);
+        _gl.glAttachShader(p, fs);
+        _gl.glLinkProgram(p);
+        _gl.glDeleteShader(vs);
+        _gl.glDeleteShader(fs);
+        int ok;
+        _gl.glGetProgramiv(p, GL_LINK_STATUS, &ok);
+        if (ok == 0)
+        {
+            string log = Log(p, program: true);
+            _gl.glDeleteProgram(p);
+            throw new InvalidOperationException($"The GL renderer's program did not link: {log}");
+        }
         return p;
     }
 
@@ -289,7 +302,8 @@ public sealed unsafe class GlRenderer : IDisposable
                 case DrawOpKind.Points: Points(op, list); break;
                 case DrawOpKind.Texture: Texture(op, list); break;
                 case DrawOpKind.Glyphs: Glyphs(op, list); break;
-                // Path (#144, item 8) and BackdropBlur (item 9): nothing yet.
+                case DrawOpKind.Path: Path(op, list); break;
+                // BackdropBlur (#144, item 9): nothing yet.
             }
         }
         while (_stack.Count > 0) Pop();
@@ -318,6 +332,7 @@ public sealed unsafe class GlRenderer : IDisposable
         if (list.Fonts is { } fonts) GlAtlas.BindTo(ref _atlas, _gl, fonts);
         _atlas.Packer.Advance();
         _touchEpoch++;
+        PathModule.BeginFrame(ref _paths, _frame);
 
         BindFramebuffer();
         _gl.glDisable(GL_DEPTH_TEST);
@@ -332,6 +347,7 @@ public sealed unsafe class GlRenderer : IDisposable
     private void EndFrame()
     {
         LastFrameDraws = Draws - _drawsAtFrameStart;
+        PathModule.EndFrame(ref _paths);
         // The frame's layer targets go back to the pool; those unused for a while are deleted.
         var targets = FrameList<RenderTarget>.Span(_targets);
         while (_usedFirst != 0)
@@ -926,6 +942,11 @@ public sealed unsafe class GlRenderer : IDisposable
         {
             case PaintStyle.Stroke:
             {
+                if (op.Dashed)
+                {
+                    DashedRect(x0, y0, x1, y1, rx, ry, op, list);
+                    return;
+                }
                 // A hairline is a device pixel wide.
                 float stroke = w > 0f ? w : 1f / _state.Scale;
                 Clamp(x0, y0, x1, y1, ref rx, ref ry);
@@ -994,6 +1015,11 @@ public sealed unsafe class GlRenderer : IDisposable
     // Skia draws a thin stroke.
     private void Line(float ax, float ay, float bx, float by, in DrawOp op, DrawList list)
     {
+        if (op.Dashed)
+        {
+            DashedLine(ax, ay, bx, by, op, list);
+            return;
+        }
         var paint = op.Paint;
         int flags = paint.IsAntialias ? 0 : GlShaders.FlagAliased;
         float w = paint.StrokeWidth > 0f ? paint.StrokeWidth : 1f / _state.Scale;
@@ -1089,12 +1115,13 @@ public sealed unsafe class GlRenderer : IDisposable
     }
 
     // The gradient's geometry in the instance's units: device px when the
-    // transform is folded into the coordinates, local px otherwise.
-    private ushort GradientRow(in Shading s)
+    // transform is folded into the coordinates or the instance is in device px
+    // (a coverage cell), local px otherwise.
+    private ushort GradientRow(in Shading s, bool device = false)
     {
         Vector2 start = s.Start, end = s.End;
         float radius = s.Radius;
-        if (!_state.General)
+        if (device || !_state.General)
         {
             start = Vector2.Transform(start, _state.Matrix);
             end = Vector2.Transform(end, _state.Matrix);
@@ -1422,12 +1449,156 @@ public sealed unsafe class GlRenderer : IDisposable
         s->Color = Bytes(color);
         s->Kind = GlShaders.KindCell;
         s->Clip = clip;
-        s->Paint = (ushort)slot;
+        s->Paint = 0;
         s->Transform = 0;
         (s->U0, s->V0, s->U1, s->V1) = (0, 0, (ushort)box.Width, (ushort)box.Height);
-        s->Extra = 0;
+        s->Extra = (uint)slot << 16;
         Flush();
     }
+
+    // ── Paths ────────────────────────────────────────────────────────────────
+
+    // A path, as the path module covers it (#144, section 9): the draw list's
+    // path, its fill rule (non-zero: the list carries no other), the paint's
+    // stroke and the transform go in; a coverage cell comes out, drawn with the
+    // paint. A path's mask blur is item 9's: until it lands, such a path draws
+    // nothing, rather than a sharp shadow.
+    private void Path(in DrawOp op, DrawList list)
+    {
+        if (op.MaskBlurSigma > 0f) return;
+        var input = new PathInput { Stroke = StrokeOf(op), Transform = _state.Matrix };
+        if (op.Resource >= 0) input.Kept = list.PathAt(op.Resource);
+        else
+        {
+            input.Verbs = list.Verbs.Slice(op.Start, op.Count);
+            input.Args = list.Floats.Slice(op.Start2, op.Count2);
+        }
+        Covered(ref input, op, list);
+    }
+
+    // A dashed line (section 4: the path module's), as a path from its start,
+    // moved there by the transform: every dashed line of one length and angle
+    // is one fan, wherever it is.
+    private void DashedLine(float ax, float ay, float bx, float by, in DrawOp op, DrawList list)
+    {
+        if (op.MaskBlurSigma > 0f) return;
+        ReadOnlySpan<PathVerb> verbs = [PathVerb.Move, PathVerb.Line];
+        Span<float> args = [0f, 0f, bx - ax, by - ay];
+        var stroke = StrokeOf(op);
+        (stroke.Style, stroke.Dashed) = (PaintStyle.Stroke, true);
+        var input = new PathInput { Verbs = verbs, Args = args, Stroke = stroke, Transform = Matrix3x2.CreateTranslation(ax, ay) * _state.Matrix };
+        Covered(ref input, op, list);
+    }
+
+    // A dashed border (section 4: the path module's): the rect's outline,
+    // clockwise from its top-left, each corner a quarter of its ellipse, as a
+    // path from the top-left corner moved there by the transform.
+    private void DashedRect(float x0, float y0, float x1, float y1, float rx, float ry, in DrawOp op, DrawList list)
+    {
+        if (op.MaskBlurSigma > 0f) return;
+        Clamp(x0, y0, x1, y1, ref rx, ref ry);
+        float w = x1 - x0, h = y1 - y0;
+        Span<PathVerb> verbs = stackalloc PathVerb[10];
+        Span<float> args = stackalloc float[38];
+        int v = 0, a = 0;
+        if (rx > 0f)
+        {
+            Verb(verbs, ref v, args, ref a, PathVerb.Move, rx, 0f);
+            Verb(verbs, ref v, args, ref a, PathVerb.Line, w - rx, 0f);
+            Corner(verbs, ref v, args, ref a, rx, ry, w, ry);
+            Verb(verbs, ref v, args, ref a, PathVerb.Line, w, h - ry);
+            Corner(verbs, ref v, args, ref a, rx, ry, w - rx, h);
+            Verb(verbs, ref v, args, ref a, PathVerb.Line, rx, h);
+            Corner(verbs, ref v, args, ref a, rx, ry, 0f, h - ry);
+            Verb(verbs, ref v, args, ref a, PathVerb.Line, 0f, ry);
+            Corner(verbs, ref v, args, ref a, rx, ry, rx, 0f);
+        }
+        else
+        {
+            Verb(verbs, ref v, args, ref a, PathVerb.Move, 0f, 0f);
+            Verb(verbs, ref v, args, ref a, PathVerb.Line, w, 0f);
+            Verb(verbs, ref v, args, ref a, PathVerb.Line, w, h);
+            Verb(verbs, ref v, args, ref a, PathVerb.Line, 0f, h);
+        }
+        verbs[v++] = PathVerb.Close;
+        var input = new PathInput { Verbs = verbs[..v], Args = args[..a], Stroke = StrokeOf(op), Transform = Matrix3x2.CreateTranslation(x0, y0) * _state.Matrix };
+        Covered(ref input, op, list);
+
+        static void Verb(Span<PathVerb> verbs, ref int v, Span<float> args, ref int a, PathVerb verb, float x, float y)
+        {
+            verbs[v++] = verb;
+            (args[a], args[a + 1]) = (x, y);
+            a += 2;
+        }
+
+        // A clockwise quarter of the corner's ellipse, to (x, y): an SVG arc, small, sweeping.
+        static void Corner(Span<PathVerb> verbs, ref int v, Span<float> args, ref int a, float rx, float ry, float x, float y)
+        {
+            verbs[v++] = PathVerb.Arc;
+            (args[a], args[a + 1], args[a + 2], args[a + 3], args[a + 4], args[a + 5], args[a + 6]) = (rx, ry, 0f, 0f, 1f, x, y);
+            a += 7;
+        }
+    }
+
+    // The paint's stroke as the path module takes it; a fill's is the zero stroke.
+    private static PathStroke StrokeOf(in DrawOp op)
+    {
+        var p = op.Paint;
+        if (p.Style == PaintStyle.Fill) return default;
+        return new PathStroke
+        {
+            Style = p.Style, Width = p.StrokeWidth, Cap = p.StrokeCap, Join = p.StrokeJoin,
+            Dashed = op.Dashed && p.Style == PaintStyle.Stroke, Dash = op.Dash,
+        };
+    }
+
+    // The input's coverage cell, drawn with the op's paint: one shape instance
+    // of the cell kind over its device rect, the paint's gradient in device px.
+    // What the input may cover is the clip within the framebuffer: a path
+    // larger than a cell is covered only there. A transient cell is drawn at
+    // once, as the module's next one overwrites it.
+    private void Covered(ref PathInput input, in DrawOp op, DrawList list)
+    {
+        var (fx, fy, fw, fh) = FramebufferRect();
+        int vx0 = Math.Max(fx, (int)MathF.Floor(_state.ClipX0)), vy0 = Math.Max(fy, (int)MathF.Floor(_state.ClipY0));
+        int vx1 = Math.Min(fx + fw, (int)MathF.Ceiling(_state.ClipX1)), vy1 = Math.Min(fy + fh, (int)MathF.Ceiling(_state.ClipY1));
+        if (vx1 <= vx0 || vy1 <= vy0) return;
+        input.Visible = new PixelRect(vx0, vy0, vx1, vy1);
+        long renders = _paths.Renders;
+        var cell = PathModule.PathCoverage(ref _paths, _gl, input);
+        if (_paths.Renders != renders) BindFramebuffer();   // the module drew into its own target
+        if (cell.W <= 0 || cell.H <= 0) return;
+
+        if (TableFull(4)) TableReset();   // the gradient's row and the clip's, in one table
+        var paint = op.Paint;
+        int flags = paint.IsAntialias ? 0 : GlShaders.FlagAliased;
+        ushort ramp = 0;
+        uint extra = 0;
+        if (op.Shading is { Present: true, ColorCount: > 0 } shading)
+        {
+            flags |= shading.Type == GradientType.Radial ? GlShaders.FlagRadial : GlShaders.FlagLinear;
+            ramp = Ramp(shading, list);
+            extra = GradientRow(shading, device: true);
+        }
+        ushort clip = ClipRow();
+        int x0 = cell.X, y0 = cell.Y, x1 = cell.X + cell.W, y1 = cell.Y + cell.H;
+        ref var batch = ref ShapeBatch(x0, y0, x1, y1, cell.Texture | NearestBit, 0, out int slot, out _);
+        var s = NewShape(ref batch);
+        (s->X0, s->Y0, s->X1, s->Y1) = (x0, y0, x1, y1);
+        s->Rx = s->Ry = s->Stroke = s->Soft = default;
+        s->Color = Bytes(paint.Color);
+        s->Kind = (ushort)(GlShaders.KindCell | flags << 8);
+        s->Clip = clip;
+        s->Paint = ramp;
+        s->Transform = 0;
+        (s->U0, s->V0, s->U1, s->V1) = ((ushort)cell.U, (ushort)cell.V, (ushort)(cell.U + cell.W), (ushort)(cell.V + cell.H));
+        s->Extra = extra | (uint)slot << 16;
+        if (cell.Transient) Flush();
+    }
+
+    /// <summary>Drops the path module's fans and cells: every path is flattened and covered again. Changes nothing but speed.</summary>
+    internal void DropPaths() => PathModule.DropAll(ref _paths);
+
 
     // ── Clear ────────────────────────────────────────────────────────────────
 
@@ -1479,6 +1650,8 @@ public sealed unsafe class GlRenderer : IDisposable
             var targets = FrameList<RenderTarget>.Span(_targets);
             for (int t = 1; t < targets.Length; t++) DeleteTarget(ref targets[t]);
             GlAtlas.Dispose(ref _atlas, _gl);
+            if (_paths.Program != 0) _gl.glDeleteProgram(_paths.Program);
+            PathModule.Dispose(ref _paths, _gl);
             Unmap(ref _shapes);
             Unmap(ref _glyphs);
             foreach (uint b in (uint[])[_shapes.Buffer, _glyphs.Buffer])
