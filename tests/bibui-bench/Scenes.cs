@@ -27,6 +27,8 @@ internal enum SceneKind
     /// are new paths every frame.
     /// </summary>
     Paths,
+    /// <summary>Not text: a page of text under four panels of frosted glass (backdrop blur), one of them faded (an opacity layer), moving a pixel a frame.</summary>
+    Blur,
 }
 
 /// <summary>
@@ -217,6 +219,24 @@ internal static class Scenes
                 // A size no earlier frame drew: 1/16 px apart, so every strike, and every glyph, is new.
                 float px = 9f + frame / 16f;
                 for (int i = 0; i < 12; i++) r.Text(d.Page[i], FontSize.Px(px));
+                break;
+            }
+            case SceneKind.Blur:
+            {
+                for (int i = 0; i < d.Page.Length; i++) r.Text(d.Page[i], FontSize.Px(TextPx));
+                for (int k = 0; k < 4; k++)
+                {
+                    var glass = r.BeginParent(r.Column().Sized(Size.Px(280f), Size.Px(160f)));
+                    (glass.FloatingX, glass.FloatingY) = (true, true);
+                    glass.FixedPosition = new System.Numerics.Vector2(40f + k * 300f + frame % 40, 80f + (k & 1) * 280f);
+                    glass.Style = new Style
+                    {
+                        BackdropBlur = 10f, BackgroundColor = "#0A0E2499", CornerRadius = 12f, Padding = EdgeInsets.All(12f),
+                        Opacity = k == 3 ? 0.7f : 1f,
+                    };
+                    r.Text("Frosted glass", FontSize.Px(TextPx));
+                    r.EndParent(glass);
+                }
                 break;
             }
         }
