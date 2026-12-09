@@ -337,6 +337,12 @@ kind or a field), or a primitive that usage code composes with other
 primitives and builds on top of.
 - *Breaks it:* changing a primitive to handle another case with a branch of its
   own, rather than as data its existing path already handles.
+- *Breaks it:* a new type that only combines primitives for convenience, such
+  as a node pool made of an arena and a free list. It hides the primitives it
+  is made of, and so whose memory it is and how long it lives. The next caller
+  that needs something slightly different changes the shared type for its own
+  case, and the other callers pay for it. Use the primitives where they are
+  needed, and combine them there.
 - *Allowed:* flags that change behaviour inside a data transformation, such as
   the interaction flags in `bibui-core`; generalising a simple case so that one
   path, through data, handles the simple case and a broader set of inputs.
@@ -371,8 +377,11 @@ stage is a `ThingFromOtherThing` and can be tested on its own.
 **E6. A mechanism needed twice becomes one parameterised piece, but not before
 the second caller.** Write the usage code first; the shape to extract comes
 from the code that uses it.
-- *Breaks it:* a second copy of a cache, a pool or a loop; an abstraction
-  extracted with one caller.
+- *Breaks it:* a second copy of a mechanism with logic of its own, such as a
+  cache or a hash table; an abstraction extracted with one caller.
+- *Not this rule:* the same few lines of primitives in several places, such as
+  taking a node from a free list or else pushing one on an arena. That is not a
+  mechanism to extract; see E1.
 - *Advice.* → (to write)
 
 **E7. Continuous granularity: a higher-level function can be replaced by a few
