@@ -111,6 +111,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "bibui-bench", "tests\bibui-
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "bibui-raster-gl", "bibui-raster-gl\bibui-raster-gl.csproj", "{720294A2-B397-4717-A0EE-B3453E6382CA}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "gl-pixel-tests", "tests\gl-pixel-tests\gl-pixel-tests.csproj", "{138188E3-3361-40C7-9C8B-52DA0A96991F}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -613,6 +615,18 @@ Global
 		{720294A2-B397-4717-A0EE-B3453E6382CA}.Release|x64.Build.0 = Release|Any CPU
 		{720294A2-B397-4717-A0EE-B3453E6382CA}.Release|x86.ActiveCfg = Release|Any CPU
 		{720294A2-B397-4717-A0EE-B3453E6382CA}.Release|x86.Build.0 = Release|Any CPU
+		{138188E3-3361-40C7-9C8B-52DA0A96991F}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{138188E3-3361-40C7-9C8B-52DA0A96991F}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{138188E3-3361-40C7-9C8B-52DA0A96991F}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{138188E3-3361-40C7-9C8B-52DA0A96991F}.Debug|x64.Build.0 = Debug|Any CPU
+		{138188E3-3361-40C7-9C8B-52DA0A96991F}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{138188E3-3361-40C7-9C8B-52DA0A96991F}.Debug|x86.Build.0 = Debug|Any CPU
+		{138188E3-3361-40C7-9C8B-52DA0A96991F}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{138188E3-3361-40C7-9C8B-52DA0A96991F}.Release|Any CPU.Build.0 = Release|Any CPU
+		{138188E3-3361-40C7-9C8B-52DA0A96991F}.Release|x64.ActiveCfg = Release|Any CPU
+		{138188E3-3361-40C7-9C8B-52DA0A96991F}.Release|x64.Build.0 = Release|Any CPU
+		{138188E3-3361-40C7-9C8B-52DA0A96991F}.Release|x86.ActiveCfg = Release|Any CPU
+		{138188E3-3361-40C7-9C8B-52DA0A96991F}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -653,5 +667,6 @@ Global
 		{99C9837D-A920-4F50-B1BA-12FAE4320669} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{429D9B95-B55B-4B71-8829-9980DCEC88D8} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{4CA813B4-107C-4FB0-995D-286755158916} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
+		{138188E3-3361-40C7-9C8B-52DA0A96991F} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 	EndGlobalSection
 EndGlobal

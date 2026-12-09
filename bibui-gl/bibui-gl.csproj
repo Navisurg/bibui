@@ -37,6 +37,8 @@
          (rule M6: no pointer crosses a public API). -->
     <InternalsVisibleTo Include="Bibui.Raster.Gl" />
     <InternalsVisibleTo Include="bibui-runtime-tests" />
+    <!-- gl-pixel-tests compiles in the runtime tests' GlHarness, which calls GL directly. -->
+    <InternalsVisibleTo Include="gl-pixel-tests" />
   </ItemGroup>
 
   <ItemGroup>

@@ -102,9 +102,8 @@ internal static class Tools
     }
 
     /// <summary>
-    /// SSIM between the pages of two gallery runs: the mean over 8×8 windows of
-    /// the luma, with the usual constants. Pages under <paramref name="threshold"/>
-    /// are flagged for a person to look at.
+    /// SSIM between the pages of two gallery runs (<see cref="Compare.Ssim"/>).
+    /// Pages under <paramref name="threshold"/> are flagged for a person to look at.
     /// </summary>
     public static int Diff(string a, string b, double threshold)
     {
@@ -118,19 +117,12 @@ internal static class Tools
             var x = Png.DecodeFile(path);
             var y = Png.DecodeFile(other);
             if (x.Width != y.Width || x.Height != y.Height) { Console.WriteLine($"{name,-24} sizes differ: {x.Width}x{x.Height} and {y.Width}x{y.Height}"); continue; }
-            double s = Ssim(Luma(x), Luma(y), x.Width, x.Height);
+            double s = Compare.Ssim(x.Pixels, y.Pixels, x.Width, x.Height, x.Stride);
             scores.Add((name, s));
             // And how many pixels differ at all, and by how much at most: SSIM forgives what is small.
-            int differ = 0, most = 0;
-            Span<byte> px = x.Pixels, py = y.Pixels;
-            for (int i = 0; i < px.Length; i++)
-            {
-                int d = Math.Abs(px[i] - py[i]);
-                if (d > most) most = d;
-                if (d != 0 && (i & 3) != 3) differ++;
-            }
+            var (share, most) = Compare.Differing(x.Pixels, y.Pixels);
             Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
-                $"{name,-24} ssim {s:0.0000}  channels differing {100.0 * differ / (px.Length / 4 * 3):0.000}%  max {most,3}{(s < threshold ? "  < threshold: look at it" : "")}"));
+                $"{name,-24} ssim {s:0.0000}  channels differing {100.0 * share:0.000}%  max {most,3}{(s < threshold ? "  < threshold: look at it" : "")}"));
         }
         if (scores.Count == 0) return 1;
         var sorted = new double[scores.Count];
@@ -141,43 +133,6 @@ internal static class Tools
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
             $"{scores.Count} pages: mean {sum / sorted.Length:0.0000}, median {sorted[sorted.Length / 2]:0.0000}, min {sorted[0]:0.0000}, under {threshold}: {under}"));
         return 0;
-    }
-
-    private static float[] Luma(RgbaImage image)
-    {
-        var p = image.Pixels;
-        var l = new float[image.Width * image.Height];
-        for (int y = 0; y < image.Height; y++)
-            for (int x = 0; x < image.Width; x++)
-            {
-                int i = y * image.Stride + x * 4;
-                l[y * image.Width + x] = 0.299f * p[i] + 0.587f * p[i + 1] + 0.114f * p[i + 2];
-            }
-        return l;
-    }
-
-    private static double Ssim(float[] a, float[] b, int w, int h)
-    {
-        const double C1 = 6.5025, C2 = 58.5225;   // (0.01·255)², (0.03·255)²
-        double total = 0;
-        int windows = 0;
-        for (int y0 = 0; y0 + 8 <= h; y0 += 8)
-            for (int x0 = 0; x0 + 8 <= w; x0 += 8)
-            {
-                double ma = 0, mb = 0, va = 0, vb = 0, cov = 0;
-                for (int y = y0; y < y0 + 8; y++) for (int x = x0; x < x0 + 8; x++) { ma += a[y * w + x]; mb += b[y * w + x]; }
-                ma /= 64; mb /= 64;
-                for (int y = y0; y < y0 + 8; y++)
-                    for (int x = x0; x < x0 + 8; x++)
-                    {
-                        double da = a[y * w + x] - ma, db = b[y * w + x] - mb;
-                        va += da * da; vb += db * db; cov += da * db;
-                    }
-                va /= 63; vb /= 63; cov /= 63;
-                total += (2 * ma * mb + C1) * (2 * cov + C2) / ((ma * ma + mb * mb + C1) * (va + vb + C2));
-                windows++;
-            }
-        return total / windows;
     }
 
     // ── #112's quality measures ──────────────────────────────────────────────
