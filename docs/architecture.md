@@ -249,10 +249,13 @@ itself, so it has two:
   (`WaylandClipboard`), and scale and the cursor (`WaylandScaleAndCursor`).
   Every Wayland object it tracks (an output, an offer, our data source) is
   one fat node, `WaylandUserData`, with a kind and the fields
-  each kind uses, on the window's node arena (`NodeArena`): a free list,
-  else a push at its end, so the nodes are one span with index links; it
-  never shrinks and reuses what is freed. An object's listener data is its
-  node's address. Its callbacks write only into its node, and only what
+  each kind uses. They are struct nodes linked by index, since an object's
+  listener data is its node's address (rules C4 and M5). They live on the
+  window's node arena, a plain `Arena` that holds only them, the nil node
+  first, so they are one span and an index is a slot. A part takes a node
+  where it needs one, from the primitives: the first of its own free list,
+  or else a push at the arena's end (rule E1). The arena never shrinks, and
+  the window releases it when it disconnects. Its callbacks write only into its node, and only what
   happened: an event with no payload bumps a generation (the surface is on
   an output while its enter and leave generations differ; our source is
   cancelled once its cancel generation is not 0), and one with a payload
@@ -315,9 +318,10 @@ itself, so it has two:
     worker owns (the copied text when it changes, and each `send`'s fd). The
     worker waits on every send in flight with one `poll` and writes to each
     reader, without blocking, when it has room; a reader that never reads
-    stalls only its own send. A send is a struct node on the worker's own
-    node arena,
-    in flight from its `send` to its last byte or its failure. The copied
+    stalls only its own send. The queue and the lists are fields of the
+    worker. A send is a struct node on an arena of the worker's that holds
+    only sends, taken from the worker's free list or else pushed, and in
+    flight from its `send` to its last byte or its failure. The copied
     text is the worker's once handed over: it is released when a newer one
     has replaced it and no send in flight writes it, so it outlives a newer
     copy exactly as long as its sends do.
