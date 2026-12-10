@@ -70,33 +70,33 @@ public static class TextLayer
     /// or shapes in a style reads the strike through.
     /// </summary>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    internal static ref StrikeNode StrikeOfStyle(Fonts f, FontStyle style)
+    internal static StrikeNode StrikeOfStyle(Fonts f, FontStyle style)
     {
         var engine = f.Engine;
-        // A style's handle always names a node the engine handed out: nodes are never taken back.
-        ref var node = ref TextEngine.StrikeNodes(engine)[style.Strike.Node];
+        // A style's handle always names a node the engine made: the engine never lets one go.
+        StrikeNode node = style.Strike.Node!;
         if (node.Gen == style.Strike.Gen)
         {
-            if (node.LastFrame != engine.StrikeFrame) TextEngine.StrikeTouch(engine, style.Strike.Node);
-            return ref node;
+            if (node.LastFrame != engine.StrikeFrame) TextEngine.StrikeTouch(engine, node);
+            return node;
         }
-        return ref StrikeRenewed(f, style);
+        return StrikeRenewed(f, style);
     }
 
     // StrikeOfStyle's rare path, kept out of the inlined check: the style's
     // strike made again, and its handle renewed.
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    private static ref StrikeNode StrikeRenewed(Fonts f, FontStyle style)
+    private static StrikeNode StrikeRenewed(Fonts f, FontStyle style)
     {
         style.Strike = f.Engine.Strike(style.Face.FreeType, style.Strike.Size);
-        return ref TextEngine.StrikeNodes(f.Engine)[style.Strike.Node];
+        return style.Strike.Node!;
     }
 
     // The direct table of style's strike (StrikeOfStyle): what the fast paths read.
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     private static Span<DirectGlyph> DirectOfStyle(Fonts f, FontStyle style)
     {
-        ref var strike = ref StrikeOfStyle(f, style);
+        var strike = StrikeOfStyle(f, style);
         return strike.Arena.Span(strike.Direct);
     }
 
@@ -230,9 +230,8 @@ public static class TextLayer
     {
         (glyph, advance) = (0, 0f);
         if (strike.Font is null || c >= 256) return false;
-        var nodes = TextEngine.StrikeNodes(strike.Font.Engine);
-        if (strike.Node <= 0 || strike.Node >= nodes.Length || nodes[strike.Node].Gen != strike.Gen) return false;
-        ref var node = ref nodes[strike.Node];
+        var node = strike.Node;
+        if (node is null || node.Gen != strike.Gen) return false;
         return GlyphDirect(node.Arena.Span(node.Direct), c, out glyph, out advance);
     }
 
@@ -266,12 +265,12 @@ public static class TextLayer
             {
                 int e = s + StringInfo.GetNextTextElementLength(chars[s..]);
                 var clusterStyle = StyleFromFaceSize(f, clusterFace, style.Strike.Size);
-                int slot = ClusterSlotOf(f, clusterStyle, chars[s..e], out float clusterAdvance);
-                return new GlyphStep(s, e, clusterAdvance, clusterStyle, clusterFace: true, glyph: 0, slot);
+                var shape = ClusterShapeOf(f, clusterStyle, chars[s..e], out float clusterAdvance);
+                return new GlyphStep(s, e, clusterAdvance, clusterStyle, clusterFace: true, glyph: 0, shape);
             }
         }
-        var (glyph, advance, next) = TextEngine.StrikeNext(f.Engine, ref StrikeOfStyle(f, style), chars, i);
-        return new GlyphStep(i, next, advance, style, clusterFace: false, glyph, slot: 0);
+        var (glyph, advance, next) = TextEngine.StrikeNext(StrikeOfStyle(f, style), chars, i);
+        return new GlyphStep(i, next, advance, style, clusterFace: false, glyph, shape: null);
     }
 
     // How far back ScanCluster looks for a certain boundary, in chars. Only a
@@ -523,32 +522,48 @@ public static class TextLayer
     }
 
     // A grapheme cluster's shape in the cluster face, by a hash of its chars
-    // seeded with the style's key: its slot in Fonts.Clusters, made by HarfBuzz
-    // on a miss and kept; 0 when the shape is too long to keep (more than eight
-    // glyphs), which leaves it in the engine's scratch run. Its advance either way.
-    private static int ClusterSlotOf(Fonts f, FontStyle clusterStyle, ReadOnlySpan<char> cluster, out float advance)
+    // seeded with the style's key: found on Fonts.ClusterHeads' chains, or made
+    // by HarfBuzz on a miss and kept; null when the shape is too long to keep
+    // (more than eight glyphs), which leaves it in the engine's scratch run.
+    // Its advance either way.
+    private static ClusterShape? ClusterShapeOf(Fonts f, FontStyle clusterStyle, ReadOnlySpan<char> cluster, out float advance)
     {
         ulong hash = System.IO.Hashing.XxHash3.HashToUInt64(MemoryMarshal.AsBytes(cluster), unchecked((long)clusterStyle.Key));
-        int slot = NodeHashTable.NodeFromKey(f.ClusterTable, hash);
-        if (slot != 0)
+        ClusterShape? shape = Hash.Find<ClusterShape>(f.ClusterHeads, hash);
+        if (shape is not null)
         {
-            ClusterLruUnlink(f, slot);
-            ClusterLruPushFront(f, slot);
-            advance = f.Clusters[slot].Advance;
-            return slot;
+            Dll.Remove(ref f.ClusterFirst, ref f.ClusterLast, shape);
+            Dll.PushBack(ref f.ClusterFirst, ref f.ClusterLast, shape);
+            advance = shape.Advance;
+            return shape;
         }
 
         var run = f.Engine.ScratchRun;
         run.Clear();
-        TextEngine.StrikeShape(f.Engine, ref StrikeOfStyle(f, clusterStyle), cluster, run);
+        TextEngine.StrikeShape(f.Engine, StrikeOfStyle(f, clusterStyle), cluster, run);
         run.Strike = clusterStyle.Strike;
         advance = 0f;
         if (run.Count > 8)
         {
             foreach (float a in run.Advances) advance += a;
-            return 0;
+            return null;
         }
-        var shape = new ClusterShape { Hash = hash, GlyphCount = run.Count };
+
+        // A node: a new one until ClusterCapacity are made, else the least
+        // recently used, off its chain and the LRU.
+        if (f.ClusterCount < Fonts.ClusterCapacity)
+        {
+            shape = new ClusterShape();
+            f.ClusterCount++;
+        }
+        else
+        {
+            shape = f.ClusterFirst!;
+            Dll.Remove(ref f.ClusterFirst, ref f.ClusterLast, shape);
+            Hash.Remove<ClusterShape>(f.ClusterHeads, shape);
+        }
+        shape.Key = hash;
+        shape.GlyphCount = run.Count;
         for (int k = 0; k < run.Count; k++)
         {
             shape.Glyphs[k] = (ushort)run.Glyphs[k];
@@ -556,19 +571,9 @@ public static class TextLayer
             advance += run.Advances[k];
         }
         shape.Advance = advance;
-
-        // A slot: the next never used, else the least recently used, its key removed.
-        if (f.ClusterUsed < Fonts.ClusterCapacity) slot = ++f.ClusterUsed;
-        else
-        {
-            slot = f.Clusters[0].PrevLru;
-            ClusterLruUnlink(f, slot);
-            NodeHashTable.Remove(ref f.ClusterTable, f.Clusters[slot].Hash);
-        }
-        f.Clusters[slot] = shape;
-        NodeHashTable.Set(ref f.ClusterTable, hash, slot);
-        ClusterLruPushFront(f, slot);
-        return slot;
+        Hash.Insert<ClusterShape>(f.ClusterHeads, shape);
+        Dll.PushBack(ref f.ClusterFirst, ref f.ClusterLast, shape);
+        return shape;
     }
 
     // A cluster step's glyphs into the frame's buffers at n, from the pen at pen:
@@ -576,7 +581,7 @@ public static class TextLayer
     // glyph count after it. A kept shape and a shaped one place glyphs the same way.
     private static int ClusterPlace(Fonts f, in GlyphStep step, int n, ref float pen)
     {
-        if (step.Slot > 0) return ClusterCopy(f, ref f.Clusters[step.Slot], n, ref pen);
+        if (step.Shape is { } shape) return ClusterCopy(f, shape, n, ref pen);
         var run = f.Engine.ScratchRun;
         RunsGlyphRoom(f, n + run.Count);
         float at = 0f;
@@ -591,7 +596,7 @@ public static class TextLayer
     }
 
     // A kept shape's glyphs into the frame's buffers at n, from the pen at pen.
-    private static int ClusterCopy(Fonts f, ref ClusterShape shape, int n, ref float pen)
+    private static int ClusterCopy(Fonts f, ClusterShape shape, int n, ref float pen)
     {
         RunsGlyphRoom(f, n + shape.GlyphCount);
         for (int k = 0; k < shape.GlyphCount; k++, n++)
@@ -601,23 +606,6 @@ public static class TextLayer
         }
         pen += shape.Advance;
         return n;
-    }
-
-    // The LRU ring through Fonts.Clusters[0]: its NextLru the most recent, its PrevLru the least.
-    private static void ClusterLruUnlink(Fonts f, int slot)
-    {
-        ref var c = ref f.Clusters[slot];
-        f.Clusters[c.PrevLru].NextLru = c.NextLru;
-        f.Clusters[c.NextLru].PrevLru = c.PrevLru;
-    }
-
-    private static void ClusterLruPushFront(Fonts f, int slot)
-    {
-        ref var c = ref f.Clusters[slot];
-        c.PrevLru = 0;
-        c.NextLru = f.Clusters[0].NextLru;
-        f.Clusters[c.NextLru].PrevLru = slot;
-        f.Clusters[0].NextLru = slot;
     }
 
     // ── Wraps ────────────────────────────────────────────────────────────────
@@ -635,77 +623,67 @@ public static class TextLayer
         // The key says everything that moves a line break, so a changed input is a
         // different key rather than a stale one.
         var key = WrapKey.For(chars, width, style.Key, scale, wrap);
-        int node = WrapFromKey(f, key, out bool found);
+        var node = WrapFromKey(f, key, out bool found);
         if (!found)
         {
             int n = 0;
             for (int at = 0; ; )
             {
                 var line = LineFromText(f, chars, style, scale, width, wrap, at);
-                WrapLinePush(f, node, n++, line);
+                WrapLinePush(node, n++, line);
                 if (line.End == chars.Length) break;
                 at = line.Next;
             }
-            f.WrapNodes[node].Count = n;
+            node.Count = n;
         }
-        return f.WrapNodes[node].Lines.AsSpan(0, f.WrapNodes[node].Count);
+        return node.Lines.AsSpan(0, node.Count);
     }
 
     // The kept wrap for key, asked this frame: found, or a node for the caller
-    // to fill, put under the key (a freed node, its array kept, or a new one).
-    // A node under the key's low 64 bits whose whole key differs is a miss: the
-    // new node takes the key, and the other stays on the LRU until it is
-    // evicted, since its lines may have been handed out this frame (S5).
-    internal static int WrapFromKey(Fonts f, WrapKey key, out bool found)
+    // to fill, put on the key's chain (a freed node, its array kept, or else a
+    // new one). A node under the key's low 64 bits whose whole key differs is
+    // a miss: it leaves its chain and the new node takes the key, but it stays
+    // on the LRU until it is evicted, since its lines may have been handed out
+    // this frame (S5).
+    internal static WrapNode WrapFromKey(Fonts f, WrapKey key, out bool found)
     {
         ulong low = (ulong)key.Hash;
-        int node = NodeHashTable.NodeFromKey(f.WrapTable, low);
-        found = node != 0 && f.WrapNodes[node].Key == key;
+        WrapNode? kept = Hash.Find<WrapNode>(f.WrapHeads, low);
+        found = kept is not null && kept.Whole == key;
         if (found)
         {
-            ref var kept = ref f.WrapNodes[node];
-            if (kept.Touched != f.WrapFrame)
+            if (kept!.Touched != f.WrapFrame)
             {
                 kept.Touched = f.WrapFrame;
-                Dll.Remove(f.WrapNodes.AsSpan(), ref f.WrapFirst, ref f.WrapLast, node);
-                Dll.PushBack(f.WrapNodes.AsSpan(), ref f.WrapFirst, ref f.WrapLast, node);
+                Dll.Remove(ref f.WrapFirst, ref f.WrapLast, kept);
+                Dll.PushBack(ref f.WrapFirst, ref f.WrapLast, kept);
             }
-            return node;
+            return kept;
         }
+        if (kept is not null) Hash.Remove<WrapNode>(f.WrapHeads, kept);
 
-        node = Sll.Pop(f.WrapNodes.AsSpan(), ref f.WrapFree);
-        if (node == 0)
-        {
-            if (f.WrapUsed + 1 == f.WrapNodes.Length) Array.Resize(ref f.WrapNodes, f.WrapNodes.Length * 2);
-            node = ++f.WrapUsed;
-            f.WrapNodes[node].Lines = new TextLine[64];
-        }
-        ref var made = ref f.WrapNodes[node];
-        (made.Key, made.Touched, made.Count) = (key, f.WrapFrame, 0);
-        Dll.PushBack(f.WrapNodes.AsSpan(), ref f.WrapFirst, ref f.WrapLast, node);
-        NodeHashTable.Set(ref f.WrapTable, low, node);
-        return node;
+        WrapNode made = Sll.Pop(ref f.WrapFree) ?? new WrapNode();
+        (made.Key, made.Whole, made.Touched, made.Count) = (low, key, f.WrapFrame, 0);
+        Dll.PushBack(ref f.WrapFirst, ref f.WrapLast, made);
+        Hash.Insert<WrapNode>(f.WrapHeads, made);
+        return made;
     }
 
     // Line n of a wrap being filled: its array grown when full.
-    private static void WrapLinePush(Fonts f, int node, int n, TextLine line)
+    private static void WrapLinePush(WrapNode wrap, int n, TextLine line)
     {
-        ref var wrap = ref f.WrapNodes[node];
         if (n == wrap.Lines.Length) Array.Resize(ref wrap.Lines, n * 2);
         wrap.Lines[n] = line;
     }
 
-    /// <summary>Once a frame: the wraps unasked for too long go on the free list, their arrays with them.</summary>
+    /// <summary>Once a frame: the wraps unasked for too long leave their chains and go on the free list, their arrays with them.</summary>
     internal static void WrapsEvict(Fonts f)
     {
-        var nodes = f.WrapNodes.AsSpan();
-        while (f.WrapFirst != 0 && f.WrapFrame - nodes[f.WrapFirst].Touched > Fonts.KeepWrapFrames)
+        while (f.WrapFirst is { } oldest && f.WrapFrame - oldest.Touched > Fonts.KeepWrapFrames)
         {
-            int node = f.WrapFirst;
-            Dll.Remove(nodes, ref f.WrapFirst, ref f.WrapLast, node);
-            ulong low = (ulong)nodes[node].Key.Hash;
-            if (NodeHashTable.NodeFromKey(f.WrapTable, low) == node) NodeHashTable.Remove(ref f.WrapTable, low);
-            Sll.Push(nodes, ref f.WrapFree, node);
+            Dll.Remove(ref f.WrapFirst, ref f.WrapLast, oldest);
+            Hash.Remove<WrapNode>(f.WrapHeads, oldest);   // false for one another wrap took the key from: nothing to remove
+            Sll.Push(ref f.WrapFree, oldest);
         }
         f.WrapFrame++;
     }
@@ -840,20 +818,20 @@ public static class TextLayer
         float width, TextWrap wrap)
     {
         var key = WrapKey.For(chars, width, RunsKey(styles), scale, wrap);
-        int node = WrapFromKey(f, key, out bool found);
+        var node = WrapFromKey(f, key, out bool found);
         if (!found)
         {
             int n = 0, run = 0;
             for (int at = 0; ; )
             {
                 var line = LineOfRuns(f, chars, styles, scale, width, wrap, at, ref run);
-                WrapLinePush(f, node, n++, line);
+                WrapLinePush(node, n++, line);
                 if (line.End == chars.Length) break;
                 at = line.Next;
             }
-            f.WrapNodes[node].Count = n;
+            node.Count = n;
         }
-        return f.WrapNodes[node].Lines.AsSpan(0, f.WrapNodes[node].Count);
+        return node.Lines.AsSpan(0, node.Count);
     }
 
     /// <summary>

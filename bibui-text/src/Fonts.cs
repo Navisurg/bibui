@@ -30,12 +30,6 @@ public sealed class Fonts : IDisposable
     internal readonly TextEngine Engine = new();
     internal readonly FontProvider Provider;
 
-    // Where the tables below keep their slots (ClusterTable, WrapTable),
-    // committed as they grow: 16 MiB holds tables for about 100,000 wraps
-    // asked within KeepWrapFrames. Released with the Fonts.
-    internal const nuint ArenaCapacity = 16 << 20;
-    internal readonly Arena Arena = Arena.Create(ArenaCapacity);
-
     // ── Styles ───────────────────────────────────────────────────────────────
 
     // A face at a physical size, with what text asks of it. Found by the face's
@@ -82,35 +76,35 @@ public sealed class Fonts : IDisposable
     // the text's own face as before. Tests set a fixture face here.
     internal FontFace ClusterFace;
 
-    // A cluster's shape, by a 64-bit hash of its chars seeded with the style
-    // it is shaped in (TextLayer.ClusterShape): HarfBuzz shapes a cluster once,
-    // and every walk after copies it. A fixed table of ClusterCapacity slots,
-    // made once: slots are handed out in order (ClusterUsed) until all are,
-    // then the least recently used is recycled and its key removed. Clusters[0]
-    // is the sentinel of the LRU ring: its NextLru the most recent, its PrevLru
-    // the least. ClusterTable holds at most ClusterCapacity keys, so once it
-    // has grown to hold them it pushes nothing more.
+    // A cluster's shape (ClusterShape), found on ClusterHeads' chains by a
+    // 64-bit hash of its chars seeded with the style it is shaped in
+    // (TextLayer.ClusterShapeOf): HarfBuzz shapes a cluster once, and every
+    // walk after copies it. At most ClusterCapacity are made; past that, a new
+    // shape takes the least recently used node, off its chain, so once
+    // ClusterCapacity shapes exist none is allocated again. Nothing else frees
+    // a shape, so there is no free list.
     internal const int ClusterCapacity = 1024;
-    internal NodeHashTable ClusterTable;
-    internal readonly ClusterShape[] Clusters = new ClusterShape[ClusterCapacity + 1];
-    internal int ClusterUsed;
+    internal readonly ClusterShape?[] ClusterHeads = new ClusterShape?[ClusterCapacity];   // a chain per slot: as many as shapes
+    internal ClusterShape? ClusterFirst, ClusterLast;   // every shape, least recently used first
+    internal int ClusterCount;                          // shapes made, at most ClusterCapacity
 
     // ── Wraps ────────────────────────────────────────────────────────────────
 
-    // A text's lines at a width (TextLayer.LinesFromText), kept until they go
-    // KeepWrapFrames frames unasked; then the node goes on the free list, its
-    // lines' array with it, and the next miss fills it, so once the free nodes
-    // cover the working set a wrap allocates nothing. Found by the low 64 bits
-    // of its key in WrapTable; the node holds the whole key, and a node whose
-    // key differs is a miss.
+    // A text's lines at a width (TextLayer.LinesFromText), a WrapNode kept
+    // until it goes KeepWrapFrames frames unasked; then the node goes on the
+    // free list, its lines' array with it, and the next miss takes it, so once
+    // the free nodes cover the working set a wrap allocates nothing. Found on
+    // WrapHeads' chains by the low 64 bits of its key; the node holds the whole
+    // key, and a node whose key differs is a miss.
     // NOTE(k): lines handed out are good until the frame ends (WrapsEvict); held
     // past that, they may be some other wrap's.
     internal const ulong KeepWrapFrames = 60;
-    internal NodeHashTable WrapTable;
-    internal WrapNode[] WrapNodes = new WrapNode[64];  // by index, [0] nil: grown by doubling, never shrunk
-    internal int WrapUsed;                             // nodes handed out after the nil node
-    internal int WrapFirst, WrapLast;                  // the kept wraps, least recently asked first
-    internal int WrapFree;                             // evicted nodes, their arrays kept, linked by Next
+    // Wraps are bounded by what a UI asks for in KeepWrapFrames, a few
+    // hundred multi-line fields at most: past WrapSlots, chains only grow longer.
+    internal const int WrapSlots = 1024;
+    internal readonly WrapNode?[] WrapHeads = new WrapNode?[WrapSlots];   // the kept wraps' chains, by Key
+    internal WrapNode? WrapFirst, WrapLast;   // the kept wraps, least recently asked first
+    internal WrapNode? WrapFree;              // evicted nodes, their arrays kept
     internal ulong WrapFrame;
 
     /// <summary>Fonts on a text engine of their own, which the renderer owns with them.</summary>
@@ -118,15 +112,9 @@ public sealed class Fonts : IDisposable
     {
         Provider = new FontProvider(Engine);
         ClusterFace = TextLayer.FaceBuiltIn(this, 400);
-        ClusterTable = NodeHashTable.Create(Arena);
-        WrapTable = NodeHashTable.Create(Arena);
     }
 
-    public void Dispose()
-    {
-        Engine.Dispose();
-        Arena.Release();
-    }
+    public void Dispose() => Engine.Dispose();
 
     // ── Public: setting up ───────────────────────────────────────────────────
 
@@ -249,15 +237,20 @@ public readonly struct RunHandle
 }
 
 /// <summary>
-/// A grapheme cluster's shape in one style, kept by <see cref="Fonts.Clusters"/>:
-/// its glyphs, each placed from the cluster's pen (HarfBuzz's advances before
-/// it plus its offset), and how far it moves the pen. The font's ligature makes
-/// nearly every emoji one glyph; a shape of more than eight is not kept.
+/// A grapheme cluster's shape in one style, kept by <see cref="Fonts"/>
+/// (<see cref="Fonts.ClusterHeads"/>): its glyphs, each placed from the
+/// cluster's pen (HarfBuzz's advances before it plus its offset), and how far
+/// it moves the pen. The font's ligature makes nearly every emoji one glyph; a
+/// shape of more than eight is not kept. A node referred to by a walk's steps
+/// (<see cref="GlyphStep"/>) and reused when recycled, so a class (rule C4).
 /// </summary>
-internal struct ClusterShape
+internal sealed class ClusterShape : IHashClassNode<ClusterShape>, IDllClassNode<ClusterShape>
 {
-    public ulong Hash;              // its key, to remove it from Fonts.ClusterTable when its slot is recycled
-    public int NextLru, PrevLru;    // its neighbours in the LRU ring
+    public ClusterShape? HashNext { get; set; }   // its chain in Fonts.ClusterHeads
+    public ulong Key { get; set; }                // the hash of its chars and style: what the chains find it by
+    public ClusterShape? Next { get; set; }       // the LRU: the next more recently used
+    public ClusterShape? Prev { get; set; }
+
     public int GlyphCount;
     public ClusterGlyphs Glyphs;
     public ClusterPoints Points;    // each glyph from the cluster's pen, physical px, y down
@@ -274,9 +267,8 @@ internal struct ClusterPoints { private System.Numerics.Vector2 _point; }
 /// One step of measuring a text that is not the fast path's (<see cref="TextLayer.GlyphNext"/>):
 /// a grapheme cluster the cluster face sets, or one code point in the text's face.
 /// Its advance in physical px, the style it is set in, and its glyphs: one
-/// (<see cref="Glyph"/>), or a cluster's, kept in the cluster cache
-/// (<see cref="Slot"/>) or, too long to keep, in its engine's scratch run until
-/// the next shaping (<see cref="Slot"/> 0).
+/// (<see cref="Glyph"/>), or a cluster's, kept in the cluster cache or, too
+/// long to keep, in its engine's scratch run until the next shaping.
 /// </summary>
 public readonly struct GlyphStep
 {
@@ -292,28 +284,32 @@ public readonly struct GlyphStep
     public readonly bool ClusterFace;
     /// <summary>A text-face step's glyph.</summary>
     public readonly ushort Glyph;
-    /// <summary>A cluster's slot in the cluster cache; 0 when it was too long to keep.</summary>
-    public readonly int Slot;
+    // A cluster's kept shape; null when it was too long to keep (it is in the
+    // engine's scratch run) or the step is not a cluster's. Good until the
+    // next cluster is shaped, which may recycle it.
+    internal readonly ClusterShape? Shape;
 
-    internal GlyphStep(int start, int next, float advance, FontStyle style, bool clusterFace, ushort glyph, int slot)
-        => (Start, Next, Advance, Style, ClusterFace, Glyph, Slot) = (start, next, advance, style, clusterFace, glyph, slot);
+    internal GlyphStep(int start, int next, float advance, FontStyle style, bool clusterFace, ushort glyph, ClusterShape? shape)
+        => (Start, Next, Advance, Style, ClusterFace, Glyph, Shape) = (start, next, advance, style, clusterFace, glyph, shape);
 }
 
 /// <summary>
 /// A kept wrap: a text's lines at a width, and when they were last asked for.
-/// <see cref="Fonts.WrapNodes"/>[index], index 0 nil. On Fonts' LRU while kept;
-/// on its free list once evicted, its array kept for the next miss.
+/// On <see cref="Fonts"/>' LRU while kept, and on its chain while no other
+/// wrap has taken its key's low 64 bits; on the free list once evicted, its
+/// array kept for the next miss. A node reused across keys, so a class (rule C4).
 /// </summary>
-internal struct WrapNode : IDllNode<WrapNode>
+internal sealed class WrapNode : IHashClassNode<WrapNode>, IDllClassNode<WrapNode>
 {
-    public int Next, Prev;          // the LRU while kept, least recently asked first; the free list (Next) while free
-    public WrapKey Key;             // the whole key; Fonts.WrapTable holds its low 64 bits
-    public ulong Touched;           // the Fonts.WrapFrame it was last asked for
-    public TextLine[] Lines;        // [0, Count) are the wrap's: made at the node's first use, grown, never shrunk
-    public int Count;
+    public WrapNode? HashNext { get; set; }   // its chain in Fonts.WrapHeads
+    public ulong Key { get; set; }            // Whole's low 64 bits: what the chains find it by
+    public WrapNode? Next { get; set; }       // the LRU while kept, least recently asked first; the free list while free
+    public WrapNode? Prev { get; set; }       // the LRU while kept
 
-    public static ref int NextOf(ref WrapNode node) => ref node.Next;
-    public static ref int PrevOf(ref WrapNode node) => ref node.Prev;
+    public WrapKey Whole;                     // the whole key: a node found by Key whose Whole differs is a miss
+    public ulong Touched;                     // the Fonts.WrapFrame it was last asked for
+    public TextLine[] Lines = new TextLine[64];   // [0, Count) are the wrap's: made with the node, grown, never shrunk
+    public int Count;
 }
 
 /// <summary>
