@@ -45,16 +45,16 @@ internal struct GlyphInstance
 /// A pooled render target (#144, section 10), the GL submit's: a texture of
 /// RGBA8 (sRGB values, premultiplied) at a power-of-two size and its
 /// framebuffer, on the renderer's target list. In use from the frame that
-/// takes it for one of its layers to that frame's end; then free, and deleted
-/// once unused for 120 frames.
+/// takes it for one of its layers to that frame's end; then pooled, and its GL
+/// objects deleted once unused for 120 frames. A node referred to and reused
+/// through a free list, so a <c>sealed</c> class linked by reference (rules
+/// C4, M5).
 /// </summary>
-internal struct RenderTarget : IDllNode<RenderTarget>
+internal sealed class RenderTarget : IDllClassNode<RenderTarget>
 {
-    public int Next, Prev;          // the free targets, most recently used last, or the frame's in-use list
-    public uint Texture, Framebuffer;
+    public RenderTarget? Next { get; set; }    // the list it is on: in use this frame, pooled (least recently used first), or dead
+    public RenderTarget? Prev { get; set; }
+    public uint Texture, Framebuffer;           // 0 while dead
     public int Width, Height;
-    public ulong LastFrame;
-
-    public static ref int NextOf(ref RenderTarget node) => ref node.Next;
-    public static ref int PrevOf(ref RenderTarget node) => ref node.Prev;
+    public ulong LastFrame;                     // the submit's frame that last used it
 }

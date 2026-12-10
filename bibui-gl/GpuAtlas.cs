@@ -41,8 +41,14 @@ namespace Bibui.Gl;
 /// are drawn as grayscale coverage, the mean of their three samples: the
 /// rect program blends one coverage a pixel (no dual-source blending in GLES
 /// 3.0 core). The GPU frame's, on its renderer's thread; released with it.</para>
+///
+/// <para><b>Shape</b> (rules C4, M5): long-lived state the frame refers to,
+/// so a <c>sealed</c> class. Its entries are a side table of struct values
+/// by glyph node id, as the managed atlas's are (#158): derived values, on no
+/// list and linked to nothing; the cells they name are the packer's class
+/// nodes.</para>
 /// </summary>
-internal struct GpuAtlas
+internal sealed class GpuAtlas
 {
     /// <summary>The page's side, as the design sizes it: 2048 px holds every steady scene's glyphs many times over.</summary>
     public const int PageSide = 2048;
@@ -55,7 +61,7 @@ internal struct GpuAtlas
     public Arena Mirror;            // the page's texels on the CPU, Side² bytes, rows Side apart
     public Arena Staging;           // a miss's raster before it is copied into its cell: made at the first miss
     public int DirtyX0, DirtyY0, DirtyX1, DirtyY1;   // the mirror's texels in no upload command yet; empty when X1 <= X0
-    public GpuAtlasEntry[] Entries; // by GlyphNode.Id of Of's nodes: grown by doubling, never shrunk; null until the first glyph
+    public GpuAtlasEntry[] Entries = [];   // by GlyphNode.Id of Of's nodes: a side table of derived values (no links, on no list), grown by doubling, never shrunk
     public Fonts? Of;               // whose glyph nodes the entries are of
 
     // Counted for the tests and the benchmark: glyphs rasterised, entries named
@@ -64,19 +70,19 @@ internal struct GpuAtlas
     public long Misses, Stale, Evictions, FullFlushes;
 
     /// <summary>The atlas is for <paramref name="fonts"/>' glyph nodes from now on: when it held another Fonts' cells, they are dropped first.</summary>
-    public static void BindTo(ref GpuAtlas atlas, Fonts fonts)
+    public static void BindTo(GpuAtlas atlas, Fonts fonts)
     {
         if (atlas.Of == fonts) return;
-        Drop(ref atlas);
+        Drop(atlas);
         atlas.Of = fonts;
     }
 
     /// <summary>The entry of the glyph node whose id is <paramref name="node"/>: the zero entry, which matches no live node, until one is derived.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static ref GpuAtlasEntry EntryOf(ref GpuAtlas atlas, int node)
+    public static ref GpuAtlasEntry EntryOf(GpuAtlas atlas, int node)
     {
-        if (atlas.Entries is null || node >= atlas.Entries.Length)
-            Array.Resize(ref atlas.Entries, Math.Max(node + 1, (atlas.Entries?.Length ?? 512) * 2));
+        if (node >= atlas.Entries.Length)
+            Array.Resize(ref atlas.Entries, Math.Max(node + 1, Math.Max(512, atlas.Entries.Length * 2)));
         return ref atlas.Entries[node];
     }
 
@@ -87,7 +93,7 @@ internal struct GpuAtlas
     /// (<see cref="CellFor"/>). The old cell, if any, is freed. Returns whether
     /// the raster is to be kept in a cell: a glyph that has pixels and fits one.
     /// </summary>
-    public static bool Derive(ref GpuAtlas atlas, Fonts fonts, GlyphRef glyph, ref GpuAtlasEntry entry)
+    public static bool Derive(GpuAtlas atlas, Fonts fonts, GlyphRef glyph, ref GpuAtlasEntry entry)
     {
         atlas.Misses++;
         if (entry.Cell is not null) atlas.Packer!.Free(entry.Cell);
@@ -102,7 +108,7 @@ internal struct GpuAtlas
         entry = new GpuAtlasEntry { Gen = glyph.Gen, Box = box };
         // Nothing to keep, or larger than any cell.
         if (box.Format == GlyphFormat.Empty || !rasterised || box.Width > ShelfPacker.MaxSide || box.Height > ShelfPacker.MaxSide) return false;
-        if (atlas.Packer is null) Make(ref atlas);
+        if (atlas.Packer is null) Make(atlas);
         return true;
     }
 
@@ -113,7 +119,7 @@ internal struct GpuAtlas
     /// advance, and nothing was changed: the renderer flushes, advances the
     /// packer and asks again, which then finds one.
     /// </summary>
-    public static bool CellFor(ref GpuAtlas atlas, int node, ref GpuAtlasEntry entry)
+    public static bool CellFor(GpuAtlas atlas, int node, ref GpuAtlasEntry entry)
     {
         var box = entry.Box;
         ShelfCell? cell = atlas.Packer!.CellFromSize(box.Width, box.Height, node);
@@ -153,7 +159,7 @@ internal struct GpuAtlas
     }
 
     // The page, at the first glyph that has pixels: its packer and its texels.
-    private static void Make(ref GpuAtlas atlas)
+    private static void Make(GpuAtlas atlas)
     {
         if (atlas.Side <= 0) atlas.Side = PageSide;
         atlas.Packer = ShelfPacker.Create(atlas.Side, atlas.Side);
@@ -165,20 +171,20 @@ internal struct GpuAtlas
     /// Drops the page and every entry: the next glyph of each node misses and
     /// is rasterised again, into a page made again. Changes nothing but speed.
     /// </summary>
-    public static void Drop(ref GpuAtlas atlas)
+    public static void Drop(GpuAtlas atlas)
     {
         atlas.Packer?.Release();
         atlas.Packer = null;
         atlas.Mirror.Release();
         atlas.Mirror = default;
         atlas.DirtyX0 = atlas.DirtyX1 = 0;
-        if (atlas.Entries is not null) Array.Clear(atlas.Entries);
+        Array.Clear(atlas.Entries);
     }
 
     /// <summary>Frees the page and the staging area: the renderer is done with them.</summary>
-    public static void Dispose(ref GpuAtlas atlas)
+    public static void Dispose(GpuAtlas atlas)
     {
-        Drop(ref atlas);
+        Drop(atlas);
         atlas.Staging.Release();
         atlas.Staging = default;
         atlas.Of = null;

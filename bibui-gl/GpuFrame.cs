@@ -79,7 +79,7 @@ internal sealed unsafe class GpuFrame
     // ── Kept between frames ──────────────────────────────────────────────────
 
     /// <summary>The glyph atlas on the CPU: its cells, the page's texels and an entry per glyph node.</summary>
-    public GpuAtlas Atlas;
+    public readonly GpuAtlas Atlas = new();
 
     // Counted for the tests and the benchmark: flushes (draw commands), table
     // runs started over, and the batches of the last frame.
@@ -107,7 +107,7 @@ internal sealed unsafe class GpuFrame
     {
         foreach (var a in (ReadOnlySpan<Arena>)[f.Shapes, f.Glyphs, f.Batches, f.Commands, f.Table, f.Ramp, f.Bytes, f.Layers, f._stack]) a.Release();
         (f.Shapes, f.Glyphs, f.Batches, f.Commands, f.Table, f.Ramp, f.Bytes, f.Layers, f._stack) = (default, default, default, default, default, default, default, default, default);
-        GpuAtlas.Dispose(ref f.Atlas);
+        GpuAtlas.Dispose(f.Atlas);
     }
 
     /// <summary>Everything pushed on <paramref name="a"/>, which holds only <typeparamref name="T"/>s, from its start.</summary>
@@ -198,7 +198,7 @@ internal sealed unsafe class GpuFrame
         _state = new DrawState { Matrix = Matrix3x2.Identity, Scale = 1f, ClipX1 = width, ClipY1 = height };
         _clearPending = false;
 
-        if (_list.Fonts is { } fonts) GpuAtlas.BindTo(ref Atlas, fonts);
+        if (_list.Fonts is { } fonts) GpuAtlas.BindTo(Atlas, fonts);
         Atlas.Packer?.Advance();   // null: no page made yet
         _touchEpoch++;
         Target();
@@ -479,7 +479,7 @@ internal sealed unsafe class GpuFrame
         if (batches == _flushed) return;
         IssueClear();
         Flushes++;
-        ref var atlas = ref Atlas;
+        var atlas = Atlas;
         if (atlas.DirtyX1 > atlas.DirtyX0)
         {
             ref var up = ref Command(GpuCommandKind.UploadAtlas);
@@ -876,7 +876,7 @@ internal sealed unsafe class GpuFrame
             ref readonly var e = ref entries[g];
             if (TextLayer.GlyphNodeOf(fonts, e.Glyph).Gen == 0) { Atlas.Stale++; continue; }
             int index = e.Glyph.Id;
-            ref var entry = ref GpuAtlas.EntryOf(ref Atlas, index);
+            ref var entry = ref GpuAtlas.EntryOf(Atlas, index);
             if (entry.Gen != e.Glyph.Gen || (entry.Cell is null && Kept(entry.Box)))
             {
                 // A miss: derived from the node, rasterised into a cell. When
@@ -942,7 +942,7 @@ internal sealed unsafe class GpuFrame
     // batch not yet in a draw command (Full then makes room).
     [MethodImpl(MethodImplOptions.NoInlining)]
     private bool Miss(Fonts fonts, GlyphRef glyph, ref GpuAtlasEntry entry) =>
-        !GpuAtlas.Derive(ref Atlas, fonts, glyph, ref entry) || GpuAtlas.CellFor(ref Atlas, glyph.Id, ref entry);
+        !GpuAtlas.Derive(Atlas, fonts, glyph, ref entry) || GpuAtlas.CellFor(Atlas, glyph.Id, ref entry);
 
     // Every cell that could make room is drawn by a batch not yet in a draw
     // command: what is written so far becomes one, the uploads it names keep
@@ -957,7 +957,7 @@ internal sealed unsafe class GpuFrame
         KeepAtlasUploads();
         Atlas.Packer!.Advance();
         _touchEpoch++;
-        GpuAtlas.CellFor(ref Atlas, node, ref entry);
+        GpuAtlas.CellFor(Atlas, node, ref entry);
     }
 
     // The frame's uploads that read the atlas page as the submit runs copy

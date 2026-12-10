@@ -67,7 +67,7 @@ public sealed unsafe class GlRenderer : IDisposable
 
     // The frame's GPU work, rebuilt each frame; its atlas is kept between frames. The tests read both.
     internal readonly GpuFrame _frame = new();
-    internal ref GpuAtlas _atlas => ref _frame.Atlas;
+    internal GpuAtlas _atlas => _frame.Atlas;
 
     // The app's textures: their GL names and what they were made as.
     private readonly TextureTable<GpuTexture> _textures = new();
@@ -83,10 +83,11 @@ public sealed unsafe class GlRenderer : IDisposable
     private uint _rampTexture, _bigTexture, _atlasTexture;
     private int _rampRows, _bigWidth, _bigHeight, _atlasSide;
 
-    // The layer targets: nodes on a list of their own; in use this frame, pooled, or dead (a node to reuse).
-    private Arena _targets;                         // RenderTarget, node 0 the nil node
-    private int _usedFirst, _usedLast, _pooledFirst, _pooledLast, _deadFirst;
-    private Arena _layerTargets;                    // int: the target node of each of the frame's layers
+    // The layer targets: class nodes linked by reference (C4, M5), each on one
+    // list: in use this frame, pooled (least recently used first), or dead (a
+    // node with no GL objects, to reuse).
+    private RenderTarget? _usedFirst, _usedLast, _pooledFirst, _pooledLast, _dead;
+    private RenderTarget?[] _layerTargets = [];     // the target of each of the frame's layers: grown by doubling, never shrunk
 
     // The submit's state within a frame.
     private ulong _frameIndex;
@@ -139,9 +140,6 @@ public sealed unsafe class GlRenderer : IDisposable
             _gl.glSamplerParameteri(sampler, GL_TEXTURE_WRAP_S, (int)GL_CLAMP_TO_EDGE);
             _gl.glSamplerParameteri(sampler, GL_TEXTURE_WRAP_T, (int)GL_CLAMP_TO_EDGE);
         }
-        _targets = Arena.Create(1u << 20);
-        _targets.Push<RenderTarget>(1);   // the nil node
-        _layerTargets = Arena.Create(1u << 20);
         _rampTexture = Remake(0, GL_RGBA8, 256, _rampRows = 1, GL_RGBA, GL_UNSIGNED_BYTE, GL_LINEAR);
     }
 
@@ -262,9 +260,8 @@ public sealed unsafe class GlRenderer : IDisposable
 
         // ---- every layer of the frame gets a target, all known up front ----
         var layers = GpuFrame.All<GpuLayer>(f.Layers);
-        _layerTargets.PopTo(0);
-        var layerTargets = _layerTargets.Push<int>(layers.Length);
-        for (int i = 0; i < layers.Length; i++) layerTargets[i] = TakeTarget(layers[i].W, layers[i].H);
+        if (_layerTargets.Length < layers.Length) Array.Resize(ref _layerTargets, Math.Max(layers.Length, _layerTargets.Length * 2));
+        for (int i = 0; i < layers.Length; i++) _layerTargets[i] = TakeTarget(layers[i].W, layers[i].H);
 
         // ---- the state every draw assumes ------------------------------------
         _gl.glDisable(GL_DEPTH_TEST);
@@ -286,8 +283,7 @@ public sealed unsafe class GlRenderer : IDisposable
             {
                 case GpuCommandKind.Target:
                 {
-                    var targets = GpuFrame.All<RenderTarget>(_targets);
-                    uint framebuffer = c.Layer == 0 ? _target.Framebuffer : targets[layerTargets[c.Layer - 1]].Framebuffer;
+                    uint framebuffer = c.Layer == 0 ? _target.Framebuffer : _layerTargets[c.Layer - 1]!.Framebuffer;
                     _gl.glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
                     _gl.glViewport(0, 0, c.W, c.H);
                     _view = new Vector4(c.X, c.Y, c.W, c.H);
@@ -356,27 +352,25 @@ public sealed unsafe class GlRenderer : IDisposable
                     break;
                 }
                 case GpuCommandKind.Draw:
-                    DrawBatches(batches.Slice(c.First, c.Count), layerTargets);
+                    DrawBatches(batches.Slice(c.First, c.Count));
                     break;
             }
         }
 
         // ---- the frame's layer targets go back to the pool; those unused for a while are deleted ----
         LastFrameDraws = Draws - drawsAtStart;
-        var all = GpuFrame.All<RenderTarget>(_targets);
-        while (_usedFirst != 0)
+        Array.Clear(_layerTargets, 0, layers.Length);
+        while (_usedFirst is { } used)
         {
-            int t = _usedFirst;
-            Dll.Remove(all, ref _usedFirst, ref _usedLast, t);
-            all[t].LastFrame = _frameIndex;
-            Dll.PushBack(all, ref _pooledFirst, ref _pooledLast, t);
+            Dll.Remove(ref _usedFirst, ref _usedLast, used);
+            used.LastFrame = _frameIndex;
+            Dll.PushBack(ref _pooledFirst, ref _pooledLast, used);
         }
-        while (_pooledFirst != 0 && _frameIndex - all[_pooledFirst].LastFrame > KeepTargetFrames)
+        while (_pooledFirst is { } old && _frameIndex - old.LastFrame > KeepTargetFrames)
         {
-            int t = _pooledFirst;
-            Dll.Remove(all, ref _pooledFirst, ref _pooledLast, t);
-            DeleteTarget(ref all[t]);
-            Sll.Push(all, ref _deadFirst, t);
+            Dll.Remove(ref _pooledFirst, ref _pooledLast, old);
+            DeleteTarget(old);
+            Sll.Push(ref _dead, old);
         }
     }
 
@@ -402,7 +396,7 @@ public sealed unsafe class GlRenderer : IDisposable
     }
 
     // One instanced draw a batch, after binding the atlas, the table and the ramps.
-    private void DrawBatches(ReadOnlySpan<GpuBatch> batches, ReadOnlySpan<int> layerTargets)
+    private void DrawBatches(ReadOnlySpan<GpuBatch> batches)
     {
         _gl.glActiveTexture(GL_TEXTURE0);
         _gl.glBindTexture(GL_TEXTURE_2D, _atlasTexture);
@@ -430,7 +424,7 @@ public sealed unsafe class GlRenderer : IDisposable
             {
                 uint slot = b.Slots[i];
                 _gl.glActiveTexture(GL_TEXTURE0 + 3 + (uint)i);
-                _gl.glBindTexture(GL_TEXTURE_2D, TextureOf(slot, layerTargets));
+                _gl.glBindTexture(GL_TEXTURE_2D, TextureOf(slot));
                 _gl.glBindSampler(3 + (uint)i, (slot & GpuTexture.NearestBit) != 0 ? _nearest : _linear);
             }
             if (b.Stream == 0) ShapePointers(b.First * sizeof(ShapeInstance));
@@ -441,12 +435,12 @@ public sealed unsafe class GlRenderer : IDisposable
     }
 
     // The GL texture a batch's slot names: an app texture's name, a layer's target, or the big-glyph texture.
-    private uint TextureOf(uint slot, ReadOnlySpan<int> layerTargets)
+    private uint TextureOf(uint slot)
     {
         uint value = slot & ~GpuTexture.NearestBit;
         return (value & GpuTexture.RefKinds) switch
         {
-            GpuTexture.RefLayer => GpuFrame.All<RenderTarget>(_targets)[layerTargets[(int)(value & ~GpuTexture.RefKinds)]].Texture,
+            GpuTexture.RefLayer => _layerTargets[(int)(value & ~GpuTexture.RefKinds)]!.Texture,
             GpuTexture.RefBig => _bigTexture,
             _ => value,
         };
@@ -497,27 +491,20 @@ public sealed unsafe class GlRenderer : IDisposable
     // ── Layer targets ────────────────────────────────────────────────────────
 
     // A pooled target of at least width × height (powers of two from 64), in use until the frame ends.
-    private int TakeTarget(int width, int height)
+    private RenderTarget TakeTarget(int width, int height)
     {
         int w = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(width, 64));
         int h = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(height, 64));
-        var targets = GpuFrame.All<RenderTarget>(_targets);
-        for (int t = _pooledFirst; t != 0; t = targets[t].Next)
+        for (var t = _pooledFirst; t is not null; t = t.Next)
         {
-            if (targets[t].Width != w || targets[t].Height != h) continue;
-            Dll.Remove(targets, ref _pooledFirst, ref _pooledLast, t);
-            Dll.PushBack(targets, ref _usedFirst, ref _usedLast, t);
+            if (t.Width != w || t.Height != h) continue;
+            Dll.Remove(ref _pooledFirst, ref _pooledLast, t);
+            Dll.PushBack(ref _usedFirst, ref _usedLast, t);
             return t;
         }
-        int node = Sll.Pop(targets, ref _deadFirst);
-        if (node == 0)
-        {
-            node = GpuFrame.CountOf<RenderTarget>(_targets);
-            _targets.Push<RenderTarget>(1);
-        }
-        targets = GpuFrame.All<RenderTarget>(_targets);
-        ref var target = ref targets[node];
-        target = new RenderTarget { Width = w, Height = h };
+        // A dead node, or else a new one: more targets live at once than ever before.
+        var target = Sll.Pop(ref _dead) ?? new RenderTarget();
+        (target.Width, target.Height, target.LastFrame) = (w, h, 0);
         uint texture, framebuffer;
         _gl.glGenTextures(1, &texture);
         _gl.glBindTexture(GL_TEXTURE_2D, texture);
@@ -528,16 +515,17 @@ public sealed unsafe class GlRenderer : IDisposable
         _gl.glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
         _gl.glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
         (target.Texture, target.Framebuffer) = (texture, framebuffer);
-        Dll.PushBack(targets, ref _usedFirst, ref _usedLast, node);
-        return node;
+        Dll.PushBack(ref _usedFirst, ref _usedLast, target);
+        return target;
     }
 
-    private void DeleteTarget(ref RenderTarget target)
+    // The target's GL objects deleted; the node stays, to be reused.
+    private void DeleteTarget(RenderTarget target)
     {
         uint texture = target.Texture, framebuffer = target.Framebuffer;
         if (framebuffer != 0) _gl.glDeleteFramebuffers(1, &framebuffer);
         if (texture != 0) _gl.glDeleteTextures(1, &texture);
-        target = default;
+        (target.Texture, target.Framebuffer, target.Width, target.Height) = (0, 0, 0, 0);
     }
 
     // ── Textures ─────────────────────────────────────────────────────────────
@@ -615,7 +603,7 @@ public sealed unsafe class GlRenderer : IDisposable
     };
 
     /// <summary>Drops the glyph atlas: every glyph is rasterised again. Changes nothing but speed.</summary>
-    internal void DropGlyphAtlas() => GpuAtlas.Drop(ref _frame.Atlas);
+    internal void DropGlyphAtlas() => GpuAtlas.Drop(_frame.Atlas);
 
     /// <summary>GL's error flag, read and cleared: for the tests.</summary>
     internal uint GlError() => GlFunctions.Loaded(_gl) ? _gl.glGetError() : GL_NO_ERROR;
@@ -632,8 +620,8 @@ public sealed unsafe class GlRenderer : IDisposable
                 uint name = node.Item!.Name;
                 _gl.glDeleteTextures(1, &name);
             }
-            var targets = GpuFrame.All<RenderTarget>(_targets);
-            for (int t = 1; t < targets.Length; t++) DeleteTarget(ref targets[t]);
+            for (var t = _pooledFirst; t is not null; t = t.Next) DeleteTarget(t);
+            for (var t = _usedFirst; t is not null; t = t.Next) DeleteTarget(t);
             foreach (uint b in (ReadOnlySpan<uint>)[_shapeBuffer, _glyphBuffer, _tableBuffer])
             {
                 uint buffer = b;
@@ -660,10 +648,7 @@ public sealed unsafe class GlRenderer : IDisposable
         (_shapeBuffer, _glyphBuffer, _tableBuffer, _rampTexture, _bigTexture, _atlasTexture) = (0, 0, 0, 0, 0, 0);
         (_linear, _nearest, _shapeArray, _glyphArray, _shapeProgram, _glyphProgram) = (0, 0, 0, 0, 0, 0);
         (_atlasSide, _rampRows, _bigWidth, _bigHeight) = (0, 0, 0, 0);
-        _targets.Release();
-        _layerTargets.Release();
-        (_targets, _layerTargets) = (default, default);
-        (_usedFirst, _usedLast, _pooledFirst, _pooledLast, _deadFirst) = (0, 0, 0, 0, 0);
+        (_usedFirst, _usedLast, _pooledFirst, _pooledLast, _dead) = (null, null, null, null, null);
         GpuFrame.Release(_frame);
     }
 }
