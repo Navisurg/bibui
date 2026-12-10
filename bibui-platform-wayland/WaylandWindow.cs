@@ -60,14 +60,6 @@ public sealed record WaylandHostOptions
 
     /// <summary>Minimum logical height the compositor may give the window.</summary>
     public int MinHeight { get; init; } = 160;
-
-    /// <summary>
-    /// The GL context the window presents with, and so what its <see cref="WaylandWindow.Gl"/>
-    /// is: desktop GL 3.3 core on a linear surface (the default, what a CPU
-    /// frame is shown on), or OpenGL ES 3.0 on an sRGB surface (what the GL
-    /// renderer draws on).
-    /// </summary>
-    public GlContextKind Gl { get; init; }
 }
 
 /// <summary>What the loop does about a frame (<see cref="WaylandWindow.FrameStepFor"/>).</summary>
@@ -147,7 +139,7 @@ internal struct FramePacing
 ///
 /// <list type="bullet">
 /// <item><b>Drawing</b>: <see cref="Gl"/> is the window's GL framebuffer, on
-/// an EGL context made with the window (<see cref="EglWindow"/>). A renderer
+/// an OpenGL ES 3.0 context made with the window (<see cref="EglWindow"/>). A renderer
 /// bound to it draws there between <see cref="BeginDraw"/> and
 /// <see cref="EndDraw"/> (the swap, which attaches the driver's buffer and
 /// commits). The context is current on the loop's thread from <c>Open</c> on,
@@ -248,9 +240,12 @@ public sealed unsafe class WaylandWindow : IDisposable
     private WlCallback _frameCallback;
 
     // Every Wayland object the platform tracks (outputs, offers, our source)
-    // is a node on this arena, from connecting to Dispose; its listener data
-    // is its node's address. Null without a connection.
-    private NodeArena<WaylandUserData>? _nodes;
+    // is a WaylandUserData node on this arena, which holds nothing else, from
+    // connecting to Dispose; its listener data is its node's address. The
+    // window's: it makes and releases it, and the scale and the clipboard push
+    // their nodes on it and keep their own free lists. The zero arena without
+    // a connection.
+    private Arena _nodes;
 
     // The platform's worker: serves the clipboard's sends off this loop. Made
     // when the window connects, stopped by Dispose.
@@ -416,9 +411,10 @@ public sealed unsafe class WaylandWindow : IDisposable
             if (_wakeFd < 0) throw new InvalidOperationException($"eventfd failed: errno {Libc.Errno}");
         }
 
-        // The stores, before the registry announces outputs; the worker, before a copy can reach the session.
+        // The nodes, before the registry announces outputs; the worker, before a copy can reach the session.
         // 64 MiB of address space, a few KiB touched: only touched pages are committed.
-        _nodes = new NodeArena<WaylandUserData>(64 << 20);
+        _nodes = Arena.Create(64 << 20);
+        _nodes.Push<WaylandUserData>(1); // slot 0: the nil node
         _scale.Nodes = _nodes;
         _clipboard.Nodes = _nodes;
         _worker = WaylandWorker.Make();
@@ -468,11 +464,10 @@ public sealed unsafe class WaylandWindow : IDisposable
         // EGL on the surface, at the size the configure gave: nothing is
         // attached until the first swap. Checked here, once: a machine whose
         // EGL lacks what the window needs fails at this entry, saying what.
-        _egl = EglWindow.Open(_display, _surface, FramebufferWidth, FramebufferHeight, _options.Gl);
+        _egl = EglWindow.Open(_display, _surface, FramebufferWidth, FramebufferHeight);
         Gl.GetProcAddress = EglContext.Loader();
         Gl.Framebuffer = 0;
-        Gl.Kind = _options.Gl;
-        Gl.StencilBits = _options.Gl == GlContextKind.Gles30Srgb ? 8 : 0;
+        Gl.StencilBits = EglContext.StencilBits;
         (Gl.Width, Gl.Height) = (FramebufferWidth, FramebufferHeight);
     }
 
@@ -514,10 +509,12 @@ public sealed unsafe class WaylandWindow : IDisposable
             _clipboard.Disown();
             if (_worker is not null) WaylandWorker.Stop(_worker);
             _clipboard.Worker = _worker = null;
-            _clipboard.Nodes = null;
-            _scale.Nodes = null;
-            _nodes?.Release();
-            _nodes = null;
+            // The parts' lists and free lists name slots on the arena: they go with it.
+            _clipboard.Nodes = _scale.Nodes = default;
+            _clipboard.Offers = default;
+            _scale.State = default;
+            _nodes.Release();
+            _nodes = default;
             _frameCallback = default; _decoration = default; _toplevel = default; _xdgSurface = default; _surface = default;
             _decorationManager = default; _wmBase = default; _compositor = default; _registry = default;
             _ackSerial = null;

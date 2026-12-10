@@ -1,12 +1,13 @@
 using System.Runtime.InteropServices;
 using Bibui.Gl;
+using Bibui.Platform.Wayland;
 using static Bibui.Gl.GlFunctions;
 
 /// <summary>
 /// A GL renderer's target with no window (#144, section 13): a surfaceless EGL
 /// display, an OpenGL ES 3.0 context current on this thread, and a
-/// framebuffer of the test's own whose colour is an SRGB8_ALPHA8 texture, as a
-/// window's sRGB surface is. What it holds is read back with glReadPixels,
+/// framebuffer of the test's own whose colour is an RGBA8 texture, storing
+/// sRGB values as written, as a window's surface does. What it holds is read back with glReadPixels,
 /// top row first: the bytes a window would show. One per test; disposed after it.
 ///
 /// <para>Always on Mesa's software rasterizer (llvmpipe), as in CI, even where
@@ -27,7 +28,7 @@ internal sealed unsafe class GlHarness : IDisposable
     private uint _framebuffer, _color;
 
     /// <summary>A target of <paramref name="width"/> × <paramref name="height"/>; null when this machine has no EGL with OpenGL ES 3.</summary>
-    public static GlHarness? Open(int width, int height, GlContextKind kind = GlContextKind.Gles30Srgb)
+    public static GlHarness? Open(int width, int height)
     {
         if (!OperatingSystem.IsLinux() || !EglContext.IsAvailable) return null;
         // Mesa reads it when a display is initialised: the native environment, which .NET's does not reach.
@@ -35,7 +36,7 @@ internal sealed unsafe class GlHarness : IDisposable
         EglContext egl;
         try
         {
-            egl = EglContext.Open(EglContext.PlatformSurfaceless, 0, EglContext.SurfacelessPlatform, window: false, kind);
+            egl = EglContext.Open(EglContext.PlatformSurfaceless, 0, EglContext.SurfacelessPlatform, window: false);
         }
         catch (InvalidOperationException)
         {
@@ -44,7 +45,6 @@ internal sealed unsafe class GlHarness : IDisposable
         var h = new GlHarness { Egl = egl };
         EglContext.MakeCurrent(egl, 0);
         h.Target.GetProcAddress = EglContext.Loader();
-        h.Target.Kind = kind;
         h.Gl = GlFunctions.FromTarget(h.Target);
         h.Resize(width, height);
         return h;
@@ -58,7 +58,7 @@ internal sealed unsafe class GlHarness : IDisposable
         Gl.glGenTextures(1, &color);
         Gl.glBindTexture(GL_TEXTURE_2D, color);
         Gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (int)GL_NEAREST);
-        Gl.glTexImage2D(GL_TEXTURE_2D, 0, (int)GL_SRGB8_ALPHA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, null);
+        Gl.glTexImage2D(GL_TEXTURE_2D, 0, (int)GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, null);
         Gl.glGenFramebuffers(1, &framebuffer);
         Gl.glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
         Gl.glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
@@ -78,23 +78,6 @@ internal sealed unsafe class GlHarness : IDisposable
         var rgba = new byte[bottomUp.Length];
         for (int y = 0; y < h; y++) bottomUp.AsSpan((h - 1 - y) * w * 4, w * 4).CopyTo(rgba.AsSpan(y * w * 4));
         return rgba;
-    }
-
-    /// <summary>A texture's R8 texels, read through a framebuffer of their own: what the GPU holds.</summary>
-    public byte[] ReadR8(uint texture, int x, int y, int width, int height)
-    {
-        uint framebuffer;
-        Gl.glGenFramebuffers(1, &framebuffer);
-        Gl.glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-        Gl.glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
-        var rgba = new byte[width * height * 4];
-        Gl.glPixelStorei(GL_PACK_ALIGNMENT, 1);
-        fixed (byte* p = rgba) Gl.glReadPixels(x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, p);
-        Gl.glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        Gl.glDeleteFramebuffers(1, &framebuffer);
-        var r = new byte[width * height];
-        for (int i = 0; i < r.Length; i++) r[i] = rgba[i * 4];
-        return r;
     }
 
     /// <summary>A new texture name, deleted again: what GL hands out next.</summary>

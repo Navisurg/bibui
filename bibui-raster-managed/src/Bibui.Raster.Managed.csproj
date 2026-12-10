@@ -22,8 +22,6 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Bibui.Raster.Managed.Tests" />
-    <!-- Damage tracking hashes and copies paths by their verbs and points. -->
-    <InternalsVisibleTo Include="Bibui.Raster.Managed.Backend" />
   </ItemGroup>
 
   <ItemGroup>

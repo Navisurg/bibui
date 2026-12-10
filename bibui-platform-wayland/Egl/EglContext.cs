@@ -1,39 +1,18 @@
 using System.Runtime.InteropServices;
 using System.Text;
-using static Bibui.Gl.Egl;
+using Bibui.Gl;
+using static Bibui.Platform.Wayland.Egl;
 
-namespace Bibui.Gl;
-
-/// <summary>
-/// Which GL a context is, and how its window surface stores colour: what a
-/// platform makes (<see cref="EglContext.Open"/>) and tells the renderer on it
-/// through <see cref="GlTarget.Kind"/>. The zero kind is the context every
-/// host has made so far.
-/// </summary>
-public enum GlContextKind : byte
-{
-    /// <summary>
-    /// Desktop OpenGL 3.3 core, its window surface linear: bytes written are
-    /// the bytes shown. What a renderer that draws on the CPU shows its frame on
-    /// (<see cref="GlCpuFramebuffer"/>), and what Skia draws on.
-    /// </summary>
-    DesktopGl33,
-
-    /// <summary>
-    /// OpenGL ES 3.0 and GLSL ES 3.00, its window surface sRGB
-    /// (<c>EGL_GL_COLORSPACE_SRGB</c>), with an 8-bit stencil: the GPU decodes
-    /// what it reads and encodes what it writes, so blending is in linear
-    /// light. What the GL renderer draws on (#144, sections 8 and 11).
-    /// </summary>
-    Gles30Srgb,
-}
+namespace Bibui.Platform.Wayland;
 
 /// <summary>
 /// An EGL display, a config and a context on it: what a window presents with,
 /// and what a test draws with when it has no window (a surfaceless display).
-/// The generic part of EGL, shared by every caller; a platform adds its own
-/// native window (Wayland's <c>wl_egl_window</c>) and the window surface on it
-/// (<see cref="WindowSurface"/>).
+/// The Wayland platform's EGL layer (#164): the generic part of EGL, beside
+/// the window's own (<see cref="EglWindow"/>: the <c>wl_egl_window</c> and the
+/// window surface on it, <see cref="WindowSurface"/>). The GL layer never sees
+/// it: it is handed the context's loader (<see cref="Loader"/>) through a
+/// <see cref="GlTarget"/>, and draws on whatever context is current.
 ///
 /// <para><b>Who owns it.</b> Whoever <see cref="Open"/>s it, on one thread:
 /// that thread makes it current, swaps its surfaces and <see cref="Destroy"/>s
@@ -52,14 +31,14 @@ public unsafe struct EglContext
     /// <summary>The EGLContext; 0 for none.</summary>
     public nint Context;
 
-    /// <summary>What the context is, as asked at <see cref="Open"/>.</summary>
-    public GlContextKind Kind;
-
     /// <summary><c>EGL_PLATFORM_WAYLAND_KHR</c>: a display on a <c>wl_display</c>.</summary>
     public const int PlatformWayland = EGL_PLATFORM_WAYLAND_KHR;
 
     /// <summary><c>EGL_PLATFORM_SURFACELESS_MESA</c>: a display with no window system (a test's).</summary>
     public const int PlatformSurfaceless = EGL_PLATFORM_SURFACELESS_MESA;
+
+    /// <summary>The stencil bits every config is chosen with: what a window's <see cref="GlTarget.StencilBits"/> says.</summary>
+    public const int StencilBits = 8;
 
     /// <summary><c>EGL_SUCCESS</c>: what <see cref="Swap"/> returns when it showed the frame.</summary>
     public const int Success = EGL_SUCCESS;
@@ -78,7 +57,7 @@ public unsafe struct EglContext
 
     /// <summary>
     /// The address of libEGL's <c>eglGetProcAddress</c>: the loader a
-    /// <see cref="GlTarget"/> hands bibui-gl (and Skia), as a native function.
+    /// <see cref="GlTarget"/> hands bibui-gl, as a native function.
     /// 0 when libEGL does not load.
     /// </summary>
     public static nint Loader() =>
@@ -97,15 +76,12 @@ public unsafe struct EglContext
         : "";
 
     /// <summary>
-    /// What an initialised display lacks, given its version and client APIs,
-    /// for a context of <paramref name="kind"/>: "" when it has EGL 1.5 and
-    /// desktop OpenGL (<see cref="GlContextKind.DesktopGl33"/>) or OpenGL ES
-    /// (<see cref="GlContextKind.Gles30Srgb"/>).
+    /// What an initialised display lacks, given its version and client APIs:
+    /// "" when it has EGL 1.5 and OpenGL ES, the only context it makes.
     /// </summary>
-    public static string DisplayMissing(int major, int minor, ReadOnlySpan<byte> clientApis, GlContextKind kind) =>
+    public static string DisplayMissing(int major, int minor, ReadOnlySpan<byte> clientApis) =>
         major < 1 || (major == 1 && minor < 5) ? $"EGL {major}.{minor} is older than 1.5"
-        : kind == GlContextKind.DesktopGl33 && !HasWord(clientApis, "OpenGL"u8) ? $"EGL offers no desktop OpenGL (its client APIs: {Encoding.ASCII.GetString(clientApis)})"
-        : kind == GlContextKind.Gles30Srgb && !HasWord(clientApis, "OpenGL_ES"u8) ? $"EGL offers no OpenGL ES (its client APIs: {Encoding.ASCII.GetString(clientApis)})"
+        : !HasWord(clientApis, "OpenGL_ES"u8) ? $"EGL offers no OpenGL ES (its client APIs: {Encoding.ASCII.GetString(clientApis)})"
         : "";
 
     /// <summary>Whether a space-separated list, as EGL writes them, has <paramref name="word"/> as one of its words.</summary>
@@ -121,51 +97,43 @@ public unsafe struct EglContext
     /// <summary>
     /// A display for <paramref name="platform"/> (<see cref="PlatformWayland"/>,
     /// <see cref="PlatformSurfaceless"/>) on <paramref name="native"/> (the
-    /// <c>wl_display</c>, or 0), initialised, with a config of 8-bit RGBA for a
-    /// window surface when <paramref name="window"/> (any surface type
-    /// otherwise, for a context with none), and a context of
-    /// <paramref name="kind"/> on it. Not made current. Throws at this entry,
-    /// saying what is missing, when EGL cannot make it (rule C6); what it made
-    /// before the failure is destroyed.
+    /// <c>wl_display</c>, or 0), initialised, with a config of 8-bit RGBA and
+    /// 8-bit stencil for a window surface when <paramref name="window"/> (any
+    /// surface type otherwise, for a context with none), and an OpenGL ES 3.0
+    /// context on it: the one context EGL makes here, so nothing asks which
+    /// (#164); the GL layer learns what it is from GL itself. Not made current.
+    /// Throws at this entry, saying what is missing, when EGL cannot make it
+    /// (rule C6); what it made before the failure is destroyed.
     /// </summary>
-    public static EglContext Open(int platform, nint native, ReadOnlySpan<byte> platformExtension, bool window, GlContextKind kind)
+    public static EglContext Open(int platform, nint native, ReadOnlySpan<byte> platformExtension, bool window)
     {
         string missing = ClientMissing(Utf8(eglQueryString(EGL_NO_DISPLAY, EGL_EXTENSIONS)), platformExtension);
         if (missing.Length > 0) throw new InvalidOperationException(missing + ".");
-        var egl = new EglContext { Kind = kind, Display = eglGetPlatformDisplay((uint)platform, (void*)native, null) };
+        var egl = new EglContext { Display = eglGetPlatformDisplay((uint)platform, (void*)native, null) };
         if (egl.Display == EGL_NO_DISPLAY) throw Failed("eglGetPlatformDisplay");
         try
         {
             int major, minor;
             if (eglInitialize(egl.Display, &major, &minor) == EGL_FALSE) throw Failed("eglInitialize");
-            missing = DisplayMissing(major, minor, Utf8(eglQueryString(egl.Display, EGL_CLIENT_APIS)), kind);
+            missing = DisplayMissing(major, minor, Utf8(eglQueryString(egl.Display, EGL_CLIENT_APIS)));
             if (missing.Length > 0) throw new InvalidOperationException(missing + ".");
-            bool es = kind == GlContextKind.Gles30Srgb;
-            if (eglBindAPI((uint)(es ? EGL_OPENGL_ES_API : EGL_OPENGL_API)) == EGL_FALSE) throw Failed(es ? "eglBindAPI(EGL_OPENGL_ES_API)" : "eglBindAPI(EGL_OPENGL_API)");
+            if (eglBindAPI(EGL_OPENGL_ES_API) == EGL_FALSE) throw Failed("eglBindAPI(EGL_OPENGL_ES_API)");
 
             int* configAttribs = stackalloc int[]
             {
-                EGL_SURFACE_TYPE, window ? EGL_WINDOW_BIT : 0, EGL_RENDERABLE_TYPE, es ? EGL_OPENGL_ES3_BIT : EGL_OPENGL_BIT,
+                EGL_SURFACE_TYPE, window ? EGL_WINDOW_BIT : 0, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
                 EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
-                EGL_STENCIL_SIZE, es ? 8 : 0,
+                EGL_STENCIL_SIZE, StencilBits,
                 EGL_NONE,
             };
             nint config;
             int count;
             if (eglChooseConfig(egl.Display, configAttribs, &config, 1, &count) == EGL_FALSE || count < 1)
-                throw new InvalidOperationException(es
-                    ? "EGL has no config of 8-bit RGBA and 8-bit stencil for OpenGL ES 3."
-                    : "EGL has no config of 8-bit RGBA for desktop OpenGL.");
+                throw new InvalidOperationException("EGL has no config of 8-bit RGBA and 8-bit stencil for OpenGL ES 3.");
             egl.Config = config;
-            int* desktop = stackalloc int[]
-            {
-                EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 3,
-                EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT,
-                EGL_NONE,
-            };
             int* gles = stackalloc int[] { EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 0, EGL_NONE };
-            egl.Context = eglCreateContext(egl.Display, config, EGL_NO_CONTEXT, es ? gles : desktop);
-            if (egl.Context == EGL_NO_CONTEXT) throw Failed(es ? "eglCreateContext (OpenGL ES 3.0)" : "eglCreateContext (OpenGL 3.3 core)");
+            egl.Context = eglCreateContext(egl.Display, config, EGL_NO_CONTEXT, gles);
+            if (egl.Context == EGL_NO_CONTEXT) throw Failed("eglCreateContext (OpenGL ES 3.0)");
             return egl;
         }
         catch
@@ -177,18 +145,16 @@ public unsafe struct EglContext
 
     /// <summary>
     /// A window surface on <paramref name="nativeWindow"/> (the platform's:
-    /// a <c>wl_egl_window</c>), with the context's config; sRGB when the
-    /// context is <see cref="GlContextKind.Gles30Srgb"/>, linear otherwise.
-    /// Throws at this entry when EGL makes none. The caller destroys it with
+    /// a <c>wl_egl_window</c>), with the context's config, storing sRGB values
+    /// as written: no renderer of bibui's blends in linear light through the
+    /// framebuffer (#164: linear light for text only). Throws at this entry
+    /// when EGL makes none. The caller destroys it with
     /// <see cref="DestroySurface"/> before the context.
     /// </summary>
     public static nint WindowSurface(in EglContext egl, nint nativeWindow)
     {
-        nint* srgb = stackalloc nint[] { EGL_GL_COLORSPACE, EGL_GL_COLORSPACE_SRGB, EGL_NONE };
-        nint surface = eglCreatePlatformWindowSurface(egl.Display, egl.Config, (void*)nativeWindow,
-            egl.Kind == GlContextKind.Gles30Srgb ? srgb : null);
-        if (surface == EGL_NO_SURFACE)
-            throw Failed(egl.Kind == GlContextKind.Gles30Srgb ? "eglCreatePlatformWindowSurface (sRGB)" : "eglCreatePlatformWindowSurface");
+        nint surface = eglCreatePlatformWindowSurface(egl.Display, egl.Config, (void*)nativeWindow, null);
+        if (surface == EGL_NO_SURFACE) throw Failed("eglCreatePlatformWindowSurface");
         return surface;
     }
 

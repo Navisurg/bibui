@@ -36,7 +36,7 @@ public static unsafe class GlTextures
         gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (int)GL_LINEAR);
         gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (int)GL_CLAMP_TO_EDGE);
         gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (int)GL_CLAMP_TO_EDGE);
-        gl.glTexImage2D(GL_TEXTURE_2D, 0, (int)InternalFormat(format), width, height, 0,
+        gl.glTexImage2D(GL_TEXTURE_2D, 0, (int)(gl.Es && format == TextureFormat.BGRA8 ? GL_BGRA : InternalFormat(format)), width, height, 0,
             PixelFormat(format), GL_UNSIGNED_BYTE, null);
         return id;
     }
@@ -60,7 +60,13 @@ public static unsafe class GlTextures
         if (GlFunctions.Loaded(gl)) gl.glDeleteTextures(1, &texture);
     }
 
-    /// <summary>The sized format a texture of <paramref name="format"/> is stored as (a GL enum). A8 is one red channel, read as alpha by whoever samples it.</summary>
+    /// <summary>
+    /// The sized format a texture of <paramref name="format"/> is stored as on
+    /// desktop GL (a GL enum). A8 is one red channel, read as alpha by whoever
+    /// samples it. On OpenGL ES a BGRA8 texture is stored as GL_BGRA_EXT
+    /// (EXT_texture_format_BGRA8888, unsized), the only internal format ES
+    /// takes BGRA bytes into.
+    /// </summary>
     public static uint InternalFormat(TextureFormat format) => format switch
     {
         TextureFormat.R8 or TextureFormat.A8 => GL_R8,
