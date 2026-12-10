@@ -7,7 +7,7 @@ using Bibui.Gl;
 /// window as the rest of its pixel tests are: blur against the Gaussian at
 /// edges and at fractional sigmas, each blend mode against its formula, colour
 /// matrices, nested layers, all in sRGB values (#164: linear light for text
-/// only); and the pooled
+/// only); a scrim through every kind of layer as Skia draws it; and the pooled
 /// targets reused with nothing allocated in steady frames. Which layers,
 /// passes and targets a list makes is <see cref="GpuFrameTests"/>'s, as data.
 /// </summary>
@@ -80,6 +80,48 @@ static partial class GlRendererTests
                 }
                 Check(Coverage(ip, 128, 40 - (int)(3 * sigma) - 6, 32) == 0, $"σ {sigma}: transparent beyond its reach");
             }
+            Check(r.GlError() == 0, "no GL error");
+        });
+
+        // ── sRGB values ──────────────────────────────────────────────────────
+
+        run("GL renderer: a 50% black scrim over white is 127 through an opacity layer, a colour matrix, a backdrop blur and a shadow, as Skia draws it", () =>
+        {
+            using var h = Open(64, 64);
+            if (h is null) return;
+            using var r = new GlRenderer(h.Target);
+            var black = Rgba.Black;
+
+            // An opacity group of black at 128/255.
+            var group = Cleared(Rgba.White);
+            Opacity(group, 128);
+            Rect(group, new RectF(0, 0, 64, 64), PaintSpec.Fill(black));
+            group.Push(DrawOpKind.Pop);
+            r.Draw(group);
+            Check(Near(h.Read(), 64, 32, 32, 127, 127, 127, 1), $"an opacity layer: {Show8(h.Read(), 64, 32, 32)}, not 127");
+
+            // A matrix that is not an opacity (an alpha translation too small to change a byte): alpha at 128/255.
+            var matrix = Cleared(Rgba.White);
+            Matrix(matrix, [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0.50196f, 0.0000001f]);
+            Rect(matrix, new RectF(0, 0, 64, 64), PaintSpec.Fill(black));
+            matrix.Push(DrawOpKind.Pop);
+            r.Draw(matrix);
+            Check(Near(h.Read(), 64, 32, 32, 127, 127, 127, 1), $"a colour matrix: {Show8(h.Read(), 64, 32, 32)}, not 127");
+
+            // A 50% scrim, then a backdrop blur of the whole window: a flat colour blurs to itself.
+            var blurred = Cleared(Rgba.White);
+            Rect(blurred, new RectF(0, 0, 64, 64), PaintSpec.Fill(new Rgba(0, 0, 0, 128)));
+            Backdrop(blurred, new PixelRect(0, 0, 64, 64), new RectF(0, 0, 64, 64), 3f);
+            r.Draw(blurred);
+            Check(Near(h.Read(), 64, 32, 32, 127, 127, 127, 1), $"a backdrop blur over a scrim: {Show8(h.Read(), 64, 32, 32)}, not 127");
+
+            // A shadow's inside, far from its edges: its colour at its alpha.
+            var shadow = Cleared(Rgba.White);
+            ref var s = ref Rect(shadow, new RectF(-40, -40, 104, 104), default);
+            s.Paint = PaintSpec.Fill(new Rgba(0, 0, 0, 128));
+            s.MaskBlurSigma = 4f;
+            r.Draw(shadow);
+            Check(Near(h.Read(), 64, 32, 32, 127, 127, 127, 1), $"a shadow: {Show8(h.Read(), 64, 32, 32)}, not 127");
             Check(r.GlError() == 0, "no GL error");
         });
 
@@ -316,6 +358,12 @@ static partial class GlRendererTests
     {
         int i = (y * width + x) * 4;
         return Show([rgba[i] / 255.0, rgba[i + 1] / 255.0, rgba[i + 2] / 255.0, rgba[i + 3] / 255.0]);
+    }
+
+    static string Show8(byte[] rgba, int width, int x, int y)
+    {
+        int i = (y * width + x) * 4;
+        return $"({rgba[i]}, {rgba[i + 1]}, {rgba[i + 2]})";
     }
 
     static string Show(double[] c) => $"({c[0]:0.000}, {c[1]:0.000}, {c[2]:0.000}, {c[3]:0.000})";
