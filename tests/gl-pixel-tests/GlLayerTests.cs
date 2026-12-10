@@ -4,7 +4,9 @@ using Bibui.Gl;
 
 /// <summary>
 /// The GL renderer's layers and blur (#144, sections 10 and 13), drawn with no
-/// window as the rest of its pixel tests are: blur against the Gaussian at
+/// window on the Wayland platform's surfaceless EGL (llvmpipe), as the rest of
+/// its pixel tests are; run by <c>gl-pixel-tests --checks</c> (moved here from
+/// the runtime tests, #161, #165): blur against the Gaussian at
 /// edges and at fractional sigmas, each blend mode against its formula, colour
 /// matrices, nested layers, all in sRGB values (#164: linear light for text
 /// only); a scrim through every kind of layer as Skia draws it; and the pooled
@@ -339,9 +341,6 @@ static partial class GlRendererTests
     }
 
     static void Opacity(DrawList list, byte alpha) => Matrix(list, [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, alpha / 255f, 0]);
-
-    // The standard normal's CDF.
-    internal static double Cdf(double x) => 0.5 * (1 + Erf(x / Math.Sqrt(2)));
 
     // A colour as premultiplied (r, g, b, a) in sRGB values, as the renderer blends it.
     static double[] Premul(Rgba c)

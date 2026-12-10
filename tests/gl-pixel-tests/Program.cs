@@ -1,3 +1,5 @@
+// The managed renderer is named here on purpose: it is what the GL renderer's pictures are compared with, obsolete (#164) but kept until it is removed.
+#pragma warning disable CS0618
 using System.Globalization;
 using Bibui.Core;
 using Bibui.Core.Draw;
@@ -5,7 +7,7 @@ using Bibui.Core.Imaging;
 using Bibui.Core.Runtime;
 using Bibui.Core.Runtime.Platform;
 using Bibui.Core.Theming;
-using Bibui.Raster.Gl;
+using Bibui.Gl;
 using Bibui.Raster.Managed.Backend;
 using BibuiBench;
 using ComponentGallery;
@@ -30,12 +32,17 @@ internal struct Scene
 /// <summary>
 /// Local pixel tests of the GL renderer (#164). Every scene is built three
 /// frames on a runtime of its own, then its last frame's draw list is drawn
-/// twice: by the GL renderer into an sRGB framebuffer on a surfaceless EGL
-/// context (GlHarness, as the renderer's tests draw), and by the managed
-/// renderer into CPU memory (FramePixels, as bibui-testing's screenshots draw).
-/// Each scene writes the two pictures, a side-by-side of them and their
-/// difference, and a line of the table. Nothing is judged here: a person, or
-/// Claude, looks at the pictures.
+/// twice: by the GL renderer into a framebuffer storing sRGB values as
+/// written, on the Wayland platform's surfaceless EGL context on llvmpipe
+/// (GlHarness, as the renderer's tests draw), and by the managed renderer into
+/// CPU memory (FramePixels, as bibui-testing's screenshots draw). Each scene
+/// writes the two pictures, a side-by-side of them and their difference, and a
+/// line of the table. Nothing is judged here: a person, or Claude, looks at the
+/// pictures.
+///
+/// <para>With <c>--checks</c>, it runs the layer and blur tests instead
+/// (GlLayerTests.cs), each checked against what it should show, and exits
+/// non-zero if one fails.</para>
 /// </summary>
 internal static class Program
 {
@@ -45,6 +52,7 @@ internal static class Program
     private static int Main(string[] args)
     {
         // ── The command line ─────────────────────────────────────────────────
+        if (args.Length > 0 && args[0] == "--checks") return Checks(args.Length > 1 ? args[1] : null);
         string? only = null, outDir = null;
         float scale = 1f;
         for (int i = 0; i < args.Length; i++)
@@ -162,7 +170,35 @@ internal static class Program
     {
         Console.Error.WriteLine(error);
         Console.Error.WriteLine("usage: gl-pixel-tests [--scene NAME] [--scale 1|1.5|2] [OUT_DIR]");
+        Console.Error.WriteLine("       gl-pixel-tests --checks [FILTER]");
         return 2;
+    }
+
+    // ── The checks ───────────────────────────────────────────────────────────
+
+    /// <summary>The layer and blur tests (GlLayerTests.cs), or those whose name holds <paramref name="filter"/>: 0 when all pass.</summary>
+    private static int Checks(string? filter)
+    {
+        int passed = 0, failed = 0;
+        Console.WriteLine("The GL renderer's layers and blur, with no window");
+        GlRendererTests.RegisterLayers((name, test) =>
+        {
+            if (filter is not null && !name.Contains(filter, StringComparison.OrdinalIgnoreCase)) return;
+            try
+            {
+                test();
+                Console.WriteLine($"  [PASS] {name}");
+                passed++;
+            }
+            catch (Exception e)
+            {
+                Console.WriteLine($"  [FAIL] {name}");
+                Console.WriteLine($"         {e.Message}");
+                failed++;
+            }
+        });
+        Console.WriteLine($"Results: {passed} passed, {failed} failed");
+        return failed == 0 ? 0 : 1;
     }
 
     // ── The scenes ───────────────────────────────────────────────────────────

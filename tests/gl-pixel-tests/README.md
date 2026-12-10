@@ -1,21 +1,32 @@
 # gl-pixel-tests
 
-Local pixel tests of the GL renderer (`bibui-raster-gl`), for now (#164).
-Each scene is drawn by the GL renderer and by the managed renderer, and
-written as pictures to look at. Nothing passes or fails: a person, or Claude,
-looks at the pictures. Approved reference images (goldens) and CI come later.
+Local pixel tests of the GL renderer (`bibui-gl`'s `GlRenderer`), for now
+(#164). Each scene is drawn by the GL renderer and by the managed renderer,
+and written as pictures to look at. Nothing passes or fails: a person, or
+Claude, looks at the pictures. Approved reference images (goldens) and CI come
+later.
+
+With `--checks`, it runs the GL renderer's layer and blur tests instead
+(`GlLayerTests.cs`, moved here from the runtime tests): blur against the
+Gaussian, each blend mode against its formula, colour matrices, nested
+layers, a scrim through every kind of layer, and pooled targets. Each passes
+or fails, and the program exits non-zero if one fails.
 
 It is local only: it is in `bibui.sln`, but not in CI's build or test lists.
 
 ## Running it
 
 It needs Mesa: EGL with OpenGL ES 3.0 on a surfaceless display, so no window
-and no compositor. It draws on Mesa's software rasterizer, llvmpipe, as the
-GL renderer's tests do (the harness sets `LIBGL_ALWAYS_SOFTWARE=1` itself):
+and no compositor. The context is the Wayland platform's EGL layer
+(`EglContext`), opened surfaceless by the runtime tests' `GlHarness`, compiled
+in with the helpers the GL tests share (`GlTestHelpers.cs`). It draws on
+Mesa's software rasterizer, llvmpipe, as the GL renderer's tests do (the
+harness sets `LIBGL_ALWAYS_SOFTWARE=1` itself):
 
 ```sh
 dotnet build tests/gl-pixel-tests -c Release
 LIBGL_ALWAYS_SOFTWARE=1 dotnet tests/gl-pixel-tests/bin/Release/net10.0/gl-pixel-tests.dll --scale 2
+LIBGL_ALWAYS_SOFTWARE=1 dotnet tests/gl-pixel-tests/bin/Release/net10.0/gl-pixel-tests.dll --checks [FILTER]
 ```
 
 Options:
@@ -52,6 +63,7 @@ For each scene, in the output folder:
 ## Reading the differences
 
 The managed renderer is not a reference: it has bugs of its own (#112). A
-difference is something to look at, not a failure. Some are expected: the GL
-renderer blends in linear light, so translucent black over a light ground
-(scrims, shadows) is lighter, and text is drawn under the new text policy.
+difference is something to look at, not a failure. Some are expected: text
+is drawn under the text policy, blended in linear light by the GL renderer
+and in its own way by the managed one, so glyph edges differ; everything else
+blends in sRGB values on both (#164).

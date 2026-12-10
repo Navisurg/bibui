@@ -31,6 +31,8 @@
          Fold, the window's pointer bookkeeping and the only part of the input
          path that is pure enough to test directly. -->
     <InternalsVisibleTo Include="bibui-runtime-tests" />
+    <!-- gl-pixel-tests runs the GL renderer's layer tests (moved from the runtime tests), which build draw lists op by op. -->
+    <InternalsVisibleTo Include="gl-pixel-tests" />
   </ItemGroup>
 
   <ItemGroup>

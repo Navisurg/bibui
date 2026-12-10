@@ -8644,7 +8644,6 @@ GpuFrameTests.RegisterLayers(Run);
 Console.WriteLine();
 Console.WriteLine("The GL renderer, with no window");
 GlRendererTests.Register(Run);
-GlRendererTests.RegisterLayers(Run);
 Console.WriteLine();
 Console.WriteLine("The GL renderer's paths, with no window");
 GlPathTests.Register(Run);
