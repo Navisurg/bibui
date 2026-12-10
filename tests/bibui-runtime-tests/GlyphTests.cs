@@ -300,6 +300,49 @@ static class GlyphTests
             Check(renderer._atlas.Evictions > 0 || renderer._atlas.Misses > 10_000, $"and the atlas worked: {renderer._atlas.Misses} misses, {renderer._atlas.Evictions} evictions");
         });
 
+        run("Managed atlas: on a full page, cells taken by an ask that finds no room are forgotten before it asks again", () =>
+        {
+            // A page of 128 px a side holds a few shelves: glyphs of many sizes
+            // drawn several at a time fill it, and an ask for a tall class then
+            // empties old short shelves, finds the room still too short beside
+            // ones drawn this frame, and returns 0. What it evicted must be
+            // forgotten, or those entries keep cells handed on to other glyphs.
+            using var fonts = new Fonts();
+            using var renderer = new ManagedRenderer();
+            var surface = new Surface(64, 64);
+            renderer.Draw(new DrawList { Fonts = fonts }, surface);   // the atlas is these fonts'
+            const int Side = 128;
+            var pixels = Bibui.Stdlib.Arena.Create(Side * Side);
+            pixels.Push<byte>(Side * Side);
+            renderer._atlas.Coverage = new AtlasPage { Packer = Bibui.Stdlib.ShelfPacker.Create(Side, Side), Pixels = pixels, Width = Side, Height = Side, BytesPerPixel = 1 };
+            var face = TextLayer.FaceBuiltIn(fonts, 400);
+            float[] sizes = [7f, 9f, 11f, 13f, 16f, 20f, 26f, 34f, 44f, 58f];
+            var rng = new Random(160);
+            var drawn = new List<GlyphRef>();
+            long evictions = 0;
+            for (int frame = 0; frame < 3000; frame++)
+            {
+                var list = new DrawList { Fonts = fonts };
+                list.Push(DrawOpKind.Clear).Color = Rgba.White;
+                int count = rng.Next(1, 5);
+                var entries = list.GlyphsReserve(count, out int start);
+                for (int i = 0; i < count; i++)
+                {
+                    var glyph = TextLayer.GlyphFromStrike(fonts, face.Strike(sizes[rng.Next(sizes.Length)]).Node, (ushort)rng.Next(20, 200), rng.Next(4), TextAntialias.Grayscale);
+                    entries[i] = new GlyphEntry { Glyph = glyph, Position = new Vector2(10.2f, 50f), Color = Rgba.Black };
+                    drawn.Add(glyph);
+                }
+                list.GlyphsCommit(start, count);
+                renderer.Draw(list, surface);
+                foreach (var glyph in drawn)
+                    if (renderer._atlas.Entries[glyph.Node] is { Cell: not 0 } entry && entry.Gen == glyph.Gen)
+                        CellIsRaster(renderer, fonts, glyph, $"frame {frame}, glyph node {glyph.Node}");
+                if (drawn.Count > 400) drawn.RemoveRange(0, 200);
+                evictions = renderer._atlas.Evictions;
+            }
+            Check(evictions > 1000, $"the page was full and evicted often: {evictions} cells taken");
+        });
+
         run("Managed atlas: steady frames record and draw text from the atlas allocating nothing", () =>
         {
             var rt = BibuiRuntime.Create();

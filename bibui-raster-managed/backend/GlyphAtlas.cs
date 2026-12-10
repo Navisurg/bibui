@@ -109,18 +109,18 @@ internal struct GlyphAtlas
 
         ref var page = ref PageOf(ref atlas, box.Format);
         int cell = page.Packer.CellFromSize(box.Width, box.Height, glyph.Node);
+        // NOTE(k): an ask that returns 0 may have taken cells already (old
+        // shelves emptied before it found the room still too short): their
+        // owners forget them before the packer is asked again, which reports
+        // only its own.
+        Forget(ref atlas, page.Packer, box.Format);
         if (cell == 0)
         {
             // Every cell that could make room was drawn since the last
             // advance, and has been blended already: they may all be taken.
             page.Packer.Advance();
             cell = page.Packer.CellFromSize(box.Width, box.Height, glyph.Node);
-        }
-        foreach (int owner in page.Packer.Evicted())
-        {
-            ref var evicted = ref atlas.Entries[owner];
-            if (evicted.Box.Format == box.Format) evicted.Cell = 0;
-            atlas.Evictions++;
+            Forget(ref atlas, page.Packer, box.Format);
         }
         var at = page.Packer.Cell(cell);
         int bytesPerPixel = GlyphBox.BytesPerPixel(box.Format), stride = page.Width * bytesPerPixel, row = box.Width * bytesPerPixel;
@@ -134,6 +134,18 @@ internal struct GlyphAtlas
                 ref System.Runtime.CompilerServices.Unsafe.Add(ref to, (nint)y * stride),
                 ref System.Runtime.CompilerServices.Unsafe.Add(ref from, (nint)y * StagingStride), (uint)row);
         (entry.Cell, entry.Offset) = (cell, offset);
+    }
+
+    // The cells the packer's last ask took from their owners, on the page of
+    // format: each owner's entry loses its cell.
+    private static void Forget(ref GlyphAtlas atlas, ShelfPacker packer, GlyphFormat format)
+    {
+        foreach (int owner in packer.Evicted())
+        {
+            ref var evicted = ref atlas.Entries[owner];
+            if (evicted.Box.Format == format) evicted.Cell = 0;
+            atlas.Evictions++;
+        }
     }
 
     /// <summary>A frame begins: the cells drawn in the last may be taken again.</summary>
