@@ -3,7 +3,6 @@ using Bibui.Core;
 using Bibui.Core.Draw;
 using Bibui.Core.Runtime;
 using Bibui.Gl;
-using Bibui.Raster.Gl;
 using Bibui.Stdlib;
 using Bibui.Text;
 using Bibui.Text.FreeType;

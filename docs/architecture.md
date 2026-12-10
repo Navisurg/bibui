@@ -25,8 +25,9 @@ descriptions below are instances of them.
    [What state bibui keeps, and why](#what-state-bibui-keeps-and-why).
 
 Both projects and layers must only point downwards for their dependencies.
-At the bottom, we have leaf level projects/layers such as `bibui-gl`
-which sets up OpenGL for rendering, but know nothing about bibui apps.
+At the bottom, we have leaf level projects/layers such as `bibui-gl`, the
+GL layer: GL's bindings and the GL renderer on them, which knows nothing
+about bibui apps.
 Similarly, bibui-text exists to answer questions about text such as sizing,
 fonts, grapheme clusters and more. It depends only on `bibui-stdlib`, the
 bottom layer, for its arenas, lists and hash table.
@@ -368,14 +369,16 @@ Builtin to bibui are four renderers in their own project:
 Together with the platform, this can render either on the CPU or OpenGL
 - [bibui-raster-managed](../bibui-raster-managed) uses a simple c# rasterizer.
   **Obsolete** (#164): `ManagedRenderer` is marked `[Obsolete]`, and the GL
-  renderer (`Bibui.Raster.Gl`'s `GlRenderer`) replaces it. It draws each frame
+  renderer (`Bibui.Gl`'s `GlRenderer`) replaces it. It draws each frame
   whole, with no damage tracking, until it is removed; code in this repository
   that still names it (the managed app packages, the benchmark's
   `wayland-managed` host, tests, samples) suppresses the warning where it does,
   with a comment why.
-- [bibui-raster-gl](../bibui-raster-gl) draws with OpenGL ES 3.0 itself,
-through one broad instanced shader, its text from its own atlas of the text
-layer's glyph nodes ([the design](proposals/gl-renderer.md))
+- [bibui-gl](../bibui-gl), the GL layer, draws with OpenGL ES 3.0 itself
+(`GlRenderer`), through one broad instanced shader, its text from its own
+atlas of the text layer's glyph nodes ([the design](proposals/gl-renderer.md)).
+The GL bindings and the GL renderer are one layer (#164): it needs only the
+loader of a context the platform made current.
 
 The pattern for a rasterizer is again that it translates the `DrawOp`s from the
 `Draw` layer of `bibui-core` to draw calls that makes sense in that layer.

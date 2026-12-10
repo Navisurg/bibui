@@ -30,7 +30,7 @@ Contents:
 
 | Question | Decision |
 |---|---|
-| Where it lives | A renderer project of its own, `bibui-raster-gl` (`Bibui.Raster.Gl`, `GlRenderer`), beside the managed and Skia renderers, drawing a `DrawList` into a `GlTarget`. Usable by any host that gives it a GL context: Wayland first, then Silk. |
+| Where it lives | In the GL layer, `bibui-gl` (`Bibui.Gl`, `GlRenderer`): designed as a renderer project of its own, `bibui-raster-gl`, and merged with the GL bindings into one layer by #164. Beside the managed and Skia renderers, drawing a `DrawList` into a `GlTarget`. Usable by any host that gives it a GL context: Wayland first, then Silk. |
 | Shaders | Three shaders. **Rect** (one source, compiled for its two instance layouts): one instanced SDF shader for rectangles, rounded rectangles, borders, lines, soft edges (shadows), gradients, textures, texture lookups, glyph cells and path coverage cells. **Blur**: one separable Gaussian pass, run twice. **Stencil**: the path module's fan, writing only the stencil. |
 | Text | Glyphs are drawn by the rect shader from atlas cells. Each glyph costs one array index, one generation compare and one 16-byte instance written into a mapped buffer. All text of a frame is one instanced draw per atlas page, whatever its styles, unless something drawn between overlaps it. |
 | Glyph identity | **A node per drawn glyph** (decided): the text layer gives each (face, size, glyph id, quarter-pixel phase) a node with its identity, metrics and a generation (no pixels), the single source of truth for sizing and drawing. The draw list carries one entry per glyph (node, generation, device position, colour) and no longer knows runs; `Text` holds glyphs, not runs. Strikes stay as the place a font at a size lives. Each renderer's atlas cell is derived from the node (rasterised by the text layer's `GlyphRasterInto` into the renderer's memory) and checked against its generation per glyph (section 7). |
@@ -181,7 +181,9 @@ baseline, each on its own host, beyond the run-to-run noise above (section 14).
 
 ## 3. The renderer's place
 
-**A renderer of its own.** `bibui-raster-gl` sits beside `bibui-raster-managed`
+**A renderer of its own** (since #164, in the GL layer `bibui-gl` with the GL
+bindings, rather than a project of its own; what follows is the design as
+reviewed). `bibui-raster-gl` sits beside `bibui-raster-managed`
 and `bibui-raster-skia`. It depends on `bibui-gl` (the GL functions and the
 target), `bibui-raster-managed/src` (flattening and stroking, section 9), `bibui-text`
 and `bibui-stdlib`. It meets core at the `DrawList`, as the other renderers do,

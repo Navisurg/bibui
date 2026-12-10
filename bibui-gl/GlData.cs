@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 using Bibui.Core;
 using Bibui.Stdlib;
 
-namespace Bibui.Raster.Gl;
+namespace Bibui.Gl;
 
 /// <summary>
 /// One shape instance, 48 bytes, as the rect program's shape stream reads it

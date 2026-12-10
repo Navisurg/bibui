@@ -1,7 +1,7 @@
 # Bibui.Raster.Managed.Backend
 
 **Obsolete.** The managed renderer is obsolete: use the GL renderer
-(`Bibui.Raster.Gl`'s `GlRenderer`). It is kept, without damage tracking, until
+(`Bibui.Gl`'s `GlRenderer`). It is kept, without damage tracking, until
 it is removed; a later CPU renderer would follow the GL renderer's frame.
 
 bibui's renderer with no SkiaSharp: `ManagedRenderer` draws a frame's

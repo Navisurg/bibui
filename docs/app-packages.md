@@ -80,7 +80,7 @@ Where they differ:
   as vsync would, and a configure or a new scale draws a frame. A hidden
   window draws nothing until it is shown. `WaylandGl` is the same window on
   an OpenGL ES 3.0 context with an sRGB surface, drawn on the GPU by bibui's
-  GL renderer (`Bibui.Raster.Gl`), which blends in linear light; until the
+  GL renderer (`Bibui.Gl`'s `GlRenderer`), which blends in linear light; until the
   renderer's path module and blur land, it draws no vector paths (icons) and
   no backdrop blur. The
   compositor groups and themes windows by an application id:

@@ -81,7 +81,8 @@ All notable changes to bibui are recorded here. The format is based on
     an unknown format, a corrupt or truncated file, a missing library. It never
     throws for what is in the bytes. `Images.DecodeFile(path)` is null as well
     for a file that cannot be read. See [Pictures](docs/concepts.md#pictures).
-- **`Bibui.Raster.Gl`**, a renderer of its own (#144): `GlRenderer` draws a
+- **`GlRenderer`** in `Bibui.Gl`, a renderer of bibui's own (#144; the GL
+  bindings and the renderer are one GL layer, #164): `GlRenderer` draws a
   `DrawList` with OpenGL ES 3.0 itself, on a window's `GlTarget`, with no
   Skia. One broad instanced shader draws rectangles, rounded rectangles,
   borders, shadows (a blurred rounded rectangle in closed form), lines,
@@ -227,7 +228,7 @@ All notable changes to bibui are recorded here. The format is based on
 ### Deprecated
 
 - **`ManagedRenderer` is obsolete** (`Bibui.Raster.Managed.Backend`, #164):
-  marked `[Obsolete]`, pointing to the GL renderer (`Bibui.Raster.Gl`'s
+  marked `[Obsolete]`, pointing to the GL renderer (`Bibui.Gl`'s
   `GlRenderer`), which replaces it. It keeps drawing, whole frames, until it
   is removed. A later CPU renderer would follow the GL renderer's frame.
 

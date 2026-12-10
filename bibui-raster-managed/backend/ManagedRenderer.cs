@@ -33,12 +33,12 @@ namespace Bibui.Raster.Managed.Backend;
 ///
 /// <para>Not thread-safe: one thread draws at a time.</para>
 ///
-/// <para><b>Obsolete</b> (#164): the GL renderer (<c>Bibui.Raster.Gl</c>'s
+/// <para><b>Obsolete</b> (#164): the GL renderer (<c>Bibui.Gl</c>'s
 /// <c>GlRenderer</c>) replaces it. It is kept until it is removed, and may
 /// keep blending text in sRGB over translucent pixels until then. A later CPU
 /// renderer would reimplement the GL renderer's shaders and follow its frame.</para>
 /// </summary>
-[Obsolete("The managed renderer is obsolete (#164): use the GL renderer, Bibui.Raster.Gl's GlRenderer. It draws whole frames, without damage tracking, until it is removed.")]
+[Obsolete("The managed renderer is obsolete (#164): use the GL renderer, Bibui.Gl's GlRenderer. It draws whole frames, without damage tracking, until it is removed.")]
 public sealed class ManagedRenderer : IDisposable
 {
     /// <summary>A renderer bound to nothing: it draws into the memory or the surface each call names.</summary>

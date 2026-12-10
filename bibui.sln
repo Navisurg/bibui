@@ -105,8 +105,6 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "stdlib-tests", "tests\stdli
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "bibui-bench", "tests\bibui-bench\bibui-bench.csproj", "{4CA813B4-107C-4FB0-995D-286755158916}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "bibui-raster-gl", "bibui-raster-gl\bibui-raster-gl.csproj", "{720294A2-B397-4717-A0EE-B3453E6382CA}"
-EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "wayland-gl", "wayland-gl", "{74B876A1-4035-4099-C8C3-6C7FDCB1402E}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "bibui-app-wayland-gl", "bibui-apps\wayland-gl\bibui-app-wayland-gl.csproj", "{8C20E0C6-39D3-40E7-9D09-01833C1A6709}"
@@ -589,18 +587,6 @@ Global
 		{4CA813B4-107C-4FB0-995D-286755158916}.Release|x64.Build.0 = Release|Any CPU
 		{4CA813B4-107C-4FB0-995D-286755158916}.Release|x86.ActiveCfg = Release|Any CPU
 		{4CA813B4-107C-4FB0-995D-286755158916}.Release|x86.Build.0 = Release|Any CPU
-		{720294A2-B397-4717-A0EE-B3453E6382CA}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
-		{720294A2-B397-4717-A0EE-B3453E6382CA}.Debug|Any CPU.Build.0 = Debug|Any CPU
-		{720294A2-B397-4717-A0EE-B3453E6382CA}.Debug|x64.ActiveCfg = Debug|Any CPU
-		{720294A2-B397-4717-A0EE-B3453E6382CA}.Debug|x64.Build.0 = Debug|Any CPU
-		{720294A2-B397-4717-A0EE-B3453E6382CA}.Debug|x86.ActiveCfg = Debug|Any CPU
-		{720294A2-B397-4717-A0EE-B3453E6382CA}.Debug|x86.Build.0 = Debug|Any CPU
-		{720294A2-B397-4717-A0EE-B3453E6382CA}.Release|Any CPU.ActiveCfg = Release|Any CPU
-		{720294A2-B397-4717-A0EE-B3453E6382CA}.Release|Any CPU.Build.0 = Release|Any CPU
-		{720294A2-B397-4717-A0EE-B3453E6382CA}.Release|x64.ActiveCfg = Release|Any CPU
-		{720294A2-B397-4717-A0EE-B3453E6382CA}.Release|x64.Build.0 = Release|Any CPU
-		{720294A2-B397-4717-A0EE-B3453E6382CA}.Release|x86.ActiveCfg = Release|Any CPU
-		{720294A2-B397-4717-A0EE-B3453E6382CA}.Release|x86.Build.0 = Release|Any CPU
 		{8C20E0C6-39D3-40E7-9D09-01833C1A6709}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{8C20E0C6-39D3-40E7-9D09-01833C1A6709}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{8C20E0C6-39D3-40E7-9D09-01833C1A6709}.Debug|x64.ActiveCfg = Debug|Any CPU

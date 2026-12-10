@@ -1,11 +1,10 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using Bibui.Gl;
 using Bibui.Stdlib;
 using Bibui.Text;
 using static Bibui.Gl.GlFunctions;
 
-namespace Bibui.Raster.Gl;
+namespace Bibui.Gl;
 
 /// <summary>
 /// The GL renderer's glyph atlas (#144, section 7): one R8 page of

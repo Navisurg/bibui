@@ -27,7 +27,7 @@ internal static class DemoTexture
     internal static SkiaGlRenderer? SkiaGl;
     internal static SkiaCpuRenderer? SkiaCpu;
     internal static ManagedRenderer? Managed;
-    internal static Bibui.Raster.Gl.GlRenderer? Gl;
+    internal static Bibui.Gl.GlRenderer? Gl;
 
     private static TextureHandle s_still, s_moving, s_grey;
     private static readonly byte[] s_pixels = new byte[Size * Size * 4];

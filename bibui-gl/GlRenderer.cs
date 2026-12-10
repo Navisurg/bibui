@@ -4,12 +4,11 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Bibui.Core;
 using Bibui.Core.Draw;
-using Bibui.Gl;
 using Bibui.Stdlib;
 using Bibui.Text;
 using static Bibui.Gl.GlFunctions;
 
-namespace Bibui.Raster.Gl;
+namespace Bibui.Gl;
 
 /// <summary>
 /// Draws a <see cref="DrawList"/> with OpenGL ES 3.0 itself, into a window's

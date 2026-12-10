@@ -15,6 +15,6 @@
          the texture page names each renderer it may run on. -->
     <ProjectReference Include="../../bibui-raster-skia/bibui-raster-skia.csproj" />
     <ProjectReference Include="../../bibui-raster-managed/backend/Bibui.Raster.Managed.Backend.csproj" />
-    <ProjectReference Include="../../bibui-raster-gl/bibui-raster-gl.csproj" />
+    <ProjectReference Include="../../bibui-gl/bibui-gl.csproj" />
   </ItemGroup>
 </Project>

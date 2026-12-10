@@ -26,14 +26,13 @@
   <ItemGroup>
     <!-- The window and renderer this package is, under the names BibuiApp.cs uses. -->
     <Using Include="Bibui.Platform.Wayland.WaylandWindow" Alias="AppWindow" />
-    <Using Include="Bibui.Raster.Gl.GlRenderer" Alias="AppRenderer" />
+    <Using Include="Bibui.Gl.GlRenderer" Alias="AppRenderer" />
     <Compile Include="../BibuiApp.cs" Link="BibuiApp.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../bibui-core/bibui-core.csproj" />
     <ProjectReference Include="../../bibui-platform-wayland/bibui-platform-wayland.csproj" />
     <ProjectReference Include="../../bibui-gl/bibui-gl.csproj" />
-    <ProjectReference Include="../../bibui-raster-gl/bibui-raster-gl.csproj" />
     <!-- Test-server screenshots: GL draws into the window, not into memory, so the managed rasterizer draws them. -->
     <ProjectReference Include="../../bibui-raster-managed/backend/Bibui.Raster.Managed.Backend.csproj" />
   </ItemGroup>

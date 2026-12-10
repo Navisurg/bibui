@@ -1,4 +1,4 @@
-namespace Bibui.Raster.Gl;
+namespace Bibui.Gl;
 
 /// <summary>
 /// The rect program's source (#144, section 5): one vertex shader and one
