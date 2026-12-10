@@ -2968,7 +2968,7 @@ Run("Raster: glyphs bibui shapes draw the same pixels as Skia drawing the string
     foreach (var g in glyphs)
     {
         float x = 6.25f + g.PenX, biased = x + 0.125f;
-        var glyph = TextLayer.GlyphFromStrike(fonts, g.Strike, g.Glyph, (int)((biased - MathF.Floor(biased)) * 4f) & 3, TextAntialias.Grayscale);
+        var glyph = TextLayer.GlyphFromStrike(fonts, g.Strike, g.Glyph, (int)((biased - MathF.Floor(biased)) * 4f) & 3, TextAntialias.Grayscale, GlyphHinting.Light);
         entries[used++] = new Bibui.Core.Draw.GlyphEntry { Glyph = glyph, Position = new(x, 32f + g.PenY), Color = Rgba.Black };
     }
     list.GlyphsCommit(start, used);
@@ -8651,6 +8651,9 @@ GlPathTests.Register(Run);
 Console.WriteLine();
 Console.WriteLine("Hairlines: where they land, on both renderers");
 HairlineTests.Register(Run);
+Console.WriteLine();
+Console.WriteLine("The text policy");
+TextPolicyTests.Register(Run);
 Console.WriteLine();
 Console.WriteLine("Motion");
 MotionTests.Register(Run);

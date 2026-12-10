@@ -44,6 +44,8 @@ All notable changes to bibui are recorded here. The format is based on
   ref or memory too small).
 - `Canvas.DrawA8` and `Canvas.DrawSubpixel` (`Bibui.Raster.Managed`) take a
   mask whose rows are a stride apart, such as an atlas page's cell.
+- `FT.LOAD_TARGET_LIGHT` and `FT.FT_Outline_EmboldenXY` in the FreeType
+  binding (`Bibui.Text`): what the text policy loads and darkens glyphs with.
 - **`runtime.StyleRunsFromRanges` and `StyleRunRoomFromRanges`:** the
   `StyleRun`s a `StyledTextField` breaks and measures its text with, from its
   `TextStyleRange`s, public. An app can lay out, count or measure the field's
@@ -288,6 +290,25 @@ All notable changes to bibui are recorded here. The format is based on
 - **The Skia renderers** group a `Glyphs` op's entries of one strike and
   colour into a positioned blob, kept under a hash of its glyphs and their
   positions.
+- **Text is drawn by #144's text policy** (`Bibui.Text`, the managed
+  renderer), so letter pairs no longer touch at random and text has the same
+  weight on dark and light themes (#112). Text pixels change on the managed
+  renderer (the Wayland and managed Silk packages, the browser); layout and
+  every measured width are unchanged.
+  - **x:** no horizontal hinting. Glyphs keep their quarter-pixel placement,
+    and the advances layout measures with are the ones drawn.
+  - **y:** light (vertical-only) hinting below a device scale of 2, none from
+    2, instead of the auto-hinter's full hinting. A glyph node's identity
+    includes its hinting, so a strike drawn at both kinds of scale has a node
+    for each.
+  - **Stem darkening:** outlines are widened on x by ⅛ px at 14 device px and
+    below, tapering to none at 24 px, the same for every colour.
+  - **Linear blending:** the managed renderer blends text in linear light, and
+    its mask-gamma table is gone. `Canvas.DrawA8` and `Canvas.DrawSubpixel`
+    (`Bibui.Raster.Managed`) blend that way over opaque pixels, and in sRGB
+    values as before over pixels that are not (a layer composited later).
+  - The Skia renderers render their own glyphs and keep Skia's text until they
+    are retired.
 
 ### Deprecated
 
@@ -305,10 +326,15 @@ All notable changes to bibui are recorded here. The format is based on
   `BIBUI_DAMAGE`, and the damage tests), as #164 decides: the managed renderer
   draws each frame whole. Damage tracking is to be redone for the GL renderer,
   once tracking damage costs less than drawing the tree.
-- **Breaking:** `GlyphMasks`, `GlyphMask` and `PlacedGlyph` (`Bibui.Glyphs`).
-  A glyph's coverage is the text layer's `TextLayer.GlyphRasterInto`, into the
-  renderer's memory; `Bibui.Glyphs` keeps `MaskGamma` until linear blending
-  replaces it, and no longer references `Bibui.Text`.
+- **Breaking: the `Bibui.Glyphs` package is retired** and no longer
+  published; remove its package reference. A glyph's coverage is the text
+  layer's `TextLayer.GlyphRasterInto`, into the renderer's memory
+  (`GlyphMasks`, `GlyphMask` and `PlacedGlyph` are gone), and text is blended
+  in linear light, so nothing replaces `MaskGamma`. Removed without a
+  deprecated release first.
+- **Breaking:** the `coverageMap` parameter of `Canvas.DrawA8` and
+  `Canvas.DrawSubpixel` (`Bibui.Raster.Managed`): a glyph's coverage is
+  blended as it is, in linear light.
 - **Breaking:** `runtime.WakeUp`. The window's `Wake` is `runtime.OS.Wake`,
   which `runtime.RequestFrame()` calls; app code keeps calling
   `RequestFrame`, never `Wake`.

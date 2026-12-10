@@ -7,8 +7,8 @@
     text from the FreeType/HarfBuzz engine. It references bibui for the
     interface, which brings no SkiaSharp with it, and it calls
     no Skia: shapes, clips, layers, images and PNG go through
-    Bibui.Raster.Managed, and text is drawn from Bibui.Glyphs' masks, which
-    FreeType renders for the strikes of bibui's own text engine.
+    Bibui.Raster.Managed, and text is drawn from the rasters bibui's own
+    text engine writes into the renderer's glyph atlas, blended in linear light.
   -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -28,9 +28,6 @@
   <ItemGroup>
     <ProjectReference Include="../src/Bibui.Raster.Managed.csproj" />
     <ProjectReference Include="../../bibui-core/bibui-core.csproj" />
-    <!-- Its text's blend: the mask gamma table. The masks are rasterised by
-         the text layer into the renderer's own atlas (GlyphAtlas). -->
-    <ProjectReference Include="../../bibui-glyphs/bibui-glyphs.csproj" />
   </ItemGroup>
 
   <ItemGroup>

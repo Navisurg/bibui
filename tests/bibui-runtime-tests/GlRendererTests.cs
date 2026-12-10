@@ -331,7 +331,7 @@ static partial class GlRendererTests
             // Text: the sRGB pixels, read in linear light, are the glyph's coverage blended linearly.
             using var fonts = new Fonts();
             var face = TextLayer.FaceBuiltIn(fonts, 400);
-            var o = TextLayer.GlyphFromStrike(fonts, face.Strike(30f).Node!, (ushort)face.FreeType.GlyphIndex('O'), 0, TextAntialias.Grayscale);
+            var o = TextLayer.GlyphFromStrike(fonts, face.Strike(30f).Node!, (ushort)face.FreeType.GlyphIndex('O'), 0, TextAntialias.Grayscale, TextLayer.HintingFromScale(1f));
             var box = TextLayer.GlyphBoxOf(fonts, o);
             var raster = new byte[box.Width * box.Height];
             Check(TextLayer.GlyphRasterInto(fonts, o, raster, box.Width), "the O rasterised by the test");

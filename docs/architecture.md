@@ -1276,12 +1276,15 @@ raster when a renderer asks for it.
   of grapheme clusters (`ClusterShape` nodes, at most 1,024, the least
   recently used reused), found on hash chains by a hash of their chars and style.
 - Glyph nodes: a glyph as it is drawn (strike, glyph id, quarter-pixel phase,
-  edges), with its raster's box and a generation and no pixels. Each is a node
-  (a `sealed` class, `GlyphNode`) found by its key on the engine's hash
-  chains, freed after 600 frames unrecorded or with its strike onto a free
-  list, and reused by the next glyph made. A draw list names one by a
+  edges, hinting), with its raster's box and a generation and no pixels. Each
+  is a node (a `sealed` class, `GlyphNode`) found by its key on the engine's
+  hash chains, freed after 600 frames unrecorded or with its strike onto a
+  free list, and reused by the next glyph made. A draw list names one by a
   `GlyphRef` (a struct: the node's id and generation), since its entries are
   native memory.
+- The text policy its rasters are made with (#144): no horizontal hinting,
+  light hinting below a device scale of 2 and none from 2, stems darkened at
+  small sizes for renderers that blend in linear light.
 - The line wrap cache (`WrapNode`s on an LRU and a free list, found on
   `Fonts.WrapHeads`' hash chains), a memo with nothing to invalidate.
 

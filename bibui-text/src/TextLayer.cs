@@ -280,12 +280,21 @@ public static class TextLayer
     /// The node for <paramref name="glyph"/> of the live strike
     /// <paramref name="strike"/> (a <see cref="TextGlyph.Strike"/> of this
     /// frame's) at <paramref name="phase"/> (0..3) with
-    /// <paramref name="antialias"/>'s edges, recorded this frame: found, or
-    /// made. <c>default</c> for a glyph id past the strike's font's.
+    /// <paramref name="antialias"/>'s edges and <paramref name="hinting"/>,
+    /// recorded this frame: found, or made. <c>default</c> for a glyph id past
+    /// the strike's font's.
     /// </summary>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    internal static GlyphRef GlyphFromStrike(Fonts f, StrikeNode strike, ushort glyph, int phase, TextAntialias antialias)
-        => TextEngine.GlyphFromStrike(f.Engine, strike, glyph, phase, antialias);
+    internal static GlyphRef GlyphFromStrike(Fonts f, StrikeNode strike, ushort glyph, int phase, TextAntialias antialias, GlyphHinting hinting)
+        => TextEngine.GlyphFromStrike(f.Engine, strike, glyph, phase, antialias, hinting);
+
+    /// <summary>
+    /// The hinting of glyphs drawn at <paramref name="scale"/> device px per
+    /// logical px (#144's text policy, section 8): light (vertical only) below
+    /// 2; none from 2, where hinting no longer changes what is drawn and the
+    /// designer's shapes are kept.
+    /// </summary>
+    internal static GlyphHinting HintingFromScale(float scale) => scale >= 2f ? GlyphHinting.None : GlyphHinting.Light;
 
     /// <summary>
     /// The live strike <paramref name="strike"/>'s font at its size times

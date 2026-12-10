@@ -12,13 +12,14 @@ namespace Bibui.Text.FreeType;
 /// with. Drawing it is a renderer's: Skia from the font's bytes, the managed
 /// rasterizer from the rasters glyph nodes are written into its own atlas.
 ///
-/// <para><b>Parity.</b> The fixture baselines are drawn by the Skia backend, so
-/// this engine reproduces SkiaSharp 2.88.8's text exactly: measured widths are
-/// bit-identical to <c>SKPaint.MeasureText</c> with bibui's text paint, metrics
-/// equal <c>GetFontMetrics</c>, and drawn pixels match at SSIM 1.0000, as a
-/// parity suite against SkiaSharp checks. Measuring rests on linear advances
-/// (<see cref="FontStrike"/>); drawing, on the glyph nodes' load flags
-/// (TextEngine.Glyphs.cs) and Bibui.Glyphs' mask gamma.</para>
+/// <para><b>Measuring and drawing.</b> Measuring reproduces SkiaSharp 2.88.8's
+/// text exactly: widths are bit-identical to <c>SKPaint.MeasureText</c> with
+/// bibui's text paint and metrics equal <c>GetFontMetrics</c>, from linear
+/// advances (<see cref="FontStrike"/>). Drawing follows the text policy of
+/// #144 (TextEngine.Glyphs.cs): no horizontal hinting, so the rasters are
+/// placed at the pens those advances give; light hinting below a device scale
+/// of 2; stems darkened at small sizes, for renderers that blend in linear
+/// light. The Skia renderer renders its own glyphs and keeps Skia's.</para>
 ///
 /// <para><b>Threads.</b> An engine, and every <see cref="Font"/>, <see cref="FontStrike"/>
 /// and scratch buffer it owns, is confined to one thread at a time: FreeType faces

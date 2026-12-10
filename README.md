@@ -196,7 +196,7 @@ decides which other dependencies it needs. In every case the dependency tree is 
 | `Bibui.Platform.Portal` | none | none: it speaks D-Bus to the session bus itself; the file chooser needs `xdg-desktop-portal` and a backend |
 | `Bibui.Imaging` | none | `libturbojpeg`, `libwebp7`, loaded on the first JPEG or WebP decode; without them an app still starts and PNG still decodes |
 | `Bibui.Platform.Browser` | none | none: FreeType and HarfBuzz ship inside it, built for the browser; building an app needs the `wasm-tools` workload |
-| `Bibui.Raster.Managed.Backend` | none (`Bibui.Raster.Managed`, `Bibui.Glyphs`) | none beyond `Bibui.Core`'s |
+| `Bibui.Raster.Managed.Backend` | none (`Bibui.Raster.Managed`) | none beyond `Bibui.Core`'s |
 
 The Wayland route (`Bibui.App.Wayland`: the Wayland window and the GL
 renderer) has no third-party NuGet dependencies at all, and

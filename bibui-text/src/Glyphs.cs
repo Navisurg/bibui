@@ -4,15 +4,15 @@ namespace Bibui.Text;
 
 /// <summary>
 /// A glyph as it is drawn: one glyph id of one strike (a font at a size), at
-/// one quarter-pixel x phase, with one kind of edges, and the box its raster
-/// covers. What a renderer draws from: the draw list names a node per glyph
-/// (<see cref="GlyphRef"/>), and a renderer's atlas cell for it is derived from
-/// it (#144, section 7).
+/// one quarter-pixel x phase, with one kind of edges, hinted as the device
+/// scale it is drawn at says, and the box its raster covers. What a renderer
+/// draws from: the draw list names a node per glyph (<see cref="GlyphRef"/>),
+/// and a renderer's atlas cell for it is derived from it (#144, section 7).
 ///
 /// <para>A node of the text engine's, referred to by every draw list entry and
 /// atlas cell made from it, and reused, so a <c>sealed</c> class (rules C4,
-/// M5): found by its strike, glyph id, phase and edges on the engine's hash
-/// chains, on the engine's LRU while live, and on its free list once freed. A
+/// M5): found by its strike, glyph id, phase, edges and hinting on the
+/// engine's hash chains, on the engine's LRU while live, and on its free list once freed. A
 /// node is made the first time a glyph is recorded, with no pixels:
 /// <see cref="TextLayer.GlyphRasterInto"/> writes those into memory the caller
 /// gives. Its box is made the first time one is asked for
@@ -31,7 +31,7 @@ public sealed class GlyphNode : IHashClassNode<GlyphNode>, IDllClassNode<GlyphNo
     // (Next) while free. Internal fields behind the constraint interfaces, so
     // a renderer reading the node cannot relink it.
     internal GlyphNode? HashNext, Next, Prev;
-    internal ulong Key;             // TextEngine.GlyphKey of its strike, glyph, phase and edges: what the chains find it by
+    internal ulong Key;             // TextEngine.GlyphKey of its strike, glyph, phase, edges and hinting: what the chains find it by
 
     /// <summary>
     /// Its number, 1, 2, …: set when the node is first made and kept through
@@ -77,6 +77,11 @@ public sealed class GlyphNode : IHashClassNode<GlyphNode>, IDllClassNode<GlyphNo
     internal ushort Width, Height;
     internal bool Sized;            // the box above is made: once, at the first ask; a node made again starts unsized
 
+    // How its outline is hinted: chosen from the device scale it is recorded
+    // at (TextEngine.HintingFromScale), so a strike drawn at two scales has a
+    // node for each.
+    internal GlyphHinting Hinting;
+
     // The engine frame (TextEngine.Frame) that last recorded it.
     internal ulong LastFrame;
 
@@ -86,6 +91,17 @@ public sealed class GlyphNode : IHashClassNode<GlyphNode>, IDllClassNode<GlyphNo
     ulong IHashClassNode<GlyphNode>.Key => Key;
     GlyphNode? ISllClassNode<GlyphNode>.Next { get => Next; set => Next = value; }
     GlyphNode? IDllClassNode<GlyphNode>.Prev { get => Prev; set => Prev = value; }
+}
+
+/// <summary>
+/// How a glyph node's outline is hinted (#144's text policy): vertically only,
+/// FreeType's light hinting, for glyphs drawn below a device scale of 2; not at
+/// all from 2. Never horizontally.
+/// </summary>
+internal enum GlyphHinting : byte
+{
+    Light,
+    None,
 }
 
 /// <summary>
