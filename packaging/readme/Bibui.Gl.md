@@ -33,9 +33,9 @@ and checked by its generation on every use. Textures are made, updated and
 released with `CreateTexture`, `UpdateTexture` and `ReleaseTexture`, as on
 every bibui renderer.
 
-Not yet drawn: vector paths (icons) and backdrop and image blur; blend modes
-other than SrcOver composite as SrcOver, and a colour matrix that is not an
-opacity draws its group without it. Most apps take it through
+Layers (an opacity, a colour matrix, any blend mode) and backdrop and image
+blur composite in sRGB values, as Skia and browsers do. Not yet drawn: vector
+paths (icons). Most apps take it through
 `Bibui.App.WaylandGl`.
 
 It has its own GL bindings, written from Khronos' `GL/glcorearb.h` and

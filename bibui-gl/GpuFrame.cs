@@ -28,8 +28,13 @@ namespace Bibui.Gl;
 /// <item>the frame table's rows (clips, transforms, palette, gradient
 /// geometry), in runs: a run starts over when the rows an instance can name
 /// run out (<see cref="TableRows"/>);</item>
-/// <item>the ramps' texels, the bytes uploads copy from, and the opacity
-/// layers (<see cref="GpuLayer"/>), which the submit gives targets.</item>
+/// <item>the ramps' texels, and the bytes uploads copy from;</item>
+/// <item>the layers (<see cref="GpuLayer"/>): what is drawn into, copied
+/// into or blurred off the window (a group composited at an alpha, through
+/// a colour matrix or by a blend mode; a copy of what is under one; a blur's
+/// source and passes), and the targets that hold them
+/// (<see cref="GpuTarget"/>), which the submit gives GPU storage. Layers
+/// whose lifetimes in the frame do not overlap share a target.</item>
 /// </list>
 ///
 /// <para><b>Memory.</b> The lists are bulk data, written in order and read in
@@ -45,16 +50,15 @@ namespace Bibui.Gl;
 /// the counts the tests and the benchmark read. Everything else of the build
 /// is its cursor, valid while <see cref="Build"/> runs.</para>
 ///
-/// <para><b>What it draws</b> (this is the renderer's core, #144 section 14
-/// item 7): rects, rounded rects, borders and shadows, lines, points,
-/// gradients, glyphs, textures and texture lookups, clips, transforms and
-/// opacity layers. Until the path module and the blur and layer work land
-/// (items 8 and 9), a <c>Path</c> op and a <c>BackdropBlur</c> draw nothing,
-/// an image blur draws the image unblurred, a dashed stroke is drawn solid, a
-/// blend mode other than SrcOver composites as SrcOver, and a colour matrix
-/// that is not an opacity draws its group without the matrix.</para>
+/// <para><b>What it draws</b> (#144 section 14, items 7 and 9): rects,
+/// rounded rects, borders and shadows, lines, points, gradients, glyphs,
+/// textures and texture lookups, clips, transforms; layers composited at an
+/// opacity, through a colour matrix or by any blend mode; backdrop blur and
+/// image blur, as passes of the blur program (GpuFrameLayers.cs). Until the
+/// path module lands (item 8), a <c>Path</c> op draws nothing and a dashed
+/// stroke is drawn solid.</para>
 /// </summary>
-internal sealed unsafe class GpuFrame
+internal sealed unsafe partial class GpuFrame
 {
     // ── What the GPU can take: the submit's, set once ────────────────────────
 
@@ -63,6 +67,9 @@ internal sealed unsafe class GpuFrame
 
     /// <summary>The rows of one ramp run: what the ramp texture may be high.</summary>
     public int RampRows = 4096;
+
+    /// <summary>The largest side of a target: a blur whose extent passes it is not blurred.</summary>
+    public int MaxTargetSize = 4096;
 
     // ── The frame's data: pushed by Build, read by the submit ────────────────
 
@@ -73,7 +80,8 @@ internal sealed unsafe class GpuFrame
     public Arena Table;         // Vector4, the frame table's rows, every run of the frame one after another
     public Arena Ramp;          // uint (R, G, B, A bytes), 256 texels a ramp row, every run one after another
     public Arena Bytes;         // what uploads copy from, besides the atlas page itself
-    public Arena Layers;        // GpuLayer, the frame's opacity layers by GpuCommand.Layer - 1
+    public Arena Layers;        // GpuLayer, the frame's layers by GpuCommand.Layer - 1
+    public Arena Targets;       // GpuTarget, what holds the layers, by GpuLayer.Target
     public int Width, Height;   // the window's framebuffer, px
 
     // ── Kept between frames ──────────────────────────────────────────────────
@@ -99,14 +107,15 @@ internal sealed unsafe class GpuFrame
         Ramp = Arena.Create(ListBytes);
         Bytes = Arena.Create(ByteBytes);
         Layers = Arena.Create(ListBytes);
+        Targets = Arena.Create(ListBytes);
         _stack = Arena.Create(ListBytes);
     }
 
     /// <summary>Frees the frame's arenas and the atlas's memory: the renderer is done with it.</summary>
     public static void Release(GpuFrame f)
     {
-        foreach (var a in (ReadOnlySpan<Arena>)[f.Shapes, f.Glyphs, f.Batches, f.Commands, f.Table, f.Ramp, f.Bytes, f.Layers, f._stack]) a.Release();
-        (f.Shapes, f.Glyphs, f.Batches, f.Commands, f.Table, f.Ramp, f.Bytes, f.Layers, f._stack) = (default, default, default, default, default, default, default, default, default);
+        foreach (var a in (ReadOnlySpan<Arena>)[f.Shapes, f.Glyphs, f.Batches, f.Commands, f.Table, f.Ramp, f.Bytes, f.Layers, f.Targets, f._stack]) a.Release();
+        (f.Shapes, f.Glyphs, f.Batches, f.Commands, f.Table, f.Ramp, f.Bytes, f.Layers, f.Targets, f._stack) = (default, default, default, default, default, default, default, default, default, default);
         GpuAtlas.Dispose(f.Atlas);
     }
 
@@ -130,6 +139,7 @@ internal sealed unsafe class GpuFrame
     private uint _tableGen;                 // counted up when a table run starts (S6): a row of another gen is gone
     private int _rampRun, _rampUploaded;    // the current ramp run's first row in Ramp, and its rows already uploaded
     private ulong _touchEpoch;              // counted up at each advance of the atlas's packer; kept between frames
+    private int _freeTarget;                // the first target no layer holds now, by Targets index + 1; 0: none
 
     // The palette's direct-mapped cache: a colour's row in the table run, valid while its gen is the run's.
     private readonly uint[] _paletteKeys = new uint[64];
@@ -161,15 +171,20 @@ internal sealed unsafe class GpuFrame
                 case DrawOpKind.PushClip: f.PushClip(op.Rect); break;
                 case DrawOpKind.PushTransform: f.PushTransform(op.Matrix); break;
                 case DrawOpKind.PushBlendMode:
-                    // Until the blend layers (#144, item 9): every mode composites as SrcOver.
+                    // SrcOver composites as if there were no layer: none is made.
                     f.Push();
+                    if (op.Blend != BlendMode.SrcOver) f.OpenLayer(255, op.Blend, -1);
                     break;
                 case DrawOpKind.PushColorMatrix:
                 {
                     var m = list.Floats.Slice(op.Start, op.Count);
                     f.Push();
-                    // Opacity is a layer; another matrix draws its group plainly until item 9.
-                    if (!ColorMatrices.IsIdentity(m) && ColorMatrices.IsOpacity(m, out byte alpha) && alpha < 255) f.OpenLayer(alpha);
+                    // The identity is no layer; an opacity is a layer at an alpha; another
+                    // matrix a layer through it. A matrix with no number in it composites
+                    // nothing: dropped here, once (C6).
+                    if (ColorMatrices.IsIdentity(m)) break;
+                    if (ColorMatrices.IsOpacity(m, out byte alpha)) { if (alpha < 255) f.OpenLayer(alpha, BlendMode.SrcOver, -1); }
+                    else f.OpenLayer(Finite(m) ? (byte)255 : (byte)0, BlendMode.SrcOver, op.Start);
                     break;
                 }
                 case DrawOpKind.Pop: f.Pop(); break;
@@ -178,7 +193,8 @@ internal sealed unsafe class GpuFrame
                 case DrawOpKind.Points: f.Points(op); break;
                 case DrawOpKind.Texture: f.Texture(op); break;
                 case DrawOpKind.Glyphs: f.GlyphRun(op); break;
-                // Path (#144, item 8) and BackdropBlur (item 9): nothing yet.
+                case DrawOpKind.BackdropBlur: f.BackdropBlur(op); break;
+                // Path (#144, item 8): nothing yet.
             }
         }
         while (CountOf<DrawState>(f._stack) > 0) f.Pop();
@@ -190,8 +206,9 @@ internal sealed unsafe class GpuFrame
 
     private void BeginFrame(int width, int height)
     {
-        foreach (var a in (ReadOnlySpan<Arena>)[Shapes, Glyphs, Batches, Commands, Table, Ramp, Bytes, Layers, _stack]) a.PopTo(0);
+        foreach (var a in (ReadOnlySpan<Arena>)[Shapes, Glyphs, Batches, Commands, Table, Ramp, Bytes, Layers, Targets, _stack]) a.PopTo(0);
         (Width, Height) = (width, height);
+        _freeTarget = 0;
         _tableGen++;
         (_tableRun, _tableUploaded, _rampRun, _rampUploaded, _flushed) = (0, 0, 0, 0, 0);
         Table.Push<Vector4>(1)[0] = new Vector4(-1e7f, -1e7f, 1e7f, 1e7f);   // the run's row 0: no clip
@@ -260,40 +277,6 @@ internal sealed unsafe class GpuFrame
             (_state.Matrix, _state.General, _state.Scale) = (Matrix3x2.Identity, false, 1f);
             (_state.ClipX1, _state.ClipY1, _state.ClipGen) = (_state.ClipX0, _state.ClipY0, 0);
         }
-    }
-
-    // An opacity layer over the clip's device rect: what is drawn to its pop
-    // goes into a target of its own (the submit's), composited at the pop
-    // with the alpha.
-    private void OpenLayer(byte alpha)
-    {
-        var (fx, fy, fw, fh) = FramebufferRect();
-        int x0 = Math.Max(fx, (int)MathF.Floor(_state.ClipX0)), y0 = Math.Max(fy, (int)MathF.Floor(_state.ClipY0));
-        int x1 = Math.Min(fx + fw, (int)MathF.Ceiling(_state.ClipX1)), y1 = Math.Min(fy + fh, (int)MathF.Ceiling(_state.ClipY1));
-        Flush();
-        IssueClear();
-        Layers.Push<GpuLayer>(1)[0] = new GpuLayer { X = x0, Y = y0, W = Math.Max(1, x1 - x0), H = Math.Max(1, y1 - y0), Alpha = alpha };
-        _state.Layer = CountOf<GpuLayer>(Layers);
-        Target();
-        Command(GpuCommandKind.Clear).Color = default;   // the whole layer, transparent
-    }
-
-    // Draws what the layer holds into the target below it, with its alpha, through the clip below it.
-    private void CloseLayer(int layer)
-    {
-        Flush();
-        IssueClear();
-        Target();
-        var l = All<GpuLayer>(Layers)[layer - 1];
-        ushort clip = ClipRow();
-        ref var batch = ref ShapeBatch(l.X, l.Y, l.X + l.W, l.Y + l.H, GpuTexture.RefLayer | (uint)(layer - 1) | GpuTexture.NearestBit, 0, out int slot, out _);
-        ref var s = ref NewShape(ref batch);
-        (s.X0, s.Y0, s.X1, s.Y1) = (l.X, l.Y, l.X + l.W, l.Y + l.H);
-        s.Color = (uint)l.Alpha << 24;
-        s.Kind = GlShaders.KindImage | GlShaders.FlagNearest << 8;
-        s.Clip = clip;
-        s.Paint = (ushort)(slot | GlShaders.FormatLayer << 8);
-        (s.U0, s.V0, s.U1, s.V1) = (0, (ushort)l.H, (ushort)l.W, 0);
     }
 
     // The framebuffer drawn into now (the window's, or the innermost layer's), as a device rect.
@@ -479,6 +462,17 @@ internal sealed unsafe class GpuFrame
         if (batches == _flushed) return;
         IssueClear();
         Flushes++;
+        Uploads();
+        ref var draw = ref Command(GpuCommandKind.Draw);
+        (draw.First, draw.Count) = (_flushed, batches - _flushed);
+        _flushed = batches;
+    }
+
+    // Upload commands for what was written since the last ones: the atlas's
+    // new cells, the table run's new rows and the ramp run's new rows. For a
+    // draw, or a blur pass, that reads them.
+    private void Uploads()
+    {
         var atlas = Atlas;
         if (atlas.DirtyX1 > atlas.DirtyX0)
         {
@@ -501,9 +495,6 @@ internal sealed unsafe class GpuFrame
             (up.Start, up.First, up.Count) = (_rampRun, _rampUploaded, rampRows - _rampUploaded);
             _rampUploaded = rampRows;
         }
-        ref var draw = ref Command(GpuCommandKind.Draw);
-        (draw.First, draw.Count) = (_flushed, batches - _flushed);
-        _flushed = batches;
     }
 
     // ── Shapes ───────────────────────────────────────────────────────────────
@@ -786,7 +777,9 @@ internal sealed unsafe class GpuFrame
     // ── Textures ─────────────────────────────────────────────────────────────
 
     // A texture into its rect, plainly or through a table; a released texture
-    // or table draws nothing. The paint's alpha modulates it.
+    // or table draws nothing. The paint's alpha modulates it. With an image
+    // blur, what is drawn is the blur of the texture's look, a layer grown by
+    // the blur's reach (GpuFrameLayers.cs).
     private void Texture(in DrawOp op)
     {
         if (_textures.Get(op.Texture) is not { } texture) return;
@@ -797,10 +790,32 @@ internal sealed unsafe class GpuFrame
         float x0 = MathF.Min(r.Left, r.Right), x1 = MathF.Max(r.Left, r.Right);
         float y0 = MathF.Min(r.Top, r.Bottom), y1 = MathF.Max(r.Top, r.Bottom);
         if (!(x1 > x0 && y1 > y0) || !float.IsFinite(x0 + y0 + x1 + y1)) return;
+        var plan = op.ImageBlurSigma > 0f ? BlurPlanFor(op.ImageBlurSigma * texture.Width / (x1 - x0), texture.Width, texture.Height, MaxTargetSize) : default;
+        if (plan.Step != 0)
+        {
+            // The result's rect: the texture's grown by the pad, less one texel of the halved result (nothing is in it).
+            float px = (x1 - x0) / texture.Width, py = (y1 - y0) / texture.Height;
+            (x0, y0) = (x0 - (plan.Pad - plan.Step) * px, y0 - (plan.Pad - plan.Step) * py);
+            (x1, y1) = (x0 + (plan.Width - 2 * plan.Step) * px, y0 + (plan.Height - 2 * plan.Step) * py);
+        }
         var (bx0, by0, bx1, by1) = DeviceBounds(x0, y0, x1, y1, 1f);
         if (bx1 <= _state.ClipX0 || by1 <= _state.ClipY0 || bx0 >= _state.ClipX1 || by0 >= _state.ClipY1) return;
 
         bool nearest = op.Paint.FilterQuality == FilterQuality.None;
+        int kind = table is null ? GlShaders.KindImage : GlShaders.KindLookup, format = FormatOf(texture.Format);
+        uint source = texture.Name | (nearest ? GpuTexture.NearestBit : 0), lookupTable = table is null ? 0 : table.Name | GpuTexture.NearestBit;
+        uint extra = table is null ? 0u : (uint)lookup.X | (uint)lookup.Y << 8;
+        // Its texels across the rect, left to right and top to bottom.
+        int ua = 0, va = 0, ub = texture.Width, vb = texture.Height;
+        if (plan.Step != 0)
+        {
+            int result = BlurredTexture(plan, kind, source, lookupTable, format, extra, texture.Width, texture.Height);
+            (kind, format, source, lookupTable, extra, nearest) = (GlShaders.KindImage, GlShaders.FormatLayer, GpuTexture.RefLayer | (uint)(result - 1), 0, 0, false);
+            // A target's rows are bottom up; the halved result's outer texel is left out.
+            (ua, va, ub, vb) = (1, plan.Height / plan.Step - 1, plan.Width / plan.Step - 1, 1);
+            GiveBack(result);
+        }
+
         int flags = (op.Paint.IsAntialias ? 0 : GlShaders.FlagAliased) | (nearest ? GlShaders.FlagNearest : 0);
         if (TableFull(3)) TableReset();   // the transform's rows and the clip's, in one run
         ushort transform = 0;
@@ -812,21 +827,20 @@ internal sealed unsafe class GpuFrame
             (y0, y1) = (y0 * m.M22 + m.M32, y1 * m.M22 + m.M32);
         }
         ushort clip = ClipRow();
-        uint source = texture.Name | (nearest ? GpuTexture.NearestBit : 0);
-        ref var batch = ref ShapeBatch(bx0, by0, bx1, by1, source, table is null ? 0 : table.Name | GpuTexture.NearestBit, out int slot, out int tableSlot);
+        ref var batch = ref ShapeBatch(bx0, by0, bx1, by1, source, lookupTable, out int slot, out int tableSlot);
         ref var s = ref NewShape(ref batch);
         // A folded transform that flips an axis flips the texels with it.
         bool flipX = x1 < x0, flipY = y1 < y0;
         (s.X0, s.X1) = flipX ? (x1, x0) : (x0, x1);
         (s.Y0, s.Y1) = flipY ? (y1, y0) : (y0, y1);
         s.Color = Bytes4(op.Paint.Color);
-        s.Kind = (ushort)((table is null ? GlShaders.KindImage : GlShaders.KindLookup) | flags << 8);
+        s.Kind = (ushort)(kind | flags << 8);
         s.Clip = clip;
-        s.Paint = (ushort)(slot | tableSlot << 4 | FormatOf(texture.Format) << 8);
+        s.Paint = (ushort)(slot | tableSlot << 4 | format << 8);
         s.Transform = transform;
-        (s.U0, s.U1) = flipX ? ((ushort)texture.Width, (ushort)0) : ((ushort)0, (ushort)texture.Width);
-        (s.V0, s.V1) = flipY ? ((ushort)texture.Height, (ushort)0) : ((ushort)0, (ushort)texture.Height);
-        s.Extra = table is null ? 0u : (uint)lookup.X | (uint)lookup.Y << 8;
+        (s.U0, s.U1) = flipX ? ((ushort)ub, (ushort)ua) : ((ushort)ua, (ushort)ub);
+        (s.V0, s.V1) = flipY ? ((ushort)vb, (ushort)va) : ((ushort)va, (ushort)vb);
+        s.Extra = extra;
     }
 
     private static int FormatOf(TextureFormat format) => format switch
@@ -1051,12 +1065,16 @@ internal struct GpuCommand
 
     public GpuCommandKind Kind;
     public bool Stencil;            // Clear: the stencil too
-    public int Layer;               // Target: the layer drawn into from here on, by GpuFrame.Layers index + 1; 0 the window
-    public int X, Y, W, H;          // Target: the framebuffer's device rect. Clear: the rect cleared, px from the target's top-left; W 0 all of it. UploadAtlas: the rect of the page. UploadBig: the raster's size
+    public GpuBlend Blend;          // Blend: how the draws that follow blend
+    public int Layer;               // by GpuFrame.Layers index + 1, 0 the window. Target: drawn into from here on. Copy, Blur: read from
+    public int To;                  // Blur: the layer written, by GpuFrame.Layers index + 1
+    public int X, Y, W, H;          // Target: the framebuffer's device rect. Clear: the rect cleared, px from the target's top-left; W 0 all of it. UploadAtlas: the rect of the page. UploadBig: the raster's size. Copy: the rect read, px from its layer's top-left. Blur: the source's extent, texels
+    public int ToX, ToY;            // Copy: where the rect goes in the target drawn into now, px from its top-left
     public Rgba Color;              // Clear: straight, in sRGB values
     public int Start;               // UploadTable, UploadRamp: the run's first row; UploadAtlas, UploadBig: the first byte in GpuFrame.Bytes, or FromAtlasPage
     public int Stride;              // UploadAtlas, UploadBig: bytes from one row to the next
-    public int First, Count;        // UploadTable: the run's rows (First 0); UploadRamp: rows of the run; Draw: batches
+    public int First, Count;        // UploadTable: the run's rows (First 0); UploadRamp: rows of the run; Draw: batches. Blur: the table rows of its pairs of taps
+    public Vector4 Pass;            // Blur: the direction (x, y); source texels per texel written (1, or 2 to halve); the centre tap's weight
 }
 
 internal enum GpuCommandKind : byte
@@ -1076,6 +1094,32 @@ internal enum GpuCommandKind : byte
     UploadRamp,
     /// <summary>Batches, one instanced draw each.</summary>
     Draw,
+    /// <summary>How the draws that follow blend into the target.</summary>
+    Blend,
+    /// <summary>A rect of a layer, or of the window, copied into the target drawn into now.</summary>
+    Copy,
+    /// <summary>
+    /// One pass of the blur program, from one layer into another, over the
+    /// written layer's extent: the source's extent divided by the pass's
+    /// texels per texel. Leaves which target is drawn into unspecified: a
+    /// Target command follows.
+    /// </summary>
+    Blur,
+}
+
+/// <summary>
+/// How a draw blends into its target. The zero value is SrcOver, the state
+/// every frame starts in: premultiplied colour over what is there.
+/// </summary>
+internal enum GpuBlend : byte
+{
+    SrcOver,
+    /// <summary>s + d·(1 − s), on every channel, alpha too.</summary>
+    Screen,
+    /// <summary>s + d, clamped by the target.</summary>
+    Plus,
+    /// <summary>What the shader wrote replaces what is there: a blend mode it computed from a copy.</summary>
+    Replace,
 }
 
 /// <summary>
@@ -1095,11 +1139,37 @@ internal unsafe struct GpuBatch
     public fixed uint Slots[MaxSlots];  // texture references: GpuTexture.Ref* | index, or an app texture's name; NearestBit for nearest sampling
 }
 
-/// <summary>An opacity layer of the frame: the device rect it covers and the alpha it is composited with. The submit gives it a target.</summary>
+/// <summary>
+/// A layer of the frame: something drawn into, copied into or blurred off
+/// the window (#144, section 10). A group of the draw list composited at its
+/// pop (at an alpha, through a colour matrix, by a blend mode), a copy of what
+/// is under such a group, or a blur's source and its passes. It is held by one
+/// of the frame's targets, which it shares with layers whose lifetimes in the
+/// frame do not overlap its own.
+/// </summary>
 internal struct GpuLayer
 {
-    public int X, Y, W, H;          // device px
-    public byte Alpha;
+    public int X, Y, W, H;          // the device rect it stands for; a blur's: (0, 0) and its extent in texels
+    public int Target;              // the GpuFrame.Targets index that holds it
+    public byte Alpha;              // a group's: the build's, read at its pop
+    public BlendMode Mode;          // a group's: SrcOver for an opacity or a matrix
+    public bool HasMatrix;
+    public int MatrixStart;         // a group's colour matrix: its 20 floats in the draw list's, when HasMatrix
+}
+
+/// <summary>
+/// What holds layers in a frame: a size, a power of two from 64 a side, which
+/// the submit gives GPU storage of at least that size for the whole frame.
+/// Bulk data on the frame's arena, linked by index while free (rule M5's
+/// contiguous nodes): the build takes a free target of the size a layer
+/// needs, or pushes one, and gives it back when the layer's last use is
+/// written. A target is taken only after a flush, so every draw that samples
+/// its previous layer comes before the commands that write it again.
+/// </summary>
+internal struct GpuTarget
+{
+    public int Width, Height;
+    public int NextFree;            // the build's: the next free target, by index + 1, while this one is free
 }
 
 /// <summary>

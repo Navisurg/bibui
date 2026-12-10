@@ -13,7 +13,7 @@ using Bibui.Text.FreeType;
 /// test sees what each draw would sample. The pixels the shaders make are the
 /// pixel tests' (<see cref="GlRendererTests"/>).
 /// </summary>
-internal static unsafe class GpuFrameTests
+internal static unsafe partial class GpuFrameTests
 {
     public static void Register(Action<string, Action> run)
     {

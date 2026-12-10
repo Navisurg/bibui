@@ -55,6 +55,62 @@ internal static class GlShaders
     /// <summary>The version line: GLSL ES 3.00 on an OpenGL ES context (<see cref="GlFunctions.Es"/>), or 3.30 core on a desktop one.</summary>
     public static string VersionFor(bool es) => es ? "#version 300 es\n" : "#version 330 core\n";
 
+    /// <summary>
+    /// The blur program (#144, section 10): one pass of a separable Gaussian,
+    /// drawn as one quad over a layer's extent, from another layer. Each texel
+    /// drawn is the centre tap times its weight, plus pairs of taps either
+    /// side along the pass's direction, each pair one linear fetch between two
+    /// texels (an offset and weight a row of the frame table). With two source
+    /// texels a texel drawn and only the centre tap, the same pass halves its
+    /// source with a 2×2 box. Taps beyond the source's extent read nothing:
+    /// what the target held before is not the source's. A layer holds
+    /// premultiplied sRGB values, so a pass sums them, as Skia's blur does
+    /// (#164: linear light for text only). The frame table is the rect
+    /// program's.
+    /// </summary>
+    public const string Blur = """
+        precision highp float;
+        precision highp int;
+        precision highp sampler2D;
+
+        layout(std140) uniform FrameTable { vec4 u_rows[TABLE_ROWS]; };
+        uniform sampler2D u_source;
+        uniform vec4 u_pass;    // the direction (x, y); source texels per texel drawn (1, or 2 to halve); the centre tap's weight
+        uniform vec4 u_taps;    // the pairs' first row and count; the source's extent in texels (w, h)
+        """;
+
+    public const string BlurVertex = """
+        void main()
+        {
+            vec2 corner = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));
+            gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);
+        }
+        """;
+
+    public const string BlurFragment = """
+        out vec4 o_color;
+
+        vec4 tap(vec2 t, vec2 size)
+        {
+            return all(greaterThanEqual(t, vec2(0.0))) && all(lessThanEqual(t, u_taps.zw)) ? texture(u_source, t / size) : vec4(0.0);
+        }
+
+        void main()
+        {
+            vec2 size = vec2(textureSize(u_source, 0));
+            vec2 t = gl_FragCoord.xy * u_pass.z;
+            vec4 sum = tap(t, size) * u_pass.w;
+            int first = int(u_taps.x), count = int(u_taps.y);
+            for (int i = 0; i < count; i++)
+            {
+                vec4 pair = u_rows[first + i];
+                vec2 d = u_pass.xy * pair.x;
+                sum += (tap(t + d, size) + tap(t - d, size)) * pair.y;
+            }
+            o_color = sum;
+        }
+        """;
+
     public const string Common = """
         precision highp float;
         precision highp int;
@@ -74,6 +130,9 @@ internal static class GlShaders
         #define F_ROUND 8
         #define F_SQUARE 16
         #define F_GENERAL 128
+        #define M_MULTIPLY 1
+        #define M_OVERLAY 4
+        #define M_SRC 5
 
         uniform vec4 u_view;            // the framebuffer's device rect: origin (x, y), size (z, w)
         layout(std140) uniform FrameTable { vec4 u_rows[TABLE_ROWS]; };   // the frame table: clips, transforms, palette, gradients
@@ -95,6 +154,10 @@ internal static class GlShaders
 
         // Straight sRGB colour to premultiplied, in sRGB values.
         vec4 premul(vec4 c) { return vec4(c.rgb * c.a, c.a); }
+
+        // A layer's blend mode that the shader computes from a copy of what is
+        // under the layer, writing the result over it (blending ONE, ZERO).
+        bool replaces(int mode) { return mode == M_MULTIPLY || mode == M_OVERLAY || mode == M_SRC; }
 
         // What text's coverage is corrected from (#144's text policy, item 3):
         // the colour's luminance in linear light (x), the ground assumed under
@@ -179,7 +242,10 @@ internal static class GlShaders
             }
             float scale = m1.z;
             // Grown by a device pixel for the antialiased edge, and by three sigmas of a soft edge.
+            // A layer whose mode replaces what is under it is on whole pixels, untransformed, and
+            // writes every pixel of its quad: it is not grown, so it writes nothing outside itself.
             float margin = 1.0 / scale + 3.0 * a_shape.w;
+            if (kind == K_IMAGE && ((a_ids.z >> 8) & 15u) == 5u && replaces(int(a_extra & 255u))) margin = 0.0;
             vec2 local;
             if (kind == K_SEGMENT)
             {
@@ -412,6 +478,31 @@ internal static class GlShaders
             return raw;
         }
 
+        // A layer's premultiplied colour through the 4×5 colour matrix at row
+        // (four rows of r, g, b, a coefficients, then the translations), on
+        // straight sRGB values in 0..1 as the draw list defines it, so a matrix
+        // makes the colour it makes on every renderer; premultiplied again.
+        vec4 throughMatrix(vec4 p, uint row)
+        {
+            vec4 c = p.a > 0.0 ? vec4(p.rgb / p.a, p.a) : vec4(0.0);
+            vec4 o = clamp(vec4(dot(tableAt(row), c), dot(tableAt(row + 1u), c), dot(tableAt(row + 2u), c), dot(tableAt(row + 3u), c))
+                + tableAt(row + 4u), 0.0, 1.0);
+            return premul(o);
+        }
+
+        // Premultiplied s over d by a mode that reads d, in sRGB values: Skia's
+        // formulas, as the managed renderer computes them on its bytes.
+        vec4 blended(vec4 s, vec4 d, int mode)
+        {
+            if (mode == M_SRC) return s;
+            float a = s.a + d.a - s.a * d.a;
+            vec3 c = s.rgb * d.rgb;
+            if (mode == M_OVERLAY)
+                c = mix(2.0 * c, s.a * d.a - 2.0 * (d.a - d.rgb) * (s.a - s.rgb), step(d.a, 2.0 * d.rgb));
+            c += s.rgb * (1.0 - d.a) + d.rgb * (1.0 - s.a);
+            return vec4(clamp(c, 0.0, a), a);
+        }
+
         vec4 pick(int channel)
         {
             if (channel == 0) return vec4(1.0, 0.0, 0.0, 0.0);
@@ -431,6 +522,8 @@ internal static class GlShaders
             vec2 p = v_local;
             float cov = 1.0;
             vec4 color = v_color;
+            vec4 under = vec4(0.0);     // what is under a layer whose mode replaces it, else unused
+            bool replace = false;
             if (v_kind == K_GLYPH)
                 cov = texelFetch(u_atlas, ivec2(v_uv), 0).r;
             else if (v_kind == K_RECT)
@@ -469,7 +562,22 @@ internal static class GlShaders
                     color = premul(slotFetch((v_paint.x >> 4) & 15, ivec2(int(x), int(y)))) * v_color.a;
                 }
                 else if (format == 5)
-                    color = s * v_color.a;      // a layer: premultiplied already
+                {
+                    // A layer or a blur's result: premultiplied already; through its
+                    // colour matrix, if it has one; at its alpha; then by its mode,
+                    // if that reads what is under it.
+                    color = s;
+                    uint matrix = uint(v_paint.y) >> 8;
+                    if (matrix != 0u) color = throughMatrix(color, matrix);
+                    color *= v_color.a;
+                    int mode = v_paint.y & 255;
+                    if (replaces(mode))
+                    {
+                        under = slotSample((v_paint.x >> 4) & 15, v_uv);
+                        color = blended(color, under, mode);
+                        replace = true;
+                    }
+                }
                 else
                     color = premul(lookOf(rawOf(s, format), format)) * v_color.a;
             }
@@ -491,7 +599,8 @@ internal static class GlShaders
 
             if ((v_flags & F_ALIASED) != 0) cov = cov >= 0.5 ? 1.0 : 0.0;
             cov *= boxCov(v_device, v_clip);
-            o_color = color * cov;
+            // A mode that replaces what is under it keeps it where the clip does not cover.
+            o_color = replace ? mix(under, color, cov) : color * cov;
         #endif
         }
         """;

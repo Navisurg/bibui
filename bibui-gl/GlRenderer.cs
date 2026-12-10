@@ -32,12 +32,13 @@ namespace Bibui.Gl;
 /// (<see cref="GlFunctions.Es"/>), and the shaders' version line follows.</para>
 ///
 /// <para><b>Who owns what</b> (section 12). Every GL object is the submit's,
-/// made in one place and deleted in <see cref="Dispose"/>: the two programs,
-/// two vertex arrays, two instance buffers (given the frame's instances whole
-/// each frame), two samplers, the frame table's uniform buffer, the ramp
-/// texture, the atlas page and the big-glyph texture (grown, never shrunk),
-/// the pooled layer targets (deleted after 120 frames unused) and the app's
-/// textures (the app's to release). The frame's data is the
+/// made in one place and deleted in <see cref="Dispose"/>: the two rect
+/// programs and the blur program, three vertex arrays, two instance buffers
+/// (given the frame's instances whole each frame), two samplers, the frame
+/// table's uniform buffer, the ramp texture, the atlas page and the big-glyph
+/// texture (grown, never shrunk), the pooled targets of the frame's layers
+/// (deleted after 120 frames unused) and the app's textures (the app's to
+/// release). The frame's data is the
 /// <see cref="GpuFrame"/>'s arenas. A steady frame allocates nothing managed.
 /// On the thread where the GL context is current, one frame at a time;
 /// dispose it before the context goes.</para>
@@ -45,7 +46,7 @@ namespace Bibui.Gl;
 /// <para>The zero target (no loader) makes a renderer that draws nothing and
 /// makes no texture (rule A8).</para>
 /// </summary>
-public sealed unsafe class GlRenderer : IDisposable
+public sealed unsafe partial class GlRenderer : IDisposable
 {
     /// <summary>
     /// A renderer on <paramref name="target"/>, whose context must be current on
@@ -83,18 +84,20 @@ public sealed unsafe class GlRenderer : IDisposable
     private uint _rampTexture, _bigTexture, _atlasTexture;
     private int _rampRows, _bigWidth, _bigHeight, _atlasSide;
 
-    // The layer targets: class nodes linked by reference (C4, M5), each on one
+    // The pooled targets: class nodes linked by reference (C4, M5), each on one
     // list: in use this frame, pooled (least recently used first), or dead (a
     // node with no GL objects, to reuse).
     private RenderTarget? _usedFirst, _usedLast, _pooledFirst, _pooledLast, _dead;
-    private RenderTarget?[] _layerTargets = [];     // the target of each of the frame's layers: grown by doubling, never shrunk
+    private RenderTarget?[] _frameTargets = [];     // the pooled target of each of the frame's GpuTargets: grown by doubling, never shrunk
+    private RenderTarget?[] _layerTargets = [];     // the pooled target of each of the frame's layers: the same
 
     // The submit's state within a frame.
     private ulong _frameIndex;
     private Vector4 _view;                          // the target's device rect, for u_view
     private uint _viewGen;                          // counted up when the target drawn into changes
     private uint _shapeViewGen, _glyphViewGen;      // the view each program was last given
-    private int _targetHeight;                      // the target's height, for a scissor's bottom-up y
+    private int _targetHeight;                      // the target's height, for a scissor's or a copy's bottom-up y
+    private uint _framebuffer;                      // the target's GL framebuffer
 
     // Counted for the tests and the benchmark.
     internal long Draws, LastFrameDraws;
@@ -110,6 +113,7 @@ public sealed unsafe class GlRenderer : IDisposable
         _gl.glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max);
         _maxTextureSize = max;
         _frame.RampRows = max;
+        _frame.MaxTargetSize = max;
         _gl.glGetIntegerv(GL_MAX_UNIFORM_BLOCK_SIZE, &max);
         // As many rows as the context's uniform blocks hold (GLES 3.0 promises 16 KiB: 1,024), at most 4,096.
         _frame.TableRows = Math.Clamp(max / 16, 1024, 4096);
@@ -117,6 +121,7 @@ public sealed unsafe class GlRenderer : IDisposable
         string version = GlShaders.VersionFor(_gl.Es) + $"#define TABLE_ROWS {_frame.TableRows}\n";
         _shapeProgram = Program(version + GlShaders.Common, out _shapeView);
         _glyphProgram = Program(version + "#define GLYPH_STREAM\n" + GlShaders.Common, out _glyphView);
+        MakeBlur(version);
 
         uint a;
         _gl.glGenBuffers(1, &a);
@@ -258,10 +263,13 @@ public sealed unsafe class GlRenderer : IDisposable
         _frameIndex++;
         long drawsAtStart = Draws;
 
-        // ---- every layer of the frame gets a target, all known up front ----
+        // ---- every target of the frame gets a pooled one, all known up front; each layer is in its target's ----
+        var targets = GpuFrame.All<GpuTarget>(f.Targets);
         var layers = GpuFrame.All<GpuLayer>(f.Layers);
+        if (_frameTargets.Length < targets.Length) Array.Resize(ref _frameTargets, Math.Max(targets.Length, _frameTargets.Length * 2));
         if (_layerTargets.Length < layers.Length) Array.Resize(ref _layerTargets, Math.Max(layers.Length, _layerTargets.Length * 2));
-        for (int i = 0; i < layers.Length; i++) _layerTargets[i] = TakeTarget(layers[i].W, layers[i].H);
+        for (int i = 0; i < targets.Length; i++) _frameTargets[i] = TakeTarget(targets[i].Width, targets[i].Height);
+        for (int i = 0; i < layers.Length; i++) _layerTargets[i] = _frameTargets[layers[i].Target];
 
         // ---- the state every draw assumes ------------------------------------
         _gl.glDisable(GL_DEPTH_TEST);
@@ -285,6 +293,7 @@ public sealed unsafe class GlRenderer : IDisposable
                 {
                     uint framebuffer = c.Layer == 0 ? _target.Framebuffer : _layerTargets[c.Layer - 1]!.Framebuffer;
                     _gl.glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+                    _framebuffer = framebuffer;
                     _gl.glViewport(0, 0, c.W, c.H);
                     _view = new Vector4(c.X, c.Y, c.W, c.H);
                     _viewGen++;
@@ -354,11 +363,22 @@ public sealed unsafe class GlRenderer : IDisposable
                 case GpuCommandKind.Draw:
                     DrawBatches(batches.Slice(c.First, c.Count));
                     break;
+                case GpuCommandKind.Blend:
+                    Blend(c.Blend);
+                    break;
+                case GpuCommandKind.Copy:
+                    Copy(c, layers);
+                    break;
+                case GpuCommandKind.Blur:
+                    BlurPass(c);
+                    break;
             }
         }
 
-        // ---- the frame's layer targets go back to the pool; those unused for a while are deleted ----
+        // ---- the frame's targets go back to the pool; those unused for a while are deleted ----
         LastFrameDraws = Draws - drawsAtStart;
+        _gl.glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        Array.Clear(_frameTargets, 0, targets.Length);
         Array.Clear(_layerTargets, 0, layers.Length);
         while (_usedFirst is { } used)
         {
@@ -434,7 +454,7 @@ public sealed unsafe class GlRenderer : IDisposable
         }
     }
 
-    // The GL texture a batch's slot names: an app texture's name, a layer's target, or the big-glyph texture.
+    // The GL texture a batch's slot names: an app texture's name, a layer's target's, or the big-glyph texture.
     private uint TextureOf(uint slot)
     {
         uint value = slot & ~GpuTexture.NearestBit;
@@ -488,9 +508,9 @@ public sealed unsafe class GlRenderer : IDisposable
         return texture;
     }
 
-    // ── Layer targets ────────────────────────────────────────────────────────
+    // ── Pooled targets ───────────────────────────────────────────────────────
 
-    // A pooled target of at least width × height (powers of two from 64), in use until the frame ends.
+    // A pooled target of width × height (the frame's GpuTarget sizes, powers of two from 64), in use until the frame ends.
     private RenderTarget TakeTarget(int width, int height)
     {
         int w = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(width, 64));
@@ -644,6 +664,7 @@ public sealed unsafe class GlRenderer : IDisposable
             }
             if (_shapeProgram != 0) _gl.glDeleteProgram(_shapeProgram);
             if (_glyphProgram != 0) _gl.glDeleteProgram(_glyphProgram);
+            DisposeBlur();
         }
         (_shapeBuffer, _glyphBuffer, _tableBuffer, _rampTexture, _bigTexture, _atlasTexture) = (0, 0, 0, 0, 0, 0);
         (_linear, _nearest, _shapeArray, _glyphArray, _shapeProgram, _glyphProgram) = (0, 0, 0, 0, 0, 0);
