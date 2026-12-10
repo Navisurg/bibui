@@ -192,7 +192,7 @@ decides which other dependencies it needs. In every case the dependency tree is 
 | `Bibui.Raster.Skia` | `SkiaSharp` (with its Linux native assets), `Bibui.Gl` | `libfontconfig1` |
 | `Bibui.Gl` | none (`Bibui.Core`, `Bibui.Text`, `Bibui.Stdlib`): its GL bindings are its own, written from Khronos' `glcorearb.h`; the GL renderer is in it | an OpenGL driver |
 | `Bibui.Platform.Silk` | `Silk.NET` windowing, input and OpenGL (GLFW), `Bibui.Gl`, `TextCopy` | an OpenGL driver; GLFW itself ships with Silk.NET |
-| `Bibui.Platform.Wayland` | none (`Bibui.Stdlib`, `Bibui.Gl`) | `libwayland-client`, `libwayland-egl`, `libEGL` (EGL 1.5 and desktop OpenGL 3.3, as Mesa has), `libwayland-cursor`, `libxkbcommon` |
+| `Bibui.Platform.Wayland` | none (`Bibui.Stdlib`, `Bibui.Gl`) | `libwayland-client`, `libwayland-egl`, `libEGL` (EGL 1.5 and OpenGL ES 3.0, as Mesa has), `libwayland-cursor`, `libxkbcommon` |
 | `Bibui.Platform.Portal` | none | none: it speaks D-Bus to the session bus itself; the file chooser needs `xdg-desktop-portal` and a backend |
 | `Bibui.Imaging` | none | `libturbojpeg`, `libwebp7`, loaded on the first JPEG or WebP decode; without them an app still starts and PNG still decodes |
 | `Bibui.Platform.Browser` | none | none: FreeType and HarfBuzz ship inside it, built for the browser; building an app needs the `wasm-tools` workload |

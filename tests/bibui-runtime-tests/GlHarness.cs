@@ -28,7 +28,7 @@ internal sealed unsafe class GlHarness : IDisposable
     private uint _framebuffer, _color;
 
     /// <summary>A target of <paramref name="width"/> × <paramref name="height"/>; null when this machine has no EGL with OpenGL ES 3.</summary>
-    public static GlHarness? Open(int width, int height, GlContextKind kind = GlContextKind.Gles30Srgb)
+    public static GlHarness? Open(int width, int height)
     {
         if (!OperatingSystem.IsLinux() || !EglContext.IsAvailable) return null;
         // Mesa reads it when a display is initialised: the native environment, which .NET's does not reach.
@@ -36,7 +36,7 @@ internal sealed unsafe class GlHarness : IDisposable
         EglContext egl;
         try
         {
-            egl = EglContext.Open(EglContext.PlatformSurfaceless, 0, EglContext.SurfacelessPlatform, window: false, kind);
+            egl = EglContext.Open(EglContext.PlatformSurfaceless, 0, EglContext.SurfacelessPlatform, window: false);
         }
         catch (InvalidOperationException)
         {
@@ -45,7 +45,6 @@ internal sealed unsafe class GlHarness : IDisposable
         var h = new GlHarness { Egl = egl };
         EglContext.MakeCurrent(egl, 0);
         h.Target.GetProcAddress = EglContext.Loader();
-        h.Target.Kind = kind;
         h.Gl = GlFunctions.FromTarget(h.Target);
         h.Resize(width, height);
         return h;

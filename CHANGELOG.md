@@ -102,11 +102,11 @@ All notable changes to bibui are recorded here. The format is based on
   the GL renderer. `Bibui.App.Wayland` is unchanged. Samples
   build on it with `-p:App=WaylandGl`.
 - **`EglContext`** in `Bibui.Platform.Wayland` (its EGL layer, #164): an EGL display, config and context (desktop
-  OpenGL 3.3 core, or OpenGL ES 3.0: `GlContextKind`), and a window surface on a platform's native window. The
-  Wayland window's EGL is built on it, and so are the GL renderer's tests,
-  with no window. `GlTarget.Kind` says which a framebuffer is.
-- **`WaylandHostOptions.Gl`**: the GL context the Wayland window presents
-  with, desktop OpenGL 3.3 core (the default, as before) or OpenGL ES 3.0.
+  OpenGL ES 3.0 context, the one kind it makes), and a window surface on a
+  platform's native window. The Wayland window's EGL is built on it, and so
+  are the GL renderer's tests, with no window. Nothing says which GL a
+  context is: the GL layer asks GL (`GL_VERSION`, `GlFunctions.Es`), and the
+  GL renderer takes its shaders' version line from the answer (#164).
 
 ### Changed
 
@@ -131,9 +131,9 @@ All notable changes to bibui are recorded here. The format is based on
   text layer could read; a step now refers to the kept shape internally.
 - **Breaking: the Wayland window presents through EGL and OpenGL**, always;
   its `wl_shm` buffers are gone. `WaylandWindow.Open` makes an EGL display on
-  the compositor's connection, a desktop GL 3.3 core context and a window
+  the compositor's connection, an OpenGL ES 3.0 context and a window
   surface on a `wl_egl_window`, and checks once that EGL is 1.5 with
-  `EGL_KHR_platform_wayland` and desktop OpenGL, failing there with a message
+  `EGL_KHR_platform_wayland` and OpenGL ES, failing there with a message
   that says what is missing. `window.Gl` (a `GlTarget`) is the window's GL
   framebuffer, current on the loop's thread from `Open` on and sized when the
   window's size or scale changes; `EndDraw` swaps, and a failed swap is

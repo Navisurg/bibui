@@ -20,8 +20,8 @@ internal static partial class WaylandEglNative
 
 /// <summary>
 /// The window's EGL: an <see cref="EglContext"/> on the compositor's
-/// connection (this platform's EGL layer: the display, config and context, desktop GL 3.3
-/// core or OpenGL ES 3.0 as the window was asked), and a window surface on a
+/// connection (this platform's EGL layer: the display, config and an OpenGL
+/// ES 3.0 context, the only kind it makes), and a window surface on a
 /// <c>wl_egl_window</c> on the window's <c>wl_surface</c>. What
 /// the window presents with: the driver owns the buffers and attaches and
 /// commits one at each swap.
@@ -53,15 +53,15 @@ internal struct EglWindow
     // ── Opening ──────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// The window's EGL on <paramref name="surface"/>, a context of
-    /// <paramref name="kind"/>, at <paramref name="width"/> × <paramref name="height"/>
+    /// The window's EGL on <paramref name="surface"/>, an OpenGL ES 3.0
+    /// context, at <paramref name="width"/> × <paramref name="height"/>
     /// physical px, current on this thread with a swap interval of 0. Throws at
     /// this entry, saying what failed; what it made before the failure is
     /// destroyed.
     /// </summary>
-    public static EglWindow Open(nint wlDisplay, WlSurface surface, int width, int height, GlContextKind kind)
+    public static EglWindow Open(nint wlDisplay, WlSurface surface, int width, int height)
     {
-        var egl = new EglWindow { Egl = EglContext.Open(EglContext.PlatformWayland, wlDisplay, EglContext.WaylandPlatform, window: true, kind) };
+        var egl = new EglWindow { Egl = EglContext.Open(EglContext.PlatformWayland, wlDisplay, EglContext.WaylandPlatform, window: true) };
         try
         {
             egl.Native = WaylandEglNative.wl_egl_window_create(surface.Handle, Math.Max(1, width), Math.Max(1, height));

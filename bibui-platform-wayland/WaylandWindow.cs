@@ -60,14 +60,6 @@ public sealed record WaylandHostOptions
 
     /// <summary>Minimum logical height the compositor may give the window.</summary>
     public int MinHeight { get; init; } = 160;
-
-    /// <summary>
-    /// The GL context the window presents with, and so what its <see cref="WaylandWindow.Gl"/>
-    /// is: desktop GL 3.3 core (the default, what a CPU frame is shown on), or
-    /// OpenGL ES 3.0 (what the GL renderer draws on). Either surface stores
-    /// sRGB values as written.
-    /// </summary>
-    public GlContextKind Gl { get; init; }
 }
 
 /// <summary>What the loop does about a frame (<see cref="WaylandWindow.FrameStepFor"/>).</summary>
@@ -147,7 +139,7 @@ internal struct FramePacing
 ///
 /// <list type="bullet">
 /// <item><b>Drawing</b>: <see cref="Gl"/> is the window's GL framebuffer, on
-/// an EGL context made with the window (<see cref="EglWindow"/>). A renderer
+/// an OpenGL ES 3.0 context made with the window (<see cref="EglWindow"/>). A renderer
 /// bound to it draws there between <see cref="BeginDraw"/> and
 /// <see cref="EndDraw"/> (the swap, which attaches the driver's buffer and
 /// commits). The context is current on the loop's thread from <c>Open</c> on,
@@ -472,11 +464,10 @@ public sealed unsafe class WaylandWindow : IDisposable
         // EGL on the surface, at the size the configure gave: nothing is
         // attached until the first swap. Checked here, once: a machine whose
         // EGL lacks what the window needs fails at this entry, saying what.
-        _egl = EglWindow.Open(_display, _surface, FramebufferWidth, FramebufferHeight, _options.Gl);
+        _egl = EglWindow.Open(_display, _surface, FramebufferWidth, FramebufferHeight);
         Gl.GetProcAddress = EglContext.Loader();
         Gl.Framebuffer = 0;
-        Gl.Kind = _options.Gl;
-        Gl.StencilBits = _options.Gl == GlContextKind.Gles30Srgb ? 8 : 0;
+        Gl.StencilBits = EglContext.StencilBits;
         (Gl.Width, Gl.Height) = (FramebufferWidth, FramebufferHeight);
     }
 

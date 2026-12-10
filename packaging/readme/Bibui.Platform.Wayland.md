@@ -23,13 +23,11 @@ the output's refresh rate.
 `window.Gl` is the window's GL framebuffer (a `GlTarget`): between
 `WaylandWindow.BeginDraw` and `EndDraw` a renderer on it draws there. A
 renderer that draws on the CPU draws into a `GlCpuFramebuffer`'s memory, which
-is shown on it as one texture. `WaylandHostOptions.Gl` chooses the context:
-desktop OpenGL 3.3 core (the default), or OpenGL ES 3.0
-(`GlContextKind.Gles30Srgb`), which `Bibui.Gl`'s
-`GlRenderer` draws on. `WaylandWindow.IsSupported` says whether this
+is shown on it as one texture. The context is OpenGL ES 3.0, the one kind
+the window's EGL makes, which `Bibui.Gl`'s `GlRenderer` draws on. `WaylandWindow.IsSupported` says whether this
 session can open a window. With `Bibui.Raster.Managed.Backend` this is bibui's
 Native AOT route. It needs `libwayland-client`, `libwayland-egl`, `libEGL`
-(EGL 1.5 with `EGL_KHR_platform_wayland`, and desktop OpenGL 3.3 or OpenGL ES 3.0, as Mesa has)
+(EGL 1.5 with `EGL_KHR_platform_wayland`, and OpenGL ES 3.0, as Mesa has)
 and `libxkbcommon` at run time.
 
 Part of bibui, a code-first native UI library for .NET:

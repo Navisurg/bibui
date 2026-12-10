@@ -19,8 +19,7 @@ Bibui's GL layer: everything bibui does with OpenGL, in one package.
   into, shown on the framebuffer as one texture.
 
 ```csharp
-using var window = WaylandWindow.Open(new PlatformWindowOptions("My app", 960, 640),
-    new WaylandHostOptions { Gl = GlContextKind.Gles30Srgb });
+using var window = WaylandWindow.Open(new PlatformWindowOptions("My app", 960, 640), new WaylandHostOptions());
 using var renderer = new GlRenderer(window.Gl);
 // each frame, after the build:
 WaylandWindow.BeginDraw(window);

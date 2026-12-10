@@ -278,11 +278,11 @@ itself, so it has two:
     and refresh rate are derived from those the surface is on.
   - The window presents through EGL (`EglWindow`): one struct of the
     window's, holding an `EglContext` (the platform's EGL layer: the EGL display on its
-    connection, a config and a context, desktop GL 3.3 core or OpenGL ES 3.0
-    as `WaylandHostOptions.Gl` asks) and a window surface on a
-    `wl_egl_window` at the framebuffer's size, sRGB with ES. It is made once
-    the first configure has sized the window, after checking once that EGL is
-    1.5 with `EGL_KHR_platform_wayland` and the GL asked for (functions from
+    connection, a config and an OpenGL ES 3.0 context, the one kind it
+    makes; the GL layer asks GL what it is, #164) and a window surface on a
+    `wl_egl_window` at the framebuffer's size, storing sRGB values as written.
+    It is made once the first configure has sized the window, after checking
+    once that EGL is 1.5 with `EGL_KHR_platform_wayland` and OpenGL ES (functions from
     the strings EGL answers to what it lacks, tested on data); it is told the
     derived size where the window is
     sized (`ApplySize`), and keeps no size of its own; it is swapped as a

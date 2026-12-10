@@ -62,13 +62,11 @@ public sealed unsafe class GlRenderer : IDisposable
         _target = target;
         if (target.GetProcAddress == 0) return;
         _gl = GlFunctions.FromTarget(target);
-        _desktop = target.Kind == GlContextKind.DesktopGl33;
         Make();
     }
 
     private readonly GlTarget _target;
     private readonly GlFunctions _gl;
-    private readonly bool _desktop;
     private int _maxTextureSize;
 
     // ── GL objects: made by Make, deleted by Dispose ─────────────────────────
@@ -129,7 +127,8 @@ public sealed unsafe class GlRenderer : IDisposable
         _gl.glGetIntegerv(GL_MAX_UNIFORM_BLOCK_SIZE, &max);
         // As many rows as the context's uniform blocks hold (GLES 3.0 promises 16 KiB: 1,024), at most 4,096.
         _tableRows = Math.Clamp(max / 16, 1024, 4096);
-        string version = GlShaders.VersionFor(_desktop) + $"#define TABLE_ROWS {_tableRows}\n";
+        // The one difference between GLES 3.0 and desktop GL 3.3 the source sees: its version line, from what GL answered (rule S1).
+        string version = GlShaders.VersionFor(_gl.Es) + $"#define TABLE_ROWS {_tableRows}\n";
         _shapeProgram = Program(version + GlShaders.Common, out _shapeView);
         _glyphProgram = Program(version + "#define GLYPH_STREAM\n" + GlShaders.Common, out _glyphView);
 

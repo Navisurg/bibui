@@ -24,7 +24,7 @@ public sealed partial class BibuiApp
     {
         var opened = WaylandWindow.Open(window, new WaylandHostOptions
         {
-            AppId = options.AppId, MinWidth = options.MinWidth, MinHeight = options.MinHeight, Gl = GlContextKind.Gles30Srgb,
+            AppId = options.AppId, MinWidth = options.MinWidth, MinHeight = options.MinHeight,
         });
         runtime.OS = opened.OS;
         return opened;

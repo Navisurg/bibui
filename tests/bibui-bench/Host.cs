@@ -70,7 +70,7 @@ internal sealed class Host : IDisposable
         }
         else if (kind == HostKind.WaylandGl)
         {
-            host.Wayland = WaylandWindow.Open(options, new WaylandHostOptions { AppId = "bibui-bench", Gl = GlContextKind.Gles30Srgb });
+            host.Wayland = WaylandWindow.Open(options, new WaylandHostOptions { AppId = "bibui-bench" });
             runtime.OS = host.Wayland.OS;
             host.Gl = host.Wayland.Gl;
             host.GlRenderer = new GlRenderer(host.Gl);

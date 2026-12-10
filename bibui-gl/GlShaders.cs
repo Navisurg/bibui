@@ -52,8 +52,8 @@ internal static class GlShaders
     // An image's format, in the paint word's bits 8..11: how its texels become colour.
     public const int FormatRgba8 = 0, FormatR8 = 1, FormatRg8 = 2, FormatA8 = 3, FormatBgra8 = 4, FormatLayer = 5;
 
-    /// <summary>The version line: GLSL ES 3.00, or 3.30 core on a desktop context.</summary>
-    public static string VersionFor(bool desktop) => desktop ? "#version 330 core\n" : "#version 300 es\n";
+    /// <summary>The version line: GLSL ES 3.00 on an OpenGL ES context (<see cref="GlFunctions.Es"/>), or 3.30 core on a desktop one.</summary>
+    public static string VersionFor(bool es) => es ? "#version 300 es\n" : "#version 330 core\n";
 
     public const string Common = """
         precision highp float;

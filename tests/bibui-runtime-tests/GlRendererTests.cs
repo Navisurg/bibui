@@ -359,17 +359,15 @@ static class GlRendererTests
             Check(r.GlError() == 0, "no GL error");
         });
 
-        run("GL renderer: on a desktop GL 3.3 core context the same source compiles (its version line swapped) and blends in sRGB values", () =>
+        run("GL renderer: the shaders' version line is derived from what GL answers: GLES 3.00 on an ES context, 3.30 core on desktop GL", () =>
         {
-            using var h = GlHarness.Open(32, 32, GlContextKind.DesktopGl33);
-            if (h is null) { Console.WriteLine("         (no EGL with desktop OpenGL on this machine: not run)"); return; }
-            using var r = new GlRenderer(h.Target);
-            var list = Cleared(Rgba.Black);
-            Rect(list, new RectF(4.5f, 4, 28, 28), PaintSpec.Fill(Rgba.White));
-            r.Draw(list);
-            var px = h.Read();
-            Check(Is(px, 32, 10, 10, 255, 255, 255) && Math.Abs(Coverage(px, 32, 4, 10) - 0.5) < 0.01, "a rect, its half-covered column half white in sRGB values");
-            Check(r.GlError() == 0, "no GL error");
+            Check(GlFunctions.EsFromVersion("OpenGL ES 3.2 Mesa 26.2.5"u8) && GlFunctions.EsFromVersion("OpenGL ES 3.0"u8), "GLES answers \"OpenGL ES …\"");
+            Check(!GlFunctions.EsFromVersion("4.6 (Core Profile) Mesa 26.2.5"u8) && !GlFunctions.EsFromVersion("3.3.0 NVIDIA 550.0"u8) && !GlFunctions.EsFromVersion(""u8),
+                "desktop GL answers its number first; no answer is not ES");
+            Check(GlShaders.VersionFor(es: true) == "#version 300 es\n" && GlShaders.VersionFor(es: false) == "#version 330 core\n", "the two lines");
+            using var h = Open(8, 8);
+            if (h is null) return;
+            Check(h.Gl.Es, "the Wayland platform's EGL makes an ES context, and the table says so");
         });
 
         // ── A resize while drawing ───────────────────────────────────────────
