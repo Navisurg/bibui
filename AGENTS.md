@@ -25,7 +25,9 @@ documents that hold the rules; they do not repeat them.
 ## Before opening the pull request
 
 6. Review your own diff against every rule in `docs/rules.md`, using each
-   rule's "Breaks it" line.
+   rule's "Breaks it" line. For every new type, ask whether it is a primitive
+   or a combination of primitives. A combination needs a reason beyond
+   convenience (rule E1).
 7. Build every project in CI's build list in Release with 0 warnings, and run
    the test programs your change affects. Test without a window where you can,
    with a test `OSWindow` (see "Testing without a window" in
