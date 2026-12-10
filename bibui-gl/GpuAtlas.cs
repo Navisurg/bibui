@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using Bibui.Core.Draw;
 using Bibui.Stdlib;
 using Bibui.Text;
 
@@ -19,8 +20,9 @@ namespace Bibui.Gl;
 /// generation. A glyph whose entry has another generation, or whose cell was
 /// evicted, is a miss (<see cref="Derive"/>): its old cell is freed, the text
 /// layer rasterises the node (<see cref="TextLayer.GlyphRasterInto"/>) into the
-/// staging area, and the raster is copied into a cell of the mirror, whose
-/// dirty rect then becomes one upload command before the next draw. Dropping the atlas (<see cref="Drop"/>) changes
+/// staging area, and the raster is copied into a cell of the mirror. The
+/// mirror's rects not uploaded yet (<see cref="Dirty"/>, one a shelf) then
+/// become upload commands before the next draw. Dropping the atlas (<see cref="Drop"/>) changes
 /// nothing but speed. Nothing flows back: the atlas never writes the glyph
 /// table, and the text layer never reads the atlas.</para>
 ///
@@ -60,7 +62,7 @@ internal sealed class GpuAtlas
     public ShelfPacker? Packer;     // the page's cells; made with the page, null until then
     public Arena Mirror;            // the page's texels on the CPU, Side² bytes, rows Side apart
     public Arena Staging;           // a miss's raster before it is copied into its cell: made at the first miss
-    public int DirtyX0, DirtyY0, DirtyX1, DirtyY1;   // the mirror's texels in no upload command yet; empty when X1 <= X0
+    public Arena Dirty;             // PixelRect: the mirror's texels in no upload command yet, a rect a shelf top; made with the page, popped by the frame's uploads
     public GpuAtlasEntry[] Entries = [];   // by GlyphNode.Id of Of's nodes: a side table of derived values (no links, on no list), grown by doubling, never shrunk
     public Fonts? Of;               // whose glyph nodes the entries are of
 
@@ -145,14 +147,20 @@ internal sealed class GpuAtlas
                 for (int x = 0; x < w; x++) to[x] = (byte)((from[3 * x] + from[3 * x + 1] + from[3 * x + 2] + 1) / 3);
             else from[..w].CopyTo(to);
         }
-        if (atlas.DirtyX1 <= atlas.DirtyX0)
-            (atlas.DirtyX0, atlas.DirtyY0, atlas.DirtyX1, atlas.DirtyY1) = (at.X, at.Y, at.X + w, at.Y + box.Height);
+        // Dirty: joined to the rect of the cell's shelf, found by its top. One
+        // rect for the whole page uploaded megabytes a cold frame, most of it
+        // texels that had not changed (#164): a shelf's new cells are mostly
+        // side by side, so a rect a shelf is close to what changed, in a
+        // few uploads. A rect may take in cells between that did not change:
+        // the mirror holds their texels too, so uploading them changes nothing.
+        var dirty = GpuFrame.All<PixelRect>(atlas.Dirty);
+        int k = dirty.Length - 1;
+        while (k >= 0 && dirty[k].Top != at.Y) k--;
+        if (k < 0) atlas.Dirty.Push<PixelRect>(1)[0] = new PixelRect(at.X, at.Y, at.X + w, at.Y + box.Height);
         else
         {
-            atlas.DirtyX0 = Math.Min(atlas.DirtyX0, at.X);
-            atlas.DirtyY0 = Math.Min(atlas.DirtyY0, at.Y);
-            atlas.DirtyX1 = Math.Max(atlas.DirtyX1, at.X + w);
-            atlas.DirtyY1 = Math.Max(atlas.DirtyY1, at.Y + box.Height);
+            var r = dirty[k];
+            dirty[k] = new PixelRect(Math.Min(r.Left, at.X), r.Top, Math.Max(r.Right, at.X + w), Math.Max(r.Bottom, at.Y + box.Height));
         }
         (entry.Cell, entry.X, entry.Y) = (cell, (ushort)at.X, (ushort)at.Y);
         return true;
@@ -165,6 +173,8 @@ internal sealed class GpuAtlas
         atlas.Packer = ShelfPacker.Create(atlas.Side, atlas.Side);
         atlas.Mirror = Arena.Create((nuint)(atlas.Side * atlas.Side));
         atlas.Mirror.Push<byte>(atlas.Side * atlas.Side);
+        // A rect a distinct top, and a top is a row of the page: never more than Side of them.
+        atlas.Dirty = Arena.Create((nuint)(atlas.Side * Unsafe.SizeOf<PixelRect>()));
     }
 
     /// <summary>
@@ -177,7 +187,8 @@ internal sealed class GpuAtlas
         atlas.Packer = null;
         atlas.Mirror.Release();
         atlas.Mirror = default;
-        atlas.DirtyX0 = atlas.DirtyX1 = 0;
+        atlas.Dirty.Release();
+        atlas.Dirty = default;
         Array.Clear(atlas.Entries);
     }
 

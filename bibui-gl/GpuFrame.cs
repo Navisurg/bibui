@@ -491,13 +491,13 @@ internal sealed unsafe partial class GpuFrame
     private void Uploads()
     {
         var atlas = Atlas;
-        if (atlas.DirtyX1 > atlas.DirtyX0)
+        foreach (var r in All<PixelRect>(atlas.Dirty))
         {
             ref var up = ref Command(GpuCommandKind.UploadAtlas);
-            (up.X, up.Y, up.W, up.H) = (atlas.DirtyX0, atlas.DirtyY0, atlas.DirtyX1 - atlas.DirtyX0, atlas.DirtyY1 - atlas.DirtyY0);
+            (up.X, up.Y, up.W, up.H) = (r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
             (up.Start, up.Stride) = (GpuCommand.FromAtlasPage, atlas.Side);
-            atlas.DirtyX0 = atlas.DirtyX1 = 0;
         }
+        atlas.Dirty.PopTo(0);
         int rows = CountOf<Vector4>(Table) - _tableRun;
         if (rows > _tableUploaded)
         {
