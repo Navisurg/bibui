@@ -141,10 +141,29 @@ internal sealed class StrikeNode : IHashClassNode<StrikeNode>, IDllClassNode<Str
 
     // The strike's own memory, kept with the node across reuse (popped to 0
     // when the node is made again) and released with the engine: the advances
-    // and the direct table below, bulk data read in order, so values on an arena.
+    // and the direct tables below, bulk data read in order, so values on an arena.
     public Arena Arena;
     public ArenaSlice<float> Advances;       // per glyph id, px; NaN until loaded
     public ArenaSlice<DirectGlyph> Direct;   // per char below 256 (TextLayer.GlyphDirect)
+    public ArenaSlice<GlyphSlot> GlyphSlots; // the glyph nodes recorded this frame, by glyph id and phase (TextEngine.GlyphFromStrike)
+}
+
+/// <summary>
+/// A glyph node recorded in its strike this engine frame, by its glyph id's
+/// low 8 bits and its phase (<see cref="TextEngine.GlyphSlotOf"/>): the ref
+/// <see cref="TextEngine.GlyphFromStrike"/> gave for that glyph, phase and
+/// edges, so the next ask for it this frame reads one entry of the strike's
+/// table instead of the engine's chains and the node. Good only in the frame
+/// it was filled in: a node recorded this frame is freed at no frame's end
+/// before the next, and the engine counts its frame up at that end, so no slot
+/// outlives what it names. The zero slot was filled in no frame.
+/// </summary>
+internal struct GlyphSlot
+{
+    public ulong Frame;      // TextEngine.Frame + 1 when it was filled; 0 for never
+    public GlyphRef Ref;     // the node GlyphFromStrike gave
+    public ushort Glyph;     // its glyph id: the slot is shared by the ids with the same low 8 bits
+    public byte Edges;       // its edges and hinting (TextEngine.EdgesOf)
 }
 
 /// <summary>

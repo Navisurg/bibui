@@ -74,12 +74,28 @@ public sealed partial class TextEngine
         return n is not null && n.Gen == glyph.Gen ? n : NilGlyph;
     }
 
+    // How many glyph slots a strike has (StrikeNode.GlyphSlots): a slot for
+    // each phase of each glyph id's low 8 bits. Ids that share their low 8 bits
+    // share a slot, the one asked for last holding it.
+    internal const int GlyphSlotCount = 256 * 4;
+
+    // A glyph's slot in its strike's table: its id's low 8 bits and its phase.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static int GlyphSlotOf(ushort glyph, int phase) => (glyph & 0xFF) << 2 | phase;
+
+    // A glyph node's edges and hinting in one byte, as its key holds them.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static byte EdgesOf(TextAntialias antialias, GlyphHinting hinting) => (byte)((byte)hinting << 1 | (byte)antialias);
+
     /// <summary>
     /// The node for <paramref name="glyph"/> of the live strike
     /// <paramref name="strike"/> at <paramref name="phase"/> (0..3) with
     /// <paramref name="antialias"/>'s edges, hinted as <paramref name="hinting"/>
     /// says, recorded this frame: found on its chain, or made. <c>default</c> for a glyph id past the strike's font's.
-    /// Per glyph, on a hit: a hash, a chain walked, and a frame compare.
+    /// Per glyph, once a frame: a hash, a chain walked, and the node marked
+    /// recorded (<see cref="GlyphFromChain"/>). After that, the same glyph, phase
+    /// and edges in the same frame read the strike's slot for it (<see cref="GlyphSlot"/>)
+    /// and nothing else: text repeats its glyphs, so most of a frame's asks are those.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static GlyphRef GlyphFromStrike(TextEngine e, StrikeNode strike, ushort glyph, int phase, TextAntialias antialias, GlyphHinting hinting)
@@ -87,6 +103,18 @@ public sealed partial class TextEngine
         Debug.Assert((uint)phase < 4, "a phase is 0..3");
         Debug.Assert((uint)antialias < 2, "the edges are grayscale or subpixel");
         Debug.Assert((uint)hinting < 2, "the hinting is light or none");
+        ref GlyphSlot slot = ref strike.Arena.Span(strike.GlyphSlots)[GlyphSlotOf(glyph, phase)];
+        if (slot.Frame == e.Frame + 1 && slot.Glyph == glyph && slot.Edges == EdgesOf(antialias, hinting)) return slot.Ref;
+        return GlyphFromChain(e, strike, glyph, phase, antialias, hinting, ref slot);
+    }
+
+    // GlyphFromStrike's first ask of a frame for a glyph: the node found on its
+    // chain and marked recorded, or made, and its slot filled for the rest of
+    // the frame. A glyph id past the font's has no node, and fills nothing.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static GlyphRef GlyphFromChain(TextEngine e, StrikeNode strike, ushort glyph, int phase, TextAntialias antialias, GlyphHinting hinting,
+        ref GlyphSlot slot)
+    {
         ulong key = GlyphKey(strike, glyph, phase, antialias, hinting);
         GlyphNode? n = Hash.Find<GlyphNode>(e.GlyphHeads, key);
         if (n is null)
@@ -95,7 +123,9 @@ public sealed partial class TextEngine
             n = GlyphMake(e, strike, key, glyph, phase, antialias, hinting);
         }
         else if (n.LastFrame != e.Frame) GlyphTouch(e, n);
-        return new GlyphRef(n.Id, n.Gen);
+        var glyphRef = new GlyphRef(n.Id, n.Gen);
+        slot = new GlyphSlot { Frame = e.Frame + 1, Ref = glyphRef, Glyph = glyph, Edges = EdgesOf(antialias, hinting) };
+        return glyphRef;
     }
 
     // Marks a live node recorded this frame, not yet marked: the back of the

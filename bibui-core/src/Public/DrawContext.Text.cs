@@ -46,12 +46,12 @@ public readonly ref partial struct DrawContext
     /// <paramref name="top"/>: recorded from the glyphs layout walked it into
     /// this frame, or walked again when it has none, or ones walked in another style.
     /// </summary>
-    internal void DrawTextTop(Text text, float x, float top, in Font font, ReadOnlySpan<char> color)
+    internal void DrawTextTop(Text text, float x, float top, in Font font, Rgba color)
     {
         if (text.Content.IsEmpty) return;
         var style = TextLayer.StyleFromFont(Fonts, font, Scale);
         var glyphs = TextLayer.GlyphsAreCurrent(Fonts, text.Glyphs, style) ? text.Glyphs : TextLayer.GlyphsFromChars(Fonts, text.Content, style);
-        DrawGlyphs(glyphs, x * Scale, top * Scale - style.Metrics.Ascent, Color(color));
+        DrawGlyphs(glyphs, x * Scale, top * Scale - style.Metrics.Ascent, color);
     }
 
     // The glyphs a text was walked into, its pen at (x, baselineY) in physical
@@ -68,6 +68,7 @@ public readonly ref partial struct DrawContext
     // and then each glyph's pen times its scale, as renderers placed text
     // before glyphs were recorded in device px: a glyph lands on the device
     // pixel, and the quarter pixel, it always did.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private void DrawGlyphs(GlyphSpan span, float x, float baselineY, Rgba color)
     {
         var fonts = Fonts;
@@ -81,13 +82,15 @@ public readonly ref partial struct DrawContext
         var antialias = List.TextAntialias;
         var hinting = TextLayer.HintingFromScale(Scale);
         int used = 0;
-        StrikeNode? from = null, strike = null;   // the text's strike the glyph is set in, and the strike drawn at the device size
+        int from = 0;                  // the Id of the text's strike the glyph is set in; 0 is none
+        StrikeNode? strike = null;     // and the strike drawn at the device size
         foreach (ref readonly var g in glyphs)
         {
             if (g.Strike != from)
             {
                 from = g.Strike;
-                strike = s == 1f ? from : TextLayer.StrikeScaled(fonts, from, s);
+                var node = TextLayer.StrikeFromId(fonts, from);
+                strike = s == 1f ? node : TextLayer.StrikeScaled(fonts, node, s);
             }
             float px = s == 1f ? origin.X + g.PenX : origin.X + g.PenX * s;
             float py = s == 1f ? origin.Y + g.PenY : origin.Y + g.PenY * s;

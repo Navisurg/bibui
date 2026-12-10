@@ -181,7 +181,7 @@ static class ClusterFaceTests
         {
             int end = i + 1;
             while (end < glyphs.Length && glyphs[end].Strike == glyphs[i].Strike) end++;
-            bool inCluster = clusterFace && glyphs[i].Strike.Font == fonts.ClusterFace.FreeType;
+            bool inCluster = clusterFace && TextLayer.StrikeFromId(fonts, glyphs[i].Strike).Font == fonts.ClusterFace.FreeType;
             stretches.Add(new Stretch(inCluster, end - i, glyphs[i].PenX));
             i = end;
         }
