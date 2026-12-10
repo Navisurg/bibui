@@ -139,15 +139,17 @@ public sealed partial class TextEngine : IDisposable
     internal const int StrikeSlots = 1024;
 
     // A strike's own arena holds an advance per glyph id (a font has at most
-    // 65,536) and the direct table, with room for their alignment: exactly
-    // that, so a strike costs its font's size and no more.
+    // 65,536), the direct table and the glyph slots, with room for their
+    // alignment: exactly that, so a strike costs its font's size and 24 KiB.
     internal const int MaxGlyphs = 65536;
     internal static nuint StrikeArenaBytes(int glyphs)
-        => (nuint)(glyphs * sizeof(float) + 256 * System.Runtime.CompilerServices.Unsafe.SizeOf<DirectGlyph>() + 128);
+        => (nuint)(glyphs * sizeof(float) + 256 * System.Runtime.CompilerServices.Unsafe.SizeOf<DirectGlyph>()
+                   + GlyphSlotCount * System.Runtime.CompilerServices.Unsafe.SizeOf<GlyphSlot>() + 128);
 
     internal readonly StrikeNode?[] StrikeHeads = new StrikeNode?[StrikeSlots];   // the live strikes' chains, by StrikeKey
     internal int StrikeLive;                       // strikes on the chains
     internal int StrikeNodeCount;                  // nodes made, live or free: what a churn test bounds
+    internal StrikeNode?[] StrikeById = new StrikeNode?[64];   // every node made, by Id ([0] none): grown by doubling, never shrunk
     internal StrikeNode? StrikeFirst, StrikeLast;  // the live strikes, least recently used first
     internal StrikeNode? StrikeFree;               // freed nodes: their generation counted up, their arena kept
     internal ulong Frame;                          // the engine's frame: counted up by EndFrame
@@ -216,6 +218,8 @@ public sealed partial class TextEngine : IDisposable
         if (n is null)
         {
             n = new StrikeNode { Id = ++StrikeNodeCount };
+            if (n.Id >= StrikeById.Length) Array.Resize(ref StrikeById, StrikeById.Length * 2);
+            StrikeById[n.Id] = n;
         }
         int glyphs = Math.Min(font.GlyphCount, MaxGlyphs);
         if (n.Arena.Capacity < StrikeArenaBytes(glyphs))
@@ -232,6 +236,7 @@ public sealed partial class TextEngine : IDisposable
         n.BitmapScale = 1f;
         n.Advances = n.Arena.PushSlice<float>(glyphs);
         n.Direct = n.Arena.PushSlice<DirectGlyph>(256);
+        n.GlyphSlots = n.Arena.PushSlice<GlyphSlot>(GlyphSlotCount);
         n.Arena.Span(n.Advances).Fill(float.NaN);
 
         // ---- Its FreeType size, active on the font's face ----
@@ -432,6 +437,7 @@ public sealed partial class TextEngine : IDisposable
         }
         foreach (StrikeNode n in Sll.Each(StrikeFree)) n.Arena.Release();
         GlyphsRelease(this);
+        StrikeById = [];
         (StrikeFirst, StrikeLast, StrikeFree) = (null, null, null);
         Array.Clear(StrikeHeads);
         StrikeLive = 0;

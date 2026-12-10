@@ -48,6 +48,32 @@ static class GlyphTests
             Check(TextLayer.GlyphFromStrike(fonts, strike.Node!, 65535, 0, TextAntialias.Grayscale, GlyphHinting.Light) == default, "a glyph id past the font's is the nil ref");
         });
 
+        run("Glyph slots: the rest of a frame's asks for a glyph give the node its first ask gave, whichever glyph shares its slot", () =>
+        {
+            using var fonts = new Fonts();
+            var strike = TextLayer.FaceBuiltIn(fonts, 400).Strike(16f).Node!;
+            // The zero slot's own values, in the engine's first frame: .notdef at phase 0, grayscale, light.
+            var notdef = TextLayer.GlyphFromStrike(fonts, strike, 0, 0, TextAntialias.Grayscale, GlyphHinting.Light);
+            Check(notdef.Id > 0 && TextLayer.GlyphNodeOf(fonts, notdef).Glyph == 0, "glyph 0 in frame 0 is a node: an unfilled slot names nothing");
+
+            ushort g = (ushort)strike.Font.GlyphIndex('e'), shares = (ushort)(g ^ 256);   // the same low 8 bits: the same slot
+            Check(shares < strike.Font.GlyphCount, "the font has the glyph sharing its slot");
+            var a = TextLayer.GlyphFromStrike(fonts, strike, g, 1, TextAntialias.Grayscale, GlyphHinting.Light);
+            var b = TextLayer.GlyphFromStrike(fonts, strike, shares, 1, TextAntialias.Grayscale, GlyphHinting.Light);
+            var lcd = TextLayer.GlyphFromStrike(fonts, strike, g, 1, TextAntialias.Subpixel, GlyphHinting.Light);
+            var unhinted = TextLayer.GlyphFromStrike(fonts, strike, g, 1, TextAntialias.Grayscale, GlyphHinting.None);
+            Check(a.Id != b.Id && TextLayer.GlyphNodeOf(fonts, a).Glyph == g && TextLayer.GlyphNodeOf(fonts, b).Glyph == shares, "two glyphs in one slot: a node each");
+            Check(lcd.Id != a.Id && unhinted.Id != a.Id && lcd.Id != unhinted.Id, "other edges or hinting in the slot: a node each");
+            for (int k = 0; k < 3; k++)
+            {
+                Check(TextLayer.GlyphFromStrike(fonts, strike, g, 1, TextAntialias.Grayscale, GlyphHinting.Light) == a
+                    && TextLayer.GlyphFromStrike(fonts, strike, shares, 1, TextAntialias.Grayscale, GlyphHinting.Light) == b
+                    && TextLayer.GlyphFromStrike(fonts, strike, g, 1, TextAntialias.Subpixel, GlyphHinting.Light) == lcd, $"asked in turn, round {k}: the same nodes");
+            }
+            TextLayer.FontsEndFrame(fonts);
+            Check(TextLayer.GlyphFromStrike(fonts, strike, g, 1, TextAntialias.Grayscale, GlyphHinting.Light) == a, "the next frame: the same node, from its chain");
+        });
+
         run("Glyph nodes: one unrecorded for 600 frames is freed, its generation counted up; made again, it has the same box", () =>
         {
             using var fonts = new Fonts();

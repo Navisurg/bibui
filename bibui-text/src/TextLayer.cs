@@ -277,8 +277,15 @@ public static class TextLayer
     }
 
     /// <summary>
+    /// The live strike a <see cref="TextGlyph.Strike"/> of this frame's names:
+    /// a strike the walk set a glyph in this frame is used this frame, so it
+    /// is live until the frame ends.
+    /// </summary>
+    internal static StrikeNode StrikeFromId(Fonts f, int id) => f.Engine.StrikeById[id]!;
+
+    /// <summary>
     /// The node for <paramref name="glyph"/> of the live strike
-    /// <paramref name="strike"/> (a <see cref="TextGlyph.Strike"/> of this
+    /// <paramref name="strike"/> (<see cref="StrikeFromId"/> of a <see cref="TextGlyph.Strike"/> of this
     /// frame's) at <paramref name="phase"/> (0..3) with
     /// <paramref name="antialias"/>'s edges and <paramref name="hinting"/>,
     /// recorded this frame: found, or made. <c>default</c> for a glyph id past
@@ -500,7 +507,7 @@ public static class TextLayer
         // The strike's direct table, in the strike's own arena: it stays where
         // it is while the walk makes other strikes (a cluster face's).
         var direct = DirectOfStyle(f, style);
-        StrikeNode strike = style.Strike.Node!;  // live and used this frame, after DirectOfStyle
+        int strike = style.Strike.Node!.Id;  // live and used this frame, after DirectOfStyle
         GlyphsRoom(f, f.FrameGlyphCount + chars.Length);
         Span<TextGlyph> glyphs = f.FrameGlyphs;
 
@@ -542,7 +549,7 @@ public static class TextLayer
                 }
                 // The cluster style's strike, live and used this frame.
                 StrikeOfStyle(f, step.Style);
-                n = ClusterPlace(f, step, n, ref pen, step.Style.Strike.Node!);
+                n = ClusterPlace(f, step, n, ref pen, step.Style.Strike.Node!.Id);
                 GlyphsRoom(f, n + chars.Length - step.Next);
                 glyphs = f.FrameGlyphs;
             }
@@ -569,7 +576,7 @@ public static class TextLayer
     // JIT keeps the index, the count and the pen in registers.
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static (int I, int N, float Pen) GlyphsFast(ReadOnlySpan<char> chars, int i, ReadOnlySpan<DirectGlyph> direct,
-        Span<TextGlyph> glyphs, int n, float pen, StrikeNode strike)
+        Span<TextGlyph> glyphs, int n, float pen, int strike)
     {
         for (; i < chars.Length && GlyphDirect(direct, chars[i], out ushort glyph, out float advance); i++, n++)
         {
@@ -691,7 +698,7 @@ public static class TextLayer
     // style's strike, from the pen at pen: its kept shape's, or the scratch
     // run's for one too long to keep. Returns the glyph count after it. A kept
     // shape and a shaped one place glyphs the same way.
-    private static int ClusterPlace(Fonts f, in GlyphStep step, int n, ref float pen, StrikeNode strike)
+    private static int ClusterPlace(Fonts f, in GlyphStep step, int n, ref float pen, int strike)
     {
         if (step.Shape is { } shape) return ClusterCopy(f, shape, n, ref pen, strike);
         var run = f.Engine.ScratchRun;
@@ -707,7 +714,7 @@ public static class TextLayer
     }
 
     // A kept shape's glyphs into the frame's glyphs at n, from the pen at pen.
-    private static int ClusterCopy(Fonts f, ClusterShape shape, int n, ref float pen, StrikeNode strike)
+    private static int ClusterCopy(Fonts f, ClusterShape shape, int n, ref float pen, int strike)
     {
         GlyphsRoom(f, n + shape.GlyphCount);
         for (int k = 0; k < shape.GlyphCount; k++, n++)
@@ -1116,19 +1123,27 @@ public static class TextLayer
     }
 
     // A wrap key's style for a styled text: each run's start and its style's
-    // key, hashed in turn, the runs checked whole first.
+    // key, in order, the runs checked whole first. Hashed a block of runs at a
+    // time, each block seeded with the hash before it: a styled field can have
+    // a run or two for every char, and one hash call per run cost more than
+    // breaking the lines it keys.
     private static ulong RunsKey(ReadOnlySpan<StyleRun> styles)
     {
         RunsStart(styles);
         if (!RunsInOrder(styles))
             throw new ArgumentException("A styled text's runs are in order, each with a style.", nameof(styles));
-        Span<ulong> pair = stackalloc ulong[2];
+        const int Block = 64;
+        Span<ulong> pairs = stackalloc ulong[2 * Block];
         ulong key = 0;
-        for (int k = 0; k < styles.Length; k++)
+        for (int first = 0; first < styles.Length; first += Block)
         {
-            var run = styles[k];
-            (pair[0], pair[1]) = ((ulong)run.Start, run.Style.Key);
-            key = System.IO.Hashing.XxHash64.HashToUInt64(MemoryMarshal.AsBytes(pair), unchecked((long)key));
+            int count = Math.Min(Block, styles.Length - first);
+            for (int k = 0; k < count; k++)
+            {
+                var run = styles[first + k];
+                (pairs[2 * k], pairs[2 * k + 1]) = ((ulong)run.Start, run.Style.Key);
+            }
+            key = System.IO.Hashing.XxHash3.HashToUInt64(MemoryMarshal.AsBytes(pairs[..(2 * count)]), unchecked((long)key));
         }
         return key;
     }

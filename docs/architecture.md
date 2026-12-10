@@ -1281,7 +1281,10 @@ raster when a renderer asks for it.
   hash chains, freed after 600 frames unrecorded or with its strike onto a
   free list, and reused by the next glyph made. A draw list names one by a
   `GlyphRef` (a struct: the node's id and generation), since its entries are
-  native memory.
+  native memory. Once a glyph is recorded in a frame, the rest of that frame
+  finds its ref in its strike's glyph slots (a direct table by glyph id and
+  phase, on the strike's arena), with no hash and no node touched; a slot is
+  good only in the frame it was filled in, so nothing invalidates it.
 - The text policy its rasters are made with (#144): no horizontal hinting,
   light hinting below a device scale of 2 and none from 2, stems darkened at
   small sizes for renderers that blend in linear light.

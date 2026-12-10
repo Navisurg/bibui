@@ -2926,7 +2926,7 @@ Run("Raster: glyphs bibui shapes draw the same pixels as Skia drawing the string
     var style = TextLayer.StyleFromFaceSize(fonts, face, size);
     var walked = TextLayer.GlyphsFromChars(fonts, text, style);
     var glyphs = TextLayer.GlyphsOf(fonts, walked).ToArray();
-    IsTrue(glyphs.All(g => g.Strike == style.Strike.Node), "every glyph in the face's strike");
+    IsTrue(glyphs.All(g => g.Strike == style.Strike.Node!.Id), "every glyph in the face's strike");
     int count = glyphs.Length;
     float width = TextLayer.WidthOfGlyphs(walked, 1f);
     Eq(text.Length, count, "one glyph per char for this text (no ligatures)");
@@ -2968,7 +2968,7 @@ Run("Raster: glyphs bibui shapes draw the same pixels as Skia drawing the string
     foreach (var g in glyphs)
     {
         float x = 6.25f + g.PenX, biased = x + 0.125f;
-        var glyph = TextLayer.GlyphFromStrike(fonts, g.Strike, g.Glyph, (int)((biased - MathF.Floor(biased)) * 4f) & 3, TextAntialias.Grayscale, GlyphHinting.Light);
+        var glyph = TextLayer.GlyphFromStrike(fonts, TextLayer.StrikeFromId(fonts, g.Strike), g.Glyph, (int)((biased - MathF.Floor(biased)) * 4f) & 3, TextAntialias.Grayscale, GlyphHinting.Light);
         entries[used++] = new Bibui.Core.Draw.GlyphEntry { Glyph = glyph, Position = new(x, 32f + g.PenY), Color = Rgba.Black };
     }
     list.GlyphsCommit(start, used);

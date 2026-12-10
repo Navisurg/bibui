@@ -208,10 +208,12 @@ public sealed class FontStyle
 /// One glyph of a text, as layout's walk sets it (<see cref="TextLayer.GlyphsFromChars"/>):
 /// its strike, its id, and its pen from the text's start. A style change
 /// inside a text is another strike on some glyphs; nothing else marks it.
+/// Plain values, no reference: the walk writes one per char into a large
+/// array, and a reference written there would cost a GC write barrier each.
 /// </summary>
 internal struct TextGlyph
 {
-    public StrikeNode Strike;       // the engine's strike it is set in: the text's style's, or the cluster face's; live this frame
+    public int Strike;              // the engine's strike it is set in, by its Id (TextLayer.StrikeFromId): the text's style's, or the cluster face's; live this frame
     public ushort Glyph;            // the font's glyph id
     public float PenX, PenY;        // from the text's start, physical px, y down (HarfBuzz's offsets)
 }
