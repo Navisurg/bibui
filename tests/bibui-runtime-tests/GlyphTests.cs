@@ -1,3 +1,5 @@
+// The managed renderer is named here on purpose: the managed renderer's atlas is tested while the renderer exists; it is obsolete (#164).
+#pragma warning disable CS0618
 using System.Numerics;
 using Bibui.Core;
 using Bibui.Core.Draw;

@@ -1,3 +1,5 @@
+// The managed renderer is named here on purpose: the managed renderer is tested while it exists; it is obsolete (#164).
+#pragma warning disable CS0618
 using System.Diagnostics;
 using Bibui.Core;
 using Bibui.Text;

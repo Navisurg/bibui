@@ -64,7 +64,9 @@ public sealed partial class BibuiApp : IDisposable
     /// (<c>CreateTexture</c>, <c>UpdateTexture</c>, <c>ReleaseTexture</c>, the same
     /// calls in every renderer).
     /// </summary>
+#pragma warning disable CS0618 // AppRenderer is the obsolete managed renderer in the managed app packages (#164), named while they use it
     public readonly AppRenderer Renderer;
+#pragma warning restore CS0618
 
     /// <summary>The test server, when it was started (<see cref="BibuiAppOptions.TestServer"/>); null otherwise.</summary>
     public readonly BibuiTestServer? TestServer;
@@ -174,7 +176,9 @@ public sealed partial class BibuiApp : IDisposable
     // what draws a test-server screenshot.
     private static partial void SetUpText(Fonts fonts);
     private static partial AppWindow OpenWindow(BibuiRuntime runtime, PlatformWindowOptions window, BibuiAppOptions options);
+#pragma warning disable CS0618 // AppRenderer is the obsolete managed renderer in the managed app packages (#164), named while they use it
     private partial AppRenderer MakeRenderer();
+#pragma warning restore CS0618
     /// <summary>Draws the runtime's <c>DrawList</c> into the window and shows it: the end of the app's frame.</summary>
     public partial void Present();
     private partial Bibui.Core.Draw.DrawToPixels ScreenshotDraw();

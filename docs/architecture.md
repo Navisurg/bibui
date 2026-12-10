@@ -363,7 +363,13 @@ Builtin to bibui are three different renderers in their own project:
 
 - [bibui-raster-skia](../bibui-raster-skia/) renders using Skia.
 Together with the platform, this can render either on the CPU or OpenGL
-- [bibui-raster-managed](../bibui-raster-managed) uses a simple c# rasterizer
+- [bibui-raster-managed](../bibui-raster-managed) uses a simple c# rasterizer.
+  **Obsolete** (#164): `ManagedRenderer` is marked `[Obsolete]`, and the GL
+  renderer (`Bibui.Raster.Gl`'s `GlRenderer`) replaces it. It draws each frame
+  whole, with no damage tracking, until it is removed; code in this repository
+  that still names it (the managed app packages, the benchmark's
+  `wayland-managed` host, tests, samples) suppresses the warning where it does,
+  with a comment why.
 
 The pattern for a rasterizer is again that it translates the `DrawOp`s from the
 `Draw` layer of `bibui-core` to draw calls that makes sense in that layer.

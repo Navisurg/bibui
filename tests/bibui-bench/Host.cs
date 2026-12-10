@@ -1,3 +1,5 @@
+// The managed renderer is named here on purpose: the wayland-managed host measures the managed renderer, obsolete (#164), against the others while it exists.
+#pragma warning disable CS0618
 using System.Diagnostics;
 using System.Text.Json;
 using Bibui.Core.Runtime;

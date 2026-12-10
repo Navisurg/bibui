@@ -1,3 +1,5 @@
+// The managed renderer is named here on purpose: Bibui.App.Wayland draws through the managed renderer until it switches to the GL renderer (#163); the renderer is obsolete (#164).
+#pragma warning disable CS0618
 using Bibui.Core.Draw;
 using Bibui.Gl;
 using Bibui.Platform.Wayland;

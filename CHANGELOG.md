@@ -196,6 +196,13 @@ All notable changes to bibui are recorded here. The format is based on
   colour into a positioned blob, kept under a hash of its glyphs and their
   positions.
 
+### Deprecated
+
+- **`ManagedRenderer` is obsolete** (`Bibui.Raster.Managed.Backend`, #164):
+  marked `[Obsolete]`, pointing to the GL renderer (`Bibui.Raster.Gl`'s
+  `GlRenderer`), which replaces it. It keeps drawing, whole frames, until it
+  is removed. A later CPU renderer would follow the GL renderer's frame.
+
 ### Removed
 
 - **Breaking:** `RunHandle` (`Bibui.Text`): a text's glyphs are a span of the
