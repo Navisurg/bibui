@@ -1123,19 +1123,27 @@ public static class TextLayer
     }
 
     // A wrap key's style for a styled text: each run's start and its style's
-    // key, hashed in turn, the runs checked whole first.
+    // key, in order, the runs checked whole first. Hashed a block of runs at a
+    // time, each block seeded with the hash before it: a styled field can have
+    // a run or two for every char, and one hash call per run cost more than
+    // breaking the lines it keys.
     private static ulong RunsKey(ReadOnlySpan<StyleRun> styles)
     {
         RunsStart(styles);
         if (!RunsInOrder(styles))
             throw new ArgumentException("A styled text's runs are in order, each with a style.", nameof(styles));
-        Span<ulong> pair = stackalloc ulong[2];
+        const int Block = 64;
+        Span<ulong> pairs = stackalloc ulong[2 * Block];
         ulong key = 0;
-        for (int k = 0; k < styles.Length; k++)
+        for (int first = 0; first < styles.Length; first += Block)
         {
-            var run = styles[k];
-            (pair[0], pair[1]) = ((ulong)run.Start, run.Style.Key);
-            key = System.IO.Hashing.XxHash64.HashToUInt64(MemoryMarshal.AsBytes(pair), unchecked((long)key));
+            int count = Math.Min(Block, styles.Length - first);
+            for (int k = 0; k < count; k++)
+            {
+                var run = styles[first + k];
+                (pairs[2 * k], pairs[2 * k + 1]) = ((ulong)run.Start, run.Style.Key);
+            }
+            key = System.IO.Hashing.XxHash3.HashToUInt64(MemoryMarshal.AsBytes(pairs[..(2 * count)]), unchecked((long)key));
         }
         return key;
     }

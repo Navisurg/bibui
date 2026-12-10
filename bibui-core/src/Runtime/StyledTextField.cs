@@ -86,23 +86,31 @@ public static class StyledTextFieldExtensions
         runs[0] = new StyleRun(0, plain);
         faces[0] = font;
         int count = 1;
-        FontWeight? weight = null;
-        Font face = font;
-        FontStyle style = plain;
+        // Each weight's face and style, resolved the first time a range asks
+        // for it: a field's ranges switch among a few weights, often at every range.
+        FacesOfWeights weightFaces = default;
+        StylesOfWeights weightStyles = default;
         foreach (ref readonly var range in ranges)
         {
             if (range.Weight is not { } w) continue;
-            if (w != weight)
+            ref Font face = ref weightFaces[(int)w];
+            ref FontStyle? style = ref weightStyles[(int)w];
+            if (style is null)
             {
                 using (runtime.FontFace(weight: w)) face = runtime.FontInScope();
                 style = TextLayer.StyleFromFont(runtime.Fonts, face, face.Scale);
-                weight = w;
             }
             count = AddRun(runs, faces, count, new StyleRun(range.Start, style), face);
             count = AddRun(runs, faces, count, new StyleRun(range.End, plain), font);
         }
         return count == 1 ? 0 : count;
     }
+
+    [System.Runtime.CompilerServices.InlineArray((int)FontWeight.Count)]
+    private struct FacesOfWeights { private Font _face; }
+
+    [System.Runtime.CompilerServices.InlineArray((int)FontWeight.Count)]
+    private struct StylesOfWeights { private FontStyle? _style; }
 
     // A run in the style of the one before it is not one, and an empty run
     // gives way to the one after it.
@@ -478,7 +486,9 @@ internal readonly ref struct StyledText
             var r = ranges[k];
             int start = Math.Max(end, Boundary(fonts, style, text, Math.Min(r.Start, text.Length)));
             int stop = Math.Max(start, Boundary(fonts, style, text, Math.Min(r.End, text.Length)));
-            ranges[k] = r with { Start = start, Length = stop - start };
+            // Written only when it moves: a range holds its colour, references
+            // and all, and a field snaps every range every frame.
+            if (start != r.Start || stop - start != r.Length) ranges[k] = r with { Start = start, Length = stop - start };
             end = stop;
         }
     }
