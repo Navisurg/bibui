@@ -111,7 +111,7 @@ internal static unsafe class Policy
                 int ix = (int)MathF.Floor(px), phase = (int)((px - ix) * 4f) & 3;
                 strike.Activate();
                 nint face = strike.Font.FtFace;
-                if (FT.FT_Load_Glyph(face, TextLayer.GlyphNodeOf(fonts, e.Glyph)!.Glyph, flags | FT.LOAD_NO_BITMAP | FT.LOAD_IGNORE_GLOBAL_ADVANCE_WIDTH) != 0) continue;
+                if (FT.FT_Load_Glyph(face, TextLayer.GlyphNodeOf(fonts, e.Glyph).Glyph, flags | FT.LOAD_NO_BITMAP | FT.LOAD_IGNORE_GLOBAL_ADVANCE_WIDTH) != 0) continue;
                 nint slot = FT.Read<nint>(face, FT.Face_Glyph);
                 if (embolden != 0) FT_Outline_EmboldenXY(slot + FT.Slot_Outline, embolden, 0);
                 if (phase != 0) FT.FT_Outline_Translate(slot + FT.Slot_Outline, phase * 16, 0);

@@ -202,13 +202,14 @@ public static class TextLayer
     /// <summary>
     /// The live node <paramref name="glyph"/> names: what a renderer checks a
     /// draw list's glyph against, and reads its id, phase and strike from.
-    /// Null when the ref names none, or its node has been freed since it was
-    /// made, or the <see cref="Fonts"/> is disposed. A node's box is
+    /// The nil node, whose <see cref="GlyphNode.Gen"/> is 0, when the ref names
+    /// none, or its node has been freed since it was made, or the
+    /// <see cref="Fonts"/> is disposed: an empty glyph to skip. A node's box is
     /// <see cref="GlyphBoxOf"/>'s. Per glyph: an array read and a generation
     /// compared.
     /// </summary>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static GlyphNode? GlyphNodeOf(Fonts f, GlyphRef glyph) => TextEngine.GlyphNodeOf(f.Engine, glyph);
+    public static GlyphNode GlyphNodeOf(Fonts f, GlyphRef glyph) => TextEngine.GlyphNodeOf(f.Engine, glyph);
 
     /// <summary>
     /// <paramref name="glyph"/>'s raster box and format: what to size memory by
@@ -219,7 +220,8 @@ public static class TextLayer
     /// </summary>
     public static GlyphBox GlyphBoxOf(Fonts f, GlyphRef glyph)
     {
-        if (TextEngine.GlyphNodeOf(f.Engine, glyph) is not { } n) return default;
+        var n = TextEngine.GlyphNodeOf(f.Engine, glyph);
+        if (n.Gen == 0) return default;
         if (!n.Sized) TextEngine.GlyphSize(n);
         return new GlyphBox(n.Left, n.Top, n.Width, n.Height, n.Format);
     }
@@ -244,7 +246,8 @@ public static class TextLayer
     /// </summary>
     public static bool GlyphRasterInto(Fonts f, GlyphRef glyph, Span<byte> into, int stride)
     {
-        if (TextEngine.GlyphNodeOf(f.Engine, glyph) is not { } n) return false;
+        var n = TextEngine.GlyphNodeOf(f.Engine, glyph);
+        if (n.Gen == 0) return false;
         IntPtr loaded = n.Sized ? 0 : TextEngine.GlyphSize(n);
         if (n.Format == GlyphFormat.Empty) return true;
         int rowBytes = n.Width * GlyphBox.BytesPerPixel(n.Format);
@@ -259,7 +262,7 @@ public static class TextLayer
     /// (<c>default</c>) for a ref whose node has been freed since, or the nil ref.
     /// </summary>
     public static FontStrike StrikeOfGlyph(Fonts f, GlyphRef glyph)
-        => TextEngine.GlyphNodeOf(f.Engine, glyph) is { } n ? new FontStrike(n.StrikeNode) : default;
+        => TextEngine.GlyphNodeOf(f.Engine, glyph) is { Gen: not 0 } n ? new FontStrike(n.StrikeNode) : default;
 
     /// <summary>
     /// The face <paramref name="glyph"/>'s node is set in, for a renderer that

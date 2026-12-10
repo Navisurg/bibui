@@ -324,7 +324,8 @@ internal sealed class SkiaOps : IDisposable
         GlyphEntry first = default;
         foreach (ref readonly var e in entries)
         {
-            if (TextLayer.GlyphNodeOf(fonts, e.Glyph) is not { } node) continue;
+            var node = TextLayer.GlyphNodeOf(fonts, e.Glyph);
+            if (node.Gen == 0) continue;
             if (n > 0 && (node.Strike != strike || e.Color != first.Color))
             {
                 GlyphRun(canvas, fonts, first, strike, n, edging);

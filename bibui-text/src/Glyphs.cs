@@ -106,7 +106,7 @@ public enum GlyphFormat : byte
 /// A glyph node, by its <see cref="GlyphNode.Id"/> and its generation when the
 /// ref was made: what a draw list's entry names, a value in native memory. A
 /// ref whose generation is no longer its node's names nothing
-/// (<see cref="TextLayer.GlyphNodeOf"/> is null). <c>default</c> names no
+/// (<see cref="TextLayer.GlyphNodeOf"/> is the nil node, generation 0). <c>default</c> names no
 /// node, and is never drawn.
 /// </summary>
 public readonly record struct GlyphRef(int Id, uint Gen);

@@ -55,17 +55,23 @@ public sealed partial class TextEngine
         e.GlyphLive = 0;
     }
 
+    // The nil node: Id 0, generation 0, which no live node has, an empty
+    // glyph of no strike. What a ref that names no live node finds (rule C6).
+    // Never written.
+    internal static readonly GlyphNode NilGlyph = new(0);
+
     /// <summary>
-    /// The live node <paramref name="glyph"/> names; null when it names none
+    /// The live node <paramref name="glyph"/> names; the nil node
+    /// (<see cref="NilGlyph"/>, generation 0) when it names none
     /// (<c>default</c>) or its node has been freed since.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static GlyphNode? GlyphNodeOf(TextEngine e, GlyphRef glyph)
+    internal static GlyphNode GlyphNodeOf(TextEngine e, GlyphRef glyph)
     {
         var byId = e.GlyphById;
-        if ((uint)glyph.Id >= (uint)byId.Length) return null;
+        if ((uint)glyph.Id >= (uint)byId.Length) return NilGlyph;
         GlyphNode? n = byId[glyph.Id];
-        return n is not null && n.Gen == glyph.Gen ? n : null;
+        return n is not null && n.Gen == glyph.Gen ? n : NilGlyph;
     }
 
     /// <summary>

@@ -387,7 +387,7 @@ public sealed class ManagedRenderer : IDisposable
         ReadOnlySpan<byte> gamma = default;
         foreach (ref readonly var e in entries)
         {
-            if (TextLayer.GlyphNodeOf(fonts, e.Glyph) is null) { _atlas.Stale++; continue; }
+            if (TextLayer.GlyphNodeOf(fonts, e.Glyph).Gen == 0) { _atlas.Stale++; continue; }
             ref var entry = ref GlyphAtlas.EntryOf(ref _atlas, e.Glyph.Id);
             if (!GlyphAtlas.Holds(entry, e.Glyph))
             {

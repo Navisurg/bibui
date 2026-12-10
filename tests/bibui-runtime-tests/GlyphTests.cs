@@ -42,7 +42,7 @@ static class GlyphTests
             Check(TextLayer.GlyphBoxOf(fonts, blank) == new GlyphBox(0, 0, 0, 0, GlyphFormat.Empty), "a space has nothing to draw");
             Check(TextLayer.GlyphRasterInto(fonts, blank, default, 0), "and its raster writes nothing, into no memory");
 
-            var node = TextLayer.GlyphNodeOf(fonts, a)!;
+            var node = TextLayer.GlyphNodeOf(fonts, a);
             Check(node.Id == a.Id && node.Glyph == w && node.Phase == 2 && TextLayer.StrikeOfGlyph(fonts, a) == strike, "the node says what it is");
             Check(TextLayer.FaceOfGlyph(fonts, a) == TextLayer.FaceBuiltIn(fonts, 400), "and the face it is set in");
             Check(TextLayer.GlyphFromStrike(fonts, strike.Node!, 65535, 0, TextAntialias.Grayscale) == default, "a glyph id past the font's is the nil ref");
@@ -58,7 +58,7 @@ static class GlyphTests
             for (ulong k = 0; k < TextEngine.KeepGlyphFrames; k++) TextLayer.FontsEndFrame(fonts);
             Check(TextLayer.GlyphBoxOf(fonts, first) == box, "kept through the frame it was recorded in and 599 unrecorded ones");
             TextLayer.FontsEndFrame(fonts);
-            Check(fonts.Engine.GlyphById[first.Id]!.Gen == first.Gen + 1 && TextLayer.GlyphNodeOf(fonts, first) is null, "freed at the end of its 600th: its generation counted up");
+            Check(fonts.Engine.GlyphById[first.Id]!.Gen == first.Gen + 1 && TextLayer.GlyphNodeOf(fonts, first).Gen == 0, "freed at the end of its 600th: its generation counted up");
             Check(TextLayer.GlyphBoxOf(fonts, first) == default && !TextLayer.GlyphRasterInto(fonts, first, new byte[4096], 64),
                 "its old ref names nothing: no box, no raster");
             Check(fonts.Engine.GlyphFirst is null && fonts.Engine.GlyphFree?.Id == first.Id && fonts.Engine.GlyphLive == 0, "off the LRU and its chain, on the free list");
@@ -124,6 +124,8 @@ static class GlyphTests
             Refused(glyph, exact, row - 1, "a stride a byte short of a row");
             Refused(glyph, exact - 1, stride, "a span one byte short");
             Refused(new GlyphRef(1 << 30, 0), exact, stride, "an id no node has");
+            Check(TextLayer.GlyphNodeOf(fonts, default).Gen == 0 && TextLayer.GlyphNodeOf(fonts, new GlyphRef(glyph.Id, glyph.Gen + 1)).Gen == 0,
+                "a ref naming no live node finds the nil node, generation 0");
             Check(TextLayer.GlyphRasterInto(fonts, glyph, memory.AsSpan(0, exact), stride), "the span that fits: written");
 
             for (ulong k = 0; k <= TextEngine.KeepGlyphFrames; k++) TextLayer.FontsEndFrame(fonts);
@@ -272,7 +274,7 @@ static class GlyphTests
                 {
                     // An entry kept from an earlier frame: drawn only while its node is still its glyph's.
                     var kept = old[rng.Next(old.Count)];
-                    bool live = TextLayer.GlyphNodeOf(fonts, kept) is not null;
+                    bool live = TextLayer.GlyphNodeOf(fonts, kept).Gen != 0;
                     renderer.Draw(ListOf(fonts, kept), surface);
                     if (!live)
                     {

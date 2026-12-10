@@ -52,8 +52,8 @@ internal static class Glyphs
             for (int g = 0; g < entries.Length; g++)
             {
                 var e = entries[g];
-                var node = TextLayer.GlyphNodeOf(fonts, e.Glyph)!;
-                if (g == 0 || node.Strike != TextLayer.GlyphNodeOf(fonts, entries[g - 1].Glyph)!.Strike || e.Color != entries[g - 1].Color) runs++;
+                var node = TextLayer.GlyphNodeOf(fonts, e.Glyph);
+                if (g == 0 || node.Strike != TextLayer.GlyphNodeOf(fonts, entries[g - 1].Glyph).Strike || e.Color != entries[g - 1].Color) runs++;
                 var key = new CellKey(TextLayer.FaceOfGlyph(fonts, e.Glyph)!.Id, TextLayer.StrikeOfGlyph(fonts, e.Glyph).Size, node.Glyph, node.Phase);
                 m.FrameSeen.Add(key);
                 if (!m.Seen.Add(key)) continue;
