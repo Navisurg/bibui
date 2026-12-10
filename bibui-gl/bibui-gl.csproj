@@ -35,8 +35,6 @@
     <ProjectReference Include="../bibui-text/bibui-text.csproj" />
     <!-- The arenas (GlCpuFramebuffer's memory, the renderer's frame data; rule M4), ShelfPacker and the lists. -->
     <ProjectReference Include="../bibui-stdlib/bibui-stdlib.csproj" />
-    <!-- The path module's stroker, dasher and conic split (#144, section 3): the managed rasterizer's. -->
-    <ProjectReference Include="../bibui-raster-managed/src/Bibui.Raster.Managed.csproj" />
   </ItemGroup>
 
   <ItemGroup>

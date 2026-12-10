@@ -22,10 +22,6 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Bibui.Raster.Managed.Tests" />
-    <!-- The GL renderer's path module strokes and dashes with this stroker and
-         dasher, and flattens their outlines: it reads a path's verbs, points
-         and conic weights, and splits conics as the flattener here does. -->
-    <InternalsVisibleTo Include="Bibui.Gl" />
   </ItemGroup>
 
   <ItemGroup>

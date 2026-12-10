@@ -104,6 +104,16 @@ All notable changes to bibui are recorded here. The format is based on
 - **`Bibui.App.WaylandGl`**: the Wayland window on OpenGL ES 3.0, drawn by
   the GL renderer. `Bibui.App.Wayland` is unchanged. Samples
   build on it with `-p:App=WaylandGl`.
+- **Path geometry in core's `Draw` layer** (`PathGeometry`, `Bibui.Core.Draw`,
+  #164): a path and a stroke as polygons, with no pixels, as functions from
+  one stream of points (`PathPoint`) to another on arenas the caller owns:
+  `PolylinesFromPath` (curves, SVG arcs, oval arcs and added paths flattened
+  to a tolerance), `DashesFromPolyline`, `OutlineFromPolyline` (joins, caps,
+  an outline filled non-zero), and `PolygonsFromPath`, which runs them for a
+  path drawn with a stroke (`PathStroke`, `StrokeFromPaint`) and makes a
+  hairline a device pixel wide with its coverage (`PathPolygons`).
+  `RoundRectPath` writes a dashed border's outline. Both renderers draw paths
+  from it; the GL renderer no longer depends on `Bibui.Raster.Managed`.
 - **`EglContext`** in `Bibui.Platform.Wayland` (its EGL layer, #164): an EGL display, config and context (desktop
   OpenGL ES 3.0 context, the one kind it makes), and a window surface on a
   platform's native window. The Wayland window's EGL is built on it, and so
@@ -113,6 +123,10 @@ All notable changes to bibui are recorded here. The format is based on
 
 ### Changed
 
+- The managed renderer draws paths, dashed lines and dashed borders from core's
+  path geometry (#164), filled by its canvas, rather than with the
+  rasterizer's own stroker and dasher. Path pixels change along their edges;
+  its curves are flattened to a tenth of a device pixel.
 - `GlFunctions.FromTarget` (`Bibui.Gl`) also loads the functions the GL
   renderer draws with (programs, buffers, vertex arrays, samplers, instanced
   draws, the stencil, renderbuffers, buffer copies; all in GL 3.3 core and

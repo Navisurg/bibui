@@ -146,82 +146,79 @@ public sealed class ManagedRenderer : IDisposable
         if (!_canvases.TryGetValue(surface, out var canvas))
             _canvases[surface] = canvas = new Canvas(surface) { Antialiasing = Antialiasing, MaskBlur = MaskBlur };
 
-        ResolvePaths(list);
         if (list.Fonts is { } fonts) GlyphAtlas.BindTo(ref _atlas, fonts);
         GlyphAtlas.Advance(ref _atlas);
         for (int k = 0; k < list.Ops.Length; k++) Exec(list, k, canvas);
-        _paths.EndFrame();
     }
 
     // ── Paths ────────────────────────────────────────────────────────────────
 
-    // A kept path's native form, built once and found by its Id. A kept path
-    // does not change after it is built.
-    private readonly ResourceCache<int, MPath> _paths = new();
+    // A path's polygons, from core's path geometry (#164), and the native path
+    // they are filled through: both rewound for each path. The arena holds
+    // only PathPoints.
+    private readonly Arena _polygons = Arena.Create(64u << 20);
+    private readonly MPath _fill = new();
 
-    // This frame's native path per Path op, by op index; payload paths are
-    // built into pooled paths, reused frame to frame.
-    private MPath?[] _opPaths = new MPath?[64];
-    private readonly List<MPath> _pool = [];
+    /// <summary>How far a flattened curve may be from the curve, in device px: finer than the GL renderer's quarter pixel, as this fills with exact coverage, not four samples.</summary>
+    internal const float PathTolerance = 0.1f;
 
-    private void ResolvePaths(DrawList list)
+    // A path, or a dashed line or border made a path: core's geometry makes its
+    // polygons (curves flattened, a stroke dashed and outlined, a hairline a
+    // device pixel wide with its coverage), and the canvas fills them with the
+    // op's paint, its alpha times their coverage.
+    private void Polygons(Canvas c, in PathSource source, in DrawOp op, DrawList list)
     {
-        var ops = list.Ops;
-        if (_opPaths.Length < ops.Length)
+        var m = c.Matrix;
+        float scale = MathF.Max(MathF.Sqrt(m.M11 * m.M11 + m.M12 * m.M12), MathF.Sqrt(m.M21 * m.M21 + m.M22 * m.M22));
+        _polygons.PopTo(0);
+        var stroke = PathGeometry.StrokeFromPaint(op.Paint, op.Dashed, op.Dash);
+        var r = PathGeometry.PolygonsFromPath(source, PathFillRule.NonZero, stroke, scale, PathTolerance, _polygons);
+        if (r.Count == 0) return;
+        _fill.Rewind();
+        _fill.FillRule = r.Rule == PathFillRule.EvenOdd ? FillRule.EvenOdd : FillRule.NonZero;
+        var points = PathGeometry.Points(_polygons, 0, r.Count);
+        for (int at = 0; at < points.Length;)
         {
-            _opPaths = new MPath?[Math.Max(ops.Length, _opPaths.Length * 2)];
+            var contour = PathGeometry.Contour(points, at);
+            at += contour.Length;
+            _fill.MoveTo(contour[0].P);
+            for (int i = 1; i < contour.Length; i++) _fill.LineTo(contour[i].P);
+            _fill.Close();
         }
-        int pooled = 0;
-        for (int k = 0; k < ops.Length; k++)
-        {
-            ref readonly var op = ref ops[k];
-            if (op.Kind != DrawOpKind.Path) continue;
-            if (op.Resource >= 0)
-            {
-                var kept = _paths.FromKey(list.PathAt(op.Resource).Id, list.PathAt(op.Resource), static source =>
-                {
-                    var native = new MPath();
-                    Build(source.Verbs, source.Args, native, source);
-                    return native;
-                });
-                _opPaths[k] = kept;
-                continue;
-            }
-            if (pooled == _pool.Count) _pool.Add(new MPath());
-            var path = _pool[pooled++];
-            path.Rewind();
-            Build(list.Verbs.Slice(op.Start, op.Count), list.Floats.Slice(op.Start2, op.Count2), path, null);
-            _opPaths[k] = path;
-        }
+        var paint = Convert(op, list, c);
+        paint.Style = PaintStyle.Fill;
+        if (r.Coverage < 1f) paint.Color = (paint.Color & 0x00FFFFFFu) | (uint)MathF.Round((paint.Color >> 24) * r.Coverage) << 24;
+        c.DrawPath(_fill, paint);
+        _polygons.PopTo(0);
     }
 
-    // Verb for verb into a native path; an added path is built on its own first,
-    // then appended through its transform.
-    private static void Build(ReadOnlySpan<BPathVerb> verbs, ReadOnlySpan<float> a, MPath into, VectorPath? owner)
+    private void Path(Canvas c, in DrawOp op, DrawList list)
     {
-        int at = 0, added = 0;
-        foreach (var verb in verbs)
-        {
-            switch (verb)
-            {
-                case BPathVerb.Move: into.MoveTo(a[at], a[at + 1]); break;
-                case BPathVerb.Line: into.LineTo(a[at], a[at + 1]); break;
-                case BPathVerb.Quad: into.QuadTo(a[at], a[at + 1], a[at + 2], a[at + 3]); break;
-                case BPathVerb.Cubic: into.CubicTo(a[at], a[at + 1], a[at + 2], a[at + 3], a[at + 4], a[at + 5]); break;
-                case BPathVerb.Arc: into.ArcTo(a[at], a[at + 1], a[at + 2], a[at + 3] != 0f, a[at + 4] != 0f, a[at + 5], a[at + 6]); break;
-                case BPathVerb.AddArc: into.AddArc(new Rect(a[at], a[at + 1], a[at + 2], a[at + 3]), a[at + 4], a[at + 5]); break;
-                case BPathVerb.Close: into.Close(); break;
-                case BPathVerb.AddPath:
-                {
-                    var (source, transform) = owner!.Added(added++);
-                    var built = new MPath();
-                    Build(source.Verbs, source.Args, built, source);
-                    into.AddPath(built, transform);
-                    break;
-                }
-            }
-            at += VectorPath.ArgCount(verb);
-        }
+        var source = op.Resource >= 0
+            ? new PathSource { Kept = list.PathAt(op.Resource) }
+            : new PathSource { Verbs = list.Verbs.Slice(op.Start, op.Count), Args = list.Floats.Slice(op.Start2, op.Count2) };
+        Polygons(c, source, op, list);
+    }
+
+    // A dashed line (a stroke the GL renderer dashes too), as a path.
+    private void DashedLine(Canvas c, in DrawOp op, DrawList list)
+    {
+        ReadOnlySpan<BPathVerb> verbs = [BPathVerb.Move, BPathVerb.Line];
+        ReadOnlySpan<float> args = [op.A, op.B, op.C, op.D];
+        Polygons(c, new PathSource { Verbs = verbs, Args = args }, op, list);
+    }
+
+    // A dashed border: the rect's outline as a path, moved to the rect.
+    private void DashedRect(Canvas c, in DrawOp op, DrawList list)
+    {
+        var r = ToRect(op.Rect).Sorted();
+        Span<BPathVerb> verbs = stackalloc BPathVerb[PathGeometry.RoundRectVerbs];
+        Span<float> args = stackalloc float[PathGeometry.RoundRectArgs];
+        var (v, a) = PathGeometry.RoundRectPath(r.Width, r.Height, op.A, op.B, verbs, args);
+        c.Save();
+        c.Translate(r.Left, r.Top);
+        Polygons(c, new PathSource { Verbs = verbs[..v], Args = args[..a] }, op, list);
+        c.Restore();
     }
 
     // ── Ops ──────────────────────────────────────────────────────────────────
@@ -257,10 +254,14 @@ public sealed class ManagedRenderer : IDisposable
             }
             case DrawOpKind.Pop: c.Restore(); break;
             case DrawOpKind.Rect:
-                c.DrawRoundRect(ToRect(op.Rect).Sorted(), op.A, op.B, Convert(op, list, c));
+                if (op.Dashed && op.Paint.Style == BPaintStyle.Stroke) DashedRect(c, op, list);
+                else c.DrawRoundRect(ToRect(op.Rect).Sorted(), op.A, op.B, Convert(op, list, c));
                 break;
-            case DrawOpKind.Line: c.DrawLine(op.A, op.B, op.C, op.D, Convert(op, list, c)); break;
-            case DrawOpKind.Path: c.DrawPath(_opPaths[k]!, Convert(op, list, c)); break;
+            case DrawOpKind.Line:
+                if (op.Dashed) DashedLine(c, op, list);
+                else c.DrawLine(op.A, op.B, op.C, op.D, Convert(op, list, c));
+                break;
+            case DrawOpKind.Path: Path(c, op, list); break;
             case DrawOpKind.Points: Points(c, op.Mode, list.Points.Slice(op.Start, op.Count), Convert(op, list, c)); break;
             case DrawOpKind.Texture:
                 if (_textures.Get(op.Texture) is not { } img) break;
@@ -455,7 +456,6 @@ public sealed class ManagedRenderer : IDisposable
             Cap = spec.StrokeCap switch { BStrokeCap.Round => LineCap.Round, BStrokeCap.Square => LineCap.Square, _ => LineCap.Butt },
             Join = spec.StrokeJoin switch { BStrokeJoin.Round => LineJoin.Round, BStrokeJoin.Bevel => LineJoin.Bevel, _ => LineJoin.Miter },
             Aliased = !spec.IsAntialias,
-            Dash = op.Dashed ? new DashPattern(op.Dash.On, op.Dash.Off, op.Dash.Phase) : null,
         };
         // Shadows blur by sigma mapped through the transform (times the
         // geometric mean of its axis scales, capped at 532); gradients shade per
@@ -491,7 +491,7 @@ public sealed class ManagedRenderer : IDisposable
 
     public void Dispose()
     {
-        _paths.Dispose();
+        _polygons.Release();
         GlyphAtlas.Dispose(ref _atlas);
     }
 }

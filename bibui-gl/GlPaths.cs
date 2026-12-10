@@ -5,16 +5,6 @@ using Bibui.Core;
 using Bibui.Core.Draw;
 using Bibui.Stdlib;
 using static Bibui.Gl.GlFunctions;
-using Dasher = Bibui.Raster.Managed.Dasher;
-using DashResult = Bibui.Raster.Managed.DashResult;
-using FillRule = Bibui.Raster.Managed.FillRule;
-using MConic = Bibui.Raster.Managed.Conic;
-using MDash = Bibui.Raster.Managed.DashPattern;
-using MPaint = Bibui.Raster.Managed.Paint;
-using MPath = Bibui.Raster.Managed.Path;
-using MStyle = Bibui.Raster.Managed.PaintStyle;
-using MVerb = Bibui.Raster.Managed.PathVerb;
-using PathStroker = Bibui.Raster.Managed.PathStroker;
 
 namespace Bibui.Gl;
 
@@ -28,26 +18,10 @@ internal ref struct PathInput
     public VectorPath? Kept;                // a kept path: its Id keys the cache, its verbs and args are the path
     public ReadOnlySpan<PathVerb> Verbs;    // else a payload path's verbs and args, keyed by their content
     public ReadOnlySpan<float> Args;
-    public FillRule Rule;                   // how a fill's contours enclose; a stroke's outline is always non-zero
+    public PathFillRule Rule;               // how a fill's contours enclose; a stroke's outline is always non-zero
     public PathStroke Stroke;               // the zero stroke: a fill
     public Matrix3x2 Transform;             // local to device: its linear part sets the flattening, its translation where the cell lands
     public PixelRect Visible;               // the device px drawn into: a path larger than a cell is covered only there
-}
-
-/// <summary>
-/// How a path is stroked, in local px: the zero stroke is a fill. A width of
-/// 0 is a hairline, a device pixel wide; so is a stroke that maps to less,
-/// with its coverage scaled by its width, as Skia draws one.
-/// </summary>
-internal struct PathStroke
-{
-    public PaintStyle Style;                // Fill (0), Stroke, or StrokeAndFill
-    public float Width;
-    public StrokeCap Cap;
-    public StrokeJoin Join;
-    public float Miter;                     // 0: the default, 4
-    public bool Dashed;                     // only a Stroke is dashed
-    public DashPattern Dash;
 }
 
 /// <summary>
@@ -71,10 +45,10 @@ internal struct CoverageCell
 /// renderer knows only that a path became a cell; swapping the method (CPU
 /// masks, another GPU technique) changes this file.
 ///
-/// <para><b>Stencil-then-cover, into a cell.</b> A path is flattened on the CPU
-/// to a quarter of a device pixel, a stroke first expanded to its outline by
-/// the managed rasterizer's stroker and dasher. Each contour is a triangle fan
-/// from its first point. The fans are drawn into the stencil of a 4×
+/// <para><b>Stencil-then-cover, into a cell.</b> A path's polygons come from
+/// core's path geometry (<see cref="PathGeometry"/>): flattened to a quarter
+/// of a device pixel, a stroke dashed and outlined first. Each polygon is a
+/// triangle fan from its first point. The fans are drawn into the stencil of a 4×
 /// multisampled R8 target with colour writes off (even-odd by inverting,
 /// non-zero by incrementing front faces and decrementing back faces); one quad
 /// over the cell then writes coverage where the stencil is not 0, and the
@@ -95,10 +69,10 @@ internal struct CoverageCell
 /// whole-pixel move, is not drawn again: it is one instance, as a glyph is.
 /// Dropping the cache changes nothing but time (<see cref="DropAll"/>).</para>
 ///
-/// <para><b>Memory</b> (M4, M5). Fans, cells and vertex blocks are nodes on
-/// lists that grow and never shrink, reused through free lists; the key table
-/// is on an arena of the module's; a build's vertices are staged on a list
-/// emptied after it, and its paths are the module's, rewound for each. A fan unused for <see cref="KeepFrames"/> frames is dropped
+/// <para><b>Memory</b> (M4, M5). Fans, cells and vertex blocks are sealed class
+/// nodes reused through free lists; fans are found by key on hash chains; a
+/// build's polygons and vertices are staged on arenas of the module's, popped
+/// after it. A fan unused for <see cref="KeepFrames"/> frames is dropped
 /// at a frame's end, and a fan not drawn this frame gives its block up when the
 /// buffer is at its budget and needs one. A cell is dropped when the page needs
 /// its room (the packer's least recently used), with its fan, or when its fan
@@ -152,15 +126,8 @@ internal sealed unsafe class PathModule
     public int CellNodes;                               // cell nodes made: the last Id
     public VertexBlock?[] FreeBlocks = new VertexBlock?[32];   // by size class (log2 of its vertices): the free blocks
     public Arena Staging;                               // Vector2: a build's vertices, popped after the upload
+    public Arena Polygons;                              // PathPoint: a build's outline, from core's path geometry, popped after it
     public ulong Frame;
-
-    // The managed rasterizer's stroker and dasher, and the paths a build reads
-    // and writes: made once, rewound for each build, so a build allocates
-    // nothing once they have grown. Added paths are built into Added, by depth.
-    public MPath Source = new(), Dashed = new(), Stroked = new();
-    public MPath[] Added = [];
-    public PathStroker Stroker = new();
-    public Dasher Dasher = new();
 
     // Counted for the tests and the benchmark: fans built, cells covered,
     // stencil passes (a generation the renderer compares, S6), transient cells,
@@ -221,6 +188,7 @@ internal sealed unsafe class PathModule
         gl.glBindVertexArray(0);
 
         m.Staging = Arena.Create(256u << 20);
+        m.Polygons = Arena.Create(256u << 20);
     }
 
     private static unsafe int Uniform(in GlFunctions gl, uint program, ReadOnlySpan<byte> name)
@@ -275,7 +243,8 @@ internal sealed unsafe class PathModule
         m.Packer?.Release();
         m.Packer = null;
         m.Staging.Release();
-        m.Staging = default;
+        m.Polygons.Release();
+        (m.Staging, m.Polygons) = (default, default);
         (m.Page, m.Transient, m.Resolved, m.Target, m.PageFramebuffer, m.TransientFramebuffer, m.ResolvedFramebuffer) = (0, 0, 0, 0, 0, 0, 0);
         (m.TargetColor, m.TargetStencil, m.Vertices, m.Array) = (0, 0, 0, 0);
         (m.FanFirst, m.FanLast, m.FanFree, m.CellFree) = (null, null, null, null);
@@ -391,7 +360,7 @@ internal sealed unsafe class PathModule
         var stroke = input.Stroke;
         if (stroke.Style == PaintStyle.Fill) stroke = default;
         else if (!stroke.Dashed || stroke.Style != PaintStyle.Stroke) (stroke.Dashed, stroke.Dash) = (false, default);
-        var rule = stroke.Style == PaintStyle.Fill ? input.Rule : FillRule.NonZero;
+        var rule = stroke.Style == PaintStyle.Fill ? input.Rule : PathFillRule.NonZero;
         ulong key = KeyOf(keptId, content, scale64, stroke, rule);
 
         PathFan? hit = Hash.Find<PathFan>(m.FanHeads, key);
@@ -430,13 +399,13 @@ internal sealed unsafe class PathModule
     }
 
     // A fan's 64-bit key: every input its vertices are made from, mixed.
-    private static ulong KeyOf(int keptId, UInt128 content, int scale64, in PathStroke s, FillRule rule)
+    private static ulong KeyOf(int keptId, UInt128 content, int scale64, in PathStroke s, PathFillRule rule)
     {
         ulong h = Mix(0x9E3779B97F4A7C15UL, (ulong)(uint)keptId);
         h = Mix(h, (ulong)content);
         h = Mix(h, (ulong)(content >> 64));
         h = Mix(h, (ulong)(uint)scale64 | (ulong)(byte)rule << 32 | (ulong)(byte)s.Style << 40 | (ulong)(byte)s.Cap << 48 | (ulong)(byte)s.Join << 56);
-        h = Mix(h, Bits(s.Width) | (ulong)Bits(s.Miter) << 32);
+        h = Mix(h, Bits(s.Width));
         if (s.Dashed) h = Mix(Mix(h, Bits(s.Dash.On) | (ulong)Bits(s.Dash.Off) << 32), Bits(s.Dash.Phase));
         return h;
 
@@ -451,7 +420,7 @@ internal sealed unsafe class PathModule
     private static uint Bits(float f) => BitConverter.SingleToUInt32Bits(f);
 
     private static bool Same(in PathStroke a, in PathStroke b) =>
-        a.Style == b.Style && Bits(a.Width) == Bits(b.Width) && a.Cap == b.Cap && a.Join == b.Join && Bits(a.Miter) == Bits(b.Miter)
+        a.Style == b.Style && Bits(a.Width) == Bits(b.Width) && a.Cap == b.Cap && a.Join == b.Join
         && a.Dashed == b.Dashed && Bits(a.Dash.On) == Bits(b.Dash.On) && Bits(a.Dash.Off) == Bits(b.Dash.Off) && Bits(a.Dash.Phase) == Bits(b.Dash.Phase);
 
     // A fan out of the cache: its cells freed, its block on its size's free
@@ -470,230 +439,43 @@ internal sealed unsafe class PathModule
 
     // ── Building a fan ───────────────────────────────────────────────────────
 
-    // The fan's outline (the path, dashed and stroked as it says), flattened
-    // at the scale and fanned per contour, uploaded into a block of the
-    // buffer. A path with a non-finite number, or verbs past its args, builds
-    // nothing (C6: checked once, here).
+    // The fan's outline from core's path geometry (the path, dashed and
+    // stroked as it says, flattened at the scale), fanned per polygon and
+    // uploaded into a block of the buffer. A path that draws nothing (C6:
+    // core's geometry checks it once) builds no vertices.
     private static unsafe void Build(PathModule m, in GlFunctions gl, PathFan f, in PathInput input, float scale)
     {
-        var source = m.Source;
-        source.Rewind();
-        bool built = input.Kept is { } kept
-            ? BuildInto(m, kept.Verbs, kept.Args, kept, source, 0)
-            : BuildInto(m, input.Verbs, input.Args, null, source, 0);
-        var stroke = f.Stroke;
-        if (!built || source.IsEmpty) return;
+        m.Polygons.PopTo(0);
+        var source = new PathSource { Kept = input.Kept, Verbs = input.Verbs, Args = input.Args };
+        var outline = PathGeometry.PolygonsFromPath(source, f.Rule, f.Stroke, scale, Tolerance, m.Polygons);
+        if (outline.Count == 0) return;
+        (f.Coverage, f.Rule) = (outline.Coverage, outline.Rule);
 
-        // ---- The outline ----
-
-        var outline = source;
-        var rule = f.Rule;
-        float coverage = 1f;
-        float width = stroke.Width;
-        if (stroke.Style == PaintStyle.StrokeAndFill && !(width > 0f)) stroke.Style = PaintStyle.Fill;   // no stroke to add: the fill
-        if (stroke.Style != PaintStyle.Fill)
-        {
-            if (!(width >= 0f) || !float.IsFinite(width)) return;
-            if (stroke.Style == PaintStyle.Stroke && width * scale <= 1f)
-            {
-                // A hairline: a device pixel wide, its coverage its width's share of one.
-                if (width > 0f) coverage = width * scale;
-                width = 1f / scale;
-            }
-            var paint = new MPaint
-            {
-                Style = stroke.Style == PaintStyle.Stroke ? MStyle.Stroke : MStyle.StrokeAndFill,
-                StrokeWidth = width,
-                // The enums share their values: butt, round, square; miter, round, bevel.
-                Cap = (Bibui.Raster.Managed.LineCap)stroke.Cap,
-                Join = (Bibui.Raster.Managed.LineJoin)stroke.Join,
-                MiterLimit = stroke.Miter,
-            };
-            var toStroke = source;
-            bool filled = false;
-            if (stroke.Dashed)
-            {
-                m.Dashed.Rewind();
-                switch (m.Dasher.Apply(source, new MDash(stroke.Dash.On, stroke.Dash.Off, stroke.Dash.Phase), paint, scale, null, m.Dashed))
-                {
-                    case DashResult.Filled: filled = true; break;
-                    case DashResult.Path:
-                        if (m.Dashed.IsEmpty) return;
-                        toStroke = m.Dashed;
-                        break;
-                }
-            }
-            if (filled) outline = m.Dashed;
-            else
-            {
-                m.Stroked.Rewind();
-                m.Stroker.Stroke(toStroke, paint, scale, m.Stroked);
-                outline = m.Stroked;
-            }
-            rule = FillRule.NonZero;
-        }
-        f.Coverage = coverage;
-        f.Rule = rule;
-
-        // ---- Flattened into fans, on the staging list ----
+        // ---- Fanned: each polygon a fan of triangles from its first point ----
 
         m.Staging.PopTo(0);
-        var bounds = Flatten(outline, Tolerance / scale, m.Staging);
+        var points = PathGeometry.Points(m.Polygons, 0, outline.Count);
+        for (int at = 0; at < points.Length;)
+        {
+            var c = PathGeometry.Contour(points, at);
+            at += c.Length;
+            if (c.Length < 3) continue;
+            var triangles = m.Staging.Push<Vector2>(3 * (c.Length - 2));
+            for (int i = 1; i + 1 < c.Length; i++)
+                (triangles[3 * (i - 1)], triangles[3 * (i - 1) + 1], triangles[3 * (i - 1) + 2]) = (c[0].P, c[i].P, c[i + 1].P);
+        }
+        m.Polygons.PopTo(0);
         var vertices = MemoryMarshal.Cast<byte, Vector2>(m.Staging.Span(m.Staging.BytesSince(0)));
-        if (vertices.Length < 3 || !float.IsFinite(bounds.X + bounds.Y + bounds.Z + bounds.W)) { m.Staging.PopTo(0); return; }
+        if (vertices.Length < 3) { m.Staging.PopTo(0); return; }
 
         // ---- Uploaded into a block ----
 
         var block = BlockFor(m, gl, vertices.Length);
         (f.Block, f.Count) = (block, vertices.Length);
-        (f.X0, f.Y0, f.X1, f.Y1) = (bounds.X, bounds.Y, bounds.Z, bounds.W);
+        (f.X0, f.Y0, f.X1, f.Y1) = (outline.X0, outline.Y0, outline.X1, outline.Y1);
         gl.glBindBuffer(GL_ARRAY_BUFFER, m.Vertices);
         fixed (Vector2* p = vertices) gl.glBufferSubData(GL_ARRAY_BUFFER, (nint)block.Start * 8, (nint)vertices.Length * 8, p);
         m.Staging.PopTo(0);
-    }
-
-    // The draw list's verbs into a managed path, as the managed renderer
-    // builds them; an added path is built on its own first (into the
-    // module's path for its depth), then appended through its transform.
-    // False, with nothing to draw, for a non-finite number, verbs past the
-    // args, an added path without its owner, or nesting past 16.
-    private static bool BuildInto(PathModule m, ReadOnlySpan<PathVerb> verbs, ReadOnlySpan<float> a, VectorPath? owner, MPath into, int depth)
-    {
-        if (depth > 16) return false;
-        int need = 0;
-        foreach (var verb in verbs) need += VectorPath.ArgCount(verb);
-        if (need > a.Length) return false;
-        foreach (float v in a[..need])
-            if (!float.IsFinite(v)) return false;
-        int at = 0, added = 0;
-        foreach (var verb in verbs)
-        {
-            switch (verb)
-            {
-                case PathVerb.Move: into.MoveTo(a[at], a[at + 1]); break;
-                case PathVerb.Line: into.LineTo(a[at], a[at + 1]); break;
-                case PathVerb.Quad: into.QuadTo(a[at], a[at + 1], a[at + 2], a[at + 3]); break;
-                case PathVerb.Cubic: into.CubicTo(a[at], a[at + 1], a[at + 2], a[at + 3], a[at + 4], a[at + 5]); break;
-                case PathVerb.Arc: into.ArcTo(a[at], a[at + 1], a[at + 2], a[at + 3] != 0f, a[at + 4] != 0f, a[at + 5], a[at + 6]); break;
-                case PathVerb.AddArc: into.AddArc(new Bibui.Raster.Managed.Rect(a[at], a[at + 1], a[at + 2], a[at + 3]), a[at + 4], a[at + 5]); break;
-                case PathVerb.Close: into.Close(); break;
-                case PathVerb.AddPath:
-                {
-                    if (owner is null) return false;
-                    var (source, transform) = owner.Added(added++);
-                    if (depth >= m.Added.Length)
-                    {
-                        System.Array.Resize(ref m.Added, depth + 1);
-                        m.Added[depth] = new MPath();
-                    }
-                    var built = m.Added[depth];
-                    built.Rewind();
-                    if (!BuildInto(m, source.Verbs, source.Args, source, built, depth + 1)) return false;
-                    into.AddPath(built, transform);
-                    break;
-                }
-            }
-            at += VectorPath.ArgCount(verb);
-        }
-        return true;
-    }
-
-    // Every contour of the outline (each closed) flattened to within tolerance
-    // local px, and fanned from its first point: three vertices a triangle,
-    // pushed on into. Returns the points' bounds (x0, y0, x1, y1).
-    private static Vector4 Flatten(MPath outline, float tolerance, Arena into)
-    {
-        var verbs = outline.Verbs;
-        var pts = outline.Points;
-        var ws = outline.Weights;
-        int pi = 0, wi = 0;
-        var c = new Contour { Bounds = new Vector4(float.MaxValue, float.MaxValue, float.MinValue, float.MinValue) };
-        Span<Vector2> quads = stackalloc Vector2[1 + 2 * (1 << MConic.MaxPow2)];
-        foreach (var verb in verbs)
-        {
-            switch (verb)
-            {
-                case MVerb.Move:
-                    c.Count = 0;
-                    Point(ref c, into, pts[pi++]);
-                    break;
-                case MVerb.Line:
-                    Point(ref c, into, pts[pi++]);
-                    break;
-                case MVerb.Quad:
-                    Quad(ref c, into, c.Last, pts[pi], pts[pi + 1], tolerance);
-                    pi += 2;
-                    break;
-                case MVerb.Conic:
-                {
-                    var p0 = c.Last;
-                    float wt = ws[wi++];
-                    int pow2 = MConic.QuadPow2(p0, pts[pi], pts[pi + 1], wt, tolerance * 0.25f);
-                    int n = MConic.ToQuads(p0, pts[pi], pts[pi + 1], wt, pow2, quads);
-                    for (int q = 0; q < n; q++) Quad(ref c, into, quads[2 * q], quads[2 * q + 1], quads[2 * q + 2], tolerance);
-                    pi += 2;
-                    break;
-                }
-                case MVerb.Cubic:
-                {
-                    Vector2 p0 = c.Last, p1 = pts[pi], p2 = pts[pi + 1], p3 = pts[pi + 2];
-                    pi += 3;
-                    // |B''| ≤ 6·max(|p0−2p1+p2|, |p1−2p2+p3|), so the chord error is ≤ 3M/(4n²).
-                    float most = MathF.Max((p0 - 2 * p1 + p2).Length(), (p1 - 2 * p2 + p3).Length());
-                    int n = Math.Clamp((int)MathF.Ceiling(MathF.Sqrt(3 * most / (4 * tolerance))), 1, 512);
-                    for (int i = 1; i < n; i++)
-                    {
-                        float u = (float)i / n, v = 1 - u;
-                        Point(ref c, into, v * v * v * p0 + 3 * v * v * u * p1 + 3 * v * u * u * p2 + u * u * u * p3);
-                    }
-                    Point(ref c, into, p3);
-                    break;
-                }
-                case MVerb.Close:
-                    c.Count = 0;
-                    break;
-            }
-        }
-        c.Count = 0;
-        return c.Bounds;
-    }
-
-    // A quad in uniform steps: its chord error is |p0 − 2p1 + p2| / (4n²).
-    private static void Quad(ref Contour c, Arena into, Vector2 p0, Vector2 p1, Vector2 p2, float tolerance)
-    {
-        float dd = (p0 - 2 * p1 + p2).Length();
-        int n = Math.Clamp((int)MathF.Ceiling(MathF.Sqrt(dd / (4 * tolerance))), 1, 256);
-        for (int i = 1; i < n; i++)
-        {
-            float u = (float)i / n, v = 1 - u;
-            Point(ref c, into, v * v * p0 + 2 * v * u * p1 + u * u * p2);
-        }
-        Point(ref c, into, p2);
-    }
-
-    // A contour being flattened: its first point, its last, how many it has
-    // (0 once it has ended), and the bounds of every point so far.
-    private struct Contour
-    {
-        public Vector4 Bounds;
-        public Vector2 First, Last;
-        public int Count;
-    }
-
-    // The contour's next point: from the third on, each makes a triangle with
-    // the first and the one before it, so the contour is a fan from its first point.
-    private static void Point(ref Contour c, Arena into, Vector2 p)
-    {
-        if (c.Count > 0 && p == c.Last) return;
-        c.Bounds = new Vector4(MathF.Min(c.Bounds.X, p.X), MathF.Min(c.Bounds.Y, p.Y), MathF.Max(c.Bounds.Z, p.X), MathF.Max(c.Bounds.W, p.Y));
-        if (c.Count == 0) c.First = p;
-        else if (c.Count >= 2)
-        {
-            var triangle = into.Push<Vector2>(3);
-            (triangle[0], triangle[1], triangle[2]) = (c.First, c.Last, p);
-        }
-        c.Last = p;
-        c.Count++;
     }
 
     // ── The vertex buffer's blocks ───────────────────────────────────────────
@@ -828,7 +610,7 @@ internal sealed unsafe class PathModule
         gl.glColorMask(0, 0, 0, 0);
         gl.glEnable(GL_STENCIL_TEST);
         gl.glStencilFunc(GL_ALWAYS, 0, 0xFF);
-        if (f.Rule == FillRule.EvenOdd) gl.glStencilOpSeparate(GL_FRONT_AND_BACK, GL_KEEP, GL_KEEP, GL_INVERT);
+        if (f.Rule == PathFillRule.EvenOdd) gl.glStencilOpSeparate(GL_FRONT_AND_BACK, GL_KEEP, GL_KEEP, GL_INVERT);
         else
         {
             gl.glStencilOpSeparate(GL_FRONT, GL_KEEP, GL_KEEP, GL_INCR_WRAP);
@@ -942,7 +724,7 @@ internal sealed class PathFan : IDllClassNode<PathFan>, IHashClassNode<PathFan>
     public UInt128 Content;         // the payload's content hash; 0 for a kept path
     public int Scale64;             // the scale it was flattened at, × 64
     public PathStroke Stroke;
-    public FillRule Rule;           // the input's; a stroke's outline, once built, non-zero
+    public PathFillRule Rule;       // the input's; a stroke's outline, once built, non-zero
     public VertexBlock? Block;      // its vertex block; null with no vertices
     public int Count;               // the vertices in its block (three a triangle)
     public float X0, Y0, X1, Y1;    // its vertices' bounds, local px
