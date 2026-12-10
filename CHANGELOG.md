@@ -16,8 +16,9 @@ All notable changes to bibui are recorded here. The format is based on
   depends on it, so an app on the Wayland window gets it with that package.
 - **`ShelfPacker`** in `Bibui.Stdlib`: the cells of one atlas page, as plain
   data. Shelves of fixed cell classes (sides in steps of 4 to 32, 8 to 64, 16
-  to 128 and 32 to 255), cell nodes on an arena reused through free lists, a
-  least-recently-used order per class and of shelves. A full page evicts,
+  to 128 and 32 to 255), cells (`ShelfCell`) and shelves as class nodes
+  reused through free lists, a least-recently-used order per class and of
+  shelves. A full page evicts,
   never fails: a free cell, a new shelf, the class's oldest cell, then the
   oldest shelf, emptied and given to the class; the evicted owners are
   reported (`Evicted`) so the caller forgets them. It knows nothing of pixels.
