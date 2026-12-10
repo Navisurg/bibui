@@ -74,15 +74,16 @@ Where they differ:
   resized on Windows and macOS, where the OS holds the loop.
 - **The Wayland package** talks to the compositor directly, with no GLFW and
   no Silk.NET, and draws on the GPU: the window is an OpenGL ES 3.0 context
-  on EGL with an sRGB surface, and bibui's GL renderer (`Bibui.Raster.Gl`)
-  draws the frame on it, blending in linear light. The compositor's frame
-  callback paces the loop, as vsync would, and a configure or a new scale
-  draws a frame. A hidden window draws nothing until it is shown. The
+  on EGL, and bibui's GL renderer (`Bibui.Gl`'s `GlRenderer`) draws the
+  frame on it, blending text in linear light and the rest in sRGB values, as
+  Skia does. The compositor's frame callback paces the loop, as vsync would,
+  and a configure or a new scale draws a frame. A hidden window draws nothing
+  until it is shown. The
   compositor groups and themes windows by an application id:
   `new BibuiAppOptions { AppId = "dev.example.app" }`.
   It publishes with Native AOT as one binary whose native dependencies are
-  the system's libwayland-client, libwayland-egl, libEGL (with OpenGL ES 3.0
-  and `EGL_KHR_gl_colorspace`) and libxkbcommon. The
+  the system's libwayland-client, libwayland-egl, libEGL (with OpenGL ES 3.0)
+  and libxkbcommon. The
   Silk packages run on the JIT: Silk.NET is not trim-safe.
 - **There is no `Bibui.App` package for the browser.** `BibuiApp` is a loop
   the app owns (`while (app.WaitForFrame())`), and a page may not block: in the

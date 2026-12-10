@@ -14,26 +14,31 @@ All notable changes to bibui are recorded here. The format is based on
   need (`Sll`, `Dll`, over struct nodes linked by index and sealed class nodes
   linked by reference). It depends on nothing. `Bibui.Platform.Wayland` now
   depends on it, so an app on the Wayland window gets it with that package.
-- **`NodeHashTable`** in `Bibui.Stdlib`: a hash table from a 64-bit key to a
-  node index, on an arena the owner gives. `NodeFromKey` (0 when the key is
-  not there), `Set` and `Remove`; every key is valid, 0 included. Open
-  addressing with linear probing; removed keys leave tombstones, which a
-  rebuild clears, so a table whose keys come and go stops growing and
-  allocates nothing.
+- **Intrusive hash chains** in `Bibui.Stdlib`: `Hash.Find`, `Hash.Insert` and
+  `Hash.Remove` find a sealed class node by a 64-bit key, over an array of
+  chain heads the caller owns, a power of two of them. A node declares its
+  chain link and its key through `IHashClassNode<T>` (`HashNext`, `Key`), as
+  it declares `Next` through `ISllClassNode<T>`, so it can be on its chain, an
+  LRU list and a free list at once. `Hash.SlotFromKey` is the Fibonacci hash
+  from a key to a slot. There is no table type: the heads and the nodes are
+  the caller's.
 - **`ShelfPacker`** in `Bibui.Stdlib`: the cells of one atlas page, as plain
   data. Shelves of fixed cell classes (sides in steps of 4 to 32, 8 to 64, 16
-  to 128 and 32 to 255), cell nodes on an arena reused through free lists, a
-  least-recently-used order per class and of shelves. A full page evicts,
+  to 128 and 32 to 255), cells (`ShelfCell`) and shelves as class nodes
+  reused through free lists, a least-recently-used order per class and of
+  shelves. A full page evicts,
   never fails: a free cell, a new shelf, the class's oldest cell, then the
   oldest shelf, emptied and given to the class; the evicted owners are
   reported (`Evicted`) so the caller forgets them. It knows nothing of pixels.
   The GL renderer's atlas and the managed renderer's will use it (#144).
 - **Glyph nodes** in `Bibui.Text` (#144): a glyph as it is drawn, one strike's
   glyph id at one quarter-pixel phase with one kind of edges, with its
-  raster's box and a generation and no pixels (`GlyphNode`, `GlyphRef`,
-  `GlyphBox`, `GlyphFormat`). Made the first time a glyph is recorded, freed
-  after 600 frames unrecorded or with its strike. A renderer reads the table
-  (`TextLayer.GlyphTableOf`, `GlyphBoxOf`, `StrikeOfGlyph`, `FaceOfGlyph`) and
+  raster's box and a generation and no pixels (`GlyphNode`, a sealed class on
+  the engine's hash chains, reused through a free list; `GlyphRef`, a struct
+  naming a node by its id and generation; `GlyphBox`, `GlyphFormat`). Made the
+  first time a glyph is recorded, freed after 600 frames unrecorded or with
+  its strike. A renderer reads a node (`TextLayer.GlyphNodeOf`, null for a
+  stale ref; `GlyphBoxOf`, `StrikeOfGlyph`, `FaceOfGlyph`) and
   asks for a node's raster in its own memory (`TextLayer.GlyphRasterInto(fonts,
   glyph, span, stride)`, which writes nothing and returns false for a stale
   ref or memory too small).
@@ -76,68 +81,90 @@ All notable changes to bibui are recorded here. The format is based on
     an unknown format, a corrupt or truncated file, a missing library. It never
     throws for what is in the bytes. `Images.DecodeFile(path)` is null as well
     for a file that cannot be read. See [Pictures](docs/concepts.md#pictures).
-- **`Bibui.Raster.Gl`**, a renderer of its own (#144): `GlRenderer` draws a
+- **`GlRenderer`** in `Bibui.Gl`, a renderer of bibui's own (#144; the GL
+  bindings and the renderer are one GL layer, #164): `GlRenderer` draws a
   `DrawList` with OpenGL ES 3.0 itself, on a window's `GlTarget`, with no
   Skia. One broad instanced shader draws rectangles, rounded rectangles,
   borders, shadows (a blurred rounded rectangle in closed form), lines,
   points, gradients, textures and texture lookups and glyphs; clips,
   transforms and opacity layers are data or pooled targets; a frame is a few
-  draw calls. It blends in linear light on an sRGB framebuffer. Text is drawn
+  draw calls. It blends in sRGB values, as browsers and Skia do (alpha,
+  fades, gradients interpolated in sRGB values, layers); text alone blends
+  in linear light, through a coverage correction from its colour in the
+  text shader (#164), with no sRGB framebuffer. A frame is two steps (#164):
+  the draw list becomes the frame's GPU work as data (instances, batches,
+  the frame table, uploads, layers), with no GL call, and a thin GL submit
+  carries it out. Text is drawn
   from the text layer's glyph nodes, each rasterised once into the renderer's
   atlas (on `ShelfPacker`) and checked by its generation on every use.
   `CreateTexture`, `UpdateTexture` and `ReleaseTexture` as on every renderer;
   a texture larger than the context allows is refused (`TextureHandle.None`).
 - **Paths in the GL renderer** (#144): vector paths, and dashed lines and
   borders, are drawn by stencil-then-cover into cells of coverage, which the
-  renderer draws as it draws glyphs, with the op's paint. A path is flattened
-  to a quarter of a device pixel, a stroke expanded first by the managed
-  rasterizer's stroker and dasher (so `Bibui.Raster.Gl` now depends on
-  `Bibui.Raster.Managed`), its fans counted into a 4× multisampled stencil and
-  covered. The flattened fans are kept on the GPU by the path and its scale,
-  and their cells by the transform and the quarter pixel, so an unchanged
-  icon is one instance a frame; unused entries are dropped after 120 frames.
-- **Layers and blur in the GL renderer** (#144): every blend mode the draw list
-  has (Multiply, Overlay and Src from a copy of what is under the layer;
-  Screen and Plus by blending), colour matrices (on straight sRGB values, as
-  the other renderers apply them), and backdrop and image blur by a blur
-  program of its own: a separable Gaussian in two passes, on a copy halved by
-  a box while sigma is over 4 px, transparent beyond its source. A path's mask
-  blur is its coverage cell blurred the same way, into a cell grown by the
-  blur's reach. Layers and
-  blurs draw into pooled targets, given back as soon as they are drawn from.
-  `Bibui.Gl.GlFunctions` gains the constants `GL_ZERO` and
-  `GL_ONE_MINUS_SRC_COLOR`.
-- **`EglContext`** in `Bibui.Gl`: an EGL display, config and context (desktop
-  OpenGL 3.3 core, or OpenGL ES 3.0 with an sRGB window surface:
-  `GlContextKind`), and a window surface on a platform's native window. The
-  Wayland window's EGL is built on it, and so are the GL renderer's tests,
-  with no window. `GlTarget.Kind` says which a framebuffer is.
-- **`WaylandHostOptions.Gl`**: the GL context the Wayland window presents
-  with, desktop OpenGL 3.3 core (the default, as before) or OpenGL ES 3.0 on
-  an sRGB surface, which `Bibui.App.Wayland` asks for.
+  renderer draws with the op's paint, gradients included. Their polygons come
+  from core's path geometry, flattened to a quarter of a device pixel; the
+  GPU frame holds the pass as data (the fans' vertices to upload, the covers
+  to carry out), and the submit counts each fan into a 4× multisampled
+  stencil and covers it. The fans are kept on the GPU by the path and its
+  scale, and their cells by the transform and the quarter pixel, so an
+  unchanged icon is one instance a frame; unused entries are dropped after
+  120 frames. A path larger than a cell is covered where it is visible, in
+  tiles of a transient texture.
+- **Path geometry in core's `Draw` layer** (`PathGeometry`, `Bibui.Core.Draw`,
+  #164): a path and a stroke as polygons, with no pixels, as functions from
+  one stream of points (`PathPoint`) to another on arenas the caller owns:
+  `PolylinesFromPath` (curves, SVG arcs, oval arcs and added paths flattened
+  to a tolerance), `DashesFromPolyline`, `OutlineFromPolyline` (joins, caps,
+  an outline filled non-zero), and `PolygonsFromPath`, which runs them for a
+  path drawn with a stroke (`PathStroke`, `StrokeFromPaint`) and makes a
+  hairline a device pixel wide with its coverage (`PathPolygons`).
+  `RoundRectPath` writes a dashed border's outline. Both renderers draw paths
+  from it; the GL renderer no longer depends on `Bibui.Raster.Managed`.
+- **`EglContext`** in `Bibui.Platform.Wayland` (its EGL layer, #164): an EGL display, config and context (desktop
+  OpenGL ES 3.0 context, the one kind it makes), and a window surface on a
+  platform's native window. The Wayland window's EGL is built on it, and so
+  are the GL renderer's tests, with no window. Nothing says which GL a
+  context is: the GL layer asks GL (`GL_VERSION`, `GlFunctions.Es`), and the
+  GL renderer takes its shaders' version line from the answer (#164).
 
 ### Changed
 
+- The managed renderer draws paths, dashed lines and dashed borders from core's
+  path geometry (#164), filled by its canvas, rather than with the
+  rasterizer's own stroker and dasher. Path pixels change along their edges;
+  its curves are flattened to a tenth of a device pixel.
+- **Hairlines on both renderers are the one-pixel band** (#164, decided: the GL
+  renderer's placement is the rule). A stroke a device pixel wide or thinner
+  (hairlines, 1 px lines and borders, joined points) covers, in each pixel,
+  the exact share of the band one device pixel wide centred on its line, at
+  any offset and angle. The managed renderer now draws such strokes from
+  core's geometry with exact coverage, rather than with Skia's hairline, so
+  diagonal hairlines there carry the band's ink (they were up to a third
+  lighter); on the axes the two already agreed.
 - `GlFunctions.FromTarget` (`Bibui.Gl`) also loads the functions the GL
   renderer draws with (programs, buffers, vertex arrays, samplers, instanced
   draws, the stencil, renderbuffers, buffer copies; all in GL 3.3 core and
   GLES 3.0): a context without one fails there, naming it.
 - **Breaking: `FontStrike` is a handle** (`Bibui.Text`), a struct, where it was
   a class kept for the engine's life. The strike it names is a node of its
-  engine's, on an arena, and a strike nobody asks for in 600 frames is freed
-  (#144): a zoom or an animated font size no longer grows memory without
-  bound. A handle kept past that is stale; what it carries (`Font`, `Size`,
+  engine's, and a strike nobody asks for in 600 frames is freed and its node
+  reused by the next strike made (#144): a zoom or an animated font size no
+  longer grows memory without bound. A handle kept past that is stale; what it carries (`Font`, `Size`,
   `Metrics`) stays true, and what it asks of the strike (`Activate`,
   `Advance`, `Shape`) makes the strike again first. Two handles are equal when
   they name the same font at the same size. `default(FontStrike)` is no
   strike, and `GlyphRun.Strike` is that until a run is shaped into it.
-  `TextLayer.GlyphDirect(strike, …)` answers false for a stale handle.
-  `Bibui.Text` now depends on `Bibui.Stdlib`.
+  `TextLayer.GlyphDirect(strike, …)` answers false for a stale handle, as
+  does every handle once its engine is disposed. `Bibui.Text` now depends on
+  `Bibui.Stdlib`.
+- **Breaking: `GlyphStep.Slot` is removed** (`Bibui.Text`). It was the index
+  of a cluster's shape in the text layer's cache, which nothing outside the
+  text layer could read; a step now refers to the kept shape internally.
 - **Breaking: the Wayland window presents through EGL and OpenGL**, always;
   its `wl_shm` buffers are gone. `WaylandWindow.Open` makes an EGL display on
-  the compositor's connection, a desktop GL 3.3 core context and a window
+  the compositor's connection, an OpenGL ES 3.0 context and a window
   surface on a `wl_egl_window`, and checks once that EGL is 1.5 with
-  `EGL_KHR_platform_wayland` and desktop OpenGL, failing there with a message
+  `EGL_KHR_platform_wayland` and OpenGL ES, failing there with a message
   that says what is missing. `window.Gl` (a `GlTarget`) is the window's GL
   framebuffer, current on the loop's thread from `Open` on and sized when the
   window's size or scale changes; `EndDraw` swaps, and a failed swap is
@@ -163,21 +190,20 @@ All notable changes to bibui are recorded here. The format is based on
   package uses Skia. It publishes with Native AOT as before.
 - **Breaking: `Bibui.App.Wayland` draws with the GL renderer** (#144), on the
   GPU, where the managed rasterizer drew the frame on the CPU and
-  `GlCpuFramebuffer` showed it. The window is an OpenGL ES 3.0 context with an
-  sRGB surface (`GlContextKind.Gles30Srgb`), and the package's `Renderer` is
-  `Bibui.Raster.Gl`'s `GlRenderer`, with the same texture calls. It needs
-  OpenGL ES 3.0 and `EGL_KHR_gl_colorspace` through EGL, as Mesa has;
-  `WaylandWindow.Open` fails without them, naming what is missing.
-  - **Pixels change:** everything blends in linear light, so translucent
-    colour over the page (a dialog's scrim) darkens it less than before, and
-    text, shapes and paths are antialiased by the GL renderer.
+  `GlCpuFramebuffer` showed it. The window is an OpenGL ES 3.0 context, and
+  the package's `Renderer` is `Bibui.Gl`'s `GlRenderer`, with the same
+  texture calls. It needs OpenGL ES 3.0 through EGL, as Mesa has;
+  `WaylandWindow.Open` fails without it, naming what is missing.
+  - **Pixels change:** text blends in linear light; everything else blends in
+    sRGB values, as Skia draws it, and text, shapes and paths are antialiased
+    by the GL renderer.
   - **Test-server screenshots** are drawn by a managed renderer of the
     package's own, as on `SilkSkiaGl`, so they do not hold the app's
     textures.
   - It still publishes with Native AOT (`samples/counter-wayland`).
   - The managed rasterizer stays, for tests, headless pictures and a loop
-    written by hand on the Wayland window (a `GlCpuFramebuffer` on its default
-    desktop GL 3.3 context).
+    written by hand on the Wayland window (a `GlCpuFramebuffer` on its
+    OpenGL ES 3.0 context).
   - `Bibui.App.WaylandGl`, which drew this way beside `Bibui.App.Wayland`
     before this release, is gone: it is `Bibui.App.Wayland` now. Build with
     `-p:App=Wayland` where you built with `-p:App=WaylandGl`.
@@ -250,10 +276,22 @@ All notable changes to bibui are recorded here. The format is based on
   colour into a positioned blob, kept under a hash of its glyphs and their
   positions.
 
+### Deprecated
+
+- **`ManagedRenderer` is obsolete** (`Bibui.Raster.Managed.Backend`, #164):
+  marked `[Obsolete]`, pointing to the GL renderer (`Bibui.Gl`'s
+  `GlRenderer`), which replaces it. It keeps drawing, whole frames, until it
+  is removed. A later CPU renderer would follow the GL renderer's frame.
+
 ### Removed
 
 - **Breaking:** `RunHandle` (`Bibui.Text`): a text's glyphs are a span of the
   frame's glyphs, and runs are the walk's own business.
+- **Breaking:** the managed renderer's damage tracking
+  (`ManagedRenderer.DamageTracking`, `LastRepaint`, `LastFullRepaintReason`,
+  `BIBUI_DAMAGE`, and the damage tests), as #164 decides: the managed renderer
+  draws each frame whole. Damage tracking is to be redone for the GL renderer,
+  once tracking damage costs less than drawing the tree.
 - **Breaking:** `GlyphMasks`, `GlyphMask` and `PlacedGlyph` (`Bibui.Glyphs`).
   A glyph's coverage is the text layer's `TextLayer.GlyphRasterInto`, into the
   renderer's memory; `Bibui.Glyphs` keeps `MaskGamma` until linear blending

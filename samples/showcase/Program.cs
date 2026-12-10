@@ -1,3 +1,5 @@
+// The managed renderer is named here on purpose: the showcase still offers the managed renderer, obsolete (#164), while it exists.
+#pragma warning disable CS0618
 // Zenith: an observatory console, and the showcase of what bibui can do.
 //
 //   dotnet run --project samples/showcase -c Release                                   # Silk + Skia on the GPU

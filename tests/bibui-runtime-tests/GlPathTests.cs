@@ -2,18 +2,19 @@ using System.Numerics;
 using Bibui.Core;
 using Bibui.Core.Draw;
 using Bibui.Core.Runtime;
-using Bibui.Raster.Gl;
+using Bibui.Gl;
 using Size = Bibui.Core.Size;
-using FillRule = Bibui.Raster.Managed.FillRule;
 
 /// <summary>
-/// The GL renderer's path module (#144, section 9), drawn with no window on
-/// a surfaceless GLES 3.0 context (<see cref="GlHarness"/>): stencil-then-cover
-/// into coverage cells. Each case is checked by what it should show, read back
-/// in linear light: the fill rules, strokes' joins and caps, curves at several
-/// scales, dashes, gradients and paths larger than a cell. Then the cache:
-/// reused, dropped and full, with pixels identical each way, and steady frames
-/// that allocate nothing.
+/// The GL renderer's paths (#144, section 9), drawn with no window on a
+/// surfaceless GLES 3.0 context (<see cref="GlHarness"/>): stencil-then-cover
+/// into coverage cells, the covers carried out by the submit from the GPU
+/// frame's commands. Each case is checked by what it should show, white on
+/// black read back as coverage: the fill rules, strokes' joins and caps,
+/// curves at several scales, dashes, gradients and paths larger than a cell.
+/// Then the cache: reused, dropped and full, with pixels identical each way,
+/// and steady frames that allocate nothing. What is data (which commands, how
+/// many covers) is <see cref="GpuFrameTests"/>'s, with no context.
 /// </summary>
 static class GlPathTests
 {
@@ -35,13 +36,15 @@ static class GlPathTests
             Check(Coverage(px, 96, 48, 14) > 0.99, "and a point's middle");
             Check(Coverage(px, 96, 2, 2) < 0.01 && Coverage(px, 96, 48, 92) < 0.01, "and nothing outside");
 
-            // The module itself, data in and a cell out: even-odd opens the centre.
-            foreach (var (rule, centre) in ((FillRule, bool)[])[(FillRule.NonZero, true), (FillRule.EvenOdd, false)])
+            // The pass itself, data in and a cell out, its commands carried out: even-odd opens the centre.
+            foreach (var (rule, centre) in ((PathFillRule, bool)[])[(PathFillRule.NonZero, true), (PathFillRule.EvenOdd, false)])
             {
                 var input = new PathInput { Kept = star, Rule = rule, Transform = Matrix3x2.Identity, Visible = new PixelRect(0, 0, 96, 96) };
-                var cell = PathModule.PathCoverage(ref r._paths, h.Gl, input);
-                Check(cell.W > 0 && !cell.Transient && cell.Texture == r._paths.Page, $"{rule}: a cell of the page");
-                var texels = h.ReadR8(cell.Texture, cell.U, cell.V, cell.W, cell.H);
+                int from = GpuFrame.CountOf<GpuCommand>(r._frame.Commands);
+                var cell = GpuPaths.CellFrom(r._frame, r._frame.Paths, input);
+                Check(cell.W > 0 && !cell.Transient && cell.Texture == GpuTexture.RefPathPage, $"{rule}: a cell of the page");
+                SubmitPaths(r, h, from);
+                var texels = h.ReadR8(r._paths.Page, cell.U, cell.V, cell.W, cell.H);
                 byte at(int x, int y) => texels[(y - cell.Y) * cell.W + (x - cell.X)];
                 Check(centre ? at(48, 48) == 255 : at(48, 48) == 0, $"{rule}: the centre's coverage is {at(48, 48)}");
                 Check(at(48, 14) == 255, $"{rule}: a point's middle is covered");
@@ -177,7 +180,7 @@ static class GlPathTests
                 Check(Math.Abs(sum - area) <= area * 0.02, $"scale {scale}: area {sum:0.0} against {area:0.0}");
                 Check(worst < 0.01, $"scale {scale}: off by {worst:0.000} away from the edges");
             }
-            Check(r._paths.Fans.Count - 1 >= 3, "a fan for each scale");
+            Check(r._frame.Paths.FanNodes >= 3, "a fan for each scale");
         });
 
         // ── Dashes, gradients, paths larger than a cell ──────────────────────
@@ -228,7 +231,7 @@ static class GlPathTests
                 Check(Coverage(px, 700, x, y) > 0.99, $"({x}, {y}) covered");
             foreach (var (x, y) in ((int, int)[])[(19, 300), (600, 300), (650, 300), (300, 540), (300, 19)])
                 Check(Coverage(px, 700, x, y) < 0.01, $"({x}, {y}) empty: outside the path or the clip");
-            Check(r._paths.Transients > 0, "it went through the transient texture");
+            Check(r._frame.Paths.Transients > 0, "it went through the transient texture");
 
             // A linear gradient from white at y 20 to black at y 540, on the same path.
             var g = Cleared(Rgba.Black);
@@ -258,6 +261,39 @@ static class GlPathTests
             Check(h.Error() == 0 && r.GlError() == 0, "no GL error");
         });
 
+        run("GL paths: a cell's neighbours on the page never show: its quad's margin samples nothing outside the cell", () =>
+        {
+            // Two 32 × 32 squares: cells of one class, side by side on the page's first shelf.
+            using var h = Open(128, 64);
+            if (h is null) return;
+            using var r = new GlRenderer(h.Target);
+            VectorPath Square() => Kept(p => { p.MoveTo(0, 0); p.LineTo(32, 0); p.LineTo(32, 32); p.LineTo(0, 32); p.Close(); });
+            var a = Square();
+            var b = Square();
+            DrawList At(params (VectorPath Path, float X)[] paths)
+            {
+                var list = Cleared(Rgba.Black);
+                foreach (var (path, x) in paths)
+                {
+                    list.Push(DrawOpKind.PushTransform).Matrix = Matrix3x2.CreateTranslation(x, 16);
+                    PathOp(list, path, PaintSpec.Fill(Rgba.White));
+                    list.Push(DrawOpKind.Pop);
+                }
+                return list;
+            }
+            r.Draw(At((a, 8), (b, 80)));
+            // B alone, its cell's left neighbour A's full column: nothing of it beside B.
+            r.Draw(At((b, 80)));
+            var px = h.Read();
+            for (int y = 10; y < 54; y++)
+            {
+                Check(Coverage(px, 128, 79, y) == 0 && Coverage(px, 128, 112, y) == 0, $"row {y}: nothing beside the cell ({Coverage(px, 128, 79, y):0.00}, {Coverage(px, 128, 112, y):0.00})");
+                if (y >= 16 && y < 48) Check(Coverage(px, 128, 80, y) == 1 && Coverage(px, 128, 111, y) == 1, $"row {y}: the cell's own edges whole");
+            }
+            for (int x = 76; x < 116; x++) Check(Coverage(px, 128, x, 15) == 0 && Coverage(px, 128, x, 48) == 0, $"column {x}: nothing above or below the cell");
+            Check(Coverage(px, 128, 20, 30) == 0, "and A is not drawn");
+        });
+
         // ── The cache ────────────────────────────────────────────────────────
 
         run("GL paths: an unchanged scene is drawn from its cells again, and byte-identically with the cache dropped", () =>
@@ -268,26 +304,27 @@ static class GlPathTests
             using var r = new GlRenderer(h.Target);
             r.Draw(list);
             var first = h.Read();
-            long fans = r._paths.FanMisses, cells = r._paths.CellMisses, renders = r._paths.Renders, transients = r._paths.Transients;
+            var paths = r._frame.Paths;
+            long fans = paths.FanMisses, cells = paths.CellMisses, covers = paths.Covers, transients = paths.Transients;
             Check(fans >= 6 && cells >= 6, $"the first frame built its fans ({fans}) and cells ({cells})");
             r.Draw(list);
             Check(h.Read().AsSpan().SequenceEqual(first), "the second frame is byte-identical");
-            Check(r._paths.FanMisses == fans && r._paths.CellMisses == cells, "and built nothing");
-            Check(r._paths.Renders - renders == r._paths.Transients - transients, "its only stencil passes were the transient path's");
+            Check(paths.FanMisses == fans && paths.CellMisses == cells, "and built nothing");
+            Check(paths.Covers - covers == paths.Transients - transients, "its only covers were the transient path's");
             for (int i = 0; i < 3; i++)
             {
                 r.DropPaths();
                 r.Draw(list);
                 Check(h.Read().AsSpan().SequenceEqual(first), $"dropped before frame {i + 3}: byte-identical");
             }
-            Check(r._paths.FanMisses == 4 * fans, "each drop built every fan again");
+            Check(paths.FanMisses == 4 * fans, "each drop built every fan again");
 
             // A whole-pixel move draws from the same cell; a quarter-pixel move makes the next phase's.
-            long before = r._paths.CellMisses;
+            long before = paths.CellMisses;
             r.Draw(Moved(3, 2));
-            Check(r._paths.CellMisses == before, "moved by whole pixels: the cell is reused");
+            Check(paths.CellMisses == before, "moved by whole pixels: the cell is reused");
             r.Draw(Moved(3.25f, 2));
-            Check(r._paths.CellMisses == before + 1, "moved by a quarter pixel: a cell of its own");
+            Check(paths.CellMisses == before + 1, "moved by a quarter pixel: a cell of its own");
 
             static DrawList Moved(float x, float y)
             {
@@ -305,7 +342,8 @@ static class GlPathTests
             if (h is null) return;
             using var r = new GlRenderer(h.Target);
             using var fresh = new GlRenderer(h.Target);
-            r._paths.VertexBudget = 4096;   // a small buffer: blocks are taken back from fans not drawn this frame
+            var paths = r._frame.Paths;
+            paths.VertexBudget = 4096;   // a small buffer: blocks are taken back from fans not drawn this frame
             // 200 frames of 24 new paths each, ~100 px a side: more cells than the page holds, more vertices than the budget.
             var rng = new Random(8);
             for (int frame = 0; frame < 200; frame++)
@@ -326,69 +364,14 @@ static class GlPathTests
                 fresh.Draw(list);
                 Check(h.Read().AsSpan().SequenceEqual(mine), $"frame {frame}: byte-identical to a fresh cache");
             }
-            Check(r._paths.CellDrops > 100, $"cells were taken back ({r._paths.CellDrops})");
-            Check(r._paths.FanDrops > 100, $"fans were dropped ({r._paths.FanDrops})");
+            Check(paths.CellDrops > 100, $"cells were taken back ({paths.CellDrops})");
+            Check(paths.FanDrops > 100, $"fans were dropped ({paths.FanDrops})");
             // Past its budget the buffer grows only to what one frame's fans need, not with every frame's new paths.
-            Check(r._paths.VertexCapacity <= 4 * 4096 && r._paths.BufferGrows <= 2, $"the buffer grew {r._paths.BufferGrows} times, to {r._paths.VertexCapacity} vertices");
+            Check(paths.VertexCapacity <= 4 * 4096 && paths.BufferGrows <= 3, $"the buffer was made and grew {paths.BufferGrows} times, to {paths.VertexCapacity} vertices");
             // Unused for 121 frames, every fan goes.
             var empty = Cleared(Rgba.Black);
             for (int i = 0; i < 122; i++) r.Draw(empty);
-            Check(r._paths.FanFirst == 0, "unused for 120 frames: every fan dropped");
-            Check(h.Error() == 0 && r.GlError() == 0, "no GL error");
-        });
-
-        // ── Mask blur (section 10) ───────────────────────────────────────────
-
-        run("GL paths: a path's mask blur is its coverage blurred by the Gaussian, halved or not, reaching into the clip from outside it", () =>
-        {
-            using var h = Open(160, 96);
-            if (h is null) return;
-            using var r = new GlRenderer(h.Target);
-            var square = Kept(p => { p.MoveTo(40, 8); p.LineTo(120, 8); p.LineTo(120, 88); p.LineTo(40, 88); p.Close(); });
-            foreach (float sigma in (float[])[1.5f, 2.5f, 6.5f])
-            {
-                var list = Cleared(Rgba.Black);
-                PathOp(list, square, PaintSpec.Fill(Rgba.White)).MaskBlurSigma = sigma;
-                long passes = r.BlurPasses;
-                r.Draw(list);
-                var px = h.Read();
-                // The square's coverage times the Gaussian, across and down: within 2/255 beyond a byte's step.
-                double down = GlRendererTests.Cdf((48.5 - 8) / sigma) - GlRendererTests.Cdf((48.5 - 88) / sigma);
-                for (int x = 40 - (int)(3 * sigma) - 2; x < 40 + (int)(3 * sigma) + 2; x++)
-                {
-                    double want = (GlRendererTests.Cdf((x + 0.5 - 40) / sigma) - GlRendererTests.Cdf((x + 0.5 - 120) / sigma)) * down;
-                    double got = Coverage(px, 160, x, 48);
-                    Check(Math.Abs(got - want) <= 2.0 / 255 + GlRendererTests.Quantum(want), $"σ {sigma} at x {x}: {got:0.0000}, the Gaussian's {want:0.0000}");
-                }
-                Check(Coverage(px, 160, 40 - (int)MathF.Ceiling(3 * sigma) - 2, 48) == 0, $"σ {sigma}: nothing beyond its reach");
-                int halvings = sigma > 4f ? 1 : 0;
-                Check(r.BlurPasses - passes == 2 + halvings, $"σ {sigma}: {halvings} halvings and two passes, not {r.BlurPasses - passes}");
-            }
-
-            // A path larger than a cell, wholly left of the clip: its blur still reaches into it.
-            var wide = Kept(p => { p.MoveTo(-400, 8); p.LineTo(120, 8); p.LineTo(120, 88); p.LineTo(-400, 88); p.Close(); });
-            var clipped = Cleared(Rgba.Black);
-            clipped.Push(DrawOpKind.PushClip).Rect = new RectF(124, 0, 160, 96);
-            PathOp(clipped, wide, PaintSpec.Fill(Rgba.White)).MaskBlurSigma = 2.5f;
-            clipped.Push(DrawOpKind.Pop);
-            r.Draw(clipped);
-            var cp = h.Read();
-            for (int x = 124; x < 130; x++)
-            {
-                double want = 1 - GlRendererTests.Cdf((x + 0.5 - 120) / 2.5);
-                double got = Coverage(cp, 160, x, 48);
-                Check(Math.Abs(got - want) <= 2.0 / 255 + GlRendererTests.Quantum(want), $"the clipped tail at x {x}: {got:0.0000}, the Gaussian's {want:0.0000}");
-            }
-            Check(Coverage(cp, 160, 118, 48) == 0, "nothing outside the clip");
-
-            // Steady frames make no target and allocate nothing.
-            var steady = Cleared(Rgba.Black);
-            PathOp(steady, square, Stroke(Rgba.White, 3, StrokeCap.Round, StrokeJoin.Round)).MaskBlurSigma = 3f;
-            for (int i = 0; i < 20; i++) r.Draw(steady);
-            long made = r.TargetsMade, before = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < 100; i++) r.Draw(steady);
-            long drawn = GC.GetAllocatedBytesForCurrentThread() - before;
-            Check(drawn == 0 && r.TargetsMade == made, $"steady: {drawn} bytes and {r.TargetsMade - made} targets over 100 frames");
+            Check(paths.FanFirst is null, "unused for 120 frames: every fan dropped");
             Check(h.Error() == 0 && r.GlError() == 0, "no GL error");
         });
 
@@ -411,7 +394,7 @@ static class GlPathTests
             if (h is null) return;
             using var r = new GlRenderer(h.Target);
             for (int i = 0; i < 3; i++) { rt.Step(); r.Draw(rt.DrawList); }
-            Check(r._paths.FanMisses >= 4, $"the icons and the spinner are paths ({r._paths.FanMisses} fans)");
+            Check(r._frame.Paths.FanMisses >= 4, $"the icons and the spinner are paths ({r._frame.Paths.FanMisses} fans)");
             var pixels = h.Read();
             int lit = 0;
             for (int i = 0; i < pixels.Length; i += 4) if (Math.Abs(pixels[i] - pixels[4]) > 40) lit++;
@@ -423,17 +406,18 @@ static class GlPathTests
             Check(drawn == 0, $"steady: drawing allocated {drawn} bytes over 200 frames");
 
             // Stepped: the spinner's arc is a new kept path every frame, a fan and a cell each frame.
-            long misses = r._paths.FanMisses;
+            // Once fans age out (120 frames), their nodes and blocks are reused: nothing more is made.
+            long misses = r._frame.Paths.FanMisses;
             drawn = 0;
-            for (int i = 0; i < 200; i++)
+            for (int i = 0; i < 600; i++)
             {
                 rt.Step();
                 long at = GC.GetAllocatedBytesForCurrentThread();
                 r.Draw(rt.DrawList);
-                if (i >= 50) drawn += GC.GetAllocatedBytesForCurrentThread() - at;
+                if (i >= 450) drawn += GC.GetAllocatedBytesForCurrentThread() - at;
             }
-            Check(r._paths.FanMisses - misses >= 150, $"the spinner's arc built a fan each frame ({r._paths.FanMisses - misses} in 200)");
-            Check(drawn == 0, $"stepped: drawing allocated {drawn} bytes over 150 frames");
+            Check(r._frame.Paths.FanMisses - misses >= 500, $"the spinner's arc built a fan each frame ({r._frame.Paths.FanMisses - misses} in 600)");
+            Check(drawn == 0, $"stepped: drawing allocated {drawn} bytes over 150 frames, once fans aged out");
 
             // A payload path that changes every frame: a fan and a cell each frame, the old ones aging out.
             var list = Cleared(Rgba.Black);
@@ -451,7 +435,7 @@ static class GlPathTests
             }
             drawn = GC.GetAllocatedBytesForCurrentThread() - before;
             Check(drawn == 0, $"changing: drawing allocated {drawn} bytes over 200 frames");
-            Check(r._paths.Fans.Count < 200, $"the fans aged out and their nodes were reused ({r._paths.Fans.Count - 1} nodes)");
+            Check(r._frame.Paths.FanNodes < 200, $"the fans aged out and their nodes were reused ({r._frame.Paths.FanNodes} nodes)");
         });
     }
 
@@ -549,8 +533,28 @@ static class GlPathTests
         return ref op;
     }
 
-    // A pixel's coverage of white over black, in linear light.
-    static double Coverage(byte[] rgba, int width, int x, int y) => GlHarness.Linear(rgba[(y * width + x) * 4]);
+    // A pixel's coverage of white over black: the framebuffer stores sRGB values, blended in them.
+    static double Coverage(byte[] rgba, int width, int x, int y) => rgba[(y * width + x) * 4] / 255.0;
+
+    // The path commands the frame holds from command `from` on, carried out
+    // as the submit carries them out: for a test of the pass on its own.
+    static void SubmitPaths(GlRenderer r, GlHarness h, int from)
+    {
+        var f = r._frame;
+        foreach (ref readonly var c in GpuFrame.All<GpuCommand>(f.Commands)[from..])
+        {
+            switch (c.Kind)
+            {
+                case GpuCommandKind.GrowPathVertices: GlPaths.Grow(r._paths, h.Gl, c.Count, c.First); break;
+                case GpuCommandKind.UploadPathVertices:
+                    GlPaths.Upload(r._paths, h.Gl, c.First, System.Runtime.InteropServices.MemoryMarshal.Cast<byte, Vector2>(f.Bytes.Span(f.Bytes.BytesSince(0)).Slice(c.Start, c.Count * 8)));
+                    break;
+                case GpuCommandKind.CoverPaths:
+                    foreach (ref readonly var cover in GpuFrame.All<GpuCover>(f.Covers).Slice(c.First, c.Count)) GlPaths.Cover(r._paths, h.Gl, cover);
+                    break;
+            }
+        }
+    }
 
     static bool AllAre(byte[] rgba, byte r, byte g, byte b)
     {

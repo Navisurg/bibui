@@ -1,16 +1,14 @@
 // Tests of bibui-stdlib: the arena (push, slices, pop, alignment, capacity,
 // the zero arena), scratch scopes, the intrusive lists, over indices and
 // of class nodes (push, pop, remove, iterate, reuse through a free list), and
-// the node hash table (collisions, tombstones, growth, rebuilding in place,
-// the zero table and key). Run with:
-// the shelf packer (classes, packing, LRU order, eviction and its owners,
-// reuse of freed cells, shelves changing class, a long random sequence). Run with:
+// the hash chains (find, insert, remove, collisions, a random sequence against
+// a Dictionary, no garbage), and the shelf packer (classes, packing, LRU order,
+// eviction and its owners, reuse of freed cells, shelves changing class, a long
+// random sequence). Run with:
 // dotnet run --project tests/stdlib-tests
 //
 // Prints what failed and exits non-zero. The tests use the safe API only,
-// except Address, which reads where a span starts to check its alignment. The
-// table's tests read its internals (which keys share a first slot, its slot
-// and tombstone counts) to check what the public API cannot show.
+// except Address, which reads where a span starts to check its alignment.
 
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -637,313 +635,219 @@ Run("class-list push, pop, remove, iterate and reuse allocate no managed memory"
     Eq(0L, GC.GetAllocatedBytesForCurrentThread() - before, "bytes allocated");
 });
 
-// ---- Node hash table --------------------------------------------------------
+// ---- Hash chains ------------------------------------------------------------
 
-Console.WriteLine("Node hash table");
+Console.WriteLine("Hash chains");
 
-// Keys whose probes start at `slot` in a table of `length` slots, the first `count` from 1 up.
-ulong[] KeysAtSlot(int slot, int length, int count)
+// Keys whose chains start at `slot` among `slotCount` heads, the first `count` from 1 up.
+ulong[] KeysAtSlot(int slot, int slotCount, int count)
 {
-    int shift = 64 - System.Numerics.BitOperations.Log2((uint)length);
     var keys = new ulong[count];
     int n = 0;
     for (ulong key = 1; n < count; key++)
-        if (NodeHashTable.SlotFromKey(key, shift) == slot) keys[n++] = key;
+        if (Hash.SlotFromKey(key, slotCount) == slot) keys[n++] = key;
     return keys;
 }
 
-Run("the zero table is empty: every key is 0, removing changes nothing, setting throws", () =>
+// The keys on the chain at `slot`, front to back.
+string Chain(Entry?[] heads, int slot)
 {
-    NodeHashTable table = default;
-    Eq(0, table.Count, "Count");
-    Eq(0, NodeHashTable.NodeFromKey(table, 0), "key 0");
-    Eq(0, NodeHashTable.NodeFromKey(table, 12345), "key 12345");
-    Eq(0, NodeHashTable.Remove(ref table, 12345), "Remove");
-    Throws<OutOfMemoryException>(() => NodeHashTable.Set(ref table, 1, 1), "Set on the zero table, which has no arena");
-    Eq(0, table.Count, "Count after the failed Set");
-});
+    var s = "";
+    for (Entry? e = heads[slot]; e is not null; e = e.HashNext) s += (s.Length == 0 ? "" : ",") + e.Key;
+    return s;
+}
 
-Run("a table made with no keys pushes nothing until its first Set", () =>
+Run("SlotFromKey: within the slot count, one slot is slot 0, and small keys spread", () =>
 {
-    var arena = Arena.Create(1 << 16);
-    var table = NodeHashTable.Create(arena);
-    Eq((nuint)0, arena.Pos, "Pos after Create");
-    Eq(0, NodeHashTable.NodeFromKey(table, 7), "a key of the empty table");
-    Eq(0, NodeHashTable.Remove(ref table, 7), "Remove from the empty table");
-    NodeHashTable.Set(ref table, 7, 70);
-    Eq(NodeHashTable.MinSlots, table.Slots.Count, "slots after the first Set");
-    Eq(70, NodeHashTable.NodeFromKey(table, 7), "the key set");
-    arena.Release();
-});
-
-Run("Set, NodeFromKey, Set again to replace, Remove", () =>
-{
-    var arena = Arena.Create(1 << 16);
-    var table = NodeHashTable.Create(arena);
-    NodeHashTable.Set(ref table, 10, 1);
-    NodeHashTable.Set(ref table, 20, 2);
-    NodeHashTable.Set(ref table, 30, 3);
-    Eq(3, table.Count, "Count after three keys");
-    Eq(2, NodeHashTable.NodeFromKey(table, 20), "key 20");
-    Eq(0, NodeHashTable.NodeFromKey(table, 40), "a key never set");
-    NodeHashTable.Set(ref table, 20, 22);
-    Eq(3, table.Count, "Count after replacing a key's node");
-    Eq(22, NodeHashTable.NodeFromKey(table, 20), "key 20 replaced");
-    Eq(22, NodeHashTable.Remove(ref table, 20), "Remove returns the node");
-    Eq(0, NodeHashTable.NodeFromKey(table, 20), "key 20 after Remove");
-    Eq(0, NodeHashTable.Remove(ref table, 20), "Remove again");
-    Eq(2, table.Count, "Count after Remove");
-    Eq(1, NodeHashTable.NodeFromKey(table, 10), "key 10");
-    Eq(3, NodeHashTable.NodeFromKey(table, 30), "key 30");
-    arena.Release();
-});
-
-Run("the zero key and the largest key are keys like any other", () =>
-{
-    var arena = Arena.Create(1 << 16);
-    var table = NodeHashTable.Create(arena);
-    NodeHashTable.Set(ref table, 0, 5);
-    NodeHashTable.Set(ref table, ulong.MaxValue, 6);
-    Eq(5, NodeHashTable.NodeFromKey(table, 0), "key 0");
-    Eq(6, NodeHashTable.NodeFromKey(table, ulong.MaxValue), "the largest key");
-    Eq(5, NodeHashTable.Remove(ref table, 0), "Remove key 0");
-    Eq(0, NodeHashTable.NodeFromKey(table, 0), "key 0 after Remove");
-    Eq(6, NodeHashTable.NodeFromKey(table, ulong.MaxValue), "the largest key after key 0 went");
-    arena.Release();
-});
-
-Run("a node index of 0 or below is refused", () =>
-{
-    var arena = Arena.Create(1 << 16);
-    var table = NodeHashTable.Create(arena);
-    Throws<ArgumentOutOfRangeException>(() => NodeHashTable.Set(ref table, 1, 0), "node 0, the nil node");
-    Throws<ArgumentOutOfRangeException>(() => NodeHashTable.Set(ref table, 1, -1), "node -1");
-    Throws<ArgumentOutOfRangeException>(() => NodeHashTable.Create(arena, -1), "a negative count of keys");
-    Eq(0, table.Count, "Count");
-    arena.Release();
-});
-
-Run("keys that share a first slot are each found, and a removed one's tombstone is stepped past", () =>
-{
-    var arena = Arena.Create(1 << 16);
-    var table = NodeHashTable.Create(arena, 4);
-    Eq(16, table.Slots.Count, "slots for 4 keys");
-    ulong[] keys = KeysAtSlot(3, 16, 4);
-    for (int i = 0; i < 4; i++) NodeHashTable.Set(ref table, keys[i], i + 1);
-    for (int i = 0; i < 4; i++) Eq(i + 1, NodeHashTable.NodeFromKey(table, keys[i]), $"colliding key {i}");
-
-    Eq(2, NodeHashTable.Remove(ref table, keys[1]), "Remove the second");
-    Eq(1, table.Tombstones, "tombstones after a Remove");
-    Eq(0, NodeHashTable.NodeFromKey(table, keys[1]), "the removed key");
-    Eq(3, NodeHashTable.NodeFromKey(table, keys[2]), "the key after the tombstone");
-    Eq(4, NodeHashTable.NodeFromKey(table, keys[3]), "the last key");
-
-    NodeHashTable.Set(ref table, keys[3], 44);
-    Eq(1, table.Tombstones, "setting a key past the tombstone replaces it there, not in the tombstone");
-    Eq(44, NodeHashTable.NodeFromKey(table, keys[3]), "the last key, replaced");
-    Eq(3, table.Count, "Count");
-
-    ulong another = KeysAtSlot(3, 16, 5)[4];
-    NodeHashTable.Set(ref table, another, 5);
-    Eq(0, table.Tombstones, "a new key on the same probe reuses the tombstone");
-    Eq(5, NodeHashTable.NodeFromKey(table, another), "the new key");
-    Eq(4, table.Count, "Count");
-    arena.Release();
-});
-
-Run("a probe that starts at the last slot wraps to the first", () =>
-{
-    var arena = Arena.Create(1 << 16);
-    var table = NodeHashTable.Create(arena, 4);
-    ulong[] keys = KeysAtSlot(15, 16, 3);
-    for (int i = 0; i < 3; i++) NodeHashTable.Set(ref table, keys[i], i + 1);
-    NodeHashTable.Remove(ref table, keys[0]);
-    Eq(2, NodeHashTable.NodeFromKey(table, keys[1]), "the second, in slot 0");
-    Eq(3, NodeHashTable.NodeFromKey(table, keys[2]), "the third, in slot 1");
-    arena.Release();
-});
-
-Run("a table grows to twice its slots, keeps every key, and leaves the old slots on the arena", () =>
-{
-    var arena = Arena.Create(1 << 20);
-    var table = NodeHashTable.Create(arena);
-    int lastSlots = 0;
-    nuint pushed = 0;
-    for (int i = 1; i <= 1000; i++)
+    Eq(0, Hash.SlotFromKey(12345, 1), "a single slot");
+    Eq(0, Hash.SlotFromKey(ulong.MaxValue, 1), "a single slot, the largest key");
+    var used = new bool[64];
+    for (ulong key = 0; key < 64; key++)
     {
-        NodeHashTable.Set(ref table, (ulong)i * 7919, i);
-        if (table.Slots.Count != lastSlots)
-        {
-            True(lastSlots == 0 || table.Slots.Count == 2 * lastSlots, $"grew from {lastSlots} to {table.Slots.Count} slots");
-            pushed += (nuint)table.Slots.Count * 16;
-            lastSlots = table.Slots.Count;
-        }
-        True(table.Count * 2 <= table.Slots.Count, $"{table.Count} keys in {table.Slots.Count} slots");
+        int slot = Hash.SlotFromKey(key, 64);
+        True(slot >= 0 && slot < 64, $"key {key} at slot {slot}");
+        used[slot] = true;
     }
-    Eq(1000, table.Count, "Count");
-    Eq(2048, table.Slots.Count, "slots for 1000 keys");
-    Eq(pushed, arena.Pos, "bytes pushed: every array grown through, and nothing else");
-    True(arena.Pos < 2 * (nuint)table.Slots.Count * 16, "the old arrays together are smaller than the one in use");
-    for (int i = 1; i <= 1000; i++) Eq(i, NodeHashTable.NodeFromKey(table, (ulong)i * 7919), $"key {i}");
-    arena.Release();
-});
-
-Run("a table made for n keys holds n without pushing more", () =>
-{
-    var arena = Arena.Create(1 << 20);
-    var table = NodeHashTable.Create(arena, 1024);
-    nuint pos = arena.Pos;
-    for (int i = 1; i <= 1024; i++) NodeHashTable.Set(ref table, (ulong)i, i);
-    Eq(pos, arena.Pos, "Pos after 1024 keys");
-    Eq(2048, table.Slots.Count, "slots");
-    arena.Release();
-});
-
-Run("growth drops the tombstones", () =>
-{
-    var arena = Arena.Create(1 << 16);
-    var table = NodeHashTable.Create(arena, 4);
-    for (int i = 1; i <= 7; i++) NodeHashTable.Set(ref table, (ulong)i, i);
-    for (int i = 1; i <= 3; i++) NodeHashTable.Remove(ref table, (ulong)i);
-    Eq(3, table.Tombstones, "tombstones before growing");
-    int key = 1000, tombstonesBefore = 0;
-    while (table.Slots.Count == 16)
+    int distinct = 0;
+    foreach (bool u in used) if (u) distinct++;
+    True(distinct >= 40, $"keys 0..63 fill only {distinct} of 64 slots");
+    for (int bits = 0; bits <= 30; bits++)
     {
-        tombstonesBefore = table.Tombstones;
-        key += 1000;
-        NodeHashTable.Set(ref table, (ulong)key, key);
+        int slot = Hash.SlotFromKey(ulong.MaxValue, 1 << bits);
+        True(slot >= 0 && slot < 1 << bits, $"the largest key at slot {slot} of {1 << bits}");
     }
-    Eq(32, table.Slots.Count, "slots after growing");
-    True(tombstonesBefore > 0, "every tombstone was reused before the table grew, so this tests nothing");
-    Eq(0, table.Tombstones, "tombstones after growing");
-    for (int i = 4; i <= 7; i++) Eq(i, NodeHashTable.NodeFromKey(table, (ulong)i), $"key {i}");
-    for (int k = 2000; k <= key; k += 1000) Eq(k, NodeHashTable.NodeFromKey(table, (ulong)k), $"key {k}");
-    for (int i = 1; i <= 3; i++) Eq(0, NodeHashTable.NodeFromKey(table, (ulong)i), $"removed key {i}");
-    arena.Release();
 });
 
-Run("keys that come and go, a few at a time, rebuild in place: the table stops growing", () =>
+Run("empty heads hold no node: Find is null, Remove is false", () =>
 {
-    var arena = Arena.Create(1 << 16);
-    var table = NodeHashTable.Create(arena, 16);
-    nuint pos = arena.Pos;
-    int slots = table.Slots.Count;
-    var random = new Random(2);
-    var keys = new ulong[4];
-    for (int i = 0; i < 4; i++)
+    Entry?[] none = [];
+    True(Hash.Find<Entry>(none, 7) is null, "Find over no heads");
+    True(!Hash.Remove<Entry>(none, new Entry { Key = 7 }), "Remove over no heads");
+    var heads = new Entry?[16];
+    True(Hash.Find<Entry>(heads, 0) is null, "Find of key 0 over empty heads");
+    True(!Hash.Remove<Entry>(heads, new Entry { Key = 7 }), "Remove of a node never inserted");
+});
+
+Run("Insert, Find and Remove; key 0 and the largest key are keys like any other", () =>
+{
+    var heads = new Entry?[16];
+    var a = new Entry { Key = 10, Value = 1 };
+    var b = new Entry { Key = 0, Value = 2 };
+    var c = new Entry { Key = ulong.MaxValue, Value = 3 };
+    Hash.Insert<Entry>(heads, a);
+    Hash.Insert<Entry>(heads, b);
+    Hash.Insert<Entry>(heads, c);
+    True(Hash.Find<Entry>(heads, 10) == a, "key 10");
+    True(Hash.Find<Entry>(heads, 0) == b, "key 0");
+    True(Hash.Find<Entry>(heads, ulong.MaxValue) == c, "the largest key");
+    True(Hash.Find<Entry>(heads, 11) is null, "a key never inserted");
+    True(Hash.Remove<Entry>(heads, b), "Remove key 0");
+    True(b.HashNext is null, "a removed node kept its link");
+    True(Hash.Find<Entry>(heads, 0) is null, "key 0 after Remove");
+    True(!Hash.Remove<Entry>(heads, b), "Remove again");
+    True(Hash.Find<Entry>(heads, 10) == a && Hash.Find<Entry>(heads, ulong.MaxValue) == c, "the others after key 0 went");
+});
+
+Run("colliding keys share a chain, newest first, and each is found", () =>
+{
+    var heads = new Entry?[16];
+    ulong[] keys = KeysAtSlot(5, 16, 4);
+    foreach (ulong key in keys) Hash.Insert<Entry>(heads, new Entry { Key = key });
+    Eq($"{keys[3]},{keys[2]},{keys[1]},{keys[0]}", Chain(heads, 5), "the chain");
+    foreach (ulong key in keys) Eq(key, Hash.Find<Entry>(heads, key)?.Key ?? 0, $"key {key}");
+    for (int i = 0; i < 16; i++) if (i != 5) True(heads[i] is null, $"slot {i} is not empty");
+    ulong other = KeysAtSlot(5, 16, 5)[4];
+    True(Hash.Find<Entry>(heads, other) is null, "a key of the same chain never inserted");
+});
+
+Run("Remove unlinks the head, a middle and the last node of a chain", () =>
+{
+    var heads = new Entry?[16];
+    ulong[] keys = KeysAtSlot(9, 16, 5);
+    var nodes = new Entry[5];
+    for (int i = 0; i < 5; i++)
     {
-        keys[i] = (ulong)random.NextInt64();
-        NodeHashTable.Set(ref table, keys[i], i + 1);
+        nodes[i] = new Entry { Key = keys[i] };
+        Hash.Insert<Entry>(heads, nodes[i]);
     }
-    int rebuilds = 0;
+    // The chain is 4,3,2,1,0 by insertion order.
+    True(Hash.Remove<Entry>(heads, nodes[4]), "remove the head");
+    Eq($"{keys[3]},{keys[2]},{keys[1]},{keys[0]}", Chain(heads, 9), "after removing the head");
+    True(Hash.Remove<Entry>(heads, nodes[2]), "remove a middle node");
+    Eq($"{keys[3]},{keys[1]},{keys[0]}", Chain(heads, 9), "after removing a middle node");
+    True(Hash.Remove<Entry>(heads, nodes[0]), "remove the last node");
+    Eq($"{keys[3]},{keys[1]}", Chain(heads, 9), "after removing the last node");
+    foreach (int i in new[] { 4, 2, 0 })
+    {
+        True(nodes[i].HashNext is null, $"removed node {i} kept its link");
+        True(Hash.Find<Entry>(heads, keys[i]) is null, $"removed key {i} is found");
+        True(!Hash.Remove<Entry>(heads, nodes[i]), $"removed node {i} removed again");
+    }
+    True(Hash.Remove<Entry>(heads, nodes[3]) && Hash.Remove<Entry>(heads, nodes[1]), "remove the rest");
+    True(heads[9] is null, "the chain is not empty");
+});
+
+Run("a node is on its chain, an LRU list and a free list at once, through links of its own", () =>
+{
+    var heads = new Entry?[8];
+    Entry? first = null, last = null, free = null;
+    var a = new Entry { Key = 1 };
+    var b = new Entry { Key = 2 };
+    Hash.Insert<Entry>(heads, a);
+    Hash.Insert<Entry>(heads, b);
+    Dll.PushBack(ref first, ref last, a);
+    Dll.PushBack(ref first, ref last, b);
+    // Evict the least recently used: off the LRU, onto the free list, still found until it leaves its chain.
+    Entry evicted = first!;
+    Dll.Remove(ref first, ref last, evicted);
+    Sll.Push(ref free, evicted);
+    True(Hash.Find<Entry>(heads, evicted.Key) == evicted, "the evicted node left its chain with the LRU");
+    True(Hash.Remove<Entry>(heads, evicted), "remove the evicted node from its chain");
+    True(Hash.Find<Entry>(heads, 1) is null && Hash.Find<Entry>(heads, 2) == b, "the chains after eviction");
+    True(first == b && last == b && free == evicted, "the lists after eviction");
+});
+
+Run("100 000 random inserts, finds and removes agree with a Dictionary", () =>
+{
+    var heads = new Entry?[256];
+    var model = new Dictionary<ulong, Entry>();
+    var rng = new Random(164);
+    Entry? free = null;
     for (int step = 0; step < 100_000; step++)
     {
-        int oldest = step % 4;
-        Eq(oldest + 1, NodeHashTable.Remove(ref table, keys[oldest]), $"Remove the oldest at step {step}");
-        keys[oldest] = (ulong)random.NextInt64();
-        int tombstones = table.Tombstones;
-        NodeHashTable.Set(ref table, keys[oldest], oldest + 1);
-        if (table.Tombstones < tombstones - 1) rebuilds++; // reusing a tombstone takes one away; a rebuild, all
-    }
-    Eq(4, table.Count, "Count");
-    Eq(pos, arena.Pos, "Pos: nothing pushed after Create");
-    Eq(slots, table.Slots.Count, "slots");
-    True(rebuilds > 1000, $"only {rebuilds} rebuilds in place");
-    for (int i = 0; i < 4; i++) Eq(i + 1, NodeHashTable.NodeFromKey(table, keys[i]), $"key {i}");
-    arena.Release();
-});
-
-Run("a table on a scratch arena rebuilds in place without popping its own slots", () =>
-{
-    using var scratch = Scratch.Begin();
-    var table = NodeHashTable.Create(scratch.Arena, 8);
-    nuint pos = scratch.Arena.Pos;
-    var random = new Random(3);
-    var keys = new ulong[2];
-    int rebuilds = 0;
-    for (int step = 0; step < 1000; step++)
-    {
-        int i = step % 2;
-        if (step >= 2) NodeHashTable.Remove(ref table, keys[i]);
-        keys[i] = (ulong)random.NextInt64();
-        int tombstones = table.Tombstones;
-        NodeHashTable.Set(ref table, keys[i], step + 1);
-        if (table.Tombstones < tombstones - 1) rebuilds++;
-    }
-    True(rebuilds > 0, "no rebuild in place");
-    Eq(pos, scratch.Arena.Pos, "Pos of the scratch arena");
-    Eq(2, table.Count, "Count");
-    Eq(999, NodeHashTable.NodeFromKey(table, keys[0]), "the last key but one");
-    Eq(1000, NodeHashTable.NodeFromKey(table, keys[1]), "the last key");
-});
-
-Run("100,000 random steps agree with a dictionary", () =>
-{
-    var arena = Arena.Create(1 << 22);
-    var table = NodeHashTable.Create(arena);
-    var model = new Dictionary<ulong, int>();
-    var random = new Random(144);
-    for (int step = 0; step < 100_000; step++)
-    {
-        // Keys from a small range, so they are set, found and removed again;
-        // half of them packed pairs that differ only in their high bits.
-        ulong key = random.Next(2) == 0 ? (ulong)random.Next(600) : (ulong)random.Next(300) << 40 | 5;
-        int op = random.Next(10);
-        if (op < 4)
+        // Keys from a small range collide and come back; a few from the whole range test spread.
+        ulong key = rng.Next(8) == 0 ? (ulong)rng.NextInt64() * 3 : (ulong)rng.Next(2048);
+        Entry? found = Hash.Find<Entry>(heads, key);
+        model.TryGetValue(key, out Entry? expected);
+        if (found != expected) throw new Exception($"step {step}: key {key} found {found?.Key} but the model has {expected?.Key}");
+        if (found is null)
         {
-            int node = random.Next(1, int.MaxValue);
-            NodeHashTable.Set(ref table, key, node);
+            Entry node = Sll.NodeFromFreeList(ref free);
+            node.Key = key;
+            node.Value = step;
+            Hash.Insert<Entry>(heads, node);
             model[key] = node;
         }
-        else if (op < 7)
+        else if (rng.Next(3) != 0)
         {
-            int expected = model.Remove(key, out int node) ? node : 0;
-            Eq(expected, NodeHashTable.Remove(ref table, key), $"Remove {key} at step {step}");
+            if (!Hash.Remove<Entry>(heads, found)) throw new Exception($"step {step}: key {key} not removed");
+            model.Remove(key);
+            Sll.Push(ref free, found);
         }
-        else
-        {
-            Eq(model.GetValueOrDefault(key), NodeHashTable.NodeFromKey(table, key), $"key {key} at step {step}");
-        }
-        if (table.Count != model.Count) throw new Exception($"Count at step {step}: expected {model.Count} but got {table.Count}");
-        if ((table.Count + table.Tombstones) * 2 > table.Slots.Count) throw new Exception($"more than half the slots used at step {step}");
     }
-    foreach (var (key, node) in model) Eq(node, NodeHashTable.NodeFromKey(table, key), $"key {key} at the end");
-    arena.Release();
+    int onChains = 0;
+    foreach (Entry? head in heads)
+        for (Entry? e = head; e is not null; e = e.HashNext)
+        {
+            onChains++;
+            True(model.TryGetValue(e.Key, out Entry? m) && m == e, $"key {e.Key} is on a chain but not in the model");
+            Eq(Hash.SlotFromKey(e.Key, heads.Length), Array.IndexOf(heads, head), $"key {e.Key}'s chain");
+        }
+    Eq(model.Count, onChains, "nodes on the chains");
 });
 
-Run("steady use, rebuilds in place included, allocates no managed memory", () =>
+Run("steady find, insert and remove allocate no managed memory", () =>
 {
-    var arena = Arena.Create(1 << 16);
-    var table = NodeHashTable.Create(arena, 64);
-    var random = new Random(4);
-    var keys = new ulong[32];
-    int step = 0, found = 0, rebuilds = 0;
+    var heads = new Entry?[64];
+    Entry? free = null, first = null, last = null;
+    for (int i = 0; i < 64; i++) Sll.Push(ref free, new Entry());
+    int live = 0, hits = 0, evictions = 0;
+    ulong round = 0;
 
+    // A cache of at most 48 nodes: find a key, insert it when missed, evict the oldest past 48.
     void Work()
     {
-        for (int i = 0; i < 1000; i++, step++)
+        for (int i = 0; i < 1000; i++)
         {
-            int k = step % keys.Length;
-            if (step >= keys.Length) NodeHashTable.Remove(ref table, keys[k]);
-            keys[k] = (ulong)random.NextInt64();
-            int tombstones = table.Tombstones;
-            NodeHashTable.Set(ref table, keys[k], k + 1);
-            if (table.Tombstones < tombstones - 1) rebuilds++;
-            if (NodeHashTable.NodeFromKey(table, keys[k]) == k + 1) found++;
+            // 40 keys a round, new each round: the first finds of a round miss and evict, the rest hit.
+            ulong key = (ulong)(i % 40) * 0x1_0000_0001UL + round;
+            if (Hash.Find<Entry>(heads, key) is not null)
+            {
+                hits++;
+                continue;
+            }
+            Entry node = Sll.NodeFromFreeList(ref free);
+            node.Key = key;
+            Hash.Insert<Entry>(heads, node);
+            Dll.PushBack(ref first, ref last, node);
+            if (++live > 48)
+            {
+                Entry old = first!;
+                Dll.Remove(ref first, ref last, old);
+                Hash.Remove<Entry>(heads, old);
+                Sll.Push(ref free, old);
+                live--;
+                evictions++;
+            }
         }
+        round++;
     }
 
-    Work(); // the first run makes the thread's scratch arenas and JITs the code
-    nuint pos = arena.Pos;
-    rebuilds = 0;
+    Work(); // the first run JITs the code
     long before = GC.GetAllocatedBytesForCurrentThread();
     for (int i = 0; i < 10; i++) Work();
-    long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-    Eq(0L, allocated, "bytes allocated");
-    True(rebuilds > 0, "no rebuild in place while measured");
-    Eq(pos, arena.Pos, "Pos");
-    Eq(11_000, found, "keys found just after they were set");
-    arena.Release();
+    Eq(0L, GC.GetAllocatedBytesForCurrentThread() - before, "bytes allocated");
+    True(hits > 0 && evictions > 0, $"{hits} hits and {evictions} evictions");
 });
 
 // ---- No garbage -------------------------------------------------------------
@@ -995,12 +899,12 @@ Run("pushes, slices, pops, scratch scopes and list operations allocate no manage
 Console.WriteLine("ShelfPacker");
 
 // Takes every cell the packer evicted out of cellOf, checking each owner had one.
-void Forget(ShelfPacker packer, int[] cellOf)
+void Forget(ShelfPacker packer, ShelfCell?[] cellOf)
 {
     foreach (int owner in packer.Evicted())
     {
-        True(cellOf[owner] != 0, $"owner {owner} evicted twice, or never held a cell");
-        cellOf[owner] = 0;
+        True(cellOf[owner] is not null, $"owner {owner} evicted twice, or never held a cell");
+        cellOf[owner] = null;
     }
 }
 
@@ -1011,6 +915,10 @@ string EvictedList(ShelfPacker packer)
     Array.Sort(owners);
     return string.Join(",", owners);
 }
+
+// A cell as a value, to compare: where it is, its size and its owner.
+(int X, int Y, int Width, int Height, int Owner) At(ShelfCell? cell)
+    => cell is null ? default : (cell.X, cell.Y, cell.Width, cell.Height, cell.Owner);
 
 Run("cell classes: steps of 4 to 32, of 8 to 64, of 16 to 128, of 32 to 255", () =>
 {
@@ -1032,20 +940,18 @@ Run("cell classes: steps of 4 to 32, of 8 to 64, of 16 to 128, of 32 to 255", ()
 Run("packing: a class's cells side by side on a shelf, a new shelf below when it is full", () =>
 {
     var packer = ShelfPacker.Create(64, 64);
-    var at = new List<ShelfCell>();
+    var at = new List<(int, int, int, int, int)>();
     for (int i = 1; i <= 6; i++)
     {
-        int cell = packer.CellFromSize(10, 9, i);
-        True(cell != 0, $"no cell for owner {i}");
+        ShelfCell? cell = packer.CellFromSize(10, 9, i);
+        True(cell is not null, $"no cell for owner {i}");
         Eq(0, packer.Evicted().Length, "evicted with room on the page");
-        at.Add(packer.Cell(cell));
+        at.Add(At(cell));
     }
-    for (int i = 0; i < 5; i++) Eq(new ShelfCell(i * 12, 0, 12, 12, i + 1), at[i], $"cell {i}");
-    Eq(new ShelfCell(0, 12, 12, 12, 6), at[5], "the sixth cell, on a second shelf (64 / 12 = 5 across)");
-    int small = packer.CellFromSize(3, 4, 7);
-    Eq(new ShelfCell(0, 24, 4, 4, 7), packer.Cell(small), "another class's cell, on a shelf of its own");
-    int wide = packer.CellFromSize(64, 4, 8);
-    Eq(new ShelfCell(0, 28, 64, 4, 8), packer.Cell(wide), "a cell the page's width");
+    for (int i = 0; i < 5; i++) Eq((i * 12, 0, 12, 12, i + 1), at[i], $"cell {i}");
+    Eq((0, 12, 12, 12, 6), at[5], "the sixth cell, on a second shelf (64 / 12 = 5 across)");
+    Eq((0, 24, 4, 4, 7), At(packer.CellFromSize(3, 4, 7)), "another class's cell, on a shelf of its own");
+    Eq((0, 28, 64, 4, 8), At(packer.CellFromSize(64, 4, 8)), "a cell the page's width");
     packer.Release();
 });
 
@@ -1055,32 +961,32 @@ Run("Holds: sides over 255, or a class larger than the page, are not packed", ()
     True(packer.Holds(255, 96), "255 by 96 on a page of 300 by 100");
     True(!packer.Holds(256, 10), "a side of 256");
     True(!packer.Holds(10, 99), "99 rounds up to 112, taller than the page");
-    Eq(0, packer.CellFromSize(256, 10, 1), "a cell for a side of 256");
-    Eq(0, packer.CellFromSize(10, 99, 1), "a cell taller than the page");
-    True(packer.CellFromSize(255, 96, 1) != 0, "no cell for the largest size the page holds");
+    True(packer.CellFromSize(256, 10, 1) is null, "a cell for a side of 256");
+    True(packer.CellFromSize(10, 99, 1) is null, "a cell taller than the page");
+    True(packer.CellFromSize(255, 96, 1) is not null, "no cell for the largest size the page holds");
     packer.Release();
 });
 
 Run("LRU: the class's least recently touched cell is evicted, and its owner reported", () =>
 {
     var packer = ShelfPacker.Create(24, 12); // one shelf of two 12 by 12 cells
-    int a = packer.CellFromSize(12, 12, 1);
-    int b = packer.CellFromSize(12, 12, 2);
+    ShelfCell? a = packer.CellFromSize(12, 12, 1);
+    ShelfCell? b = packer.CellFromSize(12, 12, 2);
     packer.Advance();
     packer.Touch(a);
-    int c = packer.CellFromSize(12, 12, 3);
-    Eq(b, c, "the cell evicted (b was touched less recently than a)");
+    ShelfCell? c = packer.CellFromSize(12, 12, 3);
+    True(b == c, "the cell evicted is b, touched less recently than a");
     Eq("2", EvictedList(packer), "evicted owners");
-    Eq(3, packer.Cell(c).Owner, "the cell's new owner");
-    Eq(1, packer.Cell(a).Owner, "a's owner");
+    Eq(3, c!.Owner, "the cell's new owner");
+    Eq(1, a!.Owner, "a's owner");
 
-    Eq(0, packer.CellFromSize(12, 12, 4), "a cell while every cell was touched since Advance");
+    True(packer.CellFromSize(12, 12, 4) is null, "a cell while every cell was touched since Advance");
     Eq(0, packer.Evicted().Length, "evicted when no cell could be taken");
-    Eq(1, packer.Cell(a).Owner, "a, touched since Advance, kept its owner");
+    Eq(1, a.Owner, "a, touched since Advance, kept its owner");
 
     packer.Advance();
-    int d = packer.CellFromSize(12, 12, 4);
-    Eq(a, d, "after Advance, the oldest cell (a, touched before c was taken)");
+    ShelfCell? d = packer.CellFromSize(12, 12, 4);
+    True(a == d, "after Advance, the oldest cell (a, touched before c was taken)");
     Eq("1", EvictedList(packer), "evicted owners");
     packer.Release();
 });
@@ -1088,7 +994,7 @@ Run("LRU: the class's least recently touched cell is evicted, and its owner repo
 Run("Touch moves a cell to the end of its class's order, once per Advance", () =>
 {
     var packer = ShelfPacker.Create(48, 12); // four 12 by 12 cells
-    var cells = new int[5];
+    var cells = new ShelfCell?[5];
     for (int i = 1; i <= 4; i++) cells[i] = packer.CellFromSize(12, 12, i);
     packer.Advance();
     packer.Touch(cells[2]);
@@ -1108,27 +1014,28 @@ Run("Touch moves a cell to the end of its class's order, once per Advance", () =
 Run("a freed cell is reused before anything else, and nothing is evicted for it", () =>
 {
     var packer = ShelfPacker.Create(36, 12); // three 12 by 12 cells
-    int a = packer.CellFromSize(12, 12, 1);
-    int b = packer.CellFromSize(12, 12, 2);
-    int c = packer.CellFromSize(12, 12, 3);
-    var place = packer.Cell(b);
+    ShelfCell a = packer.CellFromSize(12, 12, 1)!;
+    ShelfCell b = packer.CellFromSize(12, 12, 2)!;
+    ShelfCell c = packer.CellFromSize(12, 12, 3)!;
+    var place = At(b);
     packer.Free(b);
-    Eq(0, packer.Cell(b).Owner, "a freed cell's owner");
+    Eq(0, b.Owner, "a freed cell's owner");
     packer.Free(b); // freeing it again does nothing
-    packer.Free(0);
+    packer.Free(null);
     packer.Touch(b); // touching a free cell does nothing
+    packer.Touch(null);
     packer.Advance();
-    int again = packer.CellFromSize(11, 12, 4);
-    Eq(b, again, "the cell handed out after a free");
-    Eq(place with { Owner = 4 }, packer.Cell(again), "its place and size");
+    ShelfCell? again = packer.CellFromSize(11, 12, 4);
+    True(b == again, "the cell handed out after a free is b's");
+    Eq(place with { Owner = 4 }, At(again), "its place and size");
     Eq(0, packer.Evicted().Length, "evicted for a freed cell");
-    Eq(1, packer.Cell(a).Owner, "a's owner");
-    Eq(3, packer.Cell(c).Owner, "c's owner");
+    Eq(1, a.Owner, "a's owner");
+    Eq(3, c.Owner, "c's owner");
 
     // A cell freed and taken again is in use: the next eviction can take it.
     packer.Free(a);
-    int d = packer.CellFromSize(12, 12, 5);
-    Eq(a, d, "a's cell, freed and taken again");
+    ShelfCell? d = packer.CellFromSize(12, 12, 5);
+    True(a == d, "a's cell, freed and taken again");
     packer.Advance();
     packer.Touch(c);
     packer.Touch(again);
@@ -1142,24 +1049,24 @@ Run("a freed cell is reused before anything else, and nothing is evicted for it"
 Run("shelves change class: the oldest shelf is emptied and given to another class", () =>
 {
     var packer = ShelfPacker.Create(24, 24); // two shelves of two 12 by 12 cells fill it
-    var cellOf = new int[10];
+    var cellOf = new ShelfCell?[10];
     for (int i = 1; i <= 4; i++) cellOf[i] = packer.CellFromSize(12, 12, i);
-    Eq(12, packer.Cell(cellOf[3]).Y, "the second shelf");
+    Eq(12, cellOf[3]!.Y, "the second shelf");
     packer.Advance();
     packer.Touch(cellOf[4]); // the second shelf is newer
 
     // No room and no cell of the class: the first shelf (owners 1 and 2) goes.
-    int small = packer.CellFromSize(4, 4, 5);
-    Eq(new ShelfCell(0, 0, 4, 4, 5), packer.Cell(small), "the small cell, at the top of the emptied shelf");
+    ShelfCell? small = packer.CellFromSize(4, 4, 5);
+    Eq((0, 0, 4, 4, 5), At(small), "the small cell, at the top of the emptied shelf");
     Eq("1,2", EvictedList(packer), "the emptied shelf's owners");
     Forget(packer, cellOf);
     cellOf[5] = small;
-    Eq(0, cellOf[1] + cellOf[2], "cells of owners 1 and 2");
+    True(cellOf[1] is null && cellOf[2] is null, "cells of owners 1 and 2 forgotten");
 
     // The rest of the emptied shelf, 8 px, is room: another 4 by 4 shelf fits below.
-    int other = packer.CellFromSize(4, 8, 6);
-    Eq(new ShelfCell(0, 4, 4, 8, 6), packer.Cell(other), "a class of 4 by 8, in the room left");
+    Eq((0, 4, 4, 8, 6), At(packer.CellFromSize(4, 8, 6)), "a class of 4 by 8, in the room left");
     Eq(0, packer.Evicted().Length, "evicted while there was room");
+    Eq(5, small!.Owner, "the small cell's owner");
     packer.Release();
 });
 
@@ -1168,44 +1075,66 @@ Run("shelves change class: room is joined until it is tall enough", () =>
     var packer = ShelfPacker.Create(24, 24);
     for (int i = 1; i <= 4; i++) packer.CellFromSize(12, 12, i);
     packer.Advance();
-    int tall = packer.CellFromSize(20, 20, 9); // 20 tall: one 12 px shelf is not enough
-    Eq(new ShelfCell(0, 0, 20, 20, 9), packer.Cell(tall), "the tall cell, over both shelves");
+    ShelfCell? tall = packer.CellFromSize(20, 20, 9); // 20 tall: one 12 px shelf is not enough
+    Eq((0, 0, 20, 20, 9), At(tall), "the tall cell, over both shelves");
     Eq("1,2,3,4", EvictedList(packer), "both shelves' owners");
-    int small = packer.CellFromSize(4, 4, 10);
-    Eq(new ShelfCell(0, 20, 4, 4, 10), packer.Cell(small), "a small cell in the 4 px of room below");
+    Eq((0, 20, 4, 4, 10), At(packer.CellFromSize(4, 4, 10)), "a small cell in the 4 px of room below");
     packer.Release();
 });
 
-Run("a shelf touched since Advance is never emptied: 0, then Advance, then a cell", () =>
+Run("a shelf touched since Advance is never emptied: null, then Advance, then a cell", () =>
 {
     var packer = ShelfPacker.Create(24, 24);
     for (int i = 1; i <= 4; i++) packer.CellFromSize(12, 12, i);
-    Eq(0, packer.CellFromSize(4, 4, 5), "a cell while every shelf was touched since Advance");
+    True(packer.CellFromSize(4, 4, 5) is null, "a cell while every shelf was touched since Advance");
     Eq(0, packer.Evicted().Length, "evicted");
     packer.Advance();
-    True(packer.CellFromSize(4, 4, 5) != 0, "no cell after Advance");
+    True(packer.CellFromSize(4, 4, 5) is not null, "no cell after Advance");
     packer.Release();
 });
 
-Run("the zero packer holds nothing, and every ask is total", () =>
+Run("a released packer and a page of 0 by 0 hold nothing, and every ask is total", () =>
 {
-    ShelfPacker zero = default;
-    True(!zero.Holds(4, 4), "the zero packer holds a 4 by 4 cell");
-    Eq(0, zero.CellFromSize(4, 4, 1), "a cell from the zero packer");
-    Eq(0, zero.Evicted().Length, "evicted");
-    Eq(default, zero.Cell(1), "cell 1");
-    zero.Touch(1);
-    zero.Free(1);
-    zero.Advance();
-    zero.Release();
+    var packer = ShelfPacker.Create(24, 24);
+    ShelfCell kept = packer.CellFromSize(12, 12, 1)!;
+    packer.Release();
+    True(!packer.Holds(4, 4), "a released packer holds a 4 by 4 cell");
+    True(packer.CellFromSize(4, 4, 1) is null, "a cell from a released packer");
+    Eq(0, packer.Evicted().Length, "evicted");
+    packer.Touch(kept); // a cell kept past Release does nothing
+    packer.Free(kept);
+    packer.Advance();
+    packer.Release(); // again: nothing
 
     var empty = ShelfPacker.Create(0, 0);
-    Eq(0, empty.CellFromSize(0, 0, 1), "a cell from a page of 0 by 0");
-    Eq(default, empty.Cell(0), "cell 0");
-    Eq(default, empty.Cell(12345), "a cell never handed out");
-    empty.Touch(12345);
-    empty.Free(-1);
+    True(empty.CellFromSize(0, 0, 1) is null, "a cell from a page of 0 by 0");
+    empty.Touch(null);
+    empty.Free(null);
     empty.Release();
+});
+
+Run("a cell of another packer does nothing when touched or freed", () =>
+{
+    var one = ShelfPacker.Create(24, 12);
+    var other = ShelfPacker.Create(24, 12);
+    ShelfCell a = one.CellFromSize(12, 12, 1)!;
+    ShelfCell b = other.CellFromSize(12, 12, 2)!;
+    other.Free(a);
+    Eq(1, a.Owner, "a's owner, freed through another packer");
+    one.Advance();
+    other.Touch(a);
+    // a was not touched by its own packer since Advance, so a full class takes it first.
+    one.CellFromSize(12, 12, 3);
+    True(one.CellFromSize(12, 12, 4) is not null, "the class's oldest cell");
+    Eq("1", EvictedList(one), "a, never touched through its own packer, evicted");
+    Eq(2, b.Owner, "b's owner");
+    // The other packer's lists are as they were: its oldest cell, b, is taken alone.
+    other.Advance();
+    other.CellFromSize(12, 12, 5);
+    other.CellFromSize(12, 12, 6);
+    Eq("2", EvictedList(other), "the other packer's oldest cell");
+    one.Release();
+    other.Release();
 });
 
 Run("a long random sequence never hands out overlapping cells, and reports every eviction", () =>
@@ -1213,7 +1142,7 @@ Run("a long random sequence never hands out overlapping cells, and reports every
     const int Owners = 400, Width = 256, Height = 384, Steps = 40_000;
     var rng = new Random(144);
     var packer = ShelfPacker.Create(Width, Height);
-    var cellOf = new int[Owners + 1];
+    var cellOf = new ShelfCell?[Owners + 1];
     var touchedAt = new ulong[Owners + 1]; // the mark each owner's cell was last touched at
     ulong mark = 0;
     int evictions = 0, flushes = 0, frees = 0, hits = 0;
@@ -1222,18 +1151,18 @@ Run("a long random sequence never hands out overlapping cells, and reports every
     {
         if (step % 25 == 0) { packer.Advance(); mark++; }
         int owner = rng.Next(1, Owners + 1);
-        if (cellOf[owner] != 0)
+        if (cellOf[owner] is ShelfCell held)
         {
-            Eq(owner, packer.Cell(cellOf[owner]).Owner, "a live owner's cell's owner");
+            Eq(owner, held.Owner, "a live owner's cell's owner");
             if (rng.Next(4) == 0)
             {
-                packer.Free(cellOf[owner]);
-                cellOf[owner] = 0;
+                packer.Free(held);
+                cellOf[owner] = null;
                 frees++;
             }
             else
             {
-                packer.Touch(cellOf[owner]);
+                packer.Touch(held);
                 touchedAt[owner] = mark;
                 hits++;
             }
@@ -1246,11 +1175,11 @@ Run("a long random sequence never hands out overlapping cells, and reports every
         int w = any ? rng.Next(0, 90) : rng.Next(0, 17);
         int h = any ? rng.Next(0, 90) : rng.Next(10, 23);
         if (rng.Next(50) == 0) w = 256;
-        int cell = packer.CellFromSize(w, h, owner);
+        ShelfCell? cell = packer.CellFromSize(w, h, owner);
         foreach (int e in packer.Evicted()) True(touchedAt[e] != mark, $"owner {e}, touched since Advance, evicted");
         evictions += packer.Evicted().Length;
         Forget(packer, cellOf);
-        if (cell == 0 && packer.Holds(w, h))
+        if (cell is null && packer.Holds(w, h))
         {
             packer.Advance();
             mark++;
@@ -1258,22 +1187,23 @@ Run("a long random sequence never hands out overlapping cells, and reports every
             cell = packer.CellFromSize(w, h, owner);
             evictions += packer.Evicted().Length;
             Forget(packer, cellOf);
-            True(cell != 0, $"no cell for {w} by {h} after Advance");
+            True(cell is not null, $"no cell for {w} by {h} after Advance");
         }
-        if (cell == 0)
+        if (cell is null)
         {
             True(!packer.Holds(w, h), $"no cell for {w} by {h}, which the page holds");
             continue;
         }
 
-        ShelfCell c = packer.Cell(cell);
+        var c = At(cell);
+        Eq(owner, c.Owner, "the new cell's owner");
         True(c.Width >= w && c.Height >= h, $"a cell of {c.Width} by {c.Height} for {w} by {h}");
         True(c.X >= 0 && c.Y >= 0 && c.X + c.Width <= Width && c.Y + c.Height <= Height, $"a cell off the page: {c}");
         for (int other = 1; other <= Owners; other++)
         {
-            if (cellOf[other] == 0) continue;
-            True(cellOf[other] != cell, $"owner {other}'s cell handed to {owner} without an eviction");
-            ShelfCell o = packer.Cell(cellOf[other]);
+            if (cellOf[other] is not ShelfCell live) continue;
+            True(live != cell, $"owner {other}'s cell handed to {owner} without an eviction");
+            var o = At(live);
             Eq(other, o.Owner, "a live owner's cell's owner");
             bool apart = c.X + c.Width <= o.X || o.X + o.Width <= c.X || c.Y + c.Height <= o.Y || o.Y + o.Height <= c.Y;
             True(apart, $"{c} overlaps {o}");
@@ -1290,7 +1220,7 @@ Run("a long random sequence never hands out overlapping cells, and reports every
 Run("steady use (cells taken, evicted, touched, freed) allocates no managed memory", () =>
 {
     var packer = ShelfPacker.Create(256, 128);
-    var cellOf = new int[2001];
+    var cellOf = new ShelfCell?[2001];
     uint seed = 1;
     int Next(int n) { seed = seed * 1664525 + 1013904223; return (int)((seed >> 8) % (uint)n); }
 
@@ -1300,28 +1230,34 @@ Run("steady use (cells taken, evicted, touched, freed) allocates no managed memo
         {
             if (i % 50 == 0) packer.Advance();
             int owner = 1 + Next(2000);
-            if (cellOf[owner] != 0)
+            if (cellOf[owner] is ShelfCell held)
             {
-                if (Next(6) == 0) { packer.Free(cellOf[owner]); cellOf[owner] = 0; }
-                else packer.Touch(cellOf[owner]);
+                if (Next(6) == 0) { packer.Free(held); cellOf[owner] = null; }
+                else packer.Touch(held);
                 continue;
             }
             int w = Next(40), h = 4 + Next(40);
-            int cell = packer.CellFromSize(w, h, owner);
-            foreach (int e in packer.Evicted()) cellOf[e] = 0;
-            if (cell == 0)
+            ShelfCell? cell = packer.CellFromSize(w, h, owner);
+            foreach (int e in packer.Evicted()) cellOf[e] = null;
+            if (cell is null)
             {
                 packer.Advance();
                 cell = packer.CellFromSize(w, h, owner);
-                foreach (int e in packer.Evicted()) cellOf[e] = 0;
+                foreach (int e in packer.Evicted()) cellOf[e] = null;
             }
             cellOf[owner] = cell;
         }
     }
 
-    Work(); // JITs the code and fills the page
+    // A node is made only when its free list is empty: when more cells are on
+    // the page at once than ever before. Every cell is at least 4 by 4, so a
+    // page filled with 4 by 4 cells has made every cell node it can ever need.
+    // Owner 0: evicting them reports nothing.
+    while (packer.CellFromSize(4, 4, 0) is not null) { }
+    packer.Advance();
+    Work(); // JITs the code
     long before = GC.GetAllocatedBytesForCurrentThread();
-    for (int i = 0; i < 10; i++) Work();
+    for (int i = 0; i < 300; i++) Work();
     Eq(0L, GC.GetAllocatedBytesForCurrentThread() - before, "bytes allocated");
     packer.Release();
 });
@@ -1349,6 +1285,16 @@ sealed class Box : IDllClassNode<Box>
 {
     public Box? Next { get; set; }
     public Box? Prev { get; set; }
+    public int Value;
+}
+
+/// <summary>A class node found by key, as a cache's node declares itself: on a hash chain, an LRU list and a free list through links of its own.</summary>
+sealed class Entry : IDllClassNode<Entry>, IHashClassNode<Entry>
+{
+    public Entry? Next { get; set; }
+    public Entry? Prev { get; set; }
+    public Entry? HashNext { get; set; }
+    public ulong Key { get; set; }
     public int Value;
 }
 

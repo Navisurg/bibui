@@ -10,7 +10,7 @@ result.
 
 | Route | Package | Native AOT |
 |---|---|---|
-| Wayland + GL renderer | `Bibui.App.Wayland` (or `Bibui.Platform.Wayland` + `Bibui.Gl` + `Bibui.Raster.Gl`) | **Yes.** Tested in CI with warnings as errors |
+| Wayland + GL renderer | `Bibui.App.Wayland` (or `Bibui.Platform.Wayland` + `Bibui.Gl`) | **Yes.** Tested in CI with warnings as errors |
 | Silk + Skia, Silk + managed | `Bibui.App.SilkSkiaGl`, `SilkSkiaCpu`, `SilkManaged` | **No, JIT only for now** |
 | Browser + managed raster | `Bibui.Platform.Browser` + `Bibui.Raster.Managed.Backend` | Not Native AOT: WebAssembly, interpreted or ahead-of-time compiled ([bibui in the browser](browser.md)) |
 

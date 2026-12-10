@@ -8,7 +8,8 @@ namespace BibuiBench;
 /// time per frame, and reading the framebuffer back. Written from
 /// <c>GL/glcorearb.h</c>; the queries are GL 3.3 core (ARB_timer_query) on the
 /// desktop contexts, and <c>EXT_disjoint_timer_query</c> on OpenGL ES 3.0
-/// (Mesa has it), whose 64-bit result is the EXT name. Zero is valid: with no
+/// (Mesa has it), whose 64-bit result is the EXT name: which one is asked of
+/// GL (<c>GL_VERSION</c>), as the GL renderer asks it. Zero is valid: with no
 /// loader, or a context without timer queries, nothing is timed and every GPU
 /// time reads 0.
 ///
@@ -46,7 +47,13 @@ internal unsafe struct BenchGl : IDisposable
         fixed (byte* n = "glDeleteQueries\0"u8) gl._deleteQueries = (delegate* unmanaged<int, uint*, void>)load(n);
         fixed (byte* n = "glBeginQuery\0"u8) gl._beginQuery = (delegate* unmanaged<uint, uint, void>)load(n);
         fixed (byte* n = "glEndQuery\0"u8) gl._endQuery = (delegate* unmanaged<uint, void>)load(n);
-        if (target.Kind == GlContextKind.Gles30Srgb)
+        byte* version = null;
+        fixed (byte* n = "glGetString\0"u8)
+        {
+            var getString = (delegate* unmanaged<uint, byte*>)load(n);
+            if (getString != null) version = getString(GlFunctions.GL_VERSION);
+        }
+        if (version != null && GlFunctions.EsFromVersion(System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpanFromNullTerminated(version)))
             fixed (byte* n = "glGetQueryObjectui64vEXT\0"u8) gl._queryU64 = (delegate* unmanaged<uint, uint, ulong*, void>)load(n);
         else
             fixed (byte* n = "glGetQueryObjectui64v\0"u8) gl._queryU64 = (delegate* unmanaged<uint, uint, ulong*, void>)load(n);

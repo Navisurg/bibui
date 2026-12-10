@@ -1,7 +1,8 @@
+// The managed renderer is named here on purpose: GL draws into the window, not into memory, so the test server's screenshots are drawn by a managed renderer, obsolete (#164), until a GL readback replaces it.
+#pragma warning disable CS0618
 using Bibui.Core.Draw;
 using Bibui.Gl;
 using Bibui.Platform.Wayland;
-using Bibui.Raster.Gl;
 using Bibui.Raster.Managed.Backend;
 using Bibui.Core.Runtime;
 using Bibui.Core.Runtime.Platform;
@@ -9,7 +10,7 @@ using Bibui.Text;
 
 namespace Bibui.App;
 
-// A native Wayland window on OpenGL ES 3.0 with an sRGB surface, drawn on the GPU by the GL renderer.
+// A native Wayland window on OpenGL ES 3.0, drawn on the GPU by the GL renderer.
 public sealed partial class BibuiApp
 {
     // On Linux, the system's colour emoji font is fontconfig's.
@@ -23,7 +24,7 @@ public sealed partial class BibuiApp
     {
         var opened = WaylandWindow.Open(window, new WaylandHostOptions
         {
-            AppId = options.AppId, MinWidth = options.MinWidth, MinHeight = options.MinHeight, Gl = GlContextKind.Gles30Srgb,
+            AppId = options.AppId, MinWidth = options.MinWidth, MinHeight = options.MinHeight,
         });
         runtime.OS = opened.OS;
         return opened;

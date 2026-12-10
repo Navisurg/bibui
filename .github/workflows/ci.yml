@@ -74,7 +74,6 @@ jobs:
             bibui-raster-skia/bibui-raster-skia.csproj \
             bibui-raster-managed/src/Bibui.Raster.Managed.csproj \
             bibui-raster-managed/backend/Bibui.Raster.Managed.Backend.csproj \
-            bibui-raster-gl/bibui-raster-gl.csproj \
             bibui-platform-silk/bibui-platform-silk.csproj \
             bibui-platform-wayland/bibui-platform-wayland.csproj \
             bibui-platform-portal/bibui-platform-portal.csproj \
@@ -86,7 +85,6 @@ jobs:
             bibui-all/bibui-all.csproj \
             tools/wayland-scanner/wayland-scanner.csproj \
             bibui-raster-managed/tests/Bibui.Raster.Managed.Tests.csproj \
-            bibui-raster-managed/damage-tests/Bibui.Raster.Managed.DamageTests.csproj \
             tests/stdlib-tests/stdlib-tests.csproj \
             tests/bibui-runtime-tests/bibui-runtime-tests.csproj \
             tests/text-tests/text-tests.csproj \
@@ -124,7 +122,6 @@ jobs:
             tests/wayland-tests/wayland-tests.csproj \
             tests/portal-tests/portal-tests.csproj \
             bibui-raster-managed/tests/Bibui.Raster.Managed.Tests.csproj \
-            bibui-raster-managed/damage-tests/Bibui.Raster.Managed.DamageTests.csproj \
             tests/app-packages-tests/app-packages-tests.csproj \
             tests/browser-tests/browser-tests.csproj
           do

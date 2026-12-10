@@ -28,7 +28,7 @@ public sealed unsafe class Font
     internal IntPtr ActiveSize { get; set; }
     internal TextEngine Engine { get; }
 
-    /// <summary>Its place in its engine's fonts (<see cref="TextEngine.FontsByIndex"/>): how a strike names it.</summary>
+    /// <summary>Its place among its engine's fonts, in the order they were opened: the high half of its strikes' keys (<see cref="TextEngine.StrikeKey"/>).</summary>
     internal int Index;
 
     /// <summary>The bytes this font reads.</summary>
