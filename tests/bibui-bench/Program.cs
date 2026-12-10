@@ -10,7 +10,7 @@
 //   bibui-bench policy --out DIR                             the same, for text policies drawn on the CPU
 //
 // The window floats at --width x --height logical px (default 1280x800) on
-// Hyprland's hidden special workspace "bibui-test". Release builds only: dotnet run -c Release --project tests/bibui-bench -- ...
+// Hyprland workspace 11, kept for test windows. Release builds only: dotnet run -c Release --project tests/bibui-bench -- ...
 
 using System.Diagnostics;
 using BibuiBench;

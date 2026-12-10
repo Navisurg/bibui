@@ -32,7 +32,7 @@ internal static class Tools
             (lastW, lastH) = (f.Width, f.Height);
             if (steady >= 30) return true;
         }
-        Console.Error.WriteLine($"the window did not settle at {width}x{height}: {lastW}x{lastH} (on the special workspace bibui-test?)");
+        Console.Error.WriteLine($"the window did not settle at {width}x{height}: {lastW}x{lastH} (on workspace 11?)");
         return false;
     }
 

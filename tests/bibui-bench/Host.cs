@@ -107,14 +107,13 @@ internal sealed class Host : IDisposable
 
     // ── Placement ────────────────────────────────────────────────────────────
     // Runs are comparable only at one size in one place: the window floats at a
-    // fixed size on Hyprland's special workspace "bibui-test", which no monitor
-    // shows unless it is toggled, so a run never lands among the user's windows
-    // or in their sight. The Silk host draws there. The paced Wayland host
-    // does not: a hidden window gets no frame callbacks, so it is measured in
-    // the unpaced mode. Called between frames until it is placed; it
+    // fixed size on Hyprland workspace 11, kept for test windows, so a run never
+    // lands among the user's windows. While no monitor shows it, the Silk host still
+    // draws; the paced Wayland host does not (a hidden window gets no frame
+    // callbacks), so it is measured in the unpaced mode. Called between frames until it is placed; it
     // allocates, so only before the measured frames.
 
-    /// <summary>Floats the window at <paramref name="width"/>×<paramref name="height"/> logical px on the hidden special workspace "bibui-test", once the compositor lists it; false until then.</summary>
+    /// <summary>Floats the window at <paramref name="width"/>×<paramref name="height"/> logical px on workspace 11, once the compositor lists it; false until then.</summary>
     public static bool Place(int width, int height)
     {
         using var clients = JsonDocument.Parse(Run("hyprctl", "clients -j"));
@@ -122,7 +121,7 @@ internal sealed class Host : IDisposable
         {
             if (c.GetProperty("pid").GetInt32() != Environment.ProcessId) continue;
             string window = $"address:{c.GetProperty("address").GetString()}";
-            Run("hyprctl", $"dispatch 'hl.dsp.window.move({{ workspace = \"special:bibui-test\", follow = false, window = \"{window}\" }})'");
+            Run("hyprctl", $"dispatch 'hl.dsp.window.move({{ workspace = \"11\", follow = false, window = \"{window}\" }})'");
             Run("hyprctl", $"dispatch 'hl.dsp.window.float({{ action = \"enable\", window = \"{window}\" }})'");
             Run("hyprctl", $"dispatch 'hl.dsp.window.resize({{ x = {width}, y = {height}, window = \"{window}\" }})'");
             return true;
