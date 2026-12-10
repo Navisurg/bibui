@@ -44,11 +44,11 @@ public sealed class TextView
     public static string Answer(Expr e, EvalContext ctx, Dictionary<string, TextDrawer> drawers)
     {
         var output = new StringWriter();
-        var (outer, outerIt) = (Eval.Current, ctx.DynamicVar);
+        var outer = Eval.Current;
         Eval.Select(ctx);              // what it evaluates in: ctx, whatever was selected before
-        ctx.DynamicVar = Value.None;   // at the top of an evaluation, it names nothing
-        Draw(Make(output, ctx, drawers), Eval.Run(e), Exprs.Text(e));
-        (Eval.Current, ctx.DynamicVar) = (outer, outerIt);
+        using (Eval.AtTop())           // at the top of an evaluation, it names nothing
+            Draw(Make(output, ctx, drawers), Eval.Run(e), Exprs.Text(e));
+        Eval.Current = outer;
         return output.ToString();
     }
 
@@ -123,8 +123,6 @@ public sealed class TextView
         string pad = Pad(depth);
         if (columns.Length > 0)
             view.Out.WriteLine($"{pad}{"",-16}{string.Concat(columns.Select(c => $"{Cut(Exprs.Text(c), 27),-28}"))}".TrimEnd());
-        var ctx = view.EvalCtx;
-        var outer = ctx.DynamicVar;
         for (int r = 0; r < rows; r++)
         {
             var part = Eval.At(shown, r);
@@ -132,9 +130,9 @@ public sealed class TextView
             var line = $"{pad}{Cut(row, 15),-16}";
             foreach (var column in columns)
             {
-                ctx.DynamicVar = part;   // it, the row, only while its cell is evaluated: the cell's line is drawn as anywhere
-                var cell = Eval.Run(column);
-                ctx.DynamicVar = outer;
+                Value cell;
+                using (Eval.Under(part))   // it, the row, only while its cell is evaluated: the cell's line is drawn as anywhere
+                    cell = Eval.Run(column);
                 line += $"{Cut(Line(view, cell), 27),-28}";
             }
             view.Out.WriteLine(line.TrimEnd());

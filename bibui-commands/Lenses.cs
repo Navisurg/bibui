@@ -265,12 +265,9 @@ public static class Lenses
     /// </summary>
     public static Value Run(Lens lens, int i, in Value of)
     {
-        if (i >= lens.Once.Length || Eval.Current is not { } ctx) return Value.None;
-        var outer = ctx.DynamicVar;
-        ctx.DynamicVar = of with { Type = EvalTypes.Bare(of.Type) };
-        var v = Eval.Load(Eval.Run(lens.Once[i]));
-        ctx.DynamicVar = outer;
-        return v;
+        if (i >= lens.Once.Length || Eval.Current is null) return Value.None;
+        using var under = Eval.Under(of with { Type = EvalTypes.Bare(of.Type), Expr = lens.Call.Args[0] });   // it: what the lens is over
+        return Eval.Load(Eval.Run(lens.Once[i]));
     }
 
     /// <summary>A call of a lens <paramref name="table"/> has, by its name (any call, without a table): what a view's lens must be.</summary>

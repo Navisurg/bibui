@@ -114,6 +114,13 @@ public readonly record struct Value(EvalType? Type, long At, ValueId Id, double 
 
     public string? Text { get; init; }   // a text's: itself
     public Status Status { get; init; }  // whether it is what was asked for (Produced), or why not; Holder: what that is about
+    public Expr? Expr { get; init; }     // how it was reached ($15.shows, its parent's [i]); not part of what it is
+
+    // equal by what it is, however it was reached
+    public bool Equals(Value other) =>
+        Type == other.Type && At == other.At && Id.Equals(other.Id) && Real.Equals(other.Real) && Equals(Holder, other.Holder)
+        && Text == other.Text && Status == other.Status;
+    public override int GetHashCode() => HashCode.Combine(Type, At, Id, Real, Holder, Text, Status);
 
     public static readonly Value None = default;
     public bool IsNone => Type is null;
@@ -150,8 +157,14 @@ public delegate long CountHook(in Value of);
 /// <summary>A function's result from its arguments, evaluated; <paramref name="call"/> is the call as written, for a hook that keeps it (a lens keeps its arguments unevaluated, so they can be evaluated later against the value it shows).</summary>
 public delegate Value CallHook(in Value callee, ReadOnlySpan<Value> args, Expr.Call call);
 public delegate string TextHook(in Value of);
-/// <summary>The expression that, evaluated, gives <paramref name="of"/> back; null for a value that cannot say.</summary>
-public delegate Expr? ExprFromValueHook(in Value of);
+
+/// <summary>A parent `it` names (Eval.Under): an expression, and its value, given or evaluated the first time `it` is read.</summary>
+public struct Parent
+{
+    public Expr? Expr;
+    public Value Value;
+    public bool Evaluated;
+}
 /// <summary>The value an address holds now: the one place an address is turned into data.</summary>
 public delegate Value ReadHook(in Value at);
 
@@ -188,7 +201,6 @@ public sealed class EvalType
     // --- Display: how a value is printed in a line (Exprs.ValueText) and named as a table's row. ---
     public TextHook? Text;       // how it is printed, when not by its kind
     public TextHook? Label;      // how it is named in a word, as a table's row (a node: its kind and handle); none: by its place
-    public ExprFromValueHook? ExprFromValue;   // the expression that, evaluated, gives a value of it back (case("x").artifacts[3]): what opening it keeps; none: it cannot say
 
     // --- Editing: what a person or an agent may change by its address (node.set), and to what.
     // An editable address is drawn with the edit lens, or the pick lens when it has Choices. ---
@@ -249,7 +261,8 @@ public static class EvalTypes
 /// <summary>
 /// What an evaluation sees: its symbol table, what each name in an expression means (Symbols); how an
 /// address literal finds what it names (AddressLiterals); how a number in
-/// a space is read (ReadSpace); and the evaluation's own state (DynamicVar). Filled by the layers that own the
+/// a space is read (ReadSpace); and the evaluation's own state: the parents `it` names (Parents), and the expressions of
+/// the parts stepped to (Children). Filled by the layers that own the
 /// state, each adding its own: the language its builtin functions, the model its root and its handles, a layer its
 /// items, the lens table its lenses.
 /// Nothing else is reachable: what an app lets be evaluated is what it named.
@@ -265,13 +278,17 @@ public sealed class EvalContext
     /// </summary>
     public readonly Dictionary<EvalType, Func<Value, Value>> AddressLiterals = new();
 
+    /// <summary>The parents `it` names, innermost last: `it` is the top, a parent's own `it` the one under it (Eval.Under).</summary>
+    public Parent[] Parents = new Parent[16];
+    public int ParentCount;
+
     /// <summary>
-    /// What <c>it</c> names now: a dynamically scoped variable, bound by whoever evaluates over a value
-    /// and put back after, so a nested evaluation over another value never leaves `it` changed: a part while a table's columns
-    /// are evaluated over it, a
-    /// field while its lens's arguments are (<see cref="Lenses.Arg"/>), a panel's node while its lens is.
+    /// The expressions of parts stepped to by code (Eval.At, Eval.Member), by their parent's and the step: made once, so a
+    /// steady frame makes none; let go unused for KeepTicks selects.
     /// </summary>
-    public Value DynamicVar;
+    internal readonly Dictionary<ChildKey, ChildExpr> Children = new();
+    internal long Ticks;   // Eval.Select's count
+    internal const long KeepTicks = 120;
 
     /// <summary>
     /// How a number in a space is read (an array's element): the app's, installed once. Given
@@ -285,6 +302,35 @@ public sealed class EvalContext
     // A name added twice is a mistake (two layers claiming one name, a lens named as a function): Add throws.
     public void Add(string name, Func<Value> value) => Symbols.Add(name, value);
     public void Add(string name, Value value) => Symbols.Add(name, () => value);
+}
+
+/// <summary>A part's expression's key: its parent's expression, by reference, and its step.</summary>
+readonly struct ChildKey(Expr parent, long index, string? name) : IEquatable<ChildKey>
+{
+    readonly Expr parent = parent;
+    readonly long index = index;
+    readonly string? name = name;
+    public bool Equals(ChildKey other) => ReferenceEquals(parent, other.parent) && index == other.index && name == other.name;
+    public override bool Equals(object? o) => o is ChildKey other && Equals(other);
+    public override int GetHashCode() => HashCode.Combine(System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(parent), index, name);
+}
+
+/// <summary>A part's expression, and when it was last used.</summary>
+sealed class ChildExpr
+{
+    public required Expr Expr;
+    public long UsedAt;
+}
+
+/// <summary>A push of a parent (Eval.Under): disposed, the parents as they were before it.</summary>
+public readonly struct ParentScope(EvalContext? ctx, int count) : IDisposable
+{
+    public void Dispose()
+    {
+        if (ctx is null) return;
+        for (int i = count; i < ctx.ParentCount; i++) ctx.Parents[i] = default;
+        ctx.ParentCount = count;
+    }
 }
 
 public static partial class Eval
@@ -303,7 +349,13 @@ public static partial class Eval
     [ThreadStatic] public static EvalContext? Current;
 
     /// <summary>Selects <paramref name="ctx"/> as this thread's context.</summary>
-    public static void Select(EvalContext ctx) => Current = ctx;
+    public static void Select(EvalContext ctx)
+    {
+        Current = ctx;
+        if (++ctx.Ticks % EvalContext.KeepTicks != 0) return;
+        foreach (var (key, child) in ctx.Children)
+            if (ctx.Ticks - child.UsedAt > EvalContext.KeepTicks) ctx.Children.Remove(key);
+    }
 
     /// <summary>The language's own functions' names: what code calls them by (Exprs.Call(Eval.CountName, …)).</summary>
     public const string CountName = "count";
@@ -327,7 +379,7 @@ public static partial class Eval
         Current = ctx;   // hooks are given values, not contexts: they read the selected one
         var v = Step(e, ctx);
         if (v.Status != Status.Produced && v.Holder is null) v = v with { Holder = e };   // why is the step's or its hook's; where, this
-        return v;
+        return e is Expr.It ? v : v with { Expr = e };   // reached by e; `it`'s, by its parent's
     }
 
     // One step of an expression, its parts evaluated by Run.
@@ -337,12 +389,12 @@ public static partial class Eval
         {
             case Expr.Lit lit:
                 return lit.Value.Type is { } literal && ctx.AddressLiterals.TryGetValue(literal, out var literalOf) ? literalOf(lit.Value) : lit.Value;
-            case Expr.It: return ctx.DynamicVar;
+            case Expr.It: return It(ctx);
             case Expr.Name name: return ctx.Symbols.TryGetValue(name.Id, out var named) ? named() : Value.None with { Status = Status.UnknownName };
             case Expr.Member m:
             {
                 var of = Load(Run(m.Of, ctx));   // a none, as it came; else its type's hook, which says NoMember for a key it has not
-                return of.IsNone ? of : Member(of, m.Key);
+                return of.IsNone ? of : MemberOf(of, m.Key);
             }
             case Expr.Index ix:
             {
@@ -381,7 +433,7 @@ public static partial class Eval
     }
 
     /// <summary>The value an address holds now; any other value as it is. For a function's hook that needs the value of an argument.</summary>
-    public static Value Load(in Value v) => v.Type is { Kind: EvalKind.Address, Read: { } read } ? read(v) : v;
+    public static Value Load(in Value v) => v.Type is { Kind: EvalKind.Address, Read: { } read } ? read(v) with { Expr = v.Expr } : v;
 
     //- a value as a number of the type the caller wants: a real as itself, an int or a bool as a whole number (a real
     //  cut to an int, rounded to a float); 0 for anything else
@@ -405,18 +457,55 @@ public static partial class Eval
     /// <summary>How many parts <paramref name="e"/> evaluates to (<see cref="Count(in Value)"/>); 0 for none.</summary>
     public static long CountFromExpr(Expr? e) => e is null ? 0 : Count(Run(e));
 
-    /// <summary>
-    /// The expression that, evaluated, gives <paramref name="v"/> back (case("x").artifacts[3]), as its type's
-    /// ExprFromValue says: what a view keeps to show it again, as opening a table's row does. Through its lenses, its
-    /// bare type's. Null for a value whose type cannot say.
-    /// </summary>
-    public static Expr? ExprFromValue(in Value v) => EvalTypes.Bare(v.Type)?.ExprFromValue?.Invoke(v);
+    //- `it`: the parents
+
+    /// <summary>Evaluates under <paramref name="expr"/> until disposed: `it` is its value, evaluated when first read.</summary>
+    public static ParentScope Under(Expr expr) => Push(new Parent { Expr = expr });
+
+    /// <summary>Evaluates under <paramref name="value"/> until disposed: `it` is it.</summary>
+    public static ParentScope Under(in Value value) => Push(new Parent { Expr = value.Expr, Value = value, Evaluated = true });
+
+    /// <summary>Evaluates with no `it` until disposed: the top of an evaluation.</summary>
+    public static ParentScope AtTop() => Push(new Parent { Evaluated = true });
+
+    static ParentScope Push(in Parent parent)
+    {
+        if (Current is not { } ctx) return default;
+        if (ctx.ParentCount == ctx.Parents.Length) Array.Resize(ref ctx.Parents, ctx.Parents.Length * 2);
+        var scope = new ParentScope(ctx, ctx.ParentCount);
+        ctx.Parents[ctx.ParentCount++] = parent;
+        return scope;
+    }
+
+    // The top parent's value, evaluated once, with itself popped.
+    static Value It(EvalContext ctx)
+    {
+        if (ctx.ParentCount == 0) return Value.None;
+        int top = ctx.ParentCount - 1;
+        if (!ctx.Parents[top].Evaluated)
+        {
+            var parent = ctx.Parents[top];
+            ctx.ParentCount = top;
+            parent.Value = parent.Expr is { } e ? Run(e, ctx) : Value.None;
+            parent.Evaluated = true;
+            ctx.Parents[top] = parent;
+            ctx.ParentCount = top + 1;
+        }
+        return ctx.Parents[top].Value;
+    }
+
+    /// <summary>What `it` is, as an expression; none with none.</summary>
+    public static Expr? ItExpr() => Current is { ParentCount: > 0 } ctx ? ctx.Parents[ctx.ParentCount - 1].Expr : null;
 
     /// <summary>
     /// The value of <c>of[i]</c>: its part at <paramref name="i"/>, as any evaluation of <c>of[i]</c> is. The one
     /// way a reader gets a part: a table's rows, a tree's paths; none past the last.
     /// </summary>
-    public static Value At(in Value of, long i) => IndexStep(of, Value.Of(i));
+    public static Value At(in Value of, long i)
+    {
+        var part = IndexStep(of, Value.Of(i));
+        return DataExpr(of) is { } parent && !part.IsNone && Current is not null ? part with { Expr = Child(parent, i, null) } : part;
+    }
 
     /// <summary>How many parts <paramref name="of"/> has (count(x)), as its type's Count hook says: 0 for anything that has none.</summary>
     public static long Count(in Value of)
@@ -428,8 +517,37 @@ public static partial class Eval
     /// <summary>The value of <c>of.name</c>, as its type's Member hook gives it; NoMember for a type with none.</summary>
     public static Value Member(in Value of, string name)
     {
+        var part = MemberOf(of, name);
+        return DataExpr(of) is { } parent && !part.IsNone ? part with { Expr = Child(parent, -1, name) } : part;
+    }
+
+    static Value MemberOf(in Value of, string name)
+    {
         var v = Load(of);
         return v.Type?.Member is { } member ? member(v, name) : Value.None with { Status = Status.NoMember };
+    }
+
+    // What a value's parts are parts of: its expression, past the lens calls it was reached by (columns(x, …): x).
+    static Expr? DataExpr(in Value of)
+    {
+        var e = of.Expr;
+        for (var t = of.Type; t?.Lens is { } lens && ReferenceEquals(e, lens.Call); t = lens.Inner) e = lens.Call.Args[0];
+        return e;
+    }
+
+    // A part's expression, of[index] or of.name: made once.
+    static Expr Child(Expr parent, long index, string? name)
+    {
+        var ctx = Current!;
+        var key = new ChildKey(parent, index, name);
+        if (ctx.Children.TryGetValue(key, out var found))
+        {
+            found.UsedAt = ctx.Ticks;
+            return found.Expr;
+        }
+        Expr made = name is null ? parent.At(index) : parent.Get(name);
+        ctx.Children[key] = new ChildExpr { Expr = made, UsedAt = ctx.Ticks };
+        return made;
     }
 
     // of[at], of and at evaluated: the part its type's Index hook gives (a lensed type's: its lens's,

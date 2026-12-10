@@ -260,6 +260,16 @@ Run("Arrays: a value in a space, its type nested arrays over a number; indexing 
     Eq(5L, Run("text(a)[1][2]").AsInt, "and its element, read");
     Eq(true, Run("rows(1, a, a[1])[1]").Type?.Lens is null, "a lens over another set (rows) leaves its parts as they are, arrays too");
 
+    // How a value was reached: what it was evaluated from; a part stepped to by code, its parent's and the step, made once
+    Eq("a[1]", Exprs.Text(Run("a[1]").Expr!), "evaluated: its expression");
+    var whole = Run("a");
+    var part = Eval.At(whole, 1);
+    Eq("a[1]", Exprs.Text(part.Expr!), "a part stepped to: its parent's, indexed");
+    Eq(true, ReferenceEquals(part.Expr, Eval.At(whole, 1).Expr), "stepped to again: the same expression, found, not made");
+    Eq("a.shape", Exprs.Text(Eval.Member(whole, "shape").Expr!), "a member stepped to: its parent's, and the name");
+    Eq(true, Run("a[1]").Equals(Eval.At(whole, 1)), "equal however it was reached");
+    Eq("a[1]", Exprs.Text(Eval.At(Run("text(a)"), 1).Expr!), "a part of a value reached through a lens: a part of what the lens is over");
+
     ctx.ReadSpace = (in EvalSpace _, long _, Span<byte> _) => false;
     Eq(Status.Pending, Run("a[0][0]").Status, "bytes not there yet: pending");
 });
@@ -945,6 +955,36 @@ Run("node.set: a built-in; its value an expression over the model alone, `it` th
     Eq(true, ReferenceEquals(frames, Eval.Current) && Name(a) == "again", "the thread's context as it was");
 });
 
+Run("it: a stack of parents; each evaluated once, under the ones below it; none at the top; put back after a scope", () =>
+{
+    var ctx = new EvalContext();
+    Eval.Select(ctx);
+    Eval.AddBuiltinFunctionSymbols(ctx);
+    int evaluated = 0;
+    ctx.Add("counted", EvalTypes.Function("counted", "Its argument, counting how often it is called.",
+        (in Value _, ReadOnlySpan<Value> args, Expr.Call _) => { evaluated++; return args.Length == 1 ? args[0] : Value.None; }));
+    Value Run(string text) => Eval.Run(ExpParser.Parse(text, out _)!);
+
+    Eq(true, Run("it").IsNone, "no parent: none");
+    using (Eval.Under(ExpParser.Parse("counted(7)", out _)!))
+    {
+        Eq(0, evaluated, "pushed: not evaluated yet");
+        Eq(7L, Run("it").AsInt, "it: the parent's value");
+        Eq(7L, Run("it").AsInt, "read again");
+        Eq(1, evaluated, "evaluated once, the first time it was read");
+        using (Eval.Under(ExpParser.Parse("counted(it)", out _)!))   // a parent over the one below it
+            Eq(7L, Run("it").AsInt, "a parent's own it: the one under it");
+        Eq("counted(7)", Exprs.Text(Eval.ItExpr()!), "its expression: as pushed");
+        using (Eval.Under(Value.Of(3)))
+            Eq(3L, Run("it").AsInt, "a value pushed as it is");
+        using (Eval.AtTop())
+            Eq(true, Run("it").IsNone, "at the top of an evaluation: none");
+        Eq(7L, Run("it").AsInt, "after each scope: the parent as it was");
+    }
+    Eq(true, Run("it").IsNone, "popped: none again");
+    Eq(0, ctx.ParentCount, "nothing left pushed");
+});
+
 Run("Fields: a frame's, each sort an editable field may be: a number, an enum, a handle; set by key", () =>
 {
     var t = ShelfKinds.NewTree();
@@ -987,11 +1027,12 @@ Run("Fields: a frame's, each sort an editable field may be: a number, an enum, a
     // A lens's argument, with `it` the field it is applied to: owner(it), the node it is on.
     ctx.Add(Lenses.Range.Name, new Value(lenses.Callable, 0, 0, 0, Lenses.Range));
     var slid = Eval.Run(Exprs.Call("range", setting, Exprs.Lit(0), Exprs.Call(ModelEval.OwnerName, Exprs.It).Get("zoom")));
-    ctx.DynamicVar = Value.Of("unrelated");   // what `it` was before: not what the argument sees
-    Eq("2", Exprs.ValueText(Lenses.Arg(Lenses.Of(slid, Lenses.Range)!, 1, slid)), "its max: owner(it).zoom, read through, `it` the field");
-    Eq("\"unrelated\"", Exprs.ValueText(ctx.DynamicVar), "`it` put back after");
+    using (Eval.Under(Value.Of("unrelated")))   // what `it` was before: not what the argument sees
+    {
+        Eq("2", Exprs.ValueText(Lenses.Arg(Lenses.Of(slid, Lenses.Range)!, 1, slid)), "its max: owner(it).zoom, read through, `it` the field");
+        Eq("\"unrelated\"", Exprs.ValueText(Eval.Run(Exprs.It)), "`it` put back after");
+    }
     Eq("none", Exprs.ValueText(Eval.Run(Exprs.Call(ModelEval.OwnerName, Exprs.Lit(3)))), "owner of what is not a field: none");
-    ctx.DynamicVar = default;
     Eq("2", Zoom(), "read back");
     Eq(false, ModelEval.Set(t, writing, Nodes.IdOf(t, Nodes.Root), "zoom", Exprs.Lit(3.0)), "a key its kind has not: refused");
 });

@@ -304,12 +304,13 @@ public static class ModelEval
         else
         {
             if (value is null) return false;
-            var (outer, outerIt) = (Eval.Current, ctx.DynamicVar);
+            var outer = Eval.Current;
             Eval.Select(ctx);
-            ctx.DynamicVar = Node(model.Types, t, slot);
-            var got = Eval.Load(Eval.Run(value));
+            Value got;
+            using (Eval.Under(Node(model.Types, t, slot) with { Expr = new Expr.Lit(Value.Of(node)) }))   // it: the node
+                got = Eval.Load(Eval.Run(value));
             v = IsNode(got) ? Value.Of(got.AsNodeId) : got;   // a node, as a handle field holds it: its id
-            (Eval.Current, ctx.DynamicVar) = (outer, outerIt);
+            Eval.Current = outer;
             if (v.IsNone) return false;
         }
         Schemas.TablesOf(schema, t);
