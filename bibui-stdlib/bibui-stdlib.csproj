@@ -3,8 +3,8 @@
   <Import Project="../packaging/PublicPackage.props" />
 
   <!-- bibui-stdlib: the bottom layer. C-style helpers several bibui projects
-       want: the arena, the scratch arena, the functions intrusive lists
-       need, and a hash table of node indices. Depends on nothing in bibui and
+       want: the arena, the scratch arena, and the functions intrusive lists
+       and hash chains need. Depends on nothing in bibui and
        nothing outside .NET, so any project may reference it. A package since
        the first package that references it, Bibui.Platform.Wayland. -->
   <PropertyGroup>
@@ -18,16 +18,11 @@
     <!-- The arena hands out native memory by pointer; list nodes link by pointer. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <PackageId>Bibui.Stdlib</PackageId>
-    <Description>Bibui.Stdlib, the bottom of bibui's layers: an arena of native memory handed out as spans, a scratch arena per thread for temporary memory, the functions intrusive lists need (over struct nodes linked by index and sealed class nodes linked by reference), and a hash table from a 64-bit key to a node index, on an arena. Depends on nothing; no unsafe code is needed to use it.</Description>
+    <Description>Bibui.Stdlib, the bottom of bibui's layers: an arena of native memory handed out as spans, a scratch arena per thread for temporary memory, the functions intrusive lists need (over struct nodes linked by index and sealed class nodes linked by reference), and the functions that find, insert and remove class nodes on intrusive hash chains by a 64-bit key, over an array of chain heads the caller owns. Depends on nothing; no unsafe code is needed to use it.</Description>
     <PackageTags>$(PackageTags);arena;memory;lists;hashtable;aot</PackageTags>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <IsPackable>true</IsPackable>
   </PropertyGroup>
-
-  <ItemGroup>
-    <!-- The table's tests check which keys share a first slot, and its slot count. -->
-    <InternalsVisibleTo Include="stdlib-tests" />
-  </ItemGroup>
 
   <ItemGroup>
     <!-- The licence and the third-party notices travel with the package. -->

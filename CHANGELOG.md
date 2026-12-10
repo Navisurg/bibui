@@ -14,12 +14,14 @@ All notable changes to bibui are recorded here. The format is based on
   need (`Sll`, `Dll`, over struct nodes linked by index and sealed class nodes
   linked by reference). It depends on nothing. `Bibui.Platform.Wayland` now
   depends on it, so an app on the Wayland window gets it with that package.
-- **`NodeHashTable`** in `Bibui.Stdlib`: a hash table from a 64-bit key to a
-  node index, on an arena the owner gives. `NodeFromKey` (0 when the key is
-  not there), `Set` and `Remove`; every key is valid, 0 included. Open
-  addressing with linear probing; removed keys leave tombstones, which a
-  rebuild clears, so a table whose keys come and go stops growing and
-  allocates nothing.
+- **Intrusive hash chains** in `Bibui.Stdlib`: `Hash.Find`, `Hash.Insert` and
+  `Hash.Remove` find a sealed class node by a 64-bit key, over an array of
+  chain heads the caller owns, a power of two of them. A node declares its
+  chain link and its key through `IHashClassNode<T>` (`HashNext`, `Key`), as
+  it declares `Next` through `ISllClassNode<T>`, so it can be on its chain, an
+  LRU list and a free list at once. `Hash.SlotFromKey` is the Fibonacci hash
+  from a key to a slot. There is no table type: the heads and the nodes are
+  the caller's.
 - **`runtime.StyleRunsFromRanges` and `StyleRunRoomFromRanges`:** the
   `StyleRun`s a `StyledTextField` breaks and measures its text with, from its
   `TextStyleRange`s, public. An app can lay out, count or measure the field's

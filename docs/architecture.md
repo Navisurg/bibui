@@ -649,8 +649,8 @@ not a collection wrapped around the nodes. That makes three things easy to see:
 which arena a node lives on, which list it is in, and what happens when it is
 freed: it goes on a free list and the next node of its kind reuses it.
 
-The arena, the scratch arena, the few functions intrusive lists need and a
-hash table of node indices live in `bibui-stdlib`, at the bottom of the layers:
+The arena, the scratch arena and the few functions intrusive lists and hash
+chains need live in `bibui-stdlib`, at the bottom of the layers:
 
 - `Arena` hands out native memory as spans: `Push<T>(count)` returns a
   `Span<T>` to write into, and `PushSlice<T>(count)` an `ArenaSlice<T>` to keep
@@ -672,11 +672,14 @@ hash table of node indices live in `bibui-stdlib`, at the bottom of the layers:
   through `ISllClassNode<T>` / `IDllClassNode<T>`, so `node.Next.Next` reads
   directly; the same `Sll` and `Dll` functions take them, and
   `Sll.NodeFromFreeList` allocates only when the free list is empty.
-- `NodeHashTable` finds a node by a 64-bit key that is not its index (a hash
-  of content, numbers packed into one): open addressing with linear probing,
-  its slots on the owner's arena, 0 for a key it does not hold. Removed keys
-  leave tombstones, which a rebuild clears: in place through a scratch arena
-  while the keys fit, so keys that come and go push nothing.
+- Hash chains find a class node by a 64-bit key that is not where it lives (a
+  hash of content, numbers packed into one). The node carries its chain link
+  and its key, named through `IHashClassNode<T>` (`HashNext`, `Key`); the
+  owner keeps an array of chain heads, a power of two of them, and
+  `Hash.Find`, `Hash.Insert` and `Hash.Remove` work over it. There is no table
+  type, no tombstone and no second copy of the key, and the chain link is a
+  link of its own, so a node can be on its chain, an LRU list and a free list
+  at once.
 
 None of it needs `unsafe` from the caller (rule M6).
 
