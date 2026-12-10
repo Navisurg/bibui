@@ -1,3 +1,5 @@
+// The managed renderer is named here on purpose: the app packages on the managed renderer are tested while they exist; the renderer is obsolete (#164).
+#pragma warning disable CS0618
 extern alias SilkSkiaGl;
 extern alias SilkSkiaCpu;
 extern alias SilkManaged;

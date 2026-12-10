@@ -1,3 +1,5 @@
+// The managed renderer is named here on purpose: the gallery still offers the managed renderer, obsolete (#164), while it exists.
+#pragma warning disable CS0618
 using Bibui.Core;
 using Bibui.Core.Draw;
 using Bibui.Raster.Managed.Backend;

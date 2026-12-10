@@ -1,3 +1,5 @@
+// The managed renderer is named here on purpose: the policy tool's "managed" column draws the page with it, obsolete (#164), headless, while it exists.
+#pragma warning disable CS0618
 using Bibui.Core;
 using Bibui.Core.Draw;
 using Bibui.Core.Runtime;
@@ -112,7 +114,6 @@ internal static unsafe class Policy
                     (rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]) = ((byte)(px >> 16), (byte)(px >> 8), (byte)px, 255);
                 }
         }
-        var nodes = TextLayer.GlyphTableOf(fonts);
         foreach (ref readonly var op in list.Ops)
         {
             if (op.Kind != DrawOpKind.Glyphs) continue;
@@ -131,7 +132,7 @@ internal static unsafe class Policy
                 int ix = (int)MathF.Floor(px), phase = (int)((px - ix) * 4f) & 3;
                 strike.Activate();
                 nint face = strike.Font.FtFace;
-                if (FT.FT_Load_Glyph(face, nodes[e.Glyph.Node].Glyph, flags | FT.LOAD_NO_BITMAP | FT.LOAD_IGNORE_GLOBAL_ADVANCE_WIDTH) != 0) continue;
+                if (FT.FT_Load_Glyph(face, TextLayer.GlyphNodeOf(fonts, e.Glyph).Glyph, flags | FT.LOAD_NO_BITMAP | FT.LOAD_IGNORE_GLOBAL_ADVANCE_WIDTH) != 0) continue;
                 nint slot = FT.Read<nint>(face, FT.Face_Glyph);
                 if (embolden != 0) FT.FT_Outline_EmboldenXY(slot + FT.Slot_Outline, embolden, 0);
                 if (phase != 0) FT.FT_Outline_Translate(slot + FT.Slot_Outline, phase * 16, 0);

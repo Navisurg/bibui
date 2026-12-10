@@ -1,6 +1,6 @@
 using System.Numerics;
 using Bibui.Core.Draw;
-using TextEngine = Bibui.Text.FreeType.TextEngine;
+using StrikeNode = Bibui.Text.FreeType.StrikeNode;
 
 namespace Bibui.Core;
 
@@ -78,20 +78,22 @@ public readonly ref partial struct DrawContext
         float s = m.M11;
         var origin = Vector2.Transform(new Vector2(x, baselineY), m);
         var entries = List.GlyphsReserve(glyphs.Length, out int start);
-        var cursor = new TextEngine.GlyphCursor(fonts.Engine, List.TextAntialias, Scale);
-        int used = 0, strike = 0;
+        var antialias = List.TextAntialias;
+        var hinting = TextLayer.HintingFromScale(Scale);
+        int used = 0;
+        StrikeNode? from = null, strike = null;   // the text's strike the glyph is set in, and the strike drawn at the device size
         foreach (ref readonly var g in glyphs)
         {
-            if (g.Strike != strike)
+            if (g.Strike != from)
             {
-                strike = g.Strike;
-                cursor.InStrike(s == 1f ? strike : TextLayer.StrikeScaled(fonts, strike, s));
+                from = g.Strike;
+                strike = s == 1f ? from : TextLayer.StrikeScaled(fonts, from, s);
             }
             float px = s == 1f ? origin.X + g.PenX : origin.X + g.PenX * s;
             float py = s == 1f ? origin.Y + g.PenY : origin.Y + g.PenY * s;
             float biased = px + SubpixelBias;
-            var glyph = cursor.Find(g.Glyph, (int)((biased - MathF.Floor(biased)) * 4f) & 3);
-            if (glyph.Node == 0) continue;   // a glyph id past its font's: nothing to name
+            var glyph = TextLayer.GlyphFromStrike(fonts, strike!, g.Glyph, (int)((biased - MathF.Floor(biased)) * 4f) & 3, antialias, hinting);
+            if (glyph.Id == 0) continue;   // a glyph id past its font's: nothing to name
             entries[used++] = new GlyphEntry { Glyph = glyph, Position = new Vector2(px, py), Color = color };
         }
         List.GlyphsCommit(start, used);

@@ -1,3 +1,5 @@
+// The managed renderer is named here on purpose: the managed renderer is tested while it exists; it is obsolete (#164).
+#pragma warning disable CS0618
 using System.Diagnostics;
 using Bibui.Core;
 using Bibui.Text;
@@ -2966,7 +2968,7 @@ Run("Raster: glyphs bibui shapes draw the same pixels as Skia drawing the string
     foreach (var g in glyphs)
     {
         float x = 6.25f + g.PenX, biased = x + 0.125f;
-        var glyph = TextLayer.GlyphFromStrike(fonts, g.Strike, g.Glyph, (int)((biased - MathF.Floor(biased)) * 4f) & 3, TextAntialias.Grayscale, 1f);
+        var glyph = TextLayer.GlyphFromStrike(fonts, g.Strike, g.Glyph, (int)((biased - MathF.Floor(biased)) * 4f) & 3, TextAntialias.Grayscale, GlyphHinting.Light);
         entries[used++] = new Bibui.Core.Draw.GlyphEntry { Glyph = glyph, Position = new(x, 32f + g.PenY), Color = Rgba.Black };
     }
     list.GlyphsCommit(start, used);

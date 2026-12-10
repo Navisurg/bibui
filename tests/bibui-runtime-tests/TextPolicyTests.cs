@@ -1,3 +1,5 @@
+// The managed renderer is named here on purpose: its linear-light text blending is tested while it exists; it is obsolete (#164).
+#pragma warning disable CS0618
 using System.Numerics;
 using Bibui.Core;
 using Bibui.Core.Draw;
@@ -41,7 +43,7 @@ static class TextPolicyTests
                             {
                                 var strike = face.Strike(size);
                                 ushort id = (ushort)font.GlyphIndex(c);
-                                var glyph = TextLayer.GlyphFromStrike(fonts, strike.Node, id, phase, edges, scale);
+                                var glyph = TextLayer.GlyphFromStrike(fonts, strike.Node!, id, phase, edges, TextLayer.HintingFromScale(scale));
                                 var box = TextLayer.GlyphBoxOf(fonts, glyph);
                                 int samples = edges == TextAntialias.Subpixel ? 3 : 1;
                                 var raster = new byte[box.Width * samples * box.Height];
@@ -72,7 +74,7 @@ static class TextPolicyTests
             ushort l = (ushort)face.FreeType.GlyphIndex('l');
             for (int phase = 0; phase < 4; phase++)
             {
-                var glyph = TextLayer.GlyphFromStrike(fonts, strike.Node, l, phase, TextAntialias.Grayscale, 1f);
+                var glyph = TextLayer.GlyphFromStrike(fonts, strike.Node!, l, phase, TextAntialias.Grayscale, GlyphHinting.Light);
                 var box = TextLayer.GlyphBoxOf(fonts, glyph);
                 var raster = new byte[box.Width * box.Height];
                 Check(TextLayer.GlyphRasterInto(fonts, glyph, raster, box.Width), "rasterised");
@@ -90,15 +92,17 @@ static class TextPolicyTests
         {
             using var fonts = new Fonts();
             var face = TextLayer.FaceBuiltIn(fonts, 400);
-            int strike = face.Strike(28f).Node;
+            var strike = face.Strike(28f).Node!;
             ushort e = (ushort)face.FreeType.GlyphIndex('e');
-            var light = TextLayer.GlyphFromStrike(fonts, strike, e, 0, TextAntialias.Grayscale, 1f);
-            var none = TextLayer.GlyphFromStrike(fonts, strike, e, 0, TextAntialias.Grayscale, 2f);
+            Check(TextLayer.HintingFromScale(1f) == GlyphHinting.Light && TextLayer.HintingFromScale(1.5f) == GlyphHinting.Light, "below 2, light hinting");
+            Check(TextLayer.HintingFromScale(2f) == GlyphHinting.None && TextLayer.HintingFromScale(3f) == GlyphHinting.None, "from 2, none");
+            var light = TextLayer.GlyphFromStrike(fonts, strike, e, 0, TextAntialias.Grayscale, GlyphHinting.Light);
+            var none = TextLayer.GlyphFromStrike(fonts, strike, e, 0, TextAntialias.Grayscale, GlyphHinting.None);
             Check(light != none, "another hinting is another node");
-            Check(TextLayer.GlyphFromStrike(fonts, strike, e, 0, TextAntialias.Grayscale, 1.5f) == light, "below 2, light hinting");
-            Check(TextLayer.GlyphFromStrike(fonts, strike, e, 0, TextAntialias.Grayscale, 3f) == none, "from 2, none");
-            var nodes = TextLayer.GlyphTableOf(fonts);
-            Check(nodes[light.Node].Hinting == GlyphHinting.Light && nodes[none.Node].Hinting == GlyphHinting.None, "the node says how it is hinted");
+            Check(TextLayer.GlyphFromStrike(fonts, strike, e, 0, TextAntialias.Grayscale, GlyphHinting.Light) == light
+                && TextLayer.GlyphFromStrike(fonts, strike, e, 0, TextAntialias.Grayscale, GlyphHinting.None) == none, "each found again");
+            Check(TextLayer.GlyphNodeOf(fonts, light).Hinting == GlyphHinting.Light && TextLayer.GlyphNodeOf(fonts, none).Hinting == GlyphHinting.None,
+                "the node says how it is hinted");
         });
 
         run("Text policy: recording hints a text's glyphs as the window's scale says", () =>
@@ -109,11 +113,11 @@ static class TextPolicyTests
                 r.BeginBuild(new WindowFrame(400, 100, scale, 60f));
                 r.Text("Hinted", FontSize.Px(14f));
                 r.EndBuild();
-                var nodes = TextLayer.GlyphTableOf(r.DrawList.Fonts!);
+                var fonts = r.DrawList.Fonts!;
                 var want = scale >= 2f ? GlyphHinting.None : GlyphHinting.Light;
                 Check(r.DrawList.GlyphEntries.Length == 6, $"scale {scale}: six glyphs recorded");
                 foreach (ref readonly var entry in r.DrawList.GlyphEntries)
-                    Check(nodes[entry.Glyph.Node].Hinting == want, $"scale {scale}: hinted {nodes[entry.Glyph.Node].Hinting}, want {want}");
+                    Check(TextLayer.GlyphNodeOf(fonts, entry.Glyph).Hinting == want, $"scale {scale}: hinted {TextLayer.GlyphNodeOf(fonts, entry.Glyph).Hinting}, want {want}");
             }
         });
 
@@ -130,7 +134,7 @@ static class TextPolicyTests
                 var surface = new Surface(32, 32);
                 var list = new DrawList { Fonts = fonts };
                 list.Push(DrawOpKind.Clear).Color = ground;
-                var glyph = TextLayer.GlyphFromStrike(fonts, strike.Node, l, (int)((x + 0.125f - MathF.Floor(x + 0.125f)) * 4f) & 3, TextAntialias.Grayscale, 1f);
+                var glyph = TextLayer.GlyphFromStrike(fonts, strike.Node!, l, (int)((x + 0.125f - MathF.Floor(x + 0.125f)) * 4f) & 3, TextAntialias.Grayscale, GlyphHinting.Light);
                 var entries = list.GlyphsReserve(1, out int start);
                 entries[0] = new GlyphEntry { Glyph = glyph, Position = new Vector2(x, 24f), Color = ink };
                 list.GlyphsCommit(start, 1);

@@ -14,26 +14,31 @@ All notable changes to bibui are recorded here. The format is based on
   need (`Sll`, `Dll`, over struct nodes linked by index and sealed class nodes
   linked by reference). It depends on nothing. `Bibui.Platform.Wayland` now
   depends on it, so an app on the Wayland window gets it with that package.
-- **`NodeHashTable`** in `Bibui.Stdlib`: a hash table from a 64-bit key to a
-  node index, on an arena the owner gives. `NodeFromKey` (0 when the key is
-  not there), `Set` and `Remove`; every key is valid, 0 included. Open
-  addressing with linear probing; removed keys leave tombstones, which a
-  rebuild clears, so a table whose keys come and go stops growing and
-  allocates nothing.
+- **Intrusive hash chains** in `Bibui.Stdlib`: `Hash.Find`, `Hash.Insert` and
+  `Hash.Remove` find a sealed class node by a 64-bit key, over an array of
+  chain heads the caller owns, a power of two of them. A node declares its
+  chain link and its key through `IHashClassNode<T>` (`HashNext`, `Key`), as
+  it declares `Next` through `ISllClassNode<T>`, so it can be on its chain, an
+  LRU list and a free list at once. `Hash.SlotFromKey` is the Fibonacci hash
+  from a key to a slot. There is no table type: the heads and the nodes are
+  the caller's.
 - **`ShelfPacker`** in `Bibui.Stdlib`: the cells of one atlas page, as plain
   data. Shelves of fixed cell classes (sides in steps of 4 to 32, 8 to 64, 16
-  to 128 and 32 to 255), cell nodes on an arena reused through free lists, a
-  least-recently-used order per class and of shelves. A full page evicts,
+  to 128 and 32 to 255), cells (`ShelfCell`) and shelves as class nodes
+  reused through free lists, a least-recently-used order per class and of
+  shelves. A full page evicts,
   never fails: a free cell, a new shelf, the class's oldest cell, then the
   oldest shelf, emptied and given to the class; the evicted owners are
   reported (`Evicted`) so the caller forgets them. It knows nothing of pixels.
   The GL renderer's atlas and the managed renderer's will use it (#144).
 - **Glyph nodes** in `Bibui.Text` (#144): a glyph as it is drawn, one strike's
   glyph id at one quarter-pixel phase with one kind of edges, with its
-  raster's box and a generation and no pixels (`GlyphNode`, `GlyphRef`,
-  `GlyphBox`, `GlyphFormat`). Made the first time a glyph is recorded, freed
-  after 600 frames unrecorded or with its strike. A renderer reads the table
-  (`TextLayer.GlyphTableOf`, `GlyphBoxOf`, `StrikeOfGlyph`, `FaceOfGlyph`) and
+  raster's box and a generation and no pixels (`GlyphNode`, a sealed class on
+  the engine's hash chains, reused through a free list; `GlyphRef`, a struct
+  naming a node by its id and generation; `GlyphBox`, `GlyphFormat`). Made the
+  first time a glyph is recorded, freed after 600 frames unrecorded or with
+  its strike. A renderer reads a node (`TextLayer.GlyphNodeOf`, null for a
+  stale ref; `GlyphBoxOf`, `StrikeOfGlyph`, `FaceOfGlyph`) and
   asks for a node's raster in its own memory (`TextLayer.GlyphRasterInto(fonts,
   glyph, span, stride)`, which writes nothing and returns false for a stale
   ref or memory too small).
@@ -83,15 +88,19 @@ All notable changes to bibui are recorded here. The format is based on
 
 - **Breaking: `FontStrike` is a handle** (`Bibui.Text`), a struct, where it was
   a class kept for the engine's life. The strike it names is a node of its
-  engine's, on an arena, and a strike nobody asks for in 600 frames is freed
-  (#144): a zoom or an animated font size no longer grows memory without
-  bound. A handle kept past that is stale; what it carries (`Font`, `Size`,
+  engine's, and a strike nobody asks for in 600 frames is freed and its node
+  reused by the next strike made (#144): a zoom or an animated font size no
+  longer grows memory without bound. A handle kept past that is stale; what it carries (`Font`, `Size`,
   `Metrics`) stays true, and what it asks of the strike (`Activate`,
   `Advance`, `Shape`) makes the strike again first. Two handles are equal when
   they name the same font at the same size. `default(FontStrike)` is no
   strike, and `GlyphRun.Strike` is that until a run is shaped into it.
-  `TextLayer.GlyphDirect(strike, …)` answers false for a stale handle.
-  `Bibui.Text` now depends on `Bibui.Stdlib`.
+  `TextLayer.GlyphDirect(strike, …)` answers false for a stale handle, as
+  does every handle once its engine is disposed. `Bibui.Text` now depends on
+  `Bibui.Stdlib`.
+- **Breaking: `GlyphStep.Slot` is removed** (`Bibui.Text`). It was the index
+  of a cluster's shape in the text layer's cache, which nothing outside the
+  text layer could read; a step now refers to the kept shape internally.
 - **Breaking: the Wayland window presents through EGL and OpenGL**, always;
   its `wl_shm` buffers are gone. `WaylandWindow.Open` makes an EGL display on
   the compositor's connection, a desktop GL 3.3 core context and a window
@@ -208,10 +217,22 @@ All notable changes to bibui are recorded here. The format is based on
   - The Skia renderers render their own glyphs and keep Skia's text until they
     are retired.
 
+### Deprecated
+
+- **`ManagedRenderer` is obsolete** (`Bibui.Raster.Managed.Backend`, #164):
+  marked `[Obsolete]`, pointing to the GL renderer (`Bibui.Raster.Gl`'s
+  `GlRenderer`), which replaces it. It keeps drawing, whole frames, until it
+  is removed. A later CPU renderer would follow the GL renderer's frame.
+
 ### Removed
 
 - **Breaking:** `RunHandle` (`Bibui.Text`): a text's glyphs are a span of the
   frame's glyphs, and runs are the walk's own business.
+- **Breaking:** the managed renderer's damage tracking
+  (`ManagedRenderer.DamageTracking`, `LastRepaint`, `LastFullRepaintReason`,
+  `BIBUI_DAMAGE`, and the damage tests), as #164 decides: the managed renderer
+  draws each frame whole. Damage tracking is to be redone for the GL renderer,
+  once tracking damage costs less than drawing the tree.
 - **Breaking: the `Bibui.Glyphs` package is retired** and no longer
   published; remove its package reference. A glyph's coverage is the text
   layer's `TextLayer.GlyphRasterInto`, into the renderer's memory
