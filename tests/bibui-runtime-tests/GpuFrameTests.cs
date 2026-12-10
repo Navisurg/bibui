@@ -117,7 +117,8 @@ internal static unsafe partial class GpuFrameTests
                 list.Push(DrawOpKind.Pop);
                 Build(f, list);
                 var layers = GpuFrame.All<GpuLayer>(f.Layers);
-                Check(layers.Length == 1 && layers[0].Alpha == 102 && (layers[0].W, layers[0].H) == (64, 64), "one layer, at the clip's rect, with its alpha");
+                Check(layers.Length == 1 && layers[0].Alpha == 102 && (layers[0].X, layers[0].Y, layers[0].W, layers[0].H) == (9, 9, 42, 42),
+                    "one layer, over what it holds (the rect and its antialiased edge), with its alpha");
                 var commands = GpuFrame.All<GpuCommand>(f.Commands);
                 int intoLayer = -1, back = -1;
                 for (int i = 0; i < commands.Length; i++)

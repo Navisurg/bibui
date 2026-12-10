@@ -151,6 +151,7 @@ internal sealed unsafe partial class GpuFrame
     private int _rampRun, _rampUploaded;    // the current ramp run's first row in Ramp, and its rows already uploaded
     private ulong _touchEpoch;              // counted up at each advance of the atlas's packer; kept between frames
     private int _freeTarget;                // the first target no layer holds now, by Targets index + 1; 0: none
+    private int _givenBack;                 // targets given back so far this frame: GpuTarget.GivenBack and GpuLayer.Opened count it
 
     // The palette's direct-mapped cache: a colour's row in the table run, valid while its gen is the run's.
     private readonly uint[] _paletteKeys = new uint[64];
@@ -223,7 +224,7 @@ internal sealed unsafe partial class GpuFrame
     {
         foreach (var a in (ReadOnlySpan<Arena>)[Shapes, Glyphs, Batches, Commands, Table, Ramp, Bytes, Layers, Targets, Covers, _stack]) a.PopTo(0);
         (Width, Height) = (width, height);
-        _freeTarget = 0;
+        (_freeTarget, _givenBack) = (0, 0);
         _tableGen++;
         (_tableRun, _tableUploaded, _rampRun, _rampUploaded, _flushed) = (0, 0, 0, 0, 0);
         Table.Push<Vector4>(1)[0] = new Vector4(-1e7f, -1e7f, 1e7f, 1e7f);   // the run's row 0: no clip
@@ -1289,8 +1290,10 @@ internal unsafe struct GpuBatch
 /// </summary>
 internal struct GpuLayer
 {
-    public int X, Y, W, H;          // the device rect it stands for; a blur's: (0, 0) and its extent in texels
-    public int Target;              // the GpuFrame.Targets index that holds it
+    public int X, Y, W, H;          // the device rect it stands for; a blur's: (0, 0) and its extent in texels. A group's: the clip's while open, what it holds from its pop
+    public int Target;              // the GpuFrame.Targets index that holds it; a group's, taken at its pop
+    public int Opened;              // a group's: the targets given back before its push (GpuFrame._givenBack)
+    public int FirstCommand;        // a group's: its first command, the Target into it
     public byte Alpha;              // a group's: the build's, read at its pop
     public BlendMode Mode;          // a group's: SrcOver for an opacity or a matrix
     public bool HasMatrix;
@@ -1304,12 +1307,16 @@ internal struct GpuLayer
 /// contiguous nodes): the build takes a free target of the size a layer
 /// needs, or pushes one, and gives it back when the layer's last use is
 /// written. A target is taken only after a flush, so every draw that samples
-/// its previous layer comes before the commands that write it again.
+/// its previous layer comes before the commands that write it again. A
+/// group's layer takes its target at its pop, sized to what it holds, so it
+/// takes only one given back before its push: no other layer was written in
+/// it while the group's commands were.
 /// </summary>
 internal struct GpuTarget
 {
     public int Width, Height;
     public int NextFree;            // the build's: the next free target, by index + 1, while this one is free
+    public int GivenBack;           // the build's: GpuFrame._givenBack when it was last given back
 }
 
 /// <summary>

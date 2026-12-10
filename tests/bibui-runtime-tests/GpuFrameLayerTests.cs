@@ -25,12 +25,14 @@ internal static unsafe partial class GpuFrameTests
                 {
                     Build(f, Moded(mode));
                     var layers = GpuFrame.All<GpuLayer>(f.Layers);
-                    Check(layers.Length == 2 && (layers[0].X, layers[0].Y, layers[0].W, layers[0].H) == (8, 8, 48, 48), $"{mode}: the group's layer at the clip's rect, and a copy");
+                    // Src replaces what is under it with the layer, transparent too: its layer is the clip's rect. The others' is what they hold.
+                    var rect = mode == BlendMode.Src ? (8, 8, 48, 48) : (15, 15, 34, 34);
+                    Check(layers.Length == 2 && (layers[0].X, layers[0].Y, layers[0].W, layers[0].H) == rect, $"{mode}: the group's layer at {rect}, and a copy");
                     Check(layers[1].Target != layers[0].Target, $"{mode}: the copy in a target of its own while the group's is live");
                     var commands = GpuFrame.All<GpuCommand>(f.Commands);
                     int copy = Find(commands, GpuCommandKind.Copy);
                     Check(copy > 0 && commands[copy - 1].Kind == GpuCommandKind.Target && commands[copy - 1].Layer == 2, $"{mode}: the copy goes into the second layer");
-                    Check((commands[copy].Layer, commands[copy].X, commands[copy].Y, commands[copy].W, commands[copy].H) == (0, 8, 8, 48, 48),
+                    Check((commands[copy].Layer, commands[copy].X, commands[copy].Y, commands[copy].W, commands[copy].H) == (0, rect.Item1, rect.Item2, rect.Item3, rect.Item4),
                         $"{mode}: of the window, under the group's rect");
                     int blend = Find(commands, GpuCommandKind.Blend);
                     Check(blend > copy && commands[blend].Blend == GpuBlend.Replace, $"{mode}: the composite replaces what is under it");
@@ -280,6 +282,144 @@ internal static unsafe partial class GpuFrameTests
             finally { GpuFrame.Release(f); }
         });
 
+        run("GPU frame: a group's layer is the bounds of what it holds, within its clip, and its target is their size; Src and a matrix that adds alpha keep the clip's", () =>
+        {
+            var f = new GpuFrame();
+            try
+            {
+                var white = PaintSpec.Fill(new Rgba(255, 255, 255, 200));
+
+                // A small group in a large window: its layer, its target and its composite are its content's, not the window's.
+                var small = Cleared(Rgba.Black);
+                Opacity(small, 128);
+                Rect(small, new RectF(1000, 700, 1300, 900), white);
+                small.Push(DrawOpKind.Pop);
+                GpuFrame.Build(f, small, 2560, 1600, NoTextures);
+                Check(LayerRect(f, 1) == (999, 699, 302, 202), $"the rect and its antialiased edge: {LayerRect(f, 1)}");
+                Check(TargetSize(f, 1) == (512, 256), $"a target of its size, not the window's 4096 × 2048: {TargetSize(f, 1)}");
+                var commands = GpuFrame.All<GpuCommand>(f.Commands);
+                int into = Find(commands, GpuCommandKind.Target, 1);
+                Check(commands[into].Layer == 1 && (commands[into].X, commands[into].Y, commands[into].W, commands[into].H) == (999, 699, 302, 202), "drawn into at that rect");
+                var composite = GpuFrame.All<ShapeInstance>(f.Shapes)[^1];
+                Check((composite.X0, composite.Y0, composite.X1, composite.Y1) == (999, 699, 1301, 901), "composited over that rect alone");
+
+                // An opaque rect is a clear of its rect: the layer is that rect, and the clear moves into it.
+                var cleared = Cleared(Rgba.Black);
+                Opacity(cleared, 128);
+                Rect(cleared, new RectF(1000, 700, 1300, 900), PaintSpec.Fill(Rgba.White));
+                cleared.Push(DrawOpKind.Pop);
+                GpuFrame.Build(f, cleared, 2560, 1600, NoTextures);
+                commands = GpuFrame.All<GpuCommand>(f.Commands);
+                int clear = Find(commands, GpuCommandKind.Clear, Find(commands, GpuCommandKind.Target, 1) + 2);
+                Check(LayerRect(f, 1) == (1000, 700, 300, 200), $"a cleared rect: {LayerRect(f, 1)}");
+                Check(clear > 0 && (commands[clear].X, commands[clear].Y, commands[clear].W, commands[clear].H) == (0, 0, 300, 200) && commands[clear].Color.A == 255,
+                    "the clear at the layer's top left");
+
+                // Cut by the clip; grown by a shadow's reach, three sigmas.
+                var cut = Cleared(Rgba.Black);
+                cut.Push(DrawOpKind.PushClip).Rect = new RectF(100, 100, 400, 400);
+                Opacity(cut, 128);
+                Rect(cut, new RectF(50, 200, 300, 300), white).MaskBlurSigma = 4f;
+                cut.Push(DrawOpKind.Pop);
+                cut.Push(DrawOpKind.Pop);
+                GpuFrame.Build(f, cut, 512, 512, NoTextures);
+                Check(LayerRect(f, 1) == (100, 187, 213, 126), $"a shadow's reach, inside the clip: {LayerRect(f, 1)}");
+
+                // A clear of the whole layer fills the clip's rect; a group that holds nothing is a pixel.
+                var filled = Cleared(Rgba.Black);
+                filled.Push(DrawOpKind.PushClip).Rect = new RectF(8, 4, 40, 60);
+                Opacity(filled, 128);
+                filled.Push(DrawOpKind.Clear).Color = new Rgba(200, 0, 0);
+                filled.Push(DrawOpKind.Pop);
+                Opacity(filled, 128);
+                filled.Push(DrawOpKind.Pop);
+                filled.Push(DrawOpKind.Pop);
+                Build(f, filled);
+                Check(LayerRect(f, 1) == (8, 4, 32, 56), $"a clear: the clip's rect, {LayerRect(f, 1)}");
+                Check(LayerRect(f, 2) == (8, 4, 1, 1), $"nothing: a pixel, {LayerRect(f, 2)}");
+
+                // What makes something of transparent keeps the clip's rect: Src, and a matrix that adds alpha. One that does not, does not.
+                foreach (var (name, open, clipRect) in ((string, Action<DrawList>, bool)[])
+                [
+                    ("Src", l => l.Push(DrawOpKind.PushBlendMode).Blend = BlendMode.Src, true),
+                    ("a matrix adding alpha", l => Matrix(l, [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0.1f]), true),
+                    ("a matrix adding colour, not alpha", l => Matrix(l, [1, 0, 0, 0, 0.5f, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0]), false),
+                    ("Multiply", l => l.Push(DrawOpKind.PushBlendMode).Blend = BlendMode.Multiply, false),
+                ])
+                {
+                    var list = Cleared(Rgba.Black);
+                    list.Push(DrawOpKind.PushClip).Rect = new RectF(8, 8, 56, 56);
+                    open(list);
+                    Rect(list, new RectF(16, 16, 48, 48), white);
+                    list.Push(DrawOpKind.Pop);
+                    list.Push(DrawOpKind.Pop);
+                    Build(f, list);
+                    var want = clipRect ? (8, 8, 48, 48) : (15, 15, 34, 34);
+                    Check(LayerRect(f, 1) == want, $"{name}: {LayerRect(f, 1)}, wanted {want}");
+                }
+
+                // Nested: the outer holds the inner's composite; the inner Multiply's copy reads the outer at the outer's rect.
+                var nested = Cleared(Rgba.Black);
+                Opacity(nested, 128);
+                Rect(nested, new RectF(300, 200, 400, 260), white);
+                nested.Push(DrawOpKind.PushBlendMode).Blend = BlendMode.Multiply;
+                Rect(nested, new RectF(380, 240, 420, 300), white);
+                nested.Push(DrawOpKind.Pop);
+                nested.Push(DrawOpKind.Pop);
+                GpuFrame.Build(f, nested, 1024, 512, NoTextures);
+                Check(LayerRect(f, 2) == (379, 239, 42, 62), $"the inner: {LayerRect(f, 2)}");
+                Check(LayerRect(f, 1) == (299, 199, 122, 102), $"the outer holds both: {LayerRect(f, 1)}");
+                commands = GpuFrame.All<GpuCommand>(f.Commands);
+                var copy = commands[Find(commands, GpuCommandKind.Copy)];
+                Check((copy.Layer, copy.X, copy.Y, copy.W, copy.H) == (1, 379 - 299, 239 - 199, 42, 62), $"the copy reads the outer under the inner: ({copy.X}, {copy.Y})");
+                SamplesWhatItsTargetHolds(f);
+
+                // A group takes no target that another layer held while it was open: not its inner group's, nor its backdrop blur's.
+                var holds = Cleared(Rgba.Black);
+                Opacity(holds, 128);   // sized as the blur's source and its inner group: 64 × 64 and 128 × 128
+                Rect(holds, new RectF(0, 0, 100, 100), white);
+                Opacity(holds, 128);
+                Rect(holds, new RectF(10, 10, 40, 40), white);
+                holds.Push(DrawOpKind.Pop);
+                Backdrop(holds, new PixelRect(0, 0, 100, 100), new RectF(10, 10, 90, 90), 2f);
+                holds.Push(DrawOpKind.Pop);
+                Opacity(holds, 128);   // a sibling after it: any target given back is free to it
+                Rect(holds, new RectF(10, 10, 40, 40), white);
+                holds.Push(DrawOpKind.Pop);
+                GpuFrame.Build(f, holds, 256, 256, NoTextures);
+                // Layers: the outer, the inner, the blur's two, the sibling.
+                var layers = GpuFrame.All<GpuLayer>(f.Layers);
+                Check(layers.Length == 5, $"five layers, {layers.Length}");
+                for (int i = 1; i < 4; i++) Check(layers[i].Target != layers[0].Target, $"the outer group's target is not layer {i + 1}'s");
+                Check(layers[4].Target == layers[1].Target, "the sibling takes the inner group's, given back before it opened");
+                Check(GpuFrame.CountOf<GpuTarget>(f.Targets) == 4, $"four targets: the inner group's, the blur's two, the outer's; {GpuFrame.CountOf<GpuTarget>(f.Targets)}");
+                SamplesWhatItsTargetHolds(f);
+            }
+            finally { GpuFrame.Release(f); }
+        });
+
+        run("GPU frame: a backdrop blur's result is drawn over its clip, cut in whole texels of the result, each pixel sampling the texel it did", () =>
+        {
+            var f = new GpuFrame();
+            try
+            {
+                var list = Cleared(Rgba.Black);
+                Rect(list, new RectF(0, 0, 800, 600), PaintSpec.Fill(new Rgba(255, 255, 255, 200)));
+                Backdrop(list, new PixelRect(100, 100, 740, 500), new RectF(140, 140, 700, 460), 20f);
+                GpuFrame.Build(f, list, 800, 600, NoTextures);
+                var plan = GpuFrame.BlurPlanFor(20f, 640, 400, f.MaxTextureSize);
+                int step = plan.Step;
+                var s = GpuFrame.All<ShapeInstance>(f.Shapes)[^1];
+                float ex0 = 100 - plan.Pad + step, ey0 = 100 - plan.Pad + step;
+                Check(step == 8 && s.X0 <= 140 && s.X0 > 140 - step && s.Y0 <= 140 && s.Y0 > 140 - step && s.X1 >= 700 && s.X1 < 700 + step && s.Y1 >= 460 && s.Y1 < 460 + step,
+                    $"the quad within a texel of the clip: ({s.X0}, {s.Y0}) to ({s.X1}, {s.Y1})");
+                // The same map from px to texels as the whole extent's: texel 1 at ex0, Step px a texel; rows bottom up.
+                Check(s.U0 == 1 + (s.X0 - ex0) / step && s.U1 - s.U0 == (s.X1 - s.X0) / step, $"across: u {s.U0} to {s.U1}");
+                Check(s.V0 == plan.Height / step - 1 - (s.Y0 - ey0) / step && s.V0 - s.V1 == (s.Y1 - s.Y0) / step, $"down: v {s.V0} to {s.V1}");
+            }
+            finally { GpuFrame.Release(f); }
+        });
+
         run("GPU frame: a steady frame of every layer and blur allocates nothing", () =>
         {
             var f = new GpuFrame();
@@ -337,6 +477,18 @@ internal static unsafe partial class GpuFrameTests
                     break;
             }
         }
+    }
+
+    static (int, int, int, int) LayerRect(GpuFrame f, int layer)
+    {
+        var l = GpuFrame.All<GpuLayer>(f.Layers)[layer - 1];
+        return (l.X, l.Y, l.W, l.H);
+    }
+
+    static (int, int) TargetSize(GpuFrame f, int layer)
+    {
+        var t = GpuFrame.All<GpuTarget>(f.Targets)[GpuFrame.All<GpuLayer>(f.Layers)[layer - 1].Target];
+        return (t.Width, t.Height);
     }
 
     // The first command of the kind at or after from; -1 for none.
