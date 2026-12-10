@@ -382,6 +382,12 @@ Together with the platform, this can render either on the CPU or OpenGL
 atlas of the text layer's glyph nodes ([the design](proposals/gl-renderer.md)).
 The GL bindings and the GL renderer are one layer (#164): it needs only the
 loader of a context the platform made current.
+  The renderer is two steps (#164): a transformation from the draw list to
+  the frame's GPU work as data (`GpuFrame`: instances, batches, the frame
+  table, uploads, layers), which knows no graphics API and is tested with no
+  context, and a thin submit that carries it out with GL. Another graphics
+  API (Metal, Direct3D) writes the submit and the shaders again, and nothing
+  else. The CPU renderer does not use the GPU frame.
 
 The pattern for a rasterizer is again that it translates the `DrawOp`s from the
 `Draw` layer of `bibui-core` to draw calls that makes sense in that layer.

@@ -91,7 +91,10 @@ All notable changes to bibui are recorded here. The format is based on
   draw calls. It blends in sRGB values, as browsers and Skia do (alpha,
   fades, gradients interpolated in sRGB values, layers); text alone blends
   in linear light, through a coverage correction from its colour in the
-  text shader (#164), with no sRGB framebuffer. Text is drawn
+  text shader (#164), with no sRGB framebuffer. A frame is two steps (#164):
+  the draw list becomes the frame's GPU work as data (instances, batches,
+  the frame table, uploads, layers), with no GL call, and a thin GL submit
+  carries it out. Text is drawn
   from the text layer's glyph nodes, each rasterised once into the renderer's
   atlas (on `ShelfPacker`) and checked by its generation on every use.
   `CreateTexture`, `UpdateTexture` and `ReleaseTexture` as on every renderer;

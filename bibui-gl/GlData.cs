@@ -1,6 +1,4 @@
-using System.Numerics;
 using System.Runtime.InteropServices;
-using Bibui.Core;
 using Bibui.Stdlib;
 
 namespace Bibui.Gl;
@@ -9,8 +7,8 @@ namespace Bibui.Gl;
 /// One shape instance, 48 bytes, as the rect program's shape stream reads it
 /// (#144, section 5): a rect (or a segment's ends) in local px, its radii,
 /// stroke and soft edge as halves, its colour in sRGB with straight alpha, its
-/// kind and flags, and rows of the frame's tables. Written straight into the
-/// mapped instance buffer; never kept.
+/// kind and flags, and rows of the frame's tables. Pushed on the GPU frame's
+/// shape stream, which is uploaded whole; never kept.
 /// </summary>
 [StructLayout(LayoutKind.Sequential, Pack = 4)]
 internal struct ShapeInstance
@@ -44,56 +42,11 @@ internal struct GlyphInstance
 }
 
 /// <summary>
-/// A run of instances of one stream drawn by one instanced draw: where it
-/// starts in its stream's buffer, how many, the textures it binds and the
-/// device bounds of what it draws. A frame's batches are on the renderer's
-/// frame lists, in paint order.
-/// </summary>
-internal unsafe struct Batch
-{
-    public const int MaxSlots = 8;
-
-    public byte Stream;             // 0: shapes, 1: glyphs
-    public int First, Count;        // instances of the stream's buffer
-    public float X0, Y0, X1, Y1;    // device bounds of what its instances draw
-    public int SlotCount;
-    public fixed uint Slots[MaxSlots];  // a texture name and, in bit 31, nearest sampling
-}
-
-/// <summary>
-/// What a push of the draw list changed, to restore at its pop: the transform
-/// and the clip in force before it, and the layer it opened, if any. The
-/// renderer's current state is one of these too.
-/// </summary>
-internal struct DrawState
-{
-    public Matrix3x2 Matrix;        // local to device
-    public bool General;            // a rotation or skew: instances carry a transform row
-    public float Scale;             // device px per local px, sqrt |det|
-    public ushort TransformRow;     // in the frame table, valid while TransformGen is the table's
-    public uint TransformGen;
-    public float ClipX0, ClipY0, ClipX1, ClipY1;   // device px
-    public ushort ClipRow;
-    public uint ClipGen;
-    public int Layer;               // this push opened layer Layer - 1 of the frame's; 0 for none
-}
-
-/// <summary>
-/// An opacity layer opened in this frame: the pooled target it draws into,
-/// the device rect it covers and the alpha it is composited with.
-/// </summary>
-internal struct OpenLayer
-{
-    public int Target;              // a node of the target pool
-    public int X, Y, W, H;          // device px
-    public byte Alpha;
-}
-
-/// <summary>
-/// A pooled render target (#144, section 10): a texture of RGBA8 (sRGB values, premultiplied) at a
-/// power-of-two size and its framebuffer, on the renderer's target list. In
-/// use from the frame that takes it to that frame's end; then free, and
-/// deleted once unused for 120 frames.
+/// A pooled render target (#144, section 10), the GL submit's: a texture of
+/// RGBA8 (sRGB values, premultiplied) at a power-of-two size and its
+/// framebuffer, on the renderer's target list. In use from the frame that
+/// takes it for one of its layers to that frame's end; then free, and deleted
+/// once unused for 120 frames.
 /// </summary>
 internal struct RenderTarget : IDllNode<RenderTarget>
 {
@@ -104,49 +57,4 @@ internal struct RenderTarget : IDllNode<RenderTarget>
 
     public static ref int NextOf(ref RenderTarget node) => ref node.Next;
     public static ref int PrevOf(ref RenderTarget node) => ref node.Prev;
-}
-
-/// <summary>
-/// A list of one frame (or of the renderer's life): its elements pushed one
-/// after another on an arena only it pushes onto, so they are one span from
-/// the arena's start. It grows by moving to an arena twice the size when a
-/// push does not fit, so a frame drawn after the largest allocates nothing.
-/// The draw list's arrays are the same shape (core's <c>FrameArray</c>,
-/// internal there). The zero list is empty and has no arena.
-/// </summary>
-internal struct FrameList<T> where T : unmanaged
-{
-    public Arena Arena;
-    public int Count;
-
-    private const int SmallestBytes = 4096;
-
-    public static Span<T> Span(in FrameList<T> list) => MemoryMarshal.Cast<byte, T>(list.Arena.Span(list.Arena.BytesSince(0)));
-
-    /// <summary>One zeroed element at the end, to fill: moved, with the rest, to an arena twice the size first when it does not fit.</summary>
-    public static unsafe ref T Push(ref FrameList<T> list)
-    {
-        nuint need = checked((nuint)(list.Count + 1) * (nuint)sizeof(T));
-        if (need > list.Arena.Capacity)
-        {
-            var grown = Arena.Create(Math.Max(Math.Max(list.Arena.Capacity * 2, need), SmallestBytes));
-            Span(list).CopyTo(grown.Push<T>(list.Count));
-            list.Arena.Release();
-            list.Arena = grown;
-        }
-        list.Count++;
-        return ref list.Arena.Push<T>(1)[0];
-    }
-
-    public static unsafe void PopTo(ref FrameList<T> list, int count)
-    {
-        list.Arena.PopTo((nuint)count * (nuint)sizeof(T));
-        list.Count = count;
-    }
-
-    public static void Release(ref FrameList<T> list)
-    {
-        list.Arena.Release();
-        list = default;
-    }
 }

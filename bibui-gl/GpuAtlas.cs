@@ -1,17 +1,18 @@
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using Bibui.Stdlib;
 using Bibui.Text;
-using static Bibui.Gl.GlFunctions;
 
 namespace Bibui.Gl;
 
 /// <summary>
-/// The GL renderer's glyph atlas (#144, section 7): one R8 page of
-/// <see cref="PageSide"/>² texels on the GPU, cut into cells by
-/// <see cref="ShelfPacker"/>, its CPU mirror (the upload staging, an arena of
-/// exactly the page), and an entry per glyph node saying which cell holds the
-/// node's raster, made for which generation.
+/// The GPU renderer's glyph atlas (#144, section 7), on the CPU: one page of
+/// <see cref="PageSide"/>² coverage texels cut into cells by
+/// <see cref="ShelfPacker"/>, the page's texels (its mirror: an arena of
+/// exactly the page, which uploads copy from), and an entry per glyph node
+/// saying which cell holds the node's raster, made for which generation. It
+/// knows no graphics API: the GPU frame's upload commands
+/// (<see cref="GpuCommandKind.UploadAtlas"/>) say which rect of the page
+/// reaches the GPU's copy of it, which the submit owns.
 ///
 /// <para><b>Derived, and checked per glyph.</b> The text layer's glyph node is
 /// the only truth; an entry is a cache of what was made from one node at one
@@ -19,8 +20,7 @@ namespace Bibui.Gl;
 /// evicted, is a miss (<see cref="Derive"/>): its old cell is freed, the text
 /// layer rasterises the node (<see cref="TextLayer.GlyphRasterInto"/>) into the
 /// staging area, and the raster is copied into a cell of the mirror, whose
-/// dirty rect then reaches the texture with one upload before the next draw
-/// (<see cref="Upload"/>). Dropping the atlas (<see cref="Drop"/>) changes
+/// dirty rect then becomes one upload command before the next draw. Dropping the atlas (<see cref="Drop"/>) changes
 /// nothing but speed. Nothing flows back: the atlas never writes the glyph
 /// table, and the text layer never reads the atlas.</para>
 ///
@@ -30,18 +30,19 @@ namespace Bibui.Gl;
 /// (<see cref="BindTo"/>).</para>
 ///
 /// <para><b>Full is not a failure.</b> A cell drawn in this frame is drawn by a
-/// batch not yet flushed, so the packer never takes it; when every cell that
-/// could make room was drawn since the last <see cref="ShelfPacker.Advance"/>,
-/// <see cref="CellFor"/> returns false and the renderer flushes, advances and asks
-/// again (design step 5). A glyph larger than a cell is not kept: the renderer
-/// draws it from a texture of its own each time.</para>
+/// batch the GPU has not drawn yet, so the packer never takes it; when every
+/// cell that could make room was drawn since the last
+/// <see cref="ShelfPacker.Advance"/>, <see cref="CellFor"/> returns false and
+/// the frame flushes, keeps the texels its uploads so far read, advances and
+/// asks again (design step 5). A glyph larger than a cell is not kept: the
+/// frame draws it from a texture of its own each time.</para>
 ///
 /// <para><b>Subpixel nodes</b> (a frame whose text asks for subpixel edges)
 /// are drawn as grayscale coverage, the mean of their three samples: the
 /// rect program blends one coverage a pixel (no dual-source blending in GLES
-/// 3.0 core). The renderer's, on its thread; released with it.</para>
+/// 3.0 core). The GPU frame's, on its renderer's thread; released with it.</para>
 /// </summary>
-internal struct GlAtlas
+internal struct GpuAtlas
 {
     /// <summary>The page's side, as the design sizes it: 2048 px holds every steady scene's glyphs many times over.</summary>
     public const int PageSide = 2048;
@@ -49,30 +50,30 @@ internal struct GlAtlas
     // The staging area's rows: the largest cell's, at three bytes a pixel.
     public const int StagingStride = ShelfPacker.MaxSide * 3;
 
+    public int Side;                // the page's side, px: PageSide, unless a test asks for a smaller page before the first glyph
     public ShelfPacker? Packer;     // the page's cells; made with the page, null until then
-    public Arena Mirror;            // the page's texels on the CPU, PageSide² bytes, rows PageSide apart
+    public Arena Mirror;            // the page's texels on the CPU, Side² bytes, rows Side apart
     public Arena Staging;           // a miss's raster before it is copied into its cell: made at the first miss
-    public uint Texture;            // the page on the GPU: R8, made with the page
-    public int DirtyX0, DirtyY0, DirtyX1, DirtyY1;   // the mirror's texels not yet uploaded; empty when X1 <= X0
-    public GlAtlasEntry[] Entries;  // by GlyphNode.Id of Of's nodes: grown by doubling, never shrunk; null until the first glyph
+    public int DirtyX0, DirtyY0, DirtyX1, DirtyY1;   // the mirror's texels in no upload command yet; empty when X1 <= X0
+    public GpuAtlasEntry[] Entries; // by GlyphNode.Id of Of's nodes: grown by doubling, never shrunk; null until the first glyph
     public Fonts? Of;               // whose glyph nodes the entries are of
 
     // Counted for the tests and the benchmark: glyphs rasterised, entries named
     // by a draw-list entry whose node has since been freed, cells taken from a
-    // node, flushes made to free cells, uploads.
-    public long Misses, Stale, Evictions, FullFlushes, Uploads;
+    // node, flushes made to free cells.
+    public long Misses, Stale, Evictions, FullFlushes;
 
     /// <summary>The atlas is for <paramref name="fonts"/>' glyph nodes from now on: when it held another Fonts' cells, they are dropped first.</summary>
-    public static void BindTo(ref GlAtlas atlas, in GlFunctions gl, Fonts fonts)
+    public static void BindTo(ref GpuAtlas atlas, Fonts fonts)
     {
         if (atlas.Of == fonts) return;
-        Drop(ref atlas, gl);
+        Drop(ref atlas);
         atlas.Of = fonts;
     }
 
     /// <summary>The entry of the glyph node whose id is <paramref name="node"/>: the zero entry, which matches no live node, until one is derived.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static ref GlAtlasEntry EntryOf(ref GlAtlas atlas, int node)
+    public static ref GpuAtlasEntry EntryOf(ref GpuAtlas atlas, int node)
     {
         if (atlas.Entries is null || node >= atlas.Entries.Length)
             Array.Resize(ref atlas.Entries, Math.Max(node + 1, (atlas.Entries?.Length ?? 512) * 2));
@@ -86,7 +87,7 @@ internal struct GlAtlas
     /// (<see cref="CellFor"/>). The old cell, if any, is freed. Returns whether
     /// the raster is to be kept in a cell: a glyph that has pixels and fits one.
     /// </summary>
-    public static bool Derive(ref GlAtlas atlas, in GlFunctions gl, Fonts fonts, GlyphRef glyph, ref GlAtlasEntry entry)
+    public static bool Derive(ref GpuAtlas atlas, Fonts fonts, GlyphRef glyph, ref GpuAtlasEntry entry)
     {
         atlas.Misses++;
         if (entry.Cell is not null) atlas.Packer!.Free(entry.Cell);
@@ -98,10 +99,10 @@ internal struct GlAtlas
         var staging = atlas.Staging.Span(atlas.Staging.BytesSince(0));
         bool rasterised = TextLayer.GlyphRasterInto(fonts, glyph, staging, StagingStride);
         var box = TextLayer.GlyphBoxOf(fonts, glyph);
-        entry = new GlAtlasEntry { Gen = glyph.Gen, Box = box };
+        entry = new GpuAtlasEntry { Gen = glyph.Gen, Box = box };
         // Nothing to keep, or larger than any cell.
         if (box.Format == GlyphFormat.Empty || !rasterised || box.Width > ShelfPacker.MaxSide || box.Height > ShelfPacker.MaxSide) return false;
-        if (atlas.Texture == 0) Make(ref atlas, gl);
+        if (atlas.Packer is null) Make(ref atlas);
         return true;
     }
 
@@ -112,7 +113,7 @@ internal struct GlAtlas
     /// advance, and nothing was changed: the renderer flushes, advances the
     /// packer and asks again, which then finds one.
     /// </summary>
-    public static bool CellFor(ref GlAtlas atlas, int node, ref GlAtlasEntry entry)
+    public static bool CellFor(ref GpuAtlas atlas, int node, ref GpuAtlasEntry entry)
     {
         var box = entry.Box;
         ShelfCell? cell = atlas.Packer!.CellFromSize(box.Width, box.Height, node);
@@ -129,10 +130,10 @@ internal struct GlAtlas
         // A row at a time: coverage as it is, subpixel coverage as the mean of its three samples.
         var mirror = atlas.Mirror.Span(atlas.Mirror.BytesSince(0));
         var staging = atlas.Staging.Span(atlas.Staging.BytesSince(0));
-        int w = box.Width;
+        int w = box.Width, side = atlas.Side;
         for (int y = 0; y < box.Height; y++)
         {
-            var to = mirror.Slice((at.Y + y) * PageSide + at.X, w);
+            var to = mirror.Slice((at.Y + y) * side + at.X, w);
             var from = staging.Slice(y * StagingStride);
             if (box.Format == GlyphFormat.Subpixel)
                 for (int x = 0; x < w; x++) to[x] = (byte)((from[3 * x] + from[3 * x + 1] + from[3 * x + 2] + 1) / 3);
@@ -151,48 +152,21 @@ internal struct GlAtlas
         return true;
     }
 
-    /// <summary>Uploads the mirror's dirty rect into the page's texture: before a flush's draws. Nothing when nothing changed.</summary>
-    public static unsafe void Upload(ref GlAtlas atlas, in GlFunctions gl)
+    // The page, at the first glyph that has pixels: its packer and its texels.
+    private static void Make(ref GpuAtlas atlas)
     {
-        if (atlas.DirtyX1 <= atlas.DirtyX0 || atlas.Texture == 0) return;
-        var mirror = atlas.Mirror.Span(atlas.Mirror.BytesSince(0));
-        gl.glBindTexture(GL_TEXTURE_2D, atlas.Texture);
-        gl.glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        gl.glPixelStorei(GL_UNPACK_ROW_LENGTH, PageSide);
-        fixed (byte* p = &mirror[atlas.DirtyY0 * PageSide + atlas.DirtyX0])
-            gl.glTexSubImage2D(GL_TEXTURE_2D, 0, atlas.DirtyX0, atlas.DirtyY0, atlas.DirtyX1 - atlas.DirtyX0, atlas.DirtyY1 - atlas.DirtyY0, GL_RED, GL_UNSIGNED_BYTE, p);
-        gl.glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-        gl.glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-        atlas.DirtyX0 = atlas.DirtyX1 = 0;
-        atlas.Uploads++;
-    }
-
-    // The page, at the first glyph that has pixels: its packer, its mirror and its texture.
-    private static unsafe void Make(ref GlAtlas atlas, in GlFunctions gl)
-    {
-        atlas.Packer = ShelfPacker.Create(PageSide, PageSide);
-        atlas.Mirror = Arena.Create((nuint)(PageSide * PageSide));
-        atlas.Mirror.Push<byte>(PageSide * PageSide);
-        uint texture;
-        gl.glGenTextures(1, &texture);
-        gl.glBindTexture(GL_TEXTURE_2D, texture);
-        gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (int)GL_NEAREST);
-        gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (int)GL_NEAREST);
-        gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (int)GL_CLAMP_TO_EDGE);
-        gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (int)GL_CLAMP_TO_EDGE);
-        gl.glTexImage2D(GL_TEXTURE_2D, 0, (int)GL_R8, PageSide, PageSide, 0, GL_RED, GL_UNSIGNED_BYTE, null);
-        atlas.Texture = texture;
+        if (atlas.Side <= 0) atlas.Side = PageSide;
+        atlas.Packer = ShelfPacker.Create(atlas.Side, atlas.Side);
+        atlas.Mirror = Arena.Create((nuint)(atlas.Side * atlas.Side));
+        atlas.Mirror.Push<byte>(atlas.Side * atlas.Side);
     }
 
     /// <summary>
     /// Drops the page and every entry: the next glyph of each node misses and
     /// is rasterised again, into a page made again. Changes nothing but speed.
     /// </summary>
-    public static unsafe void Drop(ref GlAtlas atlas, in GlFunctions gl)
+    public static void Drop(ref GpuAtlas atlas)
     {
-        uint texture = atlas.Texture;
-        if (texture != 0) gl.glDeleteTextures(1, &texture);
-        atlas.Texture = 0;
         atlas.Packer?.Release();
         atlas.Packer = null;
         atlas.Mirror.Release();
@@ -201,10 +175,10 @@ internal struct GlAtlas
         if (atlas.Entries is not null) Array.Clear(atlas.Entries);
     }
 
-    /// <summary>Frees the page, its texture and the staging area: the renderer is done with them.</summary>
-    public static void Dispose(ref GlAtlas atlas, in GlFunctions gl)
+    /// <summary>Frees the page and the staging area: the renderer is done with them.</summary>
+    public static void Dispose(ref GpuAtlas atlas)
     {
-        Drop(ref atlas, gl);
+        Drop(ref atlas);
         atlas.Staging.Release();
         atlas.Staging = default;
         atlas.Of = null;
@@ -212,7 +186,7 @@ internal struct GlAtlas
 }
 
 /// <summary>
-/// A glyph node's entry (<see cref="GlAtlas.Entries"/>[node id]): what was
+/// A glyph node's entry (<see cref="GpuAtlas.Entries"/>[node id]): what was
 /// made from the node at generation <see cref="Gen"/>, its box, and the cell
 /// holding its raster with where that is on the page. No cell (null) when it has
 /// none: an empty glyph, one larger than a cell, or one whose cell was
@@ -220,7 +194,7 @@ internal struct GlAtlas
 /// a frame touches it once. The zero entry matches no live node, whose
 /// generation is never 0.
 /// </summary>
-internal struct GlAtlasEntry
+internal struct GpuAtlasEntry
 {
     public uint Gen;
     public ShelfCell? Cell;

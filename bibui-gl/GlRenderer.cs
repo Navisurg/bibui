@@ -1,11 +1,7 @@
 using System.Numerics;
-using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using System.Text;
-using Bibui.Core;
 using Bibui.Core.Draw;
 using Bibui.Stdlib;
-using Bibui.Text;
 using static Bibui.Gl.GlFunctions;
 
 namespace Bibui.Gl;
@@ -14,17 +10,14 @@ namespace Bibui.Gl;
 /// Draws a <see cref="DrawList"/> with OpenGL ES 3.0 itself, into a window's
 /// GL framebuffer (<see cref="GlTarget"/>): one broad rect program for shapes,
 /// textures and glyphs, a few instanced draws a frame (#144, sections 3 to 7).
-/// Text is drawn from the text layer's glyph nodes, each rasterised once into
-/// this renderer's atlas and checked by generation on every use.
 ///
-/// <para><b>What it draws</b> (this is the renderer's core, section 14 item
-/// 7): rects, rounded rects, borders and shadows, lines, points, gradients,
-/// glyphs, textures and texture lookups, clips, transforms and opacity
-/// layers. Until the path module and the blur and layer work land (items 8 and
-/// 9), a <c>Path</c> op and a <c>BackdropBlur</c> draw nothing, an image blur
-/// draws the image unblurred, a dashed stroke is drawn solid, a blend mode
-/// other than SrcOver composites as SrcOver, and a colour matrix that is not an
-/// opacity draws its group without the matrix.</para>
+/// <para><b>Two steps</b> (#164). The draw list becomes the frame's GPU work
+/// as data, a <see cref="GpuFrame"/>: instances, batches, the frame table,
+/// uploads and layers, made with no GL call (<see cref="GpuFrame.Build"/>).
+/// Then a thin submit carries out its commands with GL: the only part written
+/// again for another graphics API, with the shaders. What the frame draws,
+/// and text from the text layer's glyph nodes through the atlas, is
+/// <see cref="GpuFrame"/>'s.</para>
 ///
 /// <para><b>Colour: linear light for text only</b> (#144, "Text policy",
 /// item 3; #164). The framebuffer stores sRGB values, and everything blends
@@ -34,17 +27,20 @@ namespace Bibui.Gl;
 /// shader (<see cref="GlShaders"/>). No sRGB framebuffer, surface or
 /// texture is used.</para>
 ///
-/// <para><b>Who owns what</b> (section 12). Every GL object is this renderer's,
+/// <para><b>Which GL.</b> Whatever context is current, through the target's
+/// loader: OpenGL ES 3.0 or desktop GL 3.3 core. GL is asked once which it is
+/// (<see cref="GlFunctions.Es"/>), and the shaders' version line follows.</para>
+///
+/// <para><b>Who owns what</b> (section 12). Every GL object is the submit's,
 /// made in one place and deleted in <see cref="Dispose"/>: the two programs,
-/// two vertex arrays, two instance buffers (orphaned each frame, grown and
-/// never shrunk), two samplers, the frame table's uniform buffer and the ramp
-/// texture (rewritten each frame), the glyph page, the pooled layer targets
-/// (deleted after 120 frames unused) and the app's textures (the app's to
-/// release). Per-frame data
-/// (batches, the state stack, the frame table, the ramps, the open layers) is
-/// on lists that grow and are popped to empty as each frame starts. A steady
-/// frame allocates nothing managed. On the thread where the GL context is
-/// current, one frame at a time; dispose it before the context goes.</para>
+/// two vertex arrays, two instance buffers (given the frame's instances whole
+/// each frame), two samplers, the frame table's uniform buffer, the ramp
+/// texture, the atlas page and the big-glyph texture (grown, never shrunk),
+/// the pooled layer targets (deleted after 120 frames unused) and the app's
+/// textures (the app's to release). The frame's data is the
+/// <see cref="GpuFrame"/>'s arenas. A steady frame allocates nothing managed.
+/// On the thread where the GL context is current, one frame at a time;
+/// dispose it before the context goes.</para>
 ///
 /// <para>The zero target (no loader) makes a renderer that draws nothing and
 /// makes no texture (rule A8).</para>
@@ -69,51 +65,39 @@ public sealed unsafe class GlRenderer : IDisposable
     private readonly GlFunctions _gl;
     private int _maxTextureSize;
 
+    // The frame's GPU work, rebuilt each frame; its atlas is kept between frames. The tests read both.
+    internal readonly GpuFrame _frame = new();
+    internal ref GpuAtlas _atlas => ref _frame.Atlas;
+
+    // The app's textures: their GL names and what they were made as.
+    private readonly TextureTable<GpuTexture> _textures = new();
+
     // ── GL objects: made by Make, deleted by Dispose ─────────────────────────
 
     private uint _shapeProgram, _glyphProgram;
     private int _shapeView, _glyphView;             // u_view in each
     private uint _shapeArray, _glyphArray;          // vertex arrays: the instance attributes
-    private InstanceStream _shapes, _glyphs;
+    private uint _shapeBuffer, _glyphBuffer;        // the instance streams: given the frame's instances whole
     private uint _linear, _nearest;                 // samplers
-    private uint _tableBuffer;                      // the frame table's uniform buffer: orphaned and written at each flush that has new rows
-    private int _tableRows;                         // the rows the uniform block holds, from the context's limit
-    private uint _rampTexture, _bigTexture;
-    private int _rampRows, _bigWidth, _bigHeight;
-
-    // The glyph atlas (GlAtlas.cs) and the app's textures.
-    internal GlAtlas _atlas;
-    private readonly TextureTable<GlTexture> _textures = new();
-
-    // ── The frame ────────────────────────────────────────────────────────────
-
-    private ulong _frame;
-    private ulong _touchEpoch;                      // counted up at each advance of the atlas's packer
-    private uint _tableGen;                         // counted up when the frame table starts over (S6): a row of another gen is gone
-    private FrameList<Vector4> _table;              // the frame table: clips, transforms, palette, gradient geometry
-    private int _tableUploaded;                     // rows of it already on the GPU
-    private FrameList<uint> _ramp;                  // gradient ramps, 256 RGBA8 texels a row
-    private int _rampUploaded;                      // rows of it already on the GPU
-    private FrameList<Batch> _batches;              // since the last flush, in paint order
-    private FrameList<DrawState> _stack;            // the states pushes replaced
-    private FrameList<OpenLayer> _layers;           // the frame's opacity layers, by DrawState.Layer - 1
-    private DrawState _state;
-    private uint _viewGen;                          // counted up when the framebuffer drawn into changes
-    private uint _shapeViewGen, _glyphViewGen;      // the view each program was last given
-
-    // The palette's direct-mapped cache: a colour's row in the frame table,
-    // valid while its gen is the table's.
-    private readonly uint[] _paletteKeys = new uint[64];
-    private readonly ushort[] _paletteRows = new ushort[64];
-    private readonly uint[] _paletteGens = new uint[64];
+    private uint _tableBuffer;                      // the frame table's uniform buffer: orphaned and written at each table upload
+    private uint _rampTexture, _bigTexture, _atlasTexture;
+    private int _rampRows, _bigWidth, _bigHeight, _atlasSide;
 
     // The layer targets: nodes on a list of their own; in use this frame, pooled, or dead (a node to reuse).
-    private FrameList<RenderTarget> _targets;
+    private Arena _targets;                         // RenderTarget, node 0 the nil node
     private int _usedFirst, _usedLast, _pooledFirst, _pooledLast, _deadFirst;
+    private Arena _layerTargets;                    // int: the target node of each of the frame's layers
+
+    // The submit's state within a frame.
+    private ulong _frameIndex;
+    private Vector4 _view;                          // the target's device rect, for u_view
+    private uint _viewGen;                          // counted up when the target drawn into changes
+    private uint _shapeViewGen, _glyphViewGen;      // the view each program was last given
+    private int _targetHeight;                      // the target's height, for a scissor's bottom-up y
 
     // Counted for the tests and the benchmark.
-    internal long Flushes, Draws, LastFrameDraws, StreamGrows, TableResets;
-    private long _drawsAtFrameStart;
+    internal long Draws, LastFrameDraws;
+    internal long Flushes => _frame.Flushes;
 
     private const ulong KeepTargetFrames = 120;
 
@@ -124,11 +108,12 @@ public sealed unsafe class GlRenderer : IDisposable
         int max;
         _gl.glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max);
         _maxTextureSize = max;
+        _frame.RampRows = max;
         _gl.glGetIntegerv(GL_MAX_UNIFORM_BLOCK_SIZE, &max);
         // As many rows as the context's uniform blocks hold (GLES 3.0 promises 16 KiB: 1,024), at most 4,096.
-        _tableRows = Math.Clamp(max / 16, 1024, 4096);
+        _frame.TableRows = Math.Clamp(max / 16, 1024, 4096);
         // The one difference between GLES 3.0 and desktop GL 3.3 the source sees: its version line, from what GL answered (rule S1).
-        string version = GlShaders.VersionFor(_gl.Es) + $"#define TABLE_ROWS {_tableRows}\n";
+        string version = GlShaders.VersionFor(_gl.Es) + $"#define TABLE_ROWS {_frame.TableRows}\n";
         _shapeProgram = Program(version + GlShaders.Common, out _shapeView);
         _glyphProgram = Program(version + "#define GLYPH_STREAM\n" + GlShaders.Common, out _glyphView);
 
@@ -139,8 +124,8 @@ public sealed unsafe class GlRenderer : IDisposable
         _shapeArray = a;
         _gl.glGenVertexArrays(1, &a);
         _glyphArray = a;
-        _shapes = Stream(_shapeArray, 6, sizeof(ShapeInstance));
-        _glyphs = Stream(_glyphArray, 5, sizeof(GlyphInstance));
+        _shapeBuffer = Stream(_shapeArray, 6);
+        _glyphBuffer = Stream(_glyphArray, 5);
         _gl.glBindVertexArray(0);
 
         _gl.glGenSamplers(1, &a);
@@ -154,6 +139,10 @@ public sealed unsafe class GlRenderer : IDisposable
             _gl.glSamplerParameteri(sampler, GL_TEXTURE_WRAP_S, (int)GL_CLAMP_TO_EDGE);
             _gl.glSamplerParameteri(sampler, GL_TEXTURE_WRAP_T, (int)GL_CLAMP_TO_EDGE);
         }
+        _targets = Arena.Create(1u << 20);
+        _targets.Push<RenderTarget>(1);   // the nil node
+        _layerTargets = Arena.Create(1u << 20);
+        _rampTexture = Remake(0, GL_RGBA8, 256, _rampRows = 1, GL_RGBA, GL_UNSIGNED_BYTE, GL_LINEAR);
     }
 
     // A program of the rect source, its samplers on their units: 0 the glyph
@@ -186,7 +175,7 @@ public sealed unsafe class GlRenderer : IDisposable
         }
         _gl.glUniform1i(Uniform(p, "u_ramp\0"u8), 2);
         Span<byte> name = stackalloc byte[8];
-        for (int i = 0; i < Batch.MaxSlots; i++)
+        for (int i = 0; i < GpuBatch.MaxSlots; i++)
         {
             "u_tex"u8.CopyTo(name);
             name[5] = (byte)('0' + i);
@@ -235,20 +224,18 @@ public sealed unsafe class GlRenderer : IDisposable
     }
 
     // An instance buffer on its vertex array, every attribute instanced.
-    private InstanceStream Stream(uint array, int attributes, int stride)
+    private uint Stream(uint array, int attributes)
     {
         uint buffer;
         _gl.glGenBuffers(1, &buffer);
         _gl.glBindVertexArray(array);
         _gl.glBindBuffer(GL_ARRAY_BUFFER, buffer);
-        int capacity = 1024 * stride;
-        _gl.glBufferData(GL_ARRAY_BUFFER, capacity, null, GL_STREAM_DRAW);
         for (uint i = 0; i < attributes; i++)
         {
             _gl.glEnableVertexAttribArray(i);
             _gl.glVertexAttribDivisor(i, 1);
         }
-        return new InstanceStream { Buffer = buffer, Stride = stride, Capacity = capacity, Allocated = capacity };
+        return buffer;
     }
 
     // ── Drawing ──────────────────────────────────────────────────────────────
@@ -262,201 +249,259 @@ public sealed unsafe class GlRenderer : IDisposable
     {
         ArgumentNullException.ThrowIfNull(list);
         if (!GlFunctions.Loaded(_gl) || _target.Width <= 0 || _target.Height <= 0) return;
-        BeginFrame(list);
-        var ops = list.Ops;
-        for (int k = 0; k < ops.Length; k++)
-        {
-            ref readonly var op = ref ops[k];
-            switch (op.Kind)
-            {
-                case DrawOpKind.Clear: Clear(op.Color); break;
-                case DrawOpKind.PushClip: PushClip(op.Rect); break;
-                case DrawOpKind.PushTransform: PushTransform(op.Matrix); break;
-                case DrawOpKind.PushBlendMode:
-                    // Until the blend layers (#144, item 9): every mode composites as SrcOver.
-                    Push();
-                    break;
-                case DrawOpKind.PushColorMatrix:
-                {
-                    var m = list.Floats.Slice(op.Start, op.Count);
-                    Push();
-                    // Opacity is a layer; another matrix draws its group plainly until item 9.
-                    if (!ColorMatrices.IsIdentity(m) && ColorMatrices.IsOpacity(m, out byte alpha) && alpha < 255) OpenLayer(alpha);
-                    break;
-                }
-                case DrawOpKind.Pop: Pop(); break;
-                case DrawOpKind.Rect: Rect(op, list); break;
-                case DrawOpKind.Line: Line(op.A, op.B, op.C, op.D, op, list); break;
-                case DrawOpKind.Points: Points(op, list); break;
-                case DrawOpKind.Texture: Texture(op, list); break;
-                case DrawOpKind.Glyphs: Glyphs(op, list); break;
-                // Path (#144, item 8) and BackdropBlur (item 9): nothing yet.
-            }
-        }
-        while (_stack.Count > 0) Pop();
-        Flush();
-        IssueClear();
-        EndFrame();
+        GpuFrame.Build(_frame, list, _target.Width, _target.Height, _textures);
+        Submit(_frame);
     }
 
-    private void BeginFrame(DrawList list)
+    // ── The submit: the frame's commands, carried out with GL ────────────────
+
+    private void Submit(GpuFrame f)
     {
-        _frame++;
-        _tableGen++;
-        FrameList<Vector4>.PopTo(ref _table, 0);
-        FrameList<Vector4>.Push(ref _table) = new Vector4(-1e7f, -1e7f, 1e7f, 1e7f);   // row 0: no clip
-        _tableUploaded = 0;
-        FrameList<uint>.PopTo(ref _ramp, 0);
-        _rampUploaded = 0;
-        FrameList<Batch>.PopTo(ref _batches, 0);
-        FrameList<DrawState>.PopTo(ref _stack, 0);
-        FrameList<OpenLayer>.PopTo(ref _layers, 0);
-        _state = new DrawState { Matrix = Matrix3x2.Identity, Scale = 1f, ClipX1 = _target.Width, ClipY1 = _target.Height };
-        _drawsAtFrameStart = Draws;
-        _clearPending = false;
-        (_shapes.Used, _shapes.MapStart, _glyphs.Used, _glyphs.MapStart) = (0, 0, 0, 0);
+        _frameIndex++;
+        long drawsAtStart = Draws;
 
-        if (list.Fonts is { } fonts) GlAtlas.BindTo(ref _atlas, _gl, fonts);
-        _atlas.Packer?.Advance();   // null: no page made yet
-        _touchEpoch++;
+        // ---- every layer of the frame gets a target, all known up front ----
+        var layers = GpuFrame.All<GpuLayer>(f.Layers);
+        _layerTargets.PopTo(0);
+        var layerTargets = _layerTargets.Push<int>(layers.Length);
+        for (int i = 0; i < layers.Length; i++) layerTargets[i] = TakeTarget(layers[i].W, layers[i].H);
 
-        BindFramebuffer();
+        // ---- the state every draw assumes ------------------------------------
         _gl.glDisable(GL_DEPTH_TEST);
         _gl.glDisable(GL_STENCIL_TEST);
         _gl.glDisable(GL_SCISSOR_TEST);
         _gl.glDisable(GL_CULL_FACE);
         _gl.glEnable(GL_BLEND);
         _gl.glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    }
 
-    private void EndFrame()
-    {
-        LastFrameDraws = Draws - _drawsAtFrameStart;
-        // The frame's layer targets go back to the pool; those unused for a while are deleted.
-        var targets = FrameList<RenderTarget>.Span(_targets);
+        // ---- the instances, whole: the buffers are orphaned, the GPU keeps what it still reads ----
+        StreamData(_shapeBuffer, f.Shapes);
+        StreamData(_glyphBuffer, f.Glyphs);
+
+        // ---- the commands, in order --------------------------------------------
+        var batches = GpuFrame.All<GpuBatch>(f.Batches);
+        foreach (ref readonly var c in GpuFrame.All<GpuCommand>(f.Commands))
+        {
+            switch (c.Kind)
+            {
+                case GpuCommandKind.Target:
+                {
+                    var targets = GpuFrame.All<RenderTarget>(_targets);
+                    uint framebuffer = c.Layer == 0 ? _target.Framebuffer : targets[layerTargets[c.Layer - 1]].Framebuffer;
+                    _gl.glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+                    _gl.glViewport(0, 0, c.W, c.H);
+                    _view = new Vector4(c.X, c.Y, c.W, c.H);
+                    _viewGen++;
+                    _targetHeight = c.H;
+                    break;
+                }
+                case GpuCommandKind.Clear:
+                {
+                    // Premultiplied, in sRGB values, as the framebuffer stores colour.
+                    float a = c.Color.A / 255f;
+                    _gl.glClearColor(c.Color.R / 255f * a, c.Color.G / 255f * a, c.Color.B / 255f * a, a);
+                    if (c.W > 0)
+                    {
+                        _gl.glEnable(GL_SCISSOR_TEST);
+                        _gl.glScissor(c.X, _targetHeight - (c.Y + c.H), c.W, c.H);
+                    }
+                    _gl.glClear(GL_COLOR_BUFFER_BIT | (c.Stencil ? GL_STENCIL_BUFFER_BIT : 0));
+                    if (c.W > 0) _gl.glDisable(GL_SCISSOR_TEST);
+                    break;
+                }
+                case GpuCommandKind.UploadAtlas:
+                {
+                    if (_atlasSide != f.Atlas.Side)
+                    {
+                        _atlasTexture = Remake(_atlasTexture, GL_R8, f.Atlas.Side, f.Atlas.Side, GL_RED, GL_UNSIGNED_BYTE, GL_NEAREST);
+                        _atlasSide = f.Atlas.Side;
+                    }
+                    var source = c.Start == GpuCommand.FromAtlasPage
+                        ? f.Atlas.Mirror.Span(f.Atlas.Mirror.BytesSince(0))[(c.Y * c.Stride + c.X)..]
+                        : f.Bytes.Span(f.Bytes.BytesSince(0))[c.Start..];
+                    SubImage(_atlasTexture, c.X, c.Y, c.W, c.H, c.Stride, GL_RED, source);
+                    break;
+                }
+                case GpuCommandKind.UploadBig:
+                {
+                    if (c.W > _bigWidth || c.H > _bigHeight || _bigTexture == 0)
+                    {
+                        (_bigWidth, _bigHeight) = (Math.Max(_bigWidth, (int)BitOperations.RoundUpToPowerOf2((uint)c.W)), Math.Max(_bigHeight, (int)BitOperations.RoundUpToPowerOf2((uint)c.H)));
+                        _bigTexture = Remake(_bigTexture, GL_R8, _bigWidth, _bigHeight, GL_RED, GL_UNSIGNED_BYTE, GL_NEAREST);
+                    }
+                    SubImage(_bigTexture, 0, 0, c.W, c.H, c.Stride, GL_RED, f.Bytes.Span(f.Bytes.BytesSince(0))[c.Start..]);
+                    break;
+                }
+                case GpuCommandKind.UploadTable:
+                {
+                    // Orphaned at the block's size: batches drawn before keep the storage they were drawn with.
+                    _gl.glBindBuffer(GL_UNIFORM_BUFFER, _tableBuffer);
+                    _gl.glBufferData(GL_UNIFORM_BUFFER, f.TableRows * 16, null, GL_STREAM_DRAW);
+                    fixed (Vector4* p = GpuFrame.All<Vector4>(f.Table).Slice(c.Start, c.Count))
+                        _gl.glBufferSubData(GL_UNIFORM_BUFFER, 0, c.Count * 16, p);
+                    break;
+                }
+                case GpuCommandKind.UploadRamp:
+                {
+                    int first = c.First, end = c.First + c.Count;
+                    if (end > _rampRows)
+                    {
+                        // Grown: the run's rows so far go into the new texture too.
+                        _rampRows = (int)BitOperations.RoundUpToPowerOf2((uint)end);
+                        _rampTexture = Remake(_rampTexture, GL_RGBA8, 256, _rampRows, GL_RGBA, GL_UNSIGNED_BYTE, GL_LINEAR);
+                        first = 0;
+                    }
+                    var rows = GpuFrame.All<uint>(f.Ramp).Slice((c.Start + first) * 256, (end - first) * 256);
+                    SubImage(_rampTexture, 0, first, 256, end - first, 256 * 4, GL_RGBA, System.Runtime.InteropServices.MemoryMarshal.AsBytes(rows));
+                    break;
+                }
+                case GpuCommandKind.Draw:
+                    DrawBatches(batches.Slice(c.First, c.Count), layerTargets);
+                    break;
+            }
+        }
+
+        // ---- the frame's layer targets go back to the pool; those unused for a while are deleted ----
+        LastFrameDraws = Draws - drawsAtStart;
+        var all = GpuFrame.All<RenderTarget>(_targets);
         while (_usedFirst != 0)
         {
             int t = _usedFirst;
-            Dll.Remove(targets, ref _usedFirst, ref _usedLast, t);
-            targets[t].LastFrame = _frame;
-            Dll.PushBack(targets, ref _pooledFirst, ref _pooledLast, t);
+            Dll.Remove(all, ref _usedFirst, ref _usedLast, t);
+            all[t].LastFrame = _frameIndex;
+            Dll.PushBack(all, ref _pooledFirst, ref _pooledLast, t);
         }
-        while (_pooledFirst != 0 && _frame - targets[_pooledFirst].LastFrame > KeepTargetFrames)
+        while (_pooledFirst != 0 && _frameIndex - all[_pooledFirst].LastFrame > KeepTargetFrames)
         {
             int t = _pooledFirst;
-            Dll.Remove(targets, ref _pooledFirst, ref _pooledLast, t);
-            DeleteTarget(ref targets[t]);
-            Sll.Push(targets, ref _deadFirst, t);
+            Dll.Remove(all, ref _pooledFirst, ref _pooledLast, t);
+            DeleteTarget(ref all[t]);
+            Sll.Push(all, ref _deadFirst, t);
         }
     }
 
-    // ── Clip, transform, layers ──────────────────────────────────────────────
-
-    private void Push() => FrameList<DrawState>.Push(ref _stack) = _state;
-
-    private void Pop()
+    // A buffer given an arena's bytes whole, orphaning what it held.
+    private void StreamData(uint buffer, Arena data)
     {
-        if (_stack.Count == 0) return;   // a pop past the pushes does nothing
-        var below = FrameList<DrawState>.Span(_stack)[_stack.Count - 1];
-        FrameList<DrawState>.PopTo(ref _stack, _stack.Count - 1);
-        int layer = _state.Layer;
-        _state = below;
-        if (layer != below.Layer) CloseLayer(layer);
+        var bytes = data.Span(data.BytesSince(0));
+        if (bytes.IsEmpty) return;
+        _gl.glBindBuffer(GL_ARRAY_BUFFER, buffer);
+        fixed (byte* p = bytes) _gl.glBufferData(GL_ARRAY_BUFFER, bytes.Length, p, GL_STREAM_DRAW);
     }
 
-    private void PushClip(RectF rect)
+    // A rect of a texture from bytes, rows stride apart.
+    private void SubImage(uint texture, int x, int y, int w, int h, int stride, uint layout, ReadOnlySpan<byte> pixels)
     {
-        Push();
-        var (x0, y0, x1, y1) = DeviceBounds(rect.Left, rect.Top, rect.Right, rect.Bottom, 0f);
-        if (!float.IsFinite(x0 + y0 + x1 + y1)) (x0, y0, x1, y1) = (0f, 0f, 0f, 0f);
-        _state.ClipX0 = MathF.Max(_state.ClipX0, x0);
-        _state.ClipY0 = MathF.Max(_state.ClipY0, y0);
-        _state.ClipX1 = MathF.Max(_state.ClipX0, MathF.Min(_state.ClipX1, x1));
-        _state.ClipY1 = MathF.Max(_state.ClipY0, MathF.Min(_state.ClipY1, y1));
-        _state.ClipGen = 0;
+        int bytesPerPixel = layout == GL_RGBA ? 4 : 1;
+        _gl.glBindTexture(GL_TEXTURE_2D, texture);
+        _gl.glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        _gl.glPixelStorei(GL_UNPACK_ROW_LENGTH, stride / bytesPerPixel);
+        fixed (byte* p = pixels) _gl.glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, layout, GL_UNSIGNED_BYTE, p);
+        _gl.glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        _gl.glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     }
 
-    private void PushTransform(in Matrix3x2 m)
+    // One instanced draw a batch, after binding the atlas, the table and the ramps.
+    private void DrawBatches(ReadOnlySpan<GpuBatch> batches, ReadOnlySpan<int> layerTargets)
     {
-        Push();
-        var t = m * _state.Matrix;
-        _state.Matrix = t;
-        _state.General = t.M12 != 0f || t.M21 != 0f;
-        _state.Scale = MathF.Sqrt(MathF.Abs(t.GetDeterminant()));
-        _state.TransformGen = 0;
-        if (!(_state.Scale > 0f) || !float.IsFinite(_state.Scale + t.M31 + t.M32))
+        _gl.glActiveTexture(GL_TEXTURE0);
+        _gl.glBindTexture(GL_TEXTURE_2D, _atlasTexture);
+        _gl.glBindSampler(0, _nearest);
+        _gl.glBindBufferBase(GL_UNIFORM_BUFFER, 0, _tableBuffer);
+        _gl.glActiveTexture(GL_TEXTURE0 + 2);
+        _gl.glBindTexture(GL_TEXTURE_2D, _rampTexture);
+        _gl.glBindSampler(2, _linear);
+
+        int program = -1;
+        foreach (ref readonly var b in batches)
         {
-            // A transform that maps to nothing, or to no number: what it draws is dropped, here, once (C6).
-            (_state.Matrix, _state.General, _state.Scale) = (Matrix3x2.Identity, false, 1f);
-            (_state.ClipX1, _state.ClipY1, _state.ClipGen) = (_state.ClipX0, _state.ClipY0, 0);
+            if (b.Stream != program)
+            {
+                program = b.Stream;
+                _gl.glUseProgram(program == 0 ? _shapeProgram : _glyphProgram);
+                ref uint given = ref program == 0 ? ref _shapeViewGen : ref _glyphViewGen;
+                if (given != _viewGen)
+                {
+                    _gl.glUniform4f(program == 0 ? _shapeView : _glyphView, _view.X, _view.Y, _view.Z, _view.W);
+                    given = _viewGen;
+                }
+            }
+            for (int i = 0; i < b.SlotCount; i++)
+            {
+                uint slot = b.Slots[i];
+                _gl.glActiveTexture(GL_TEXTURE0 + 3 + (uint)i);
+                _gl.glBindTexture(GL_TEXTURE_2D, TextureOf(slot, layerTargets));
+                _gl.glBindSampler(3 + (uint)i, (slot & GpuTexture.NearestBit) != 0 ? _nearest : _linear);
+            }
+            if (b.Stream == 0) ShapePointers(b.First * sizeof(ShapeInstance));
+            else GlyphPointers(b.First * sizeof(GlyphInstance));
+            _gl.glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, b.Count);
+            Draws++;
         }
     }
 
-    // An opacity layer over the clip's device rect: what is drawn to its pop
-    // goes into a pooled target, composited at the pop with the alpha.
-    private void OpenLayer(byte alpha)
+    // The GL texture a batch's slot names: an app texture's name, a layer's target, or the big-glyph texture.
+    private uint TextureOf(uint slot, ReadOnlySpan<int> layerTargets)
     {
-        var (fx, fy, fw, fh) = FramebufferRect();
-        int x0 = Math.Max(fx, (int)MathF.Floor(_state.ClipX0)), y0 = Math.Max(fy, (int)MathF.Floor(_state.ClipY0));
-        int x1 = Math.Min(fx + fw, (int)MathF.Ceiling(_state.ClipX1)), y1 = Math.Min(fy + fh, (int)MathF.Ceiling(_state.ClipY1));
-        Flush();
-        IssueClear();
-        int target = TakeTarget(Math.Max(1, x1 - x0), Math.Max(1, y1 - y0));
-        FrameList<OpenLayer>.Push(ref _layers) = new OpenLayer { Target = target, X = x0, Y = y0, W = Math.Max(1, x1 - x0), H = Math.Max(1, y1 - y0), Alpha = alpha };
-        _state.Layer = _layers.Count;
-        BindFramebuffer();
-        _gl.glClearColor(0f, 0f, 0f, 0f);
-        _gl.glClear(GL_COLOR_BUFFER_BIT);
+        uint value = slot & ~GpuTexture.NearestBit;
+        return (value & GpuTexture.RefKinds) switch
+        {
+            GpuTexture.RefLayer => GpuFrame.All<RenderTarget>(_targets)[layerTargets[(int)(value & ~GpuTexture.RefKinds)]].Texture,
+            GpuTexture.RefBig => _bigTexture,
+            _ => value,
+        };
     }
 
-    // Draws what the layer holds into the framebuffer below it, with its alpha, through the clip below it.
-    private void CloseLayer(int layer)
+    // The instance attributes at a batch's first byte: GLES 3.0 has no base
+    // instance, so each batch points them where it starts.
+    private void ShapePointers(int at)
     {
-        Flush();
-        IssueClear();
-        BindFramebuffer();
-        var l = FrameList<OpenLayer>.Span(_layers)[layer - 1];
-        uint texture = FrameList<RenderTarget>.Span(_targets)[l.Target].Texture;
-        ushort clip = ClipRow();
-        ref var batch = ref ShapeBatch(l.X, l.Y, l.X + l.W, l.Y + l.H, texture | NearestBit, 0, out int slot, out _);
-        var s = NewShape(ref batch);
-        s->X0 = l.X; s->Y0 = l.Y; s->X1 = l.X + l.W; s->Y1 = l.Y + l.H;
-        s->Rx = s->Ry = s->Stroke = s->Soft = default;
-        s->Color = (uint)l.Alpha << 24;
-        s->Kind = GlShaders.KindImage | GlShaders.FlagNearest << 8;
-        s->Clip = clip;
-        s->Paint = (ushort)(slot | GlShaders.FormatLayer << 8);
-        s->Transform = 0;
-        (s->U0, s->V0, s->U1, s->V1) = (0, (ushort)l.H, (ushort)l.W, 0);
-        s->Extra = 0;
+        _gl.glBindVertexArray(_shapeArray);
+        _gl.glBindBuffer(GL_ARRAY_BUFFER, _shapeBuffer);
+        int stride = sizeof(ShapeInstance);
+        _gl.glVertexAttribPointer(0, 4, GL_FLOAT, 0, stride, (void*)at);
+        _gl.glVertexAttribPointer(1, 4, GL_HALF_FLOAT, 0, stride, (void*)(at + 16));
+        _gl.glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, 1, stride, (void*)(at + 24));
+        _gl.glVertexAttribIPointer(3, 4, GL_UNSIGNED_SHORT, stride, (void*)(at + 28));
+        _gl.glVertexAttribIPointer(4, 4, GL_UNSIGNED_SHORT, stride, (void*)(at + 36));
+        _gl.glVertexAttribIPointer(5, 1, GL_UNSIGNED_INT, stride, (void*)(at + 44));
     }
 
-    // The framebuffer drawn into now (the window's, or the innermost layer's), as a device rect.
-    private (int X, int Y, int W, int H) FramebufferRect()
+    private void GlyphPointers(int at)
     {
-        if (_state.Layer == 0) return (0, 0, _target.Width, _target.Height);
-        var l = FrameList<OpenLayer>.Span(_layers)[_state.Layer - 1];
-        return (l.X, l.Y, l.W, l.H);
+        _gl.glBindVertexArray(_glyphArray);
+        _gl.glBindBuffer(GL_ARRAY_BUFFER, _glyphBuffer);
+        int stride = sizeof(GlyphInstance);
+        _gl.glVertexAttribIPointer(0, 2, GL_SHORT, stride, (void*)at);
+        _gl.glVertexAttribIPointer(1, 2, GL_UNSIGNED_SHORT, stride, (void*)(at + 4));
+        _gl.glVertexAttribIPointer(2, 2, GL_UNSIGNED_BYTE, stride, (void*)(at + 8));
+        _gl.glVertexAttribIPointer(3, 2, GL_UNSIGNED_SHORT, stride, (void*)(at + 10));
+        _gl.glVertexAttribIPointer(4, 2, GL_UNSIGNED_BYTE, stride, (void*)(at + 14));
     }
 
-    private void BindFramebuffer()
+    // A texture of the size, its old one deleted: the frame's textures grow by this, never shrink.
+    private uint Remake(uint old, uint internalFormat, int width, int height, uint format, uint type, uint filter)
     {
-        var (x, y, w, h) = FramebufferRect();
-        uint framebuffer = _state.Layer == 0 ? _target.Framebuffer
-            : FrameList<RenderTarget>.Span(_targets)[FrameList<OpenLayer>.Span(_layers)[_state.Layer - 1].Target].Framebuffer;
-        _gl.glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-        _gl.glViewport(0, 0, w, h);
-        _view = new Vector4(x, y, w, h);
-        _viewGen++;
+        if (old != 0) _gl.glDeleteTextures(1, &old);
+        uint texture;
+        _gl.glGenTextures(1, &texture);
+        _gl.glBindTexture(GL_TEXTURE_2D, texture);
+        _gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (int)filter);
+        _gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (int)filter);
+        _gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (int)GL_CLAMP_TO_EDGE);
+        _gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (int)GL_CLAMP_TO_EDGE);
+        _gl.glTexImage2D(GL_TEXTURE_2D, 0, (int)internalFormat, width, height, 0, format, type, null);
+        return texture;
     }
 
-    private Vector4 _view;
+    // ── Layer targets ────────────────────────────────────────────────────────
 
+    // A pooled target of at least width × height (powers of two from 64), in use until the frame ends.
     private int TakeTarget(int width, int height)
     {
         int w = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(width, 64));
         int h = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(height, 64));
-        var targets = FrameList<RenderTarget>.Span(_targets);
+        var targets = GpuFrame.All<RenderTarget>(_targets);
         for (int t = _pooledFirst; t != 0; t = targets[t].Next)
         {
             if (targets[t].Width != w || targets[t].Height != h) continue;
@@ -464,14 +509,13 @@ public sealed unsafe class GlRenderer : IDisposable
             Dll.PushBack(targets, ref _usedFirst, ref _usedLast, t);
             return t;
         }
-        if (_targets.Count == 0) FrameList<RenderTarget>.Push(ref _targets);   // the nil node
-        int node = Sll.Pop(FrameList<RenderTarget>.Span(_targets), ref _deadFirst);
+        int node = Sll.Pop(targets, ref _deadFirst);
         if (node == 0)
         {
-            FrameList<RenderTarget>.Push(ref _targets);
-            node = _targets.Count - 1;
+            node = GpuFrame.CountOf<RenderTarget>(_targets);
+            _targets.Push<RenderTarget>(1);
         }
-        targets = FrameList<RenderTarget>.Span(_targets);
+        targets = GpuFrame.All<RenderTarget>(_targets);
         ref var target = ref targets[node];
         target = new RenderTarget { Width = w, Height = h };
         uint texture, framebuffer;
@@ -496,670 +540,7 @@ public sealed unsafe class GlRenderer : IDisposable
         target = default;
     }
 
-    // ── The frame table ──────────────────────────────────────────────────────
-
-    // A row of the table for texels, starting over (after a flush) when the
-    // rows an instance can name run out: not a failure, a frame with that many
-    // clips and colours is only slower.
-    private ushort TableRows(int texels)
-    {
-        if (TableFull(texels)) TableReset();
-        int row = _table.Count;
-        for (int i = 0; i < texels; i++) FrameList<Vector4>.Push(ref _table);
-        return (ushort)row;
-    }
-
-    private bool TableFull(int texels) => _table.Count + texels > _tableRows;
-
-    // What is drawn so far is drawn, and the table starts again: every row
-    // made before belongs to the old generation, and is made again when asked.
-    private void TableReset()
-    {
-        Flush();
-        TableResets++;
-        _tableGen++;
-        FrameList<Vector4>.PopTo(ref _table, 1);
-        _tableUploaded = 0;
-    }
-
-    private ushort ClipRow()
-    {
-        if (_state.ClipGen == _tableGen) return _state.ClipRow;
-        ushort row = TableRows(1);
-        FrameList<Vector4>.Span(_table)[row] = new Vector4(_state.ClipX0, _state.ClipY0, _state.ClipX1, _state.ClipY1);
-        (_state.ClipRow, _state.ClipGen) = (row, _tableGen);
-        return row;
-    }
-
-    private ushort TransformRow()
-    {
-        if (_state.TransformGen == _tableGen) return _state.TransformRow;
-        ushort row = TableRows(2);
-        var m = _state.Matrix;
-        var table = FrameList<Vector4>.Span(_table);
-        table[row] = new Vector4(m.M11, m.M12, m.M21, m.M22);
-        table[row + 1] = new Vector4(m.M31, m.M32, _state.Scale, 0f);
-        (_state.TransformRow, _state.TransformGen) = (row, _tableGen);
-        return row;
-    }
-
-    // A colour's palette row: sRGB values, straight alpha. Found again through
-    // a 64-entry direct-mapped cache keyed by the colour itself.
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private ushort PaletteRow(uint argb)
-    {
-        int slot = (int)((argb * 2654435761u) >> 26);
-        if (_paletteGens[slot] == _tableGen && _paletteKeys[slot] == argb) return _paletteRows[slot];
-        ushort row = TableRows(1);
-        FrameList<Vector4>.Span(_table)[row] = new Vector4(((argb >> 16) & 255) / 255f, ((argb >> 8) & 255) / 255f, (argb & 255) / 255f, (argb >> 24) / 255f);
-        (_paletteKeys[slot], _paletteRows[slot], _paletteGens[slot]) = (argb, row, _tableGen);
-        return row;
-    }
-
-    // ── Instances and batches ────────────────────────────────────────────────
-
-    private const uint NearestBit = 1u << 31;
-
-    // Room for bytes more instances in the stream's mapping, mapping it (the
-    // whole buffer, orphaned, at the frame's first write; the rest of it,
-    // unsynchronised, after a flush), or flushing and orphaning a buffer twice
-    // the size when the frame has outgrown it.
-    private void Room(ref InstanceStream s, int bytes)
-    {
-        if (s.Used + bytes > s.Capacity)
-        {
-            // Everything written is drawn; the stream starts again on a buffer twice the size.
-            Flush();
-            s.Capacity *= 2;
-            while (bytes > s.Capacity) s.Capacity *= 2;
-            s.Used = s.MapStart = 0;
-            StreamGrows++;
-        }
-        if (s.Map != null) return;
-        _gl.glBindBuffer(GL_ARRAY_BUFFER, s.Buffer);
-        if (s.Used == 0)
-        {
-            // Orphaned: the GPU keeps what it still reads, and this mapping is new memory.
-            if (s.Allocated != s.Capacity) _gl.glBufferData(GL_ARRAY_BUFFER, s.Allocated = s.Capacity, null, GL_STREAM_DRAW);
-            s.Map = (byte*)_gl.glMapBufferRange(GL_ARRAY_BUFFER, 0, s.Capacity, GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT);
-        }
-        else s.Map = (byte*)_gl.glMapBufferRange(GL_ARRAY_BUFFER, s.Used, s.Capacity - s.Used, GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
-        s.MapStart = s.Used;
-        if (s.Map == null) throw new InvalidOperationException($"glMapBufferRange gave no memory: GL error 0x{_gl.glGetError():X4}.");
-    }
-
-    private void Unmap(ref InstanceStream s)
-    {
-        if (s.Map == null) return;
-        _gl.glBindBuffer(GL_ARRAY_BUFFER, s.Buffer);
-        _gl.glUnmapBuffer(GL_ARRAY_BUFFER);
-        s.Map = null;
-    }
-
-    // The batch a shape instance with these device bounds and textures joins:
-    // the latest shapes' batch, if nothing issued after it overlaps the bounds
-    // (at most the last 8 batches are looked at) and it has slots for the
-    // textures; else a new batch. Its slots for the textures come back.
-    private ref Batch ShapeBatch(float x0, float y0, float x1, float y1, uint texA, uint texB, out int slotA, out int slotB)
-    {
-        Room(ref _shapes, sizeof(ShapeInstance));
-        int next = _shapes.Used / _shapes.Stride;
-        var batches = FrameList<Batch>.Span(_batches);
-        for (int i = batches.Length - 1; i >= 0 && i >= batches.Length - 8; i--)
-        {
-            ref var b = ref batches[i];
-            if (b.Stream == 0)
-            {
-                if (b.First + b.Count == next && Slots(ref b, texA, texB, out slotA, out slotB))
-                {
-                    Grow(ref b, x0, y0, x1, y1);
-                    return ref b;
-                }
-                break;
-            }
-            if (b.X0 < x1 && x0 < b.X1 && b.Y0 < y1 && y0 < b.Y1) break;
-        }
-        ref var fresh = ref FrameList<Batch>.Push(ref _batches);
-        fresh.Stream = 0;
-        fresh.First = next;
-        (fresh.X0, fresh.Y0, fresh.X1, fresh.Y1) = (x0, y0, x1, y1);
-        Slots(ref fresh, texA, texB, out slotA, out slotB);
-        return ref fresh;
-    }
-
-    // The batch's slots for up to two textures (0: none), taking new slots for
-    // those it does not hold; false, taking none, when they do not fit.
-    private static bool Slots(ref Batch b, uint texA, uint texB, out int slotA, out int slotB)
-    {
-        slotA = slotB = 0;
-        int a = texA == 0 ? 0 : SlotOf(ref b, texA);
-        int c = texB == 0 ? 0 : SlotOf(ref b, texB);
-        int need = (a < 0 ? 1 : 0) + (c < 0 && texB != texA ? 1 : 0);
-        if (b.SlotCount + need > Batch.MaxSlots) return false;
-        if (a < 0) a = AddSlot(ref b, texA);
-        if (c < 0) c = texB == texA ? a : AddSlot(ref b, texB);
-        (slotA, slotB) = (a, c);
-        return true;
-    }
-
-    private static int SlotOf(ref Batch b, uint texture)
-    {
-        for (int i = 0; i < b.SlotCount; i++) if (b.Slots[i] == texture) return i;
-        return -1;
-    }
-
-    private static int AddSlot(ref Batch b, uint texture)
-    {
-        b.Slots[b.SlotCount] = texture;
-        return b.SlotCount++;
-    }
-
-    private static void Grow(ref Batch b, float x0, float y0, float x1, float y1)
-    {
-        b.X0 = MathF.Min(b.X0, x0);
-        b.Y0 = MathF.Min(b.Y0, y0);
-        b.X1 = MathF.Max(b.X1, x1);
-        b.Y1 = MathF.Max(b.Y1, y1);
-    }
-
-    // The next shape instance, in the batch ShapeBatch chose (which made room for it).
-    private ShapeInstance* NewShape(ref Batch batch)
-    {
-        var s = (ShapeInstance*)(_shapes.Map + (_shapes.Used - _shapes.MapStart));
-        _shapes.Used += _shapes.Stride;
-        batch.Count++;
-        return s;
-    }
-
-    // Glyph instances first .. first + count, just written, joined to the
-    // latest glyphs' batch when nothing after it overlaps them, else a batch.
-    private void GlyphBatch(int first, int count, float x0, float y0, float x1, float y1)
-    {
-        if (count == 0) return;
-        var batches = FrameList<Batch>.Span(_batches);
-        for (int i = batches.Length - 1; i >= 0 && i >= batches.Length - 8; i--)
-        {
-            ref var b = ref batches[i];
-            if (b.Stream == 1)
-            {
-                if (b.First + b.Count != first) break;
-                b.Count += count;
-                Grow(ref b, x0, y0, x1, y1);
-                return;
-            }
-            if (b.X0 < x1 && x0 < b.X1 && b.Y0 < y1 && y0 < b.Y1) break;
-        }
-        ref var fresh = ref FrameList<Batch>.Push(ref _batches);
-        fresh.Stream = 1;
-        (fresh.First, fresh.Count) = (first, count);
-        (fresh.X0, fresh.Y0, fresh.X1, fresh.Y1) = (x0, y0, x1, y1);
-    }
-
-    // ── Flushing ─────────────────────────────────────────────────────────────
-
-    /// <summary>
-    /// Draws the batches so far into the framebuffer bound now: the buffers
-    /// unmapped, the atlas's new cells, the frame table and the ramps
-    /// uploaded, then one instanced draw a batch. After it the streams map
-    /// again from their first unused byte: within a frame a buffer is
-    /// append-only, so nothing the GPU will read is written again.
-    /// </summary>
-    private void Flush()
-    {
-        Unmap(ref _shapes);
-        Unmap(ref _glyphs);
-        if (_batches.Count == 0) return;
-        IssueClear();
-        Flushes++;
-        GlAtlas.Upload(ref _atlas, _gl);
-        UploadTable();
-        UploadRamp();
-
-        _gl.glActiveTexture(GL_TEXTURE0);
-        _gl.glBindTexture(GL_TEXTURE_2D, _atlas.Texture);
-        _gl.glBindSampler(0, _nearest);
-        _gl.glBindBufferBase(GL_UNIFORM_BUFFER, 0, _tableBuffer);
-        _gl.glActiveTexture(GL_TEXTURE0 + 2);
-        _gl.glBindTexture(GL_TEXTURE_2D, _rampTexture);
-        _gl.glBindSampler(2, _linear);
-
-        int program = -1;
-        foreach (ref readonly var b in FrameList<Batch>.Span(_batches))
-        {
-            if (b.Stream != program)
-            {
-                program = b.Stream;
-                _gl.glUseProgram(program == 0 ? _shapeProgram : _glyphProgram);
-                ref uint given = ref program == 0 ? ref _shapeViewGen : ref _glyphViewGen;
-                if (given != _viewGen)
-                {
-                    _gl.glUniform4f(program == 0 ? _shapeView : _glyphView, _view.X, _view.Y, _view.Z, _view.W);
-                    given = _viewGen;
-                }
-            }
-            for (int i = 0; i < b.SlotCount; i++)
-            {
-                _gl.glActiveTexture(GL_TEXTURE0 + 3 + (uint)i);
-                _gl.glBindTexture(GL_TEXTURE_2D, b.Slots[i] & ~NearestBit);
-                _gl.glBindSampler(3 + (uint)i, (b.Slots[i] & NearestBit) != 0 ? _nearest : _linear);
-            }
-            if (b.Stream == 0) ShapePointers(b.First * _shapes.Stride);
-            else GlyphPointers(b.First * _glyphs.Stride);
-            _gl.glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, b.Count);
-            Draws++;
-        }
-        FrameList<Batch>.PopTo(ref _batches, 0);
-    }
-
-    // The instance attributes at a batch's first byte: GLES 3.0 has no base
-    // instance, so each batch points them where it starts.
-    private void ShapePointers(int at)
-    {
-        _gl.glBindVertexArray(_shapeArray);
-        _gl.glBindBuffer(GL_ARRAY_BUFFER, _shapes.Buffer);
-        int stride = _shapes.Stride;
-        _gl.glVertexAttribPointer(0, 4, GL_FLOAT, 0, stride, (void*)at);
-        _gl.glVertexAttribPointer(1, 4, GL_HALF_FLOAT, 0, stride, (void*)(at + 16));
-        _gl.glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, 1, stride, (void*)(at + 24));
-        _gl.glVertexAttribIPointer(3, 4, GL_UNSIGNED_SHORT, stride, (void*)(at + 28));
-        _gl.glVertexAttribIPointer(4, 4, GL_UNSIGNED_SHORT, stride, (void*)(at + 36));
-        _gl.glVertexAttribIPointer(5, 1, GL_UNSIGNED_INT, stride, (void*)(at + 44));
-    }
-
-    private void GlyphPointers(int at)
-    {
-        _gl.glBindVertexArray(_glyphArray);
-        _gl.glBindBuffer(GL_ARRAY_BUFFER, _glyphs.Buffer);
-        int stride = _glyphs.Stride;
-        _gl.glVertexAttribIPointer(0, 2, GL_SHORT, stride, (void*)at);
-        _gl.glVertexAttribIPointer(1, 2, GL_UNSIGNED_SHORT, stride, (void*)(at + 4));
-        _gl.glVertexAttribIPointer(2, 2, GL_UNSIGNED_BYTE, stride, (void*)(at + 8));
-        _gl.glVertexAttribIPointer(3, 2, GL_UNSIGNED_SHORT, stride, (void*)(at + 10));
-        _gl.glVertexAttribIPointer(4, 2, GL_UNSIGNED_BYTE, stride, (void*)(at + 14));
-    }
-
-    // The table, when it has rows the GPU has not seen: the uniform buffer
-    // orphaned at the block's size and its rows written. Batches drawn before
-    // keep the storage they were drawn with.
-    private void UploadTable()
-    {
-        int count = _table.Count;
-        if (_tableUploaded == count) return;
-        _gl.glBindBuffer(GL_UNIFORM_BUFFER, _tableBuffer);
-        _gl.glBufferData(GL_UNIFORM_BUFFER, _tableRows * 16, null, GL_STREAM_DRAW);
-        fixed (Vector4* p = FrameList<Vector4>.Span(_table)) _gl.glBufferSubData(GL_UNIFORM_BUFFER, 0, count * 16, p);
-        _tableUploaded = count;
-    }
-
-    private void UploadRamp()
-    {
-        int rows = _ramp.Count / 256;
-        if (rows > _rampRows || _rampTexture == 0)
-        {
-            int grown = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(rows, 1));
-            _rampTexture = Remake(_rampTexture, GL_RGBA8, 256, grown, GL_RGBA, GL_UNSIGNED_BYTE, GL_LINEAR);
-            _rampRows = grown;
-            _rampUploaded = 0;
-        }
-        if (_rampUploaded >= rows) return;
-        _gl.glBindTexture(GL_TEXTURE_2D, _rampTexture);
-        _gl.glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-        fixed (uint* p = FrameList<uint>.Span(_ramp))
-            _gl.glTexSubImage2D(GL_TEXTURE_2D, 0, 0, _rampUploaded, 256, rows - _rampUploaded, GL_RGBA, GL_UNSIGNED_BYTE, p + _rampUploaded * 256);
-        _rampUploaded = rows;
-    }
-
-    // A texture of the size, its old one deleted: the frame tables grow by this, never shrink.
-    private uint Remake(uint old, uint internalFormat, int width, int height, uint format, uint type, uint filter)
-    {
-        if (old != 0) _gl.glDeleteTextures(1, &old);
-        uint texture;
-        _gl.glGenTextures(1, &texture);
-        _gl.glBindTexture(GL_TEXTURE_2D, texture);
-        _gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (int)filter);
-        _gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (int)filter);
-        _gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (int)GL_CLAMP_TO_EDGE);
-        _gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (int)GL_CLAMP_TO_EDGE);
-        _gl.glTexImage2D(GL_TEXTURE_2D, 0, (int)internalFormat, width, height, 0, format, type, null);
-        return texture;
-    }
-
-    // ── Shapes ───────────────────────────────────────────────────────────────
-
-    // A local rect's device bounds, grown by margin device px.
-    private (float X0, float Y0, float X1, float Y1) DeviceBounds(float x0, float y0, float x1, float y1, float margin)
-    {
-        var m = _state.Matrix;
-        if (!_state.General)
-        {
-            float ax = x0 * m.M11 + m.M31, bx = x1 * m.M11 + m.M31, ay = y0 * m.M22 + m.M32, by = y1 * m.M22 + m.M32;
-            return (MathF.Min(ax, bx) - margin, MathF.Min(ay, by) - margin, MathF.Max(ax, bx) + margin, MathF.Max(ay, by) + margin);
-        }
-        var p0 = Vector2.Transform(new Vector2(x0, y0), m);
-        var p1 = Vector2.Transform(new Vector2(x1, y0), m);
-        var p2 = Vector2.Transform(new Vector2(x0, y1), m);
-        var p3 = Vector2.Transform(new Vector2(x1, y1), m);
-        return (MathF.Min(MathF.Min(p0.X, p1.X), MathF.Min(p2.X, p3.X)) - margin, MathF.Min(MathF.Min(p0.Y, p1.Y), MathF.Min(p2.Y, p3.Y)) - margin,
-            MathF.Max(MathF.Max(p0.X, p1.X), MathF.Max(p2.X, p3.X)) + margin, MathF.Max(MathF.Max(p0.Y, p1.Y), MathF.Max(p2.Y, p3.Y)) + margin);
-    }
-
-    // One shape instance: the rect (or a segment's ends) in local px, folded
-    // into device px when the transform is a scale and a translation; its
-    // radii, stroke and soft edge in the same units. The paint's gradient, if
-    // any, becomes a ramp row and its geometry a table row.
-    private void Shape(int kind, int flags, float x0, float y0, float x1, float y1, float rx, float ry, float stroke, float soft,
-        Rgba color, in DrawOp op, DrawList list)
-    {
-        if (!float.IsFinite(x0 + y0 + x1 + y1 + rx + ry + stroke + soft)) return;   // dropped once, at the op (C6)
-        float grow = 1f + 3f * soft * _state.Scale + (kind == GlShaders.KindBorder || kind == GlShaders.KindSegment ? stroke * 0.5f * _state.Scale : 0f);
-        var (bx0, by0, bx1, by1) = kind == GlShaders.KindSegment
-            ? DeviceBounds(MathF.Min(x0, x1), MathF.Min(y0, y1), MathF.Max(x0, x1), MathF.Max(y0, y1), grow)
-            : DeviceBounds(x0, y0, x1, y1, grow);
-        if (bx1 <= _state.ClipX0 || by1 <= _state.ClipY0 || bx0 >= _state.ClipX1 || by0 >= _state.ClipY1) return;
-
-        // The rows the instance names (its transform, its gradient, its clip), all in one table.
-        if (TableFull(4)) TableReset();
-        ushort transform = 0;
-        if (_state.General) transform = TransformRow();
-        else
-        {
-            var m = _state.Matrix;
-            float sx = MathF.Abs(m.M11), sy = MathF.Abs(m.M22);
-            (x0, x1) = (x0 * m.M11 + m.M31, x1 * m.M11 + m.M31);
-            (y0, y1) = (y0 * m.M22 + m.M32, y1 * m.M22 + m.M32);
-            if (kind != GlShaders.KindSegment)
-            {
-                if (x1 < x0) (x0, x1) = (x1, x0);
-                if (y1 < y0) (y0, y1) = (y1, y0);
-            }
-            (rx, ry) = (rx * sx, ry * sy);
-            stroke *= _state.Scale;
-            soft *= _state.Scale;
-        }
-
-        ushort paint = 0;
-        uint extra = 0;
-        if (op.Shading is { Present: true, ColorCount: > 0 } shading)
-        {
-            flags |= shading.Type == GradientType.Radial ? GlShaders.FlagRadial : GlShaders.FlagLinear;
-            paint = Ramp(shading, list);
-            extra = GradientRow(shading);
-        }
-        ushort clip = ClipRow();
-        ref var batch = ref ShapeBatch(bx0, by0, bx1, by1, 0, 0, out _, out _);
-        var s = NewShape(ref batch);
-        (s->X0, s->Y0, s->X1, s->Y1) = (x0, y0, x1, y1);
-        (s->Rx, s->Ry, s->Stroke, s->Soft) = ((Half)rx, (Half)ry, (Half)stroke, (Half)soft);
-        s->Color = Bytes(color);
-        s->Kind = (ushort)(kind | flags << 8);
-        s->Clip = clip;
-        s->Paint = paint;
-        s->Transform = transform;
-        (s->U0, s->V0, s->U1, s->V1) = (0, 0, 0, 0);
-        s->Extra = extra;
-    }
-
-    // An Rgba (0xAARRGGBB) as the bytes R, G, B, A.
-    private static uint Bytes(Rgba c) => (uint)c.R | (uint)c.G << 8 | (uint)c.B << 16 | (uint)c.A << 24;
-
-    private void Rect(in DrawOp op, DrawList list)
-    {
-        var r = op.Rect;
-        float x0 = MathF.Min(r.Left, r.Right), x1 = MathF.Max(r.Left, r.Right);
-        float y0 = MathF.Min(r.Top, r.Bottom), y1 = MathF.Max(r.Top, r.Bottom);
-        float rx = op.A, ry = op.B;
-        if (!(rx > 0f && ry > 0f)) rx = ry = 0f;
-        var paint = op.Paint;
-        int flags = paint.IsAntialias ? 0 : GlShaders.FlagAliased;
-        float w = paint.StrokeWidth;
-        if (op.MaskBlurSigma > 0f)
-        {
-            // A shadow: the closed-form blur of the rounded rect, sigma as the
-            // managed renderer maps it through the transform, capped at 532 device px.
-            float sigma = MathF.Min(op.MaskBlurSigma * _state.Scale, 532f) / _state.Scale;
-            Clamp(x0, y0, x1, y1, ref rx, ref ry);
-            Shape(GlShaders.KindShadow, 0, x0, y0, x1, y1, rx, ry, 0f, sigma, paint.Color, op, list);
-            return;
-        }
-        switch (paint.Style)
-        {
-            case PaintStyle.Stroke:
-            {
-                // A hairline is a device pixel wide.
-                float stroke = w > 0f ? w : 1f / _state.Scale;
-                Clamp(x0, y0, x1, y1, ref rx, ref ry);
-                Shape(GlShaders.KindBorder, flags, x0, y0, x1, y1, rx, ry, stroke, 0f, paint.Color, op, list);
-                return;
-            }
-            case PaintStyle.StrokeAndFill:
-            {
-                float h = w * 0.5f;
-                (x0, y0, x1, y1) = (x0 - h, y0 - h, x1 + h, y1 + h);
-                if (rx > 0f) (rx, ry) = (rx + h, ry + h);
-                break;
-            }
-        }
-        if (x1 <= x0 || y1 <= y0) return;
-        Clamp(x0, y0, x1, y1, ref rx, ref ry);
-        if (rx == 0f && paint.Color.A == 255 && !op.Shading.Present && ClearedOpaque(x0, y0, x1, y1, paint.Color)) return;
-        Shape(GlShaders.KindRect, flags, x0, y0, x1, y1, rx, ry, 0f, 0f, paint.Color, op, list);
-    }
-
-    // An opaque sharp rect on whole device pixels, drawn when nothing is
-    // waiting to be drawn before it (a page's background, as a frame or a
-    // layer starts), is a scissored clear: it writes its pixels without
-    // reading them, where an instance would blend every one. The same pixels;
-    // only the GPU's work differs. False, doing nothing, for any other rect.
-    private bool ClearedOpaque(float x0, float y0, float x1, float y1, Rgba color)
-    {
-        if (_batches.Count != 0 || _state.General) return false;
-        var (dx0, dy0, dx1, dy1) = DeviceBounds(x0, y0, x1, y1, 0f);
-        var (fx, fy, fw, fh) = FramebufferRect();
-        dx0 = MathF.Max(dx0, MathF.Max(_state.ClipX0, fx));
-        dy0 = MathF.Max(dy0, MathF.Max(_state.ClipY0, fy));
-        dx1 = MathF.Min(dx1, MathF.Min(_state.ClipX1, fx + fw));
-        dy1 = MathF.Min(dy1, MathF.Min(_state.ClipY1, fy + fh));
-        if (dx1 <= dx0 || dy1 <= dy0) return true;   // nothing of it is inside: nothing to draw
-        if (dx0 != MathF.Floor(dx0) || dy0 != MathF.Floor(dy0) || dx1 != MathF.Floor(dx1) || dy1 != MathF.Floor(dy1)) return false;
-        if ((dx1 - dx0) * (dy1 - dy0) < 64 * 64) return false;   // a small one is cheaper in a batch
-        if (dx0 == fx && dy0 == fy && dx1 == fx + fw && dy1 == fy + fh)
-        {
-            (_clearPending, _clearColor) = (true, color);   // the whole framebuffer: it replaces a clear not yet made
-            return true;
-        }
-        IssueClear();
-        _gl.glEnable(GL_SCISSOR_TEST);
-        _gl.glScissor((int)dx0 - fx, fh - ((int)dy1 - fy), (int)(dx1 - dx0), (int)(dy1 - dy0));
-        _gl.glClearColor(color.R / 255f, color.G / 255f, color.B / 255f, 1f);
-        _gl.glClear(GL_COLOR_BUFFER_BIT);
-        _gl.glDisable(GL_SCISSOR_TEST);
-        return true;
-    }
-
-    // Radii no larger than half the rect's sides, scaled down together as
-    // Skia's rounded rect scales them (a pill stays a pill), and not negative.
-    private static void Clamp(float x0, float y0, float x1, float y1, ref float rx, ref float ry)
-    {
-        if (!(rx > 0f && ry > 0f)) { rx = ry = 0f; return; }
-        float f = MathF.Min(1f, MathF.Min((x1 - x0) * 0.5f / rx, (y1 - y0) * 0.5f / ry));
-        (rx, ry) = (rx * f, ry * f);
-    }
-
-    // A line, always stroked: an axis-aligned one with butt or square caps is
-    // the rect it covers (exact coverage at any fraction); any other is a
-    // segment. A hairline is a device pixel wide; a stroke thinner than one
-    // device pixel is drawn one wide with its alpha scaled by its width, as
-    // Skia draws a thin stroke.
-    private void Line(float ax, float ay, float bx, float by, in DrawOp op, DrawList list)
-    {
-        var paint = op.Paint;
-        int flags = paint.IsAntialias ? 0 : GlShaders.FlagAliased;
-        float w = paint.StrokeWidth > 0f ? paint.StrokeWidth : 1f / _state.Scale;
-        var cap = paint.StrokeCap;
-        var color = paint.Color;
-        if (!_state.General && (ax == bx || ay == by) && cap != StrokeCap.Round)
-        {
-            float ext = cap == StrokeCap.Square ? w * 0.5f : 0f;
-            if (ax == bx && ay == by && ext == 0f) return;
-            float x0, y0, x1, y1;
-            if (ay == by) (x0, x1, y0, y1) = (MathF.Min(ax, bx) - ext, MathF.Max(ax, bx) + ext, ay - w * 0.5f, ay + w * 0.5f);
-            else (x0, x1, y0, y1) = (ax - w * 0.5f, ax + w * 0.5f, MathF.Min(ay, by) - ext, MathF.Max(ay, by) + ext);
-            Shape(GlShaders.KindRect, flags, x0, y0, x1, y1, 0f, 0f, 0f, 0f, color, op, list);
-            return;
-        }
-        if (ax == bx && ay == by && cap == StrokeCap.Butt) return;
-        float device = w * _state.Scale;
-        if (device < 1f)
-        {
-            color = color.WithAlpha((byte)MathF.Round(color.A * device));
-            w = 1f / _state.Scale;
-        }
-        flags |= cap == StrokeCap.Round ? GlShaders.FlagRound : cap == StrokeCap.Square ? GlShaders.FlagSquare : 0;
-        Shape(GlShaders.KindSegment, flags, ax, ay, bx, by, 0f, 0f, w, 0f, color, op, list);
-    }
-
-    // Points as the managed renderer draws them: a square or a circle per point
-    // (round caps), a segment per pair, or a segment per pair of neighbours.
-    private void Points(in DrawOp op, DrawList list)
-    {
-        var points = list.Points.Slice(op.Start, op.Count);
-        var paint = op.Paint;
-        switch (op.Mode)
-        {
-            case PointMode.Points:
-            {
-                float h = MathF.Max(paint.StrokeWidth, 1f) * 0.5f;
-                int flags = paint.IsAntialias ? 0 : GlShaders.FlagAliased;
-                float r = paint.StrokeCap == StrokeCap.Round ? h : 0f;
-                foreach (var p in points)
-                    Shape(GlShaders.KindRect, flags, p.X - h, p.Y - h, p.X + h, p.Y + h, r, r, 0f, 0f, paint.Color, op, list);
-                break;
-            }
-            case PointMode.Lines:
-                for (int i = 0; i + 1 < points.Length; i += 2) Line(points[i].X, points[i].Y, points[i + 1].X, points[i + 1].Y, op, list);
-                break;
-            default:
-                for (int i = 0; i + 1 < points.Length; i++) Line(points[i].X, points[i].Y, points[i + 1].X, points[i + 1].Y, op, list);
-                break;
-        }
-    }
-
-    // ── Gradients ────────────────────────────────────────────────────────────
-
-    // A ramp row of 256 texels: the colours and stops interpolated in sRGB,
-    // unpremultiplied, clamped at the ends, as Skia does. Stops given one per
-    // colour are used; otherwise the colours are spread evenly.
-    private ushort Ramp(in Shading s, DrawList list)
-    {
-        int rows = _ramp.Count / 256;
-        if (rows >= Math.Min(_maxTextureSize, 65535))
-        {
-            Flush();
-            FrameList<uint>.PopTo(ref _ramp, 0);
-            _rampUploaded = rows = 0;
-        }
-        var colors = list.Colors.Slice(s.ColorStart, s.ColorCount);
-        var stops = list.Floats.Slice(s.StopStart, s.StopCount);
-        bool given = stops.Length == colors.Length;
-        int n = colors.Length;
-        for (int i = 0; i < 256; i++) FrameList<uint>.Push(ref _ramp);
-        var row = FrameList<uint>.Span(_ramp).Slice(rows * 256, 256);
-        int k = 0;
-        for (int i = 0; i < 256; i++)
-        {
-            float t = i / 255f;
-            Rgba c;
-            if (n == 1 || t <= Stop(stops, given, 0, n)) c = colors[0];
-            else if (t >= Stop(stops, given, n - 1, n)) c = colors[n - 1];
-            else
-            {
-                while (Stop(stops, given, k + 1, n) <= t) k++;
-                float a = Stop(stops, given, k, n), b = Stop(stops, given, k + 1, n);
-                c = Mix(colors[k], colors[k + 1], b > a ? (t - a) / (b - a) : 1f);
-            }
-            row[i] = (uint)c.R | (uint)c.G << 8 | (uint)c.B << 16 | (uint)c.A << 24;
-        }
-        return (ushort)rows;
-
-        static float Stop(ReadOnlySpan<float> stops, bool given, int i, int n) => given ? Math.Clamp(stops[i], 0f, 1f) : i / (float)(n - 1);
-        static Rgba Mix(Rgba a, Rgba b, float f) => new(M(a.R, b.R, f), M(a.G, b.G, f), M(a.B, b.B, f), M(a.A, b.A, f));
-        static byte M(byte a, byte b, float f) => (byte)MathF.Round(a + (b - a) * f);
-    }
-
-    // The gradient's geometry in the instance's units: device px when the
-    // transform is folded into the coordinates, local px otherwise.
-    private ushort GradientRow(in Shading s)
-    {
-        Vector2 start = s.Start, end = s.End;
-        float radius = s.Radius;
-        if (!_state.General)
-        {
-            start = Vector2.Transform(start, _state.Matrix);
-            end = Vector2.Transform(end, _state.Matrix);
-            radius *= _state.Scale;
-        }
-        ushort row = TableRows(1);
-        FrameList<Vector4>.Span(_table)[row] = s.Type == GradientType.Radial
-            ? new Vector4(start.X, start.Y, radius, 0f)
-            : new Vector4(start.X, start.Y, end.X, end.Y);
-        return row;
-    }
-
     // ── Textures ─────────────────────────────────────────────────────────────
-
-    // A texture into its rect, plainly or through a table; a released texture
-    // or table draws nothing. The paint's alpha modulates it.
-    private void Texture(in DrawOp op, DrawList list)
-    {
-        if (_textures.Get(op.Texture) is not { } texture) return;
-        var lookup = list.LookupAt(op.Resource);
-        GlTexture? table = null;
-        if (!lookup.IsNone && (table = _textures.Get(lookup.Table)) is null) return;
-        var r = op.Rect;
-        float x0 = MathF.Min(r.Left, r.Right), x1 = MathF.Max(r.Left, r.Right);
-        float y0 = MathF.Min(r.Top, r.Bottom), y1 = MathF.Max(r.Top, r.Bottom);
-        if (!(x1 > x0 && y1 > y0) || !float.IsFinite(x0 + y0 + x1 + y1)) return;
-        var (bx0, by0, bx1, by1) = DeviceBounds(x0, y0, x1, y1, 1f);
-        if (bx1 <= _state.ClipX0 || by1 <= _state.ClipY0 || bx0 >= _state.ClipX1 || by0 >= _state.ClipY1) return;
-
-        bool nearest = op.Paint.FilterQuality == FilterQuality.None;
-        int flags = (op.Paint.IsAntialias ? 0 : GlShaders.FlagAliased) | (nearest ? GlShaders.FlagNearest : 0);
-        if (TableFull(3)) TableReset();   // the transform's rows and the clip's, in one table
-        ushort transform = 0;
-        if (_state.General) transform = TransformRow();
-        else
-        {
-            var m = _state.Matrix;
-            (x0, x1) = (x0 * m.M11 + m.M31, x1 * m.M11 + m.M31);
-            (y0, y1) = (y0 * m.M22 + m.M32, y1 * m.M22 + m.M32);
-        }
-        ushort clip = ClipRow();
-        uint source = texture.Name | (nearest ? NearestBit : 0);
-        ref var batch = ref ShapeBatch(bx0, by0, bx1, by1, source, table is null ? 0 : table.Name | NearestBit, out int slot, out int tableSlot);
-        var s = NewShape(ref batch);
-        // A folded transform that flips an axis flips the texels with it.
-        bool flipX = x1 < x0, flipY = y1 < y0;
-        (s->X0, s->X1) = flipX ? (x1, x0) : (x0, x1);
-        (s->Y0, s->Y1) = flipY ? (y1, y0) : (y0, y1);
-        s->Rx = s->Ry = s->Stroke = s->Soft = default;
-        s->Color = Bytes(op.Paint.Color);
-        s->Kind = (ushort)((table is null ? GlShaders.KindImage : GlShaders.KindLookup) | flags << 8);
-        s->Clip = clip;
-        s->Paint = (ushort)(slot | tableSlot << 4 | FormatOf(texture.Format) << 8);
-        s->Transform = transform;
-        (s->U0, s->U1) = flipX ? ((ushort)texture.Width, (ushort)0) : ((ushort)0, (ushort)texture.Width);
-        (s->V0, s->V1) = flipY ? ((ushort)texture.Height, (ushort)0) : ((ushort)0, (ushort)texture.Height);
-        s->Extra = table is null ? 0u : (uint)lookup.X | (uint)lookup.Y << 8;
-    }
-
-    private static int FormatOf(TextureFormat format) => format switch
-    {
-        TextureFormat.R8 => GlShaders.FormatR8,
-        TextureFormat.RG8 => GlShaders.FormatRg8,
-        TextureFormat.A8 => GlShaders.FormatA8,
-        TextureFormat.BGRA8 => GlShaders.FormatBgra8,
-        _ => GlShaders.FormatRgba8,
-    };
 
     /// <summary>
     /// A <paramref name="width"/> × <paramref name="height"/> texture of
@@ -1185,7 +566,7 @@ public sealed unsafe class GlRenderer : IDisposable
         _gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (int)GL_LINEAR);
         var (internalFormat, layout) = FormatsOf(format);
         _gl.glTexImage2D(GL_TEXTURE_2D, 0, (int)internalFormat, width, height, 0, layout, GL_UNSIGNED_BYTE, null);
-        var texture = new GlTexture { Name = name, Format = format, Kind = kind, Width = width, Height = height };
+        var texture = new GpuTexture { Name = name, Format = format, Kind = kind, Width = width, Height = height };
         if (!blank) Upload(texture, pixels, stride);
         return _textures.Add(texture);
     }
@@ -1206,12 +587,12 @@ public sealed unsafe class GlRenderer : IDisposable
     public void ReleaseTexture(TextureHandle texture)
     {
         if (_textures.Remove(texture) is not { } t) return;
-        // A batch not yet drawn may name it: only between frames is a texture released.
+        // Between frames only: a frame is built and submitted within one Draw.
         uint name = t.Name;
         _gl.glDeleteTextures(1, &name);
     }
 
-    private void Upload(GlTexture t, ReadOnlySpan<byte> pixels, int stride)
+    private void Upload(GpuTexture t, ReadOnlySpan<byte> pixels, int stride)
     {
         var (_, layout) = FormatsOf(t.Format);
         int bytesPerPixel = t.Format.BytesPerPixel();
@@ -1225,7 +606,7 @@ public sealed unsafe class GlRenderer : IDisposable
 
     // How a format is stored: its bytes as they are, BGRA8 as RGBA (the shader
     // reads it back in order), A8 as one red channel. Sampled raw; the shader
-    // gives each format its look and makes it linear.
+    // gives each format its look.
     private static (uint Internal, uint Layout) FormatsOf(TextureFormat format) => format switch
     {
         TextureFormat.R8 or TextureFormat.A8 => (GL_R8, GL_RED),
@@ -1233,228 +614,11 @@ public sealed unsafe class GlRenderer : IDisposable
         _ => (GL_RGBA8, GL_RGBA),
     };
 
-    // ── Glyphs ───────────────────────────────────────────────────────────────
-
-    // Half a quarter pixel: a pen lands on the quarter pixel x + 1/8 floors to.
-    private const float SubpixelBias = 1f / 8f;
-
-    // Each entry's glyph node drawn from its cell, at the entry's pen: its
-    // whole pixel (x + 1/8 floored; y rounded) plus the node's box. Per glyph
-    // on a hit: the node's generation compared in the table and in the atlas
-    // entry, the cell touched once a frame, and 16 bytes written. An entry
-    // whose node has been freed since it was recorded is not drawn (counted as
-    // stale): it names a glyph that is gone. The pens are device px, so the
-    // transform is not applied; the clip is.
-    private void Glyphs(in DrawOp op, DrawList list)
-    {
-        var entries = list.GlyphEntries.Slice(op.Start, op.Count);
-        if (entries.IsEmpty || list.Fonts is not { } fonts) return;
-        var (fx, fy, fw, fh) = FramebufferRect();
-        // What is outside the clip and the framebuffer is not written: a glyph
-        // at x is outside when x >= x1 or x + width <= x0, in whole pixels.
-        int cx0 = (int)MathF.Floor(MathF.Max(_state.ClipX0, fx)), cy0 = (int)MathF.Floor(MathF.Max(_state.ClipY0, fy));
-        int cx1 = (int)MathF.Ceiling(MathF.Min(_state.ClipX1, fx + fw)), cy1 = (int)MathF.Ceiling(MathF.Min(_state.ClipY1, fy + fh));
-        if (cx1 <= cx0 || cy1 <= cy0) return;
-        ushort clip = ClipRow();
-        uint argb = 0, gen = _tableGen;
-        ushort color = 0;
-        bool colored = false;
-
-        Room(ref _glyphs, entries.Length * sizeof(GlyphInstance));
-        int first = _glyphs.Used / sizeof(GlyphInstance), n = 0;
-        var at = GlyphsAt();
-        int bx0 = int.MaxValue, by0 = int.MaxValue, bx1 = int.MinValue, by1 = int.MinValue;
-        ulong epoch = _touchEpoch;
-        for (int g = 0; g < entries.Length; g++)
-        {
-            ref readonly var e = ref entries[g];
-            if (TextLayer.GlyphNodeOf(fonts, e.Glyph).Gen == 0) { _atlas.Stale++; continue; }
-            int index = e.Glyph.Id;
-            ref var entry = ref GlAtlas.EntryOf(ref _atlas, index);
-            if (entry.Gen != e.Glyph.Gen || (entry.Cell is null && Kept(entry.Box)))
-            {
-                // A miss: derived from the node, rasterised into a cell. When
-                // every cell that could make room is drawn by a batch not yet
-                // flushed, what is written so far is drawn, and the packer may
-                // take any cell again.
-                if (!Miss(fonts, e.Glyph, ref entry))
-                {
-                    Commit(first, n, bx0, by0, bx1, by1);
-                    (bx0, by0, bx1, by1) = (int.MaxValue, int.MaxValue, int.MinValue, int.MinValue);
-                    Full(index, ref entry);
-                    Room(ref _glyphs, (entries.Length - g) * sizeof(GlyphInstance));
-                    (first, n, epoch) = (_glyphs.Used / sizeof(GlyphInstance), 0, _touchEpoch);
-                    at = GlyphsAt();
-                }
-            }
-            if (entry.Box.Format == GlyphFormat.Empty) continue;
-            int x = float.ConvertToIntegerNative<int>(MathF.Floor(e.Position.X + SubpixelBias)) + entry.Box.Left;
-            int y = float.ConvertToIntegerNative<int>(MathF.Floor(e.Position.Y + 0.5f)) - entry.Box.Top;
-            int w = entry.Box.Width, h = entry.Box.Height;
-            if (x >= cx1 || y >= cy1 || x + w <= cx0 || y + h <= cy0) continue;
-            if (entry.Cell is null)
-            {
-                // Larger than a cell: drawn from a texture of its own, each time.
-                Commit(first, n, bx0, by0, bx1, by1);
-                (bx0, by0, bx1, by1) = (int.MaxValue, int.MaxValue, int.MinValue, int.MinValue);
-                Big(fonts, e.Glyph, entry.Box, x, y, e.Color);
-                Room(ref _glyphs, (entries.Length - g) * sizeof(GlyphInstance));
-                (first, n) = (_glyphs.Used / sizeof(GlyphInstance), 0);
-                at = GlyphsAt();
-                if (gen != _tableGen) (clip, colored, gen) = (ClipRow(), false, _tableGen);
-                continue;
-            }
-            if (!colored || e.Color.Argb != argb)
-            {
-                if (TableFull(1))
-                {
-                    // The table starts over: what is written so far is drawn first, with the rows it names.
-                    Commit(first, n, bx0, by0, bx1, by1);
-                    (bx0, by0, bx1, by1) = (int.MaxValue, int.MaxValue, int.MinValue, int.MinValue);
-                    TableReset();
-                    (clip, gen) = (ClipRow(), _tableGen);
-                    Room(ref _glyphs, (entries.Length - g) * sizeof(GlyphInstance));
-                    (first, n) = (_glyphs.Used / sizeof(GlyphInstance), 0);
-                    at = GlyphsAt();
-                }
-                (argb, colored) = (e.Color.Argb, true);
-                color = PaletteRow(argb);
-            }
-            if (entry.Touched != epoch) Touch(ref entry);
-            // One 16-byte store into the mapped buffer.
-            *at++ = new GlyphInstance
-            {
-                X = (short)x, Y = (short)y, AtlasX = entry.X, AtlasY = entry.Y,
-                W = (byte)w, H = (byte)h, Color = color, Clip = clip,
-            };
-            n++;
-            bx0 = Math.Min(bx0, x);
-            by0 = Math.Min(by0, y);
-            bx1 = Math.Max(bx1, x + w);
-            by1 = Math.Max(by1, y + h);
-        }
-        Commit(first, n, bx0, by0, bx1, by1);
-    }
-
-    // Where the glyph stream's next instance goes in its mapping.
-    private GlyphInstance* GlyphsAt() => (GlyphInstance*)(_glyphs.Map + (_glyphs.Used - _glyphs.MapStart));
-
-    // A miss, out of the loop: the entry derived from the node and its raster
-    // put in a cell. False when every cell that could make room is drawn by a
-    // batch not yet flushed (Full then makes room).
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private bool Miss(Fonts fonts, GlyphRef glyph, ref GlAtlasEntry entry) =>
-        !GlAtlas.Derive(ref _atlas, _gl, fonts, glyph, ref entry) || GlAtlas.CellFor(ref _atlas, glyph.Id, ref entry);
-
-    // Every cell that could make room is drawn by a batch not yet flushed:
-    // what is written so far is drawn, the packer may take any cell again, and
-    // the miss gets its cell.
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private void Full(int node, ref GlAtlasEntry entry)
-    {
-        _atlas.FullFlushes++;
-        Flush();
-        _atlas.Packer!.Advance();
-        _touchEpoch++;
-        GlAtlas.CellFor(ref _atlas, node, ref entry);
-    }
-
-    // The entry's cell drawn this frame (once a frame): the packer keeps it.
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private void Touch(ref GlAtlasEntry entry)
-    {
-        _atlas.Packer!.Touch(entry.Cell);
-        entry.Touched = _touchEpoch;
-    }
-
-    // Whether a raster of the box is kept in a cell: it has pixels and fits one.
-    private static bool Kept(in GlyphBox box) =>
-        box.Format != GlyphFormat.Empty && box.Width <= ShelfPacker.MaxSide && box.Height <= ShelfPacker.MaxSide;
-
-    // The glyph instances written since first become a batch, or join the last.
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private void Commit(int first, int n, int bx0, int by0, int bx1, int by1)
-    {
-        _glyphs.Used += n * sizeof(GlyphInstance);
-        GlyphBatch(first, n, bx0, by0, bx1, by1);
-    }
-
-    // A glyph larger than any cell (#144, decided): rasterised into scratch
-    // memory and uploaded into a texture of the renderer's, grown to the
-    // largest, then drawn as a coverage cell. What came before is drawn first,
-    // and the cell is drawn at once, so the next such glyph may overwrite it.
-    private void Big(Fonts fonts, GlyphRef glyph, GlyphBox box, int x, int y, Rgba color)
-    {
-        Flush();
-        using var scratch = Scratch.Begin();
-        int bytesPerPixel = GlyphBox.BytesPerPixel(box.Format), row = box.Width * bytesPerPixel;
-        var raster = scratch.Arena.Push<byte>(row * box.Height);
-        if (!TextLayer.GlyphRasterInto(fonts, glyph, raster, row)) return;
-        var coverage = raster;
-        if (box.Format == GlyphFormat.Subpixel)
-        {
-            coverage = scratch.Arena.Push<byte>(box.Width * box.Height);
-            for (int i = 0; i < coverage.Length; i++) coverage[i] = (byte)((raster[3 * i] + raster[3 * i + 1] + raster[3 * i + 2] + 1) / 3);
-        }
-        if (box.Width > _bigWidth || box.Height > _bigHeight || _bigTexture == 0)
-        {
-            (_bigWidth, _bigHeight) = (Math.Max(_bigWidth, (int)BitOperations.RoundUpToPowerOf2(box.Width)), Math.Max(_bigHeight, (int)BitOperations.RoundUpToPowerOf2(box.Height)));
-            _bigTexture = Remake(_bigTexture, GL_R8, _bigWidth, _bigHeight, GL_RED, GL_UNSIGNED_BYTE, GL_NEAREST);
-        }
-        _gl.glBindTexture(GL_TEXTURE_2D, _bigTexture);
-        _gl.glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        fixed (byte* p = coverage) _gl.glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, box.Width, box.Height, GL_RED, GL_UNSIGNED_BYTE, p);
-        _gl.glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-
-        ushort clip = ClipRow();
-        ref var batch = ref ShapeBatch(x, y, x + box.Width, y + box.Height, _bigTexture | NearestBit, 0, out int slot, out _);
-        var s = NewShape(ref batch);
-        (s->X0, s->Y0, s->X1, s->Y1) = (x, y, x + box.Width, y + box.Height);
-        s->Rx = s->Ry = s->Stroke = s->Soft = default;
-        s->Color = Bytes(color);
-        s->Kind = GlShaders.KindCell;
-        s->Clip = clip;
-        s->Paint = (ushort)slot;
-        s->Transform = 0;
-        (s->U0, s->V0, s->U1, s->V1) = (0, 0, (ushort)box.Width, (ushort)box.Height);
-        s->Extra = 0;
-        Flush();
-    }
-
-    // ── Clear ────────────────────────────────────────────────────────────────
-
-    // Fills the framebuffer drawn into now (the window's, or a layer's),
-    // ignoring the clip: what is drawn before it is drawn first. The clear
-    // itself waits until something is drawn after it (IssueClear), so an
-    // opaque rect over the whole framebuffer that comes next replaces it
-    // rather than clearing twice.
-    private void Clear(Rgba c)
-    {
-        Flush();
-        (_clearPending, _clearColor) = (true, c);
-    }
-
-    private bool _clearPending;     // a clear asked for and not yet made, of the framebuffer bound now
-    private Rgba _clearColor;
-
-    private void IssueClear()
-    {
-        if (!_clearPending) return;
-        _clearPending = false;
-        // Premultiplied, in sRGB values, as the framebuffer stores colour.
-        float a = _clearColor.A / 255f;
-        _gl.glClearColor(_clearColor.R / 255f * a, _clearColor.G / 255f * a, _clearColor.B / 255f * a, a);
-        _gl.glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
-    }
-
     /// <summary>Drops the glyph atlas: every glyph is rasterised again. Changes nothing but speed.</summary>
-    internal void DropGlyphAtlas() => GlAtlas.Drop(ref _atlas, _gl);
+    internal void DropGlyphAtlas() => GpuAtlas.Drop(ref _frame.Atlas);
 
     /// <summary>GL's error flag, read and cleared: for the tests.</summary>
     internal uint GlError() => GlFunctions.Loaded(_gl) ? _gl.glGetError() : GL_NO_ERROR;
-
-    /// <summary>The instance buffers' sizes in bytes: for the tests.</summary>
-    internal (int Shapes, int Glyphs) StreamCapacities => (_shapes.Capacity, _glyphs.Capacity);
 
     // ── Disposing ────────────────────────────────────────────────────────────
 
@@ -1468,29 +632,24 @@ public sealed unsafe class GlRenderer : IDisposable
                 uint name = node.Item!.Name;
                 _gl.glDeleteTextures(1, &name);
             }
-            var targets = FrameList<RenderTarget>.Span(_targets);
+            var targets = GpuFrame.All<RenderTarget>(_targets);
             for (int t = 1; t < targets.Length; t++) DeleteTarget(ref targets[t]);
-            GlAtlas.Dispose(ref _atlas, _gl);
-            Unmap(ref _shapes);
-            Unmap(ref _glyphs);
-            foreach (uint b in (uint[])[_shapes.Buffer, _glyphs.Buffer])
+            foreach (uint b in (ReadOnlySpan<uint>)[_shapeBuffer, _glyphBuffer, _tableBuffer])
             {
                 uint buffer = b;
                 if (buffer != 0) _gl.glDeleteBuffers(1, &buffer);
             }
-            uint table = _tableBuffer;
-            if (table != 0) _gl.glDeleteBuffers(1, &table);
-            foreach (uint t in (uint[])[_rampTexture, _bigTexture])
+            foreach (uint t in (ReadOnlySpan<uint>)[_rampTexture, _bigTexture, _atlasTexture])
             {
                 uint texture = t;
                 if (texture != 0) _gl.glDeleteTextures(1, &texture);
             }
-            foreach (uint s in (uint[])[_linear, _nearest])
+            foreach (uint s in (ReadOnlySpan<uint>)[_linear, _nearest])
             {
                 uint sampler = s;
                 if (sampler != 0) _gl.glDeleteSamplers(1, &sampler);
             }
-            foreach (uint a in (uint[])[_shapeArray, _glyphArray])
+            foreach (uint a in (ReadOnlySpan<uint>)[_shapeArray, _glyphArray])
             {
                 uint array = a;
                 if (array != 0) _gl.glDeleteVertexArrays(1, &array);
@@ -1498,39 +657,13 @@ public sealed unsafe class GlRenderer : IDisposable
             if (_shapeProgram != 0) _gl.glDeleteProgram(_shapeProgram);
             if (_glyphProgram != 0) _gl.glDeleteProgram(_glyphProgram);
         }
-        (_shapes, _glyphs) = (default, default);
-        (_tableBuffer, _rampTexture, _bigTexture, _linear, _nearest, _shapeArray, _glyphArray, _shapeProgram, _glyphProgram) = (0, 0, 0, 0, 0, 0, 0, 0, 0);
-        FrameList<Vector4>.Release(ref _table);
-        FrameList<uint>.Release(ref _ramp);
-        FrameList<Batch>.Release(ref _batches);
-        FrameList<DrawState>.Release(ref _stack);
-        FrameList<OpenLayer>.Release(ref _layers);
-        FrameList<RenderTarget>.Release(ref _targets);
+        (_shapeBuffer, _glyphBuffer, _tableBuffer, _rampTexture, _bigTexture, _atlasTexture) = (0, 0, 0, 0, 0, 0);
+        (_linear, _nearest, _shapeArray, _glyphArray, _shapeProgram, _glyphProgram) = (0, 0, 0, 0, 0, 0);
+        (_atlasSide, _rampRows, _bigWidth, _bigHeight) = (0, 0, 0, 0);
+        _targets.Release();
+        _layerTargets.Release();
+        (_targets, _layerTargets) = (default, default);
         (_usedFirst, _usedLast, _pooledFirst, _pooledLast, _deadFirst) = (0, 0, 0, 0, 0);
+        GpuFrame.Release(_frame);
     }
-}
-
-/// <summary>
-/// One instance buffer: its GL buffer, the bytes an instance takes, its size,
-/// how many bytes this frame has written, and the mapping being written (from
-/// <see cref="MapStart"/>; null while unmapped). The renderer's.
-/// </summary>
-internal unsafe struct InstanceStream
-{
-    public uint Buffer;
-    public int Stride;
-    public int Capacity;    // bytes; the largest frame's so far, doubled when outgrown
-    public int Allocated;   // bytes of storage the GL buffer has: Capacity once a mapping has caught up with a growth
-    public int Used;        // bytes written since the frame's start (or the orphaning that last grew it)
-    public int MapStart;    // the buffer's byte Map points at
-    public byte* Map;
-}
-
-/// <summary>An app's texture on the GL renderer: its GL name and what it was made as.</summary>
-internal sealed class GlTexture
-{
-    public uint Name;
-    public TextureFormat Format;
-    public TextureKind Kind;
-    public int Width, Height;
 }
