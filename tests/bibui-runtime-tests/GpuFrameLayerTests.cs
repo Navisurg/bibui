@@ -398,6 +398,28 @@ internal static unsafe partial class GpuFrameTests
             finally { GpuFrame.Release(f); }
         });
 
+        run("GPU frame: a backdrop blur's result is drawn over its clip, cut in whole texels of the result, each pixel sampling the texel it did", () =>
+        {
+            var f = new GpuFrame();
+            try
+            {
+                var list = Cleared(Rgba.Black);
+                Rect(list, new RectF(0, 0, 800, 600), PaintSpec.Fill(new Rgba(255, 255, 255, 200)));
+                Backdrop(list, new PixelRect(100, 100, 740, 500), new RectF(140, 140, 700, 460), 20f);
+                GpuFrame.Build(f, list, 800, 600, NoTextures);
+                var plan = GpuFrame.BlurPlanFor(20f, 640, 400, f.MaxTextureSize);
+                int step = plan.Step;
+                var s = GpuFrame.All<ShapeInstance>(f.Shapes)[^1];
+                float ex0 = 100 - plan.Pad + step, ey0 = 100 - plan.Pad + step;
+                Check(step == 8 && s.X0 <= 140 && s.X0 > 140 - step && s.Y0 <= 140 && s.Y0 > 140 - step && s.X1 >= 700 && s.X1 < 700 + step && s.Y1 >= 460 && s.Y1 < 460 + step,
+                    $"the quad within a texel of the clip: ({s.X0}, {s.Y0}) to ({s.X1}, {s.Y1})");
+                // The same map from px to texels as the whole extent's: texel 1 at ex0, Step px a texel; rows bottom up.
+                Check(s.U0 == 1 + (s.X0 - ex0) / step && s.U1 - s.U0 == (s.X1 - s.X0) / step, $"across: u {s.U0} to {s.U1}");
+                Check(s.V0 == plan.Height / step - 1 - (s.Y0 - ey0) / step && s.V0 - s.V1 == (s.Y1 - s.Y0) / step, $"down: v {s.V0} to {s.V1}");
+            }
+            finally { GpuFrame.Release(f); }
+        });
+
         run("GPU frame: a steady frame of every layer and blur allocates nothing", () =>
         {
             var f = new GpuFrame();

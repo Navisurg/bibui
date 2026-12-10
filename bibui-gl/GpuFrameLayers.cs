@@ -390,8 +390,14 @@ internal sealed unsafe partial class GpuFrame
         if (TableFull(1)) TableReset();
         ushort clip = NewRows(1);
         Row(clip) = new Vector4(cx0, cy0, cx1, cy1);
-        int rw = plan.Width / plan.Step, rh = plan.Height / plan.Step;
-        Image(ex0, ey0, ex1, ey1, GpuTexture.RefLayer | (uint)(result - 1), 0, 1, rh - 1, rw - 1, 1, clip, 255, 0);
+        // Only what the clip shows is drawn: the extent cut to it in whole
+        // texels of the result, Step px each, so every pixel samples the
+        // texel it did. A target's rows are bottom up.
+        int rw = plan.Width / plan.Step, rh = plan.Height / plan.Step, step = plan.Step;
+        int left = Math.Max(0, (int)MathF.Floor((cx0 - ex0) / step)), top = Math.Max(0, (int)MathF.Floor((cy0 - ey0) / step));
+        int right = Math.Max(0, (int)MathF.Floor((ex1 - cx1) / step)), bottom = Math.Max(0, (int)MathF.Floor((ey1 - cy1) / step));
+        Image(ex0 + left * step, ey0 + top * step, ex1 - right * step, ey1 - bottom * step, GpuTexture.RefLayer | (uint)(result - 1), 0,
+            1 + left, rh - 1 - top, rw - 1 - right, 1 + bottom, clip, 255, 0);
         GiveBack(result);
     }
 
