@@ -33,7 +33,7 @@ internal static class Tools
             (lastW, lastH) = (f.Width, f.Height);
             if (steady >= 30) return true;
         }
-        Console.Error.WriteLine($"the window did not settle at {width}x{height}: {lastW}x{lastH} (is the empty workspace shown?)");
+        Console.Error.WriteLine($"the window did not settle at {width}x{height}: {lastW}x{lastH} (a paced Wayland window draws only while workspace 11 is shown; for numbers, use run --unpaced)");
         return false;
     }
 
