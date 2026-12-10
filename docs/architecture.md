@@ -1176,7 +1176,7 @@ State in a bibui app falls into three kinds, and only one of them is the app's.
 
 The line wrap cache is the third kind. `TextLayer.LinesFromText`
 ([TextLayer.cs](../bibui-text/src/TextLayer.cs)) answers "what are this text's
-lines at this width?", and keeps the answer in `Fonts.WrapNodes`
+lines at this width?", and keeps the answer in a wrap node (`WrapNode`)
 ([Fonts.cs](../bibui-text/src/Fonts.cs)). The key is a hash of everything that
 can move a line break: the characters, the width, the style, the scale and the
 wrap mode. A changed input is therefore a different key, never a stale entry,
@@ -1220,14 +1220,16 @@ where its lines break at a given width.
 
 - Fonts and faces (`Fonts`, `FontFace`), and finding them on the system.
 - Strikes: a face at a size, with its glyph tables and advances. Each is a
-  node on an arena, found by its font and size in a `NodeHashTable`, and freed
-  after 600 frames unused; a handle to one (`FontStrike`) carries a
-  generation, so one kept past that is known to be stale and the strike is
-  made again.
+  node (a `sealed` class, `StrikeNode`) found by its font and size on the
+  engine's intrusive hash chains (`Hash` in `bibui-stdlib`), freed after 600
+  frames unused onto a free list, and reused by the next strike made. A handle
+  to one (`FontStrike`, a struct) refers to the node and carries a generation,
+  so one kept past that is known to be stale and the strike is made again.
 - Shaping: each frame's runs, in a buffer emptied every frame, and the shapes
-  of grapheme clusters, kept by a hash of their chars and style.
-- The line wrap cache (`Fonts.WrapNodes`, found through `Fonts.WrapTable`), a
-  memo with nothing to invalidate.
+  of grapheme clusters (`ClusterShape` nodes, at most 1,024, the least
+  recently used reused), found on hash chains by a hash of their chars and style.
+- The line wrap cache (`WrapNode`s on an LRU and a free list, found on
+  `Fonts.WrapHeads`' hash chains), a memo with nothing to invalidate.
 
 ### Never
 
