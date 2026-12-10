@@ -33,7 +33,7 @@ namespace Bibui.Raster.Gl;
 /// <para><b>Full is not a failure.</b> A cell drawn in this frame is drawn by a
 /// batch not yet flushed, so the packer never takes it; when every cell that
 /// could make room was drawn since the last <see cref="ShelfPacker.Advance"/>,
-/// <see cref="CellFor"/> returns 0 and the renderer flushes, advances and asks
+/// <see cref="CellFor"/> returns false and the renderer flushes, advances and asks
 /// again (design step 5). A glyph larger than a cell is not kept: the renderer
 /// draws it from a texture of its own each time.</para>
 ///
@@ -50,12 +50,12 @@ internal struct GlAtlas
     // The staging area's rows: the largest cell's, at three bytes a pixel.
     public const int StagingStride = ShelfPacker.MaxSide * 3;
 
-    public ShelfPacker Packer;      // the page's cells; made with the page
+    public ShelfPacker? Packer;     // the page's cells; made with the page, null until then
     public Arena Mirror;            // the page's texels on the CPU, PageSide² bytes, rows PageSide apart
     public Arena Staging;           // a miss's raster before it is copied into its cell: made at the first miss
     public uint Texture;            // the page on the GPU: R8, made with the page
     public int DirtyX0, DirtyY0, DirtyX1, DirtyY1;   // the mirror's texels not yet uploaded; empty when X1 <= X0
-    public GlAtlasEntry[] Entries;  // by glyph node index of Of's table: grown by doubling, never shrunk; null until the first glyph
+    public GlAtlasEntry[] Entries;  // by GlyphNode.Id of Of's nodes: grown by doubling, never shrunk; null until the first glyph
     public Fonts? Of;               // whose glyph nodes the entries are of
 
     // Counted for the tests and the benchmark: glyphs rasterised, entries named
@@ -71,7 +71,7 @@ internal struct GlAtlas
         atlas.Of = fonts;
     }
 
-    /// <summary>The entry of glyph node <paramref name="node"/>: the zero entry, which matches no live node, until one is derived.</summary>
+    /// <summary>The entry of the glyph node whose id is <paramref name="node"/>: the zero entry, which matches no live node, until one is derived.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ref GlAtlasEntry EntryOf(ref GlAtlas atlas, int node)
     {
@@ -90,7 +90,7 @@ internal struct GlAtlas
     public static bool Derive(ref GlAtlas atlas, in GlFunctions gl, Fonts fonts, GlyphRef glyph, ref GlAtlasEntry entry)
     {
         atlas.Misses++;
-        if (entry.Cell != 0) atlas.Packer.Free(entry.Cell);
+        if (entry.Cell is not null) atlas.Packer!.Free(entry.Cell);
         if (atlas.Staging.Capacity == 0)
         {
             atlas.Staging = Arena.Create((nuint)(StagingStride * ShelfPacker.MaxSide));
@@ -116,17 +116,17 @@ internal struct GlAtlas
     public static bool CellFor(ref GlAtlas atlas, int node, ref GlAtlasEntry entry)
     {
         var box = entry.Box;
-        int cell = atlas.Packer.CellFromSize(box.Width, box.Height, node);
+        ShelfCell? cell = atlas.Packer!.CellFromSize(box.Width, box.Height, node);
         // The owners of the cells it took lose them, whether or not it found
         // one: emptying shelves to make room can take cells and still not make
         // enough, and those owners must not keep cells handed out next.
         foreach (int owner in atlas.Packer.Evicted())
         {
-            atlas.Entries[owner].Cell = 0;
+            atlas.Entries[owner].Cell = null;
             atlas.Evictions++;
         }
-        if (cell == 0) return false;
-        var at = atlas.Packer.Cell(cell);
+        if (cell is null) return false;
+        var at = cell;
         // A row at a time: coverage as it is, subpixel coverage as the mean of its three samples.
         var mirror = atlas.Mirror.Span(atlas.Mirror.BytesSince(0));
         var staging = atlas.Staging.Span(atlas.Staging.BytesSince(0));
@@ -194,8 +194,8 @@ internal struct GlAtlas
         uint texture = atlas.Texture;
         if (texture != 0) gl.glDeleteTextures(1, &texture);
         atlas.Texture = 0;
-        atlas.Packer.Release();
-        atlas.Packer = default;
+        atlas.Packer?.Release();
+        atlas.Packer = null;
         atlas.Mirror.Release();
         atlas.Mirror = default;
         atlas.DirtyX0 = atlas.DirtyX1 = 0;
@@ -213,9 +213,9 @@ internal struct GlAtlas
 }
 
 /// <summary>
-/// A glyph node's entry (<see cref="GlAtlas.Entries"/>[node index]): what was
+/// A glyph node's entry (<see cref="GlAtlas.Entries"/>[node id]): what was
 /// made from the node at generation <see cref="Gen"/>, its box, and the cell
-/// holding its raster with where that is on the page. No cell (0) when it has
+/// holding its raster with where that is on the page. No cell (null) when it has
 /// none: an empty glyph, one larger than a cell, or one whose cell was
 /// evicted. <see cref="Touched"/> is the frame that last touched its cell, so
 /// a frame touches it once. The zero entry matches no live node, whose
@@ -224,7 +224,7 @@ internal struct GlAtlas
 internal struct GlAtlasEntry
 {
     public uint Gen;
-    public int Cell;
+    public ShelfCell? Cell;
     public ushort X, Y;         // the cell's top-left on the page
     public GlyphBox Box;
     public ulong Touched;

@@ -316,7 +316,7 @@ public sealed unsafe class GlRenderer : IDisposable
         (_shapes.Used, _shapes.MapStart, _glyphs.Used, _glyphs.MapStart) = (0, 0, 0, 0);
 
         if (list.Fonts is { } fonts) GlAtlas.BindTo(ref _atlas, _gl, fonts);
-        _atlas.Packer.Advance();
+        _atlas.Packer?.Advance();   // null: no page made yet
         _touchEpoch++;
 
         BindFramebuffer();
@@ -1251,7 +1251,6 @@ public sealed unsafe class GlRenderer : IDisposable
     {
         var entries = list.GlyphEntries.Slice(op.Start, op.Count);
         if (entries.IsEmpty || list.Fonts is not { } fonts) return;
-        var nodes = TextLayer.GlyphTableOf(fonts);
         var (fx, fy, fw, fh) = FramebufferRect();
         // What is outside the clip and the framebuffer is not written: a glyph
         // at x is outside when x >= x1 or x + width <= x0, in whole pixels.
@@ -1268,18 +1267,13 @@ public sealed unsafe class GlRenderer : IDisposable
         var at = GlyphsAt();
         int bx0 = int.MaxValue, by0 = int.MaxValue, bx1 = int.MinValue, by1 = int.MinValue;
         ulong epoch = _touchEpoch;
-        // An entry for every node the table has, so the loop indexes them unchecked.
-        if (_atlas.Entries is null || _atlas.Entries.Length < nodes.Length) GlAtlas.EntryOf(ref _atlas, nodes.Length - 1);
-        ref var node0 = ref MemoryMarshal.GetReference(nodes);
-        ref var entry0 = ref MemoryMarshal.GetArrayDataReference(_atlas.Entries!);
-        uint nodeCount = (uint)nodes.Length;
         for (int g = 0; g < entries.Length; g++)
         {
             ref readonly var e = ref entries[g];
-            int index = e.Glyph.Node;
-            if (index == 0 || (uint)index >= nodeCount || Unsafe.Add(ref node0, index).Gen != e.Glyph.Gen) { _atlas.Stale++; continue; }
-            ref var entry = ref Unsafe.Add(ref entry0, index);
-            if (entry.Gen != e.Glyph.Gen || (entry.Cell == 0 && Kept(entry.Box)))
+            if (TextLayer.GlyphNodeOf(fonts, e.Glyph).Gen == 0) { _atlas.Stale++; continue; }
+            int index = e.Glyph.Id;
+            ref var entry = ref GlAtlas.EntryOf(ref _atlas, index);
+            if (entry.Gen != e.Glyph.Gen || (entry.Cell is null && Kept(entry.Box)))
             {
                 // A miss: derived from the node, rasterised into a cell. When
                 // every cell that could make room is drawn by a batch not yet
@@ -1300,7 +1294,7 @@ public sealed unsafe class GlRenderer : IDisposable
             int y = float.ConvertToIntegerNative<int>(MathF.Floor(e.Position.Y + 0.5f)) - entry.Box.Top;
             int w = entry.Box.Width, h = entry.Box.Height;
             if (x >= cx1 || y >= cy1 || x + w <= cx0 || y + h <= cy0) continue;
-            if (entry.Cell == 0)
+            if (entry.Cell is null)
             {
                 // Larger than a cell: drawn from a texture of its own, each time.
                 Commit(first, n, bx0, by0, bx1, by1);
@@ -1352,7 +1346,7 @@ public sealed unsafe class GlRenderer : IDisposable
     // batch not yet flushed (Full then makes room).
     [MethodImpl(MethodImplOptions.NoInlining)]
     private bool Miss(Fonts fonts, GlyphRef glyph, ref GlAtlasEntry entry) =>
-        !GlAtlas.Derive(ref _atlas, _gl, fonts, glyph, ref entry) || GlAtlas.CellFor(ref _atlas, glyph.Node, ref entry);
+        !GlAtlas.Derive(ref _atlas, _gl, fonts, glyph, ref entry) || GlAtlas.CellFor(ref _atlas, glyph.Id, ref entry);
 
     // Every cell that could make room is drawn by a batch not yet flushed:
     // what is written so far is drawn, the packer may take any cell again, and
@@ -1362,7 +1356,7 @@ public sealed unsafe class GlRenderer : IDisposable
     {
         _atlas.FullFlushes++;
         Flush();
-        _atlas.Packer.Advance();
+        _atlas.Packer!.Advance();
         _touchEpoch++;
         GlAtlas.CellFor(ref _atlas, node, ref entry);
     }
@@ -1371,7 +1365,7 @@ public sealed unsafe class GlRenderer : IDisposable
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void Touch(ref GlAtlasEntry entry)
     {
-        _atlas.Packer.Touch(entry.Cell);
+        _atlas.Packer!.Touch(entry.Cell);
         entry.Touched = _touchEpoch;
     }
 

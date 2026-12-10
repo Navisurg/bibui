@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Bibui.Stdlib;
 
 namespace Bibui.Platform.Wayland;
@@ -29,9 +30,18 @@ internal struct PendingFds
 /// <summary>
 /// A Wayland object the platform tracks: an output, an offer or our data
 /// source. One fat node with a <see cref="Kind"/> and the fields each
-/// kind uses (rule C3). The nodes live on the window's
-/// <see cref="NodeArena{T}"/>, and an object's listener data is its node's
-/// address.
+/// kind uses (rule C3). A struct linked by index (rules C4 and M5): an
+/// object's listener data is its node's address, so the nodes are native
+/// memory that never moves.
+///
+/// <para><b>Where they live.</b> On the window's node arena, a plain
+/// <see cref="Arena"/> that holds nothing but these nodes, from connecting to
+/// <c>Dispose</c>: slot 0 is the nil node, pushed first, and the rest follow
+/// one after another, so an index is a slot (<see cref="Nodes"/>). A part
+/// takes a node where it needs one: the first of its own free list, or else
+/// one pushed at the end of the arena. A freed node goes on that part's free
+/// list (the scale's outputs, the clipboard's offers and source), and the
+/// arena stays at its high-water mark until the window releases it.</para>
 ///
 /// <para><b>Who writes what.</b> A node's own callbacks write only into it,
 /// and only what happened (marked <i>callback</i> below). The loop, and the
@@ -73,6 +83,13 @@ internal struct WaylandUserData : IDllNode<WaylandUserData>
     public uint SendsQueued;   // callback: wl_data_source.send puts its fd at SendFds[SendsQueued % PendingSends]
     public uint SendsTaken;    // loop: takes SendFds[SendsTaken % PendingSends] until it catches up
     public PendingFds SendFds;
+
+    /// <summary>
+    /// The nodes on <paramref name="arena"/>, which holds only them, the nil
+    /// node first; empty for the zero arena (no connection). Pushing a node
+    /// grows the arena, not a span taken before it: take it again after.
+    /// </summary>
+    public static Span<WaylandUserData> Nodes(Arena arena) => MemoryMarshal.Cast<byte, WaylandUserData>(arena.Span(arena.BytesSince(0)));
 
     public static ref int NextOf(ref WaylandUserData node) => ref node.Next;
     public static ref int PrevOf(ref WaylandUserData node) => ref node.Prev;

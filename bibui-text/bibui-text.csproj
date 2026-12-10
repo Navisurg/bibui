@@ -22,8 +22,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- The bottom layer: the strikes' arenas, their lists, and the hash table
-         strikes, cluster shapes and wraps are found by. -->
+    <!-- The bottom layer: the strikes' arenas, their lists, and the hash
+         chains strikes, cluster shapes and wraps are found by. -->
     <ProjectReference Include="../bibui-stdlib/bibui-stdlib.csproj" />
   </ItemGroup>
 

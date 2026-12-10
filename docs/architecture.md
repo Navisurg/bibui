@@ -249,10 +249,13 @@ itself, so it has two:
   (`WaylandClipboard`), and scale and the cursor (`WaylandScaleAndCursor`).
   Every Wayland object it tracks (an output, an offer, our data source) is
   one fat node, `WaylandUserData`, with a kind and the fields
-  each kind uses, on the window's node arena (`NodeArena`): a free list,
-  else a push at its end, so the nodes are one span with index links; it
-  never shrinks and reuses what is freed. An object's listener data is its
-  node's address. Its callbacks write only into its node, and only what
+  each kind uses. They are struct nodes linked by index, since an object's
+  listener data is its node's address (rules C4 and M5). They live on the
+  window's node arena, a plain `Arena` that holds only them, the nil node
+  first, so they are one span and an index is a slot. A part takes a node
+  where it needs one, from the primitives: the first of its own free list,
+  or else a push at the arena's end (rule E1). The arena never shrinks, and
+  the window releases it when it disconnects. Its callbacks write only into its node, and only what
   happened: an event with no payload bumps a generation (the surface is on
   an output while its enter and leave generations differ; our source is
   cancelled once its cancel generation is not 0), and one with a payload
@@ -317,9 +320,10 @@ itself, so it has two:
     worker owns (the copied text when it changes, and each `send`'s fd). The
     worker waits on every send in flight with one `poll` and writes to each
     reader, without blocking, when it has room; a reader that never reads
-    stalls only its own send. A send is a struct node on the worker's own
-    node arena,
-    in flight from its `send` to its last byte or its failure. The copied
+    stalls only its own send. The queue and the lists are fields of the
+    worker. A send is a struct node on an arena of the worker's that holds
+    only sends, taken from the worker's free list or else pushed, and in
+    flight from its `send` to its last byte or its failure. The copied
     text is the worker's once handed over: it is released when a newer one
     has replaced it and no send in flight writes it, so it outlives a newer
     copy exactly as long as its sends do.
@@ -352,8 +356,8 @@ us issues.
 - **Out, to core:** plain data in return: widths, a text's glyphs
   (`GlyphSpan`), lines (`TextLine`), and the glyph node each glyph is drawn
   from (`GlyphRef`). The text layer never calls core.
-- **Out, to a renderer:** the glyph table (`TextLayer.GlyphTableOf`), read
-  only, and a node's raster written into memory the renderer gives
+- **Out, to a renderer:** a draw list's glyph nodes (`TextLayer.GlyphNodeOf`),
+  read only, and a node's raster written into memory the renderer gives
   (`TextLayer.GlyphRasterInto`). The renderer's atlas is its own.   
 
 ### Render layer
@@ -362,7 +366,13 @@ Builtin to bibui are four renderers in their own project:
 
 - [bibui-raster-skia](../bibui-raster-skia/) renders using Skia.
 Together with the platform, this can render either on the CPU or OpenGL
-- [bibui-raster-managed](../bibui-raster-managed) uses a simple c# rasterizer
+- [bibui-raster-managed](../bibui-raster-managed) uses a simple c# rasterizer.
+  **Obsolete** (#164): `ManagedRenderer` is marked `[Obsolete]`, and the GL
+  renderer (`Bibui.Raster.Gl`'s `GlRenderer`) replaces it. It draws each frame
+  whole, with no damage tracking, until it is removed; code in this repository
+  that still names it (the managed app packages, the benchmark's
+  `wayland-managed` host, tests, samples) suppresses the warning where it does,
+  with a comment why.
 - [bibui-raster-gl](../bibui-raster-gl) draws with OpenGL ES 3.0 itself,
 through one broad instanced shader, its text from its own atlas of the text
 layer's glyph nodes ([the design](proposals/gl-renderer.md))
@@ -659,8 +669,8 @@ not a collection wrapped around the nodes. That makes three things easy to see:
 which arena a node lives on, which list it is in, and what happens when it is
 freed: it goes on a free list and the next node of its kind reuses it.
 
-The arena, the scratch arena, the few functions intrusive lists need and a
-hash table of node indices live in `bibui-stdlib`, at the bottom of the layers:
+The arena, the scratch arena and the few functions intrusive lists and hash
+chains need live in `bibui-stdlib`, at the bottom of the layers:
 
 - `Arena` hands out native memory as spans: `Push<T>(count)` returns a
   `Span<T>` to write into, and `PushSlice<T>(count)` an `ArenaSlice<T>` to keep
@@ -682,11 +692,14 @@ hash table of node indices live in `bibui-stdlib`, at the bottom of the layers:
   through `ISllClassNode<T>` / `IDllClassNode<T>`, so `node.Next.Next` reads
   directly; the same `Sll` and `Dll` functions take them, and
   `Sll.NodeFromFreeList` allocates only when the free list is empty.
-- `NodeHashTable` finds a node by a 64-bit key that is not its index (a hash
-  of content, numbers packed into one): open addressing with linear probing,
-  its slots on the owner's arena, 0 for a key it does not hold. Removed keys
-  leave tombstones, which a rebuild clears: in place through a scratch arena
-  while the keys fit, so keys that come and go push nothing.
+- Hash chains find a class node by a 64-bit key that is not where it lives (a
+  hash of content, numbers packed into one). The node carries its chain link
+  and its key, named through `IHashClassNode<T>` (`HashNext`, `Key`); the
+  owner keeps an array of chain heads, a power of two of them, and
+  `Hash.Find`, `Hash.Insert` and `Hash.Remove` work over it. There is no table
+  type, no tombstone and no second copy of the key, and the chain link is a
+  link of its own, so a node can be on its chain, an LRU list and a free list
+  at once.
 
 None of it needs `unsafe` from the caller (rule M6).
 
@@ -1183,7 +1196,7 @@ State in a bibui app falls into three kinds, and only one of them is the app's.
 
 The line wrap cache is the third kind. `TextLayer.LinesFromText`
 ([TextLayer.cs](../bibui-text/src/TextLayer.cs)) answers "what are this text's
-lines at this width?", and keeps the answer in `Fonts.WrapNodes`
+lines at this width?", and keeps the answer in a wrap node (`WrapNode`)
 ([Fonts.cs](../bibui-text/src/Fonts.cs)). The key is a hash of everything that
 can move a line break: the characters, the width, the style, the scale and the
 wrap mode. A changed input is therefore a different key, never a stale entry,
@@ -1228,18 +1241,23 @@ raster when a renderer asks for it.
 
 - Fonts and faces (`Fonts`, `FontFace`), and finding them on the system.
 - Strikes: a face at a size, with its glyph tables and advances. Each is a
-  node on an arena, found by its font and size in a `NodeHashTable`, and freed
-  after 600 frames unused; a handle to one (`FontStrike`) carries a
-  generation, so one kept past that is known to be stale and the strike is
-  made again.
-- Shaping: each frame's glyphs, in a buffer emptied every frame, and the
-  shapes of grapheme clusters, kept by a hash of their chars and style.
+  node (a `sealed` class, `StrikeNode`) found by its font and size on the
+  engine's intrusive hash chains (`Hash` in `bibui-stdlib`), freed after 600
+  frames unused onto a free list, and reused by the next strike made. A handle
+  to one (`FontStrike`, a struct) refers to the node and carries a generation,
+  so one kept past that is known to be stale and the strike is made again.
+- Shaping: each frame's glyphs, in a buffer emptied every frame, and the shapes
+  of grapheme clusters (`ClusterShape` nodes, at most 1,024, the least
+  recently used reused), found on hash chains by a hash of their chars and style.
 - Glyph nodes: a glyph as it is drawn (strike, glyph id, quarter-pixel phase,
   edges), with its raster's box and a generation and no pixels. Each is a node
-  on an arena, found through its strike's blocks without hashing, and freed
-  after 600 frames unrecorded or with its strike.
-- The line wrap cache (`Fonts.WrapNodes`, found through `Fonts.WrapTable`), a
-  memo with nothing to invalidate.
+  (a `sealed` class, `GlyphNode`) found by its key on the engine's hash
+  chains, freed after 600 frames unrecorded or with its strike onto a free
+  list, and reused by the next glyph made. A draw list names one by a
+  `GlyphRef` (a struct: the node's id and generation), since its entries are
+  native memory.
+- The line wrap cache (`WrapNode`s on an LRU and a free list, found on
+  `Fonts.WrapHeads`' hash chains), a memo with nothing to invalidate.
 
 ### Never
 

@@ -248,9 +248,12 @@ public sealed unsafe class WaylandWindow : IDisposable
     private WlCallback _frameCallback;
 
     // Every Wayland object the platform tracks (outputs, offers, our source)
-    // is a node on this arena, from connecting to Dispose; its listener data
-    // is its node's address. Null without a connection.
-    private NodeArena<WaylandUserData>? _nodes;
+    // is a WaylandUserData node on this arena, which holds nothing else, from
+    // connecting to Dispose; its listener data is its node's address. The
+    // window's: it makes and releases it, and the scale and the clipboard push
+    // their nodes on it and keep their own free lists. The zero arena without
+    // a connection.
+    private Arena _nodes;
 
     // The platform's worker: serves the clipboard's sends off this loop. Made
     // when the window connects, stopped by Dispose.
@@ -416,9 +419,10 @@ public sealed unsafe class WaylandWindow : IDisposable
             if (_wakeFd < 0) throw new InvalidOperationException($"eventfd failed: errno {Libc.Errno}");
         }
 
-        // The stores, before the registry announces outputs; the worker, before a copy can reach the session.
+        // The nodes, before the registry announces outputs; the worker, before a copy can reach the session.
         // 64 MiB of address space, a few KiB touched: only touched pages are committed.
-        _nodes = new NodeArena<WaylandUserData>(64 << 20);
+        _nodes = Arena.Create(64 << 20);
+        _nodes.Push<WaylandUserData>(1); // slot 0: the nil node
         _scale.Nodes = _nodes;
         _clipboard.Nodes = _nodes;
         _worker = WaylandWorker.Make();
@@ -514,10 +518,12 @@ public sealed unsafe class WaylandWindow : IDisposable
             _clipboard.Disown();
             if (_worker is not null) WaylandWorker.Stop(_worker);
             _clipboard.Worker = _worker = null;
-            _clipboard.Nodes = null;
-            _scale.Nodes = null;
-            _nodes?.Release();
-            _nodes = null;
+            // The parts' lists and free lists name slots on the arena: they go with it.
+            _clipboard.Nodes = _scale.Nodes = default;
+            _clipboard.Offers = default;
+            _scale.State = default;
+            _nodes.Release();
+            _nodes = default;
             _frameCallback = default; _decoration = default; _toplevel = default; _xdgSurface = default; _surface = default;
             _decorationManager = default; _wmBase = default; _compositor = default; _registry = default;
             _ackSerial = null;

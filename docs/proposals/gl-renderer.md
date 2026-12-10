@@ -985,7 +985,7 @@ is the `GlRenderer`; all of it on the thread whose context is current.
 | Atlas cells | atlas | until evicted, then on the free list | an arena of `AtlasCell` nodes |
 | Atlas entries (per glyph node) | renderer | grown with the glyph table, never shrunk; an entry is re-derived when its node's generation changes | one array of `AtlasEntry`, doubled |
 | Glyph nodes (identity and metrics, no pixels) | text layer (`Fonts`) | from first recorded until unrecorded for 600 frames, or their strike is freed | an arena of `GlyphNode`, free list |
-| The managed renderer's CPU atlas: pages, cell nodes, entries per glyph node | managed renderer | its life; cells until evicted; an entry re-derived when its node's generation changes | pages on arenas (one per page); cells via `ShelfPacker` on an arena with free lists; entries one array, doubled |
+| The managed renderer's CPU atlas: pages, cell nodes, entries per glyph node | managed renderer | its life; cells until evicted; an entry re-derived when its node's generation changes | pages on arenas (one per page); cells via `ShelfPacker`, class nodes reused through free lists; entries one array, doubled |
 | Strike nodes | text layer (`Fonts`) | from first use until unused 600 frames | an arena of `StrikeNode`, free list; the per-glyph advances and node tables on arenas per strike |
 | The frame's glyphs (`TextGlyph`) | text layer | one frame | an array grown, never shrunk, reset each frame |
 | The draw list's arrays: ops, points, verbs, floats, colours, glyph entries (`GlyphEntry`), lookups | core's draw list | one frame | an arena each, only the draw list pushing onto it, popped to its start as a frame starts recording; moved to one twice the size when a frame outgrows it (section 4) |

@@ -379,15 +379,15 @@ static class GlRendererTests
             using var fonts = new Fonts();
             using var r = new GlRenderer(h.Target);
             var face = TextLayer.FaceBuiltIn(fonts, 400);
-            var o = TextLayer.GlyphFromStrike(fonts, face.Strike(30f).Node, (ushort)face.FreeType.GlyphIndex('O'), 0, TextAntialias.Grayscale);
+            var o = TextLayer.GlyphFromStrike(fonts, face.Strike(30f).Node!, (ushort)face.FreeType.GlyphIndex('O'), 0, TextAntialias.Grayscale);
             var oldList = ListOf(fonts, o);
             r.Draw(oldList);
-            Check(r._atlas.Misses == 1 && r._atlas.Entries[o.Node].Gen == o.Gen, "the O rasterised into a cell for its generation");
+            Check(r._atlas.Misses == 1 && r._atlas.Entries[o.Id].Gen == o.Gen, "the O rasterised into a cell for its generation");
             var withO = h.Read();
 
             for (ulong k = 0; k <= TextEngine.KeepGlyphFrames; k++) TextLayer.FontsEndFrame(fonts);
-            var i = TextLayer.GlyphFromStrike(fonts, face.Strike(30f).Node, (ushort)face.FreeType.GlyphIndex('i'), 0, TextAntialias.Grayscale);
-            Check(i == new GlyphRef(o.Node, o.Gen + 1), "the O's node, freed, now holds an i");
+            var i = TextLayer.GlyphFromStrike(fonts, face.Strike(30f).Node!, (ushort)face.FreeType.GlyphIndex('i'), 0, TextAntialias.Grayscale);
+            Check(i == new GlyphRef(o.Id, o.Gen + 1), "the O's node, freed, now holds an i");
 
             long stale = r._atlas.Stale;
             r.Draw(oldList);
@@ -428,7 +428,7 @@ static class GlRendererTests
                 {
                     // An entry kept from an earlier frame: drawn only while its node is still its glyph's.
                     var kept = old[rng.Next(old.Count)];
-                    bool live = TextLayer.GlyphTableOf(fonts)[kept.Node].Gen == kept.Gen;
+                    bool live = TextLayer.GlyphNodeOf(fonts, kept).Gen != 0;
                     long stale = r._atlas.Stale;
                     r.Draw(ListOf(fonts, kept));
                     if (!live)
@@ -441,7 +441,7 @@ static class GlRendererTests
                 }
 
                 var face = faces[rng.Next(faces.Length)];
-                int strike = face.Strike(sizes[rng.Next(sizes.Length)]).Node;
+                var strike = face.Strike(sizes[rng.Next(sizes.Length)]).Node!;
                 var glyph = TextLayer.GlyphFromStrike(fonts, strike, (ushort)rng.Next(1, 400), rng.Next(4),
                     rng.Next(8) == 0 ? TextAntialias.Subpixel : TextAntialias.Grayscale);
                 r.Draw(ListOf(fonts, glyph));
@@ -592,10 +592,10 @@ static class GlRendererTests
     {
         var box = TextLayer.GlyphBoxOf(fonts, glyph);
         if (box.Width > ShelfPacker.MaxSide || box.Height > ShelfPacker.MaxSide) return;
-        var entry = r._atlas.Entries[glyph.Node];
-        Check(entry.Gen == glyph.Gen && entry.Cell != 0 && entry.Box == box, $"{what}: the entry is the node's at its generation, with its box");
-        var cell = r._atlas.Packer.Cell(entry.Cell);
-        Check(cell.Owner == glyph.Node && cell.Width >= box.Width && cell.Height >= box.Height && (cell.X, cell.Y) == (entry.X, entry.Y),
+        var entry = r._atlas.Entries[glyph.Id];
+        Check(entry.Gen == glyph.Gen && entry.Cell is not null && entry.Box == box, $"{what}: the entry is the node's at its generation, with its box");
+        var cell = entry.Cell!;
+        Check(cell.Owner == glyph.Id && cell.Width >= box.Width && cell.Height >= box.Height && (cell.X, cell.Y) == (entry.X, entry.Y),
             $"{what}: the cell is the node's and holds its box");
         int bytes = GlyphBox.BytesPerPixel(box.Format), row = box.Width * bytes;
         var raster = new byte[row * box.Height];

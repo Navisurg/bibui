@@ -1,3 +1,5 @@
+// The managed renderer is named here on purpose: GL draws into the window, not into memory, so the test server's screenshots are drawn by a managed renderer, obsolete (#164), until a GL readback replaces it.
+#pragma warning disable CS0618
 using Bibui.Core.Draw;
 using Bibui.Gl;
 using Bibui.Platform.Wayland;
