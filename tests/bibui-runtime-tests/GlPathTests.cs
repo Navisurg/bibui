@@ -261,6 +261,39 @@ static class GlPathTests
             Check(h.Error() == 0 && r.GlError() == 0, "no GL error");
         });
 
+        run("GL paths: a cell's neighbours on the page never show: its quad's margin samples nothing outside the cell", () =>
+        {
+            // Two 32 × 32 squares: cells of one class, side by side on the page's first shelf.
+            using var h = Open(128, 64);
+            if (h is null) return;
+            using var r = new GlRenderer(h.Target);
+            VectorPath Square() => Kept(p => { p.MoveTo(0, 0); p.LineTo(32, 0); p.LineTo(32, 32); p.LineTo(0, 32); p.Close(); });
+            var a = Square();
+            var b = Square();
+            DrawList At(params (VectorPath Path, float X)[] paths)
+            {
+                var list = Cleared(Rgba.Black);
+                foreach (var (path, x) in paths)
+                {
+                    list.Push(DrawOpKind.PushTransform).Matrix = Matrix3x2.CreateTranslation(x, 16);
+                    PathOp(list, path, PaintSpec.Fill(Rgba.White));
+                    list.Push(DrawOpKind.Pop);
+                }
+                return list;
+            }
+            r.Draw(At((a, 8), (b, 80)));
+            // B alone, its cell's left neighbour A's full column: nothing of it beside B.
+            r.Draw(At((b, 80)));
+            var px = h.Read();
+            for (int y = 10; y < 54; y++)
+            {
+                Check(Coverage(px, 128, 79, y) == 0 && Coverage(px, 128, 112, y) == 0, $"row {y}: nothing beside the cell ({Coverage(px, 128, 79, y):0.00}, {Coverage(px, 128, 112, y):0.00})");
+                if (y >= 16 && y < 48) Check(Coverage(px, 128, 80, y) == 1 && Coverage(px, 128, 111, y) == 1, $"row {y}: the cell's own edges whole");
+            }
+            for (int x = 76; x < 116; x++) Check(Coverage(px, 128, x, 15) == 0 && Coverage(px, 128, x, 48) == 0, $"column {x}: nothing above or below the cell");
+            Check(Coverage(px, 128, 20, 30) == 0, "and A is not drawn");
+        });
+
         // ── The cache ────────────────────────────────────────────────────────
 
         run("GL paths: an unchanged scene is drawn from its cells again, and byte-identically with the cache dropped", () =>

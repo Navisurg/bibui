@@ -84,6 +84,15 @@ internal struct GpuCover
 /// instance and no command. Dropping the cache changes nothing but time
 /// (<see cref="DropAll"/>).</para>
 ///
+/// <para><b>No padding between cells</b> (#164: <see cref="ShelfPacker"/>'s
+/// padding is the caller's). A cell is asked for at its path's size: it is
+/// read only by whole texels (<c>texelFetch</c>) inside its rect, and the
+/// path kind's coverage is limited to that rect, so the quad's antialiasing
+/// margin reads nothing and a neighbouring cell is never sampled. A reader
+/// that filters between texels, or reaches past the rect (a blur), asks for
+/// its own margin, as an atlas sampled with filtering would ask the packer
+/// for a texel more each way.</para>
+///
 /// <para><b>Memory</b> (C4, M4, M5, E1). Fans, cells and vertex blocks are
 /// <c>sealed</c> class nodes, referred to and reused: fans on an LRU list and
 /// their key's hash chain (bibui-stdlib's <see cref="Hash"/>), cells on their
