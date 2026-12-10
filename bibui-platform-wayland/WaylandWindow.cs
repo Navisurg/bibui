@@ -63,9 +63,9 @@ public sealed record WaylandHostOptions
 
     /// <summary>
     /// The GL context the window presents with, and so what its <see cref="WaylandWindow.Gl"/>
-    /// is: desktop GL 3.3 core on a linear surface (the default, what a CPU
-    /// frame is shown on), or OpenGL ES 3.0 on an sRGB surface (what the GL
-    /// renderer draws on).
+    /// is: desktop GL 3.3 core (the default, what a CPU frame is shown on), or
+    /// OpenGL ES 3.0 (what the GL renderer draws on). Either surface stores
+    /// sRGB values as written.
     /// </summary>
     public GlContextKind Gl { get; init; }
 }

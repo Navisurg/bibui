@@ -744,7 +744,13 @@ Decided in the issue, stem darkening included (#144, "Text policy (decided)"), f
    and with none are the same by both measures (stem 2.47 px, no pair touching),
    and unhinted keeps the designer's shapes. It is a load flag chosen per
    strike's scale, so it costs nothing.
-4. **Linear blending.** The window surface is made with
+4. **Linear blending** (revised by #164: **linear light for text only**; the
+   rest of this item is the design as reviewed). The GL renderer has no sRGB
+   framebuffer, surface or texture: everything blends in sRGB values, as
+   browsers and Skia do, gradients interpolate in sRGB values, and text gets
+   its linear-light look from a coverage correction per colour in the text
+   shader, so the result equals a linear blend over an opaque ground of the
+   opposite lightness. As reviewed: the window surface is made with
    `EGL_GL_COLORSPACE = EGL_GL_COLORSPACE_SRGB` (core in EGL 1.5), so the
    framebuffer is sRGB: the GPU decodes on read and encodes on write, and
    blending happens in linear light. Colours enter the shader as sRGB and

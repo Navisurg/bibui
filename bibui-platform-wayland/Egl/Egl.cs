@@ -44,8 +44,6 @@ internal static unsafe class Egl
     public const int EGL_CONTEXT_MINOR_VERSION = 0x30FB;
     public const int EGL_CONTEXT_OPENGL_PROFILE_MASK = 0x30FD;
     public const int EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT = 0x00000001;
-    public const int EGL_GL_COLORSPACE = 0x309D;
-    public const int EGL_GL_COLORSPACE_SRGB = 0x3089;
 
     [DllImport(Library, ExactSpelling = true)] public static extern int eglGetError();
     [DllImport(Library, ExactSpelling = true)] public static extern byte* eglQueryString(nint dpy, int name);

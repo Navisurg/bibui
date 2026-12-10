@@ -33,7 +33,6 @@ public unsafe struct GlFunctions
     public const uint GL_R8 = 0x8229;
     public const uint GL_RG8 = 0x822B;
     public const uint GL_RGBA8 = 0x8058;
-    public const uint GL_SRGB8_ALPHA8 = 0x8C43;
     public const uint GL_RGBA32F = 0x8814;
     public const uint GL_RED = 0x1903;
     public const uint GL_RG = 0x8227;
@@ -63,7 +62,6 @@ public unsafe struct GlFunctions
     public const uint GL_STENCIL_TEST = 0x0B90;
     public const uint GL_SCISSOR_TEST = 0x0C11;
     public const uint GL_CULL_FACE = 0x0B44;
-    public const uint GL_FRAMEBUFFER_SRGB = 0x8DB9;
     public const uint GL_ONE = 1;
     public const uint GL_ONE_MINUS_SRC_ALPHA = 0x0303;
     public const uint GL_VERTEX_SHADER = 0x8B31;

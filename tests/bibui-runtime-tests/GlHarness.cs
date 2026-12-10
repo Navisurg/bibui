@@ -6,8 +6,8 @@ using static Bibui.Gl.GlFunctions;
 /// <summary>
 /// A GL renderer's target with no window (#144, section 13): a surfaceless EGL
 /// display, an OpenGL ES 3.0 context current on this thread, and a
-/// framebuffer of the test's own whose colour is an SRGB8_ALPHA8 texture, as a
-/// window's sRGB surface is. What it holds is read back with glReadPixels,
+/// framebuffer of the test's own whose colour is an RGBA8 texture, storing
+/// sRGB values as written, as a window's surface does. What it holds is read back with glReadPixels,
 /// top row first: the bytes a window would show. One per test; disposed after it.
 ///
 /// <para>Always on Mesa's software rasterizer (llvmpipe), as in CI, even where
@@ -59,7 +59,7 @@ internal sealed unsafe class GlHarness : IDisposable
         Gl.glGenTextures(1, &color);
         Gl.glBindTexture(GL_TEXTURE_2D, color);
         Gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (int)GL_NEAREST);
-        Gl.glTexImage2D(GL_TEXTURE_2D, 0, (int)GL_SRGB8_ALPHA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, null);
+        Gl.glTexImage2D(GL_TEXTURE_2D, 0, (int)GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, null);
         Gl.glGenFramebuffers(1, &framebuffer);
         Gl.glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
         Gl.glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);

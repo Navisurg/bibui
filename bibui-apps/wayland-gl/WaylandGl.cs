@@ -10,7 +10,7 @@ using Bibui.Text;
 
 namespace Bibui.App;
 
-// A native Wayland window on OpenGL ES 3.0 with an sRGB surface, drawn on the GPU by the GL renderer.
+// A native Wayland window on OpenGL ES 3.0, drawn on the GPU by the GL renderer.
 public sealed partial class BibuiApp
 {
     // On Linux, the system's colour emoji font is fontconfig's.

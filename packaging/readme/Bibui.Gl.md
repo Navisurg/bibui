@@ -8,7 +8,9 @@ Bibui's GL layer: everything bibui does with OpenGL, in one package.
   rectangles, borders and shadows (a blurred rounded rectangle in closed
   form), lines, points, gradients, textures and texture lookups, glyphs,
   clips, transforms and opacity layers, in a few draw calls. It blends in
-  linear light on an sRGB framebuffer.
+  sRGB values, as browsers and Skia do (alpha, fades, gradients, layers);
+  text alone blends in linear light, through a coverage correction from its
+  colour in the text shader.
 - **`GlTarget`**, the GL framebuffer a platform presents. `Bibui.Platform.Wayland`
   (`window.Gl`) and `Bibui.Platform.Silk` (`SilkGl.Target(window)`) make one;
   `GlRenderer` and `Bibui.Raster.Skia`'s `SkiaGlRenderer` draw into it.

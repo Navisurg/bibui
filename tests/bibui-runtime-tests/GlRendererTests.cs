@@ -10,10 +10,10 @@ using Size = Bibui.Core.Size;
 
 /// <summary>
 /// The GL renderer (#144, section 13), drawn with no window: a surfaceless EGL
-/// display, an OpenGL ES 3.0 context and an sRGB framebuffer of the test's own
+/// display, an OpenGL ES 3.0 context and a framebuffer of the test's own
 /// (<see cref="GlHarness"/>), read back. Each hard case is checked by what it
-/// should show, never against another renderer: coverage is read back in
-/// linear light, where the renderer blends. Then the atlas's generations, its
+/// should show, never against another renderer: coverage is read back in sRGB
+/// values, where the renderer blends (text alone in linear light). Then the atlas's generations, its
 /// behaviour when full, allocation, and the ownership of its GL objects.
 /// Where this machine has no EGL with OpenGL ES 3, each says so and checks
 /// nothing (CI has Mesa's software rasterizer).
@@ -302,7 +302,64 @@ static class GlRendererTests
             Check(r.GlError() == 0, "no GL error");
         });
 
-        run("GL renderer: on a desktop GL 3.3 core context the same source compiles (its version line swapped) and blends in linear light", () =>
+        run("GL renderer: alpha and a fade blend in sRGB values; text blends in linear light, on dark and on light", () =>
+        {
+            using var h = Open(64, 64);
+            if (h is null) return;
+            using var r = new GlRenderer(h.Target);
+
+            // A 50% black scrim over white is half of white in sRGB values (188 in linear light).
+            var scrim = Cleared(Rgba.White);
+            Rect(scrim, new RectF(0, 0, 64, 64), PaintSpec.Fill(new Rgba(0, 0, 0, 128)));
+            r.Draw(scrim);
+            Check(Near(h.Read(), 64, 32, 32, 127, 127, 127, 1), "a 50% black scrim over white: 127");
+
+            // A black-to-transparent fade over white: unpremultiplied in sRGB values, so its middle is 128.
+            var fade = Cleared(Rgba.White);
+            ref var op = ref Rect(fade, new RectF(0, 0, 64, 16), default);
+            fade.SetPaint(ref op, new RasterPaint(new PaintSpec { Color = Rgba.Black, IsAntialias = true })
+            {
+                Shader = RasterShader.Linear(new Vector2(0, 0), new Vector2(64, 0), [new Rgba(0, 0, 0, 255), new Rgba(0, 0, 0, 0)], []),
+            });
+            r.Draw(fade);
+            var fp = h.Read();
+            Check(Near(fp, 64, 0, 8, 0, 0, 0, 3) && Near(fp, 64, 63, 8, 255, 255, 255, 3) && Near(fp, 64, 32, 8, 128, 128, 128, 4),
+                $"the fade: black, then {fp[(8 * 64 + 32) * 4]} in the middle, then white");
+
+            // Text: the sRGB pixels, read in linear light, are the glyph's coverage blended linearly.
+            using var fonts = new Fonts();
+            var face = TextLayer.FaceBuiltIn(fonts, 400);
+            var o = TextLayer.GlyphFromStrike(fonts, face.Strike(30f).Node!, (ushort)face.FreeType.GlyphIndex('O'), 0, TextAntialias.Grayscale);
+            var box = TextLayer.GlyphBoxOf(fonts, o);
+            var raster = new byte[box.Width * box.Height];
+            Check(TextLayer.GlyphRasterInto(fonts, o, raster, box.Width), "the O rasterised by the test");
+            int x0 = 20 + box.Left, y0 = 40 - box.Top;
+            foreach (var (ink, ground) in ((Rgba, Rgba)[])[(Rgba.Black, Rgba.White), (Rgba.White, Rgba.Black)])
+            {
+                var list = new DrawList { Fonts = fonts };
+                list.Push(DrawOpKind.Clear).Color = ground;
+                var entries = list.GlyphsReserve(1, out int start);
+                entries[0] = new GlyphEntry { Glyph = o, Position = new Vector2(20.3f, 40f), Color = ink };
+                list.GlyphsCommit(start, 1);
+                r.Draw(list);
+                var px = h.Read();
+                double worst = 0;
+                int partial = 0;
+                for (int y = 0; y < box.Height; y++)
+                    for (int x = 0; x < box.Width; x++)
+                    {
+                        double a = raster[y * box.Width + x] / 255.0;
+                        double want = ink.R == 0 ? 1 - a : a;
+                        double got = GlHarness.Linear(px[((y0 + y) * 64 + x0 + x) * 4]);
+                        worst = Math.Max(worst, Math.Abs(got - want));
+                        if (a > 0.1 && a < 0.9) partial++;
+                    }
+                Check(partial > 20 && worst <= 0.02, $"{(ink.R == 0 ? "dark on light" : "light on dark")}: off a linear blend by {worst:0.0000} at most, over {partial} partial pixels");
+            }
+            Check(r.GlError() == 0, "no GL error");
+        });
+
+        run("GL renderer: on a desktop GL 3.3 core context the same source compiles (its version line swapped) and blends in sRGB values", () =>
         {
             using var h = GlHarness.Open(32, 32, GlContextKind.DesktopGl33);
             if (h is null) { Console.WriteLine("         (no EGL with desktop OpenGL on this machine: not run)"); return; }
@@ -311,7 +368,7 @@ static class GlRendererTests
             Rect(list, new RectF(4.5f, 4, 28, 28), PaintSpec.Fill(Rgba.White));
             r.Draw(list);
             var px = h.Read();
-            Check(Is(px, 32, 10, 10, 255, 255, 255) && Math.Abs(Coverage(px, 32, 4, 10) - 0.5) < 0.01, "a rect, its half-covered column half white in linear light");
+            Check(Is(px, 32, 10, 10, 255, 255, 255) && Math.Abs(Coverage(px, 32, 4, 10) - 0.5) < 0.01, "a rect, its half-covered column half white in sRGB values");
             Check(r.GlError() == 0, "no GL error");
         });
 
@@ -611,17 +668,11 @@ static class GlRendererTests
         Check(texels.AsSpan().SequenceEqual(expected), $"{what}: the texture on the GPU holds the same");
     }
 
-    // A pixel's coverage of white over black, in linear light.
-    static double Coverage(byte[] rgba, int width, int x, int y) => GlHarness.Linear(rgba[(y * width + x) * 4]);
+    // A pixel's coverage of white over black: everything but text blends in sRGB values.
+    static double Coverage(byte[] rgba, int width, int x, int y) => rgba[(y * width + x) * 4] / 255.0;
 
-    // An sRGB byte's step in linear light near v: what reading back can be off by.
-    static double Quantum(double v) => Math.Abs(GlHarness.Linear((byte)Math.Min(255, Encode(v) + 1)) - v);
-
-    static int Encode(double v)
-    {
-        double c = v <= 0.0031308 ? v * 12.92 : 1.055 * Math.Pow(v, 1 / 2.4) - 0.055;
-        return (int)Math.Round(c * 255);
-    }
+    // A byte's step: what reading back can be off by.
+    static double Quantum(double v) => 1.0 / 255;
 
     static bool AllAre(byte[] rgba, byte r, byte g, byte b)
     {

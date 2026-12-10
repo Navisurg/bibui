@@ -27,10 +27,9 @@ public sealed class GlTarget
     public int StencilBits;
 
     /// <summary>
-    /// What the context is and how the framebuffer stores colour: desktop GL
-    /// 3.3 with a linear framebuffer (the zero kind), or OpenGL ES 3.0 with an
-    /// sRGB one, which a renderer blending in linear light needs. Fixed for
-    /// the window's life; the platform's.
+    /// What the context is: desktop GL 3.3 (the zero kind), or OpenGL ES 3.0.
+    /// Either framebuffer stores sRGB values as written. Fixed for the
+    /// window's life; the platform's.
     /// </summary>
     public GlContextKind Kind;
 }
@@ -51,10 +50,10 @@ public enum GlContextKind : byte
     DesktopGl33,
 
     /// <summary>
-    /// OpenGL ES 3.0 and GLSL ES 3.00, its window surface sRGB
-    /// (<c>EGL_GL_COLORSPACE_SRGB</c>), with an 8-bit stencil: the GPU decodes
-    /// what it reads and encodes what it writes, so blending is in linear
-    /// light. What the GL renderer draws on (#144, sections 8 and 11).
+    /// OpenGL ES 3.0 and GLSL ES 3.00, with an 8-bit stencil: what the GL
+    /// renderer draws on (#144, section 11). Its window surface stores sRGB
+    /// values as written, as the desktop kind's does (#164: linear light for
+    /// text only).
     /// </summary>
     Gles30Srgb,
 }

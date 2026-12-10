@@ -26,10 +26,13 @@ namespace Bibui.Gl;
 /// other than SrcOver composites as SrcOver, and a colour matrix that is not an
 /// opacity draws its group without the matrix.</para>
 ///
-/// <para><b>Colour.</b> It blends in linear light: the target is an sRGB
-/// framebuffer (<see cref="GlContextKind.Gles30Srgb"/>, or desktop GL with
-/// <c>GL_FRAMEBUFFER_SRGB</c>), colours are made linear in the shader and
-/// glyph coverage is used as it is (#144, "Text policy", item 3).</para>
+/// <para><b>Colour: linear light for text only</b> (#144, "Text policy",
+/// item 3; #164). The framebuffer stores sRGB values, and everything blends
+/// in them, as browsers and Skia blend: alpha, fades, gradients (interpolated
+/// in sRGB values) and opacity layers. Text alone gets linear-light
+/// blending, through a coverage correction from its colour in the text
+/// shader (<see cref="GlShaders"/>). No sRGB framebuffer, surface or
+/// texture is used.</para>
 ///
 /// <para><b>Who owns what</b> (section 12). Every GL object is this renderer's,
 /// made in one place and deleted in <see cref="Dispose"/>: the two programs,
@@ -325,7 +328,6 @@ public sealed unsafe class GlRenderer : IDisposable
         _gl.glDisable(GL_CULL_FACE);
         _gl.glEnable(GL_BLEND);
         _gl.glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-        if (_desktop) _gl.glEnable(GL_FRAMEBUFFER_SRGB);
     }
 
     private void EndFrame()
@@ -478,7 +480,7 @@ public sealed unsafe class GlRenderer : IDisposable
         _gl.glBindTexture(GL_TEXTURE_2D, texture);
         _gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (int)GL_NEAREST);
         _gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (int)GL_NEAREST);
-        _gl.glTexImage2D(GL_TEXTURE_2D, 0, (int)GL_SRGB8_ALPHA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, null);
+        _gl.glTexImage2D(GL_TEXTURE_2D, 0, (int)GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, null);
         _gl.glGenFramebuffers(1, &framebuffer);
         _gl.glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
         _gl.glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
@@ -542,16 +544,15 @@ public sealed unsafe class GlRenderer : IDisposable
         return row;
     }
 
-    // A colour's palette row: linear, straight alpha. Found again through a
-    // 64-entry direct-mapped cache keyed by the colour itself.
+    // A colour's palette row: sRGB values, straight alpha. Found again through
+    // a 64-entry direct-mapped cache keyed by the colour itself.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private ushort PaletteRow(uint argb)
     {
         int slot = (int)((argb * 2654435761u) >> 26);
         if (_paletteGens[slot] == _tableGen && _paletteKeys[slot] == argb) return _paletteRows[slot];
         ushort row = TableRows(1);
-        var linear = SrgbTables.Linear;
-        FrameList<Vector4>.Span(_table)[row] = new Vector4(linear[(argb >> 16) & 255], linear[(argb >> 8) & 255], linear[argb & 255], (argb >> 24) / 255f);
+        FrameList<Vector4>.Span(_table)[row] = new Vector4(((argb >> 16) & 255) / 255f, ((argb >> 8) & 255) / 255f, (argb & 255) / 255f, (argb >> 24) / 255f);
         (_paletteKeys[slot], _paletteRows[slot], _paletteGens[slot]) = (argb, row, _tableGen);
         return row;
     }
@@ -968,10 +969,9 @@ public sealed unsafe class GlRenderer : IDisposable
             return true;
         }
         IssueClear();
-        var linear = SrgbTables.Linear;
         _gl.glEnable(GL_SCISSOR_TEST);
         _gl.glScissor((int)dx0 - fx, fh - ((int)dy1 - fy), (int)(dx1 - dx0), (int)(dy1 - dy0));
-        _gl.glClearColor(linear[color.R], linear[color.G], linear[color.B], 1f);
+        _gl.glClearColor(color.R / 255f, color.G / 255f, color.B / 255f, 1f);
         _gl.glClear(GL_COLOR_BUFFER_BIT);
         _gl.glDisable(GL_SCISSOR_TEST);
         return true;
@@ -1442,9 +1442,9 @@ public sealed unsafe class GlRenderer : IDisposable
     {
         if (!_clearPending) return;
         _clearPending = false;
-        var linear = SrgbTables.Linear;
+        // Premultiplied, in sRGB values, as the framebuffer stores colour.
         float a = _clearColor.A / 255f;
-        _gl.glClearColor(linear[_clearColor.R] * a, linear[_clearColor.G] * a, linear[_clearColor.B] * a, a);
+        _gl.glClearColor(_clearColor.R / 255f * a, _clearColor.G / 255f * a, _clearColor.B / 255f * a, a);
         _gl.glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
     }
 
@@ -1534,21 +1534,4 @@ internal sealed class GlTexture
     public TextureFormat Format;
     public TextureKind Kind;
     public int Width, Height;
-}
-
-/// <summary>The sRGB transfer function as a table: a byte's value in linear light, 0 to 1.</summary>
-internal static class SrgbTables
-{
-    public static readonly float[] Linear = Make();
-
-    private static float[] Make()
-    {
-        var t = new float[256];
-        for (int i = 0; i < 256; i++)
-        {
-            float c = i / 255f;
-            t[i] = c <= 0.04045f ? c / 12.92f : MathF.Pow((c + 0.055f) / 1.055f, 2.4f);
-        }
-        return t;
-    }
 }

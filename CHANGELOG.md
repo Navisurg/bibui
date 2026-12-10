@@ -88,24 +88,25 @@ All notable changes to bibui are recorded here. The format is based on
   borders, shadows (a blurred rounded rectangle in closed form), lines,
   points, gradients, textures and texture lookups and glyphs; clips,
   transforms and opacity layers are data or pooled targets; a frame is a few
-  draw calls. It blends in linear light on an sRGB framebuffer. Text is drawn
+  draw calls. It blends in sRGB values, as browsers and Skia do (alpha,
+  fades, gradients interpolated in sRGB values, layers); text alone blends
+  in linear light, through a coverage correction from its colour in the
+  text shader (#164), with no sRGB framebuffer. Text is drawn
   from the text layer's glyph nodes, each rasterised once into the renderer's
   atlas (on `ShelfPacker`) and checked by its generation on every use.
   `CreateTexture`, `UpdateTexture` and `ReleaseTexture` as on every renderer;
   a texture larger than the context allows is refused (`TextureHandle.None`).
   Not yet drawn: vector paths and backdrop and image blur; blend modes other
   than SrcOver composite as SrcOver.
-- **`Bibui.App.WaylandGl`**: the Wayland window on OpenGL ES 3.0 with an sRGB
-  surface, drawn by the GL renderer. `Bibui.App.Wayland` is unchanged. Samples
+- **`Bibui.App.WaylandGl`**: the Wayland window on OpenGL ES 3.0, drawn by
+  the GL renderer. `Bibui.App.Wayland` is unchanged. Samples
   build on it with `-p:App=WaylandGl`.
 - **`EglContext`** in `Bibui.Platform.Wayland` (its EGL layer, #164): an EGL display, config and context (desktop
-  OpenGL 3.3 core, or OpenGL ES 3.0 with an sRGB window surface:
-  `GlContextKind`), and a window surface on a platform's native window. The
+  OpenGL 3.3 core, or OpenGL ES 3.0: `GlContextKind`), and a window surface on a platform's native window. The
   Wayland window's EGL is built on it, and so are the GL renderer's tests,
   with no window. `GlTarget.Kind` says which a framebuffer is.
 - **`WaylandHostOptions.Gl`**: the GL context the Wayland window presents
-  with, desktop OpenGL 3.3 core (the default, as before) or OpenGL ES 3.0 on
-  an sRGB surface.
+  with, desktop OpenGL 3.3 core (the default, as before) or OpenGL ES 3.0.
 
 ### Changed
 

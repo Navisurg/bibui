@@ -90,7 +90,7 @@ internal struct OpenLayer
 }
 
 /// <summary>
-/// A pooled render target (#144, section 10): a texture of SRGB8_ALPHA8 at a
+/// A pooled render target (#144, section 10): a texture of RGBA8 (sRGB values, premultiplied) at a
 /// power-of-two size and its framebuffer, on the renderer's target list. In
 /// use from the frame that takes it to that frame's end; then free, and
 /// deleted once unused for 120 frames.

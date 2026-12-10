@@ -24,8 +24,8 @@ the output's refresh rate.
 `WaylandWindow.BeginDraw` and `EndDraw` a renderer on it draws there. A
 renderer that draws on the CPU draws into a `GlCpuFramebuffer`'s memory, which
 is shown on it as one texture. `WaylandHostOptions.Gl` chooses the context:
-desktop OpenGL 3.3 core on a linear surface (the default), or OpenGL ES 3.0
-on an sRGB surface (`GlContextKind.Gles30Srgb`), which `Bibui.Gl`'s
+desktop OpenGL 3.3 core (the default), or OpenGL ES 3.0
+(`GlContextKind.Gles30Srgb`), which `Bibui.Gl`'s
 `GlRenderer` draws on. `WaylandWindow.IsSupported` says whether this
 session can open a window. With `Bibui.Raster.Managed.Backend` this is bibui's
 Native AOT route. It needs `libwayland-client`, `libwayland-egl`, `libEGL`

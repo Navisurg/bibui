@@ -156,18 +156,16 @@ public unsafe struct EglContext
 
     /// <summary>
     /// A window surface on <paramref name="nativeWindow"/> (the platform's:
-    /// a <c>wl_egl_window</c>), with the context's config; sRGB when the
-    /// context is <see cref="GlContextKind.Gles30Srgb"/>, linear otherwise.
-    /// Throws at this entry when EGL makes none. The caller destroys it with
+    /// a <c>wl_egl_window</c>), with the context's config, storing sRGB values
+    /// as written: no renderer of bibui's blends in linear light through the
+    /// framebuffer (#164: linear light for text only). Throws at this entry
+    /// when EGL makes none. The caller destroys it with
     /// <see cref="DestroySurface"/> before the context.
     /// </summary>
     public static nint WindowSurface(in EglContext egl, nint nativeWindow)
     {
-        nint* srgb = stackalloc nint[] { EGL_GL_COLORSPACE, EGL_GL_COLORSPACE_SRGB, EGL_NONE };
-        nint surface = eglCreatePlatformWindowSurface(egl.Display, egl.Config, (void*)nativeWindow,
-            egl.Kind == GlContextKind.Gles30Srgb ? srgb : null);
-        if (surface == EGL_NO_SURFACE)
-            throw Failed(egl.Kind == GlContextKind.Gles30Srgb ? "eglCreatePlatformWindowSurface (sRGB)" : "eglCreatePlatformWindowSurface");
+        nint surface = eglCreatePlatformWindowSurface(egl.Display, egl.Config, (void*)nativeWindow, null);
+        if (surface == EGL_NO_SURFACE) throw Failed("eglCreatePlatformWindowSurface");
         return surface;
     }
 

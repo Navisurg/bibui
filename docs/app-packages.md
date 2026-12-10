@@ -79,8 +79,9 @@ Where they differ:
   framebuffer as one texture. The compositor's frame callback paces the loop,
   as vsync would, and a configure or a new scale draws a frame. A hidden
   window draws nothing until it is shown. `WaylandGl` is the same window on
-  an OpenGL ES 3.0 context with an sRGB surface, drawn on the GPU by bibui's
-  GL renderer (`Bibui.Gl`'s `GlRenderer`), which blends in linear light; until the
+  an OpenGL ES 3.0 context, drawn on the GPU by bibui's GL renderer
+  (`Bibui.Gl`'s `GlRenderer`), which blends text in linear light and the rest
+  in sRGB values, as Skia does; until the
   renderer's path module and blur land, it draws no vector paths (icons) and
   no backdrop blur. The
   compositor groups and themes windows by an application id:
