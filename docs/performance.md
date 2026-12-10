@@ -5,7 +5,7 @@ bibui runs on two stacks, and you choose one per app:
 - **Silk + Skia**: a GLFW window (`Bibui.Platform.Silk`) drawn by SkiaSharp
   (`Bibui.Raster.Skia`), on the GPU when there is one.
 - **Wayland + GL**: a raw Wayland window (`Bibui.Platform.Wayland`) on OpenGL
-  ES 3.0, drawn on the GPU by bibui's own renderer (`Bibui.Raster.Gl`), with
+  ES 3.0, drawn on the GPU by bibui's own renderer (`Bibui.Gl`), with
   FreeType and HarfBuzz for text. It runs on Linux only. Until #144 this
   stack drew on the CPU with bibui's managed rasterizer
   (`Bibui.Raster.Managed`), which stays for tests and headless pictures; the
@@ -16,6 +16,13 @@ machine, a Ryzen AI 9 365 with a Radeon 880M running Hyprland, on .NET 10.
 Compare the stacks with each other, not with your own machine.
 
 ## The GL renderer on Wayland
+
+> **Measured in windows, before #164's unpaced mode and its fix rounds**
+> (the GPU frame, paths and blur on it, sRGB values for everything but text,
+> the text policy). On the paced window the GPU is clocked down, so the GL
+> stack's GPU times here cannot be compared with Skia's. The figures are to
+> be measured again with `bibui-bench run --unpaced` (see
+> [Measuring](#measuring)); until then they are the previous method's.
 
 `bibui-bench run` (below), three rounds alternating (the second reversed),
 each stack on its own host: a 2560×1600 framebuffer (1280×800 logical px at
@@ -67,8 +74,9 @@ compositor; Silk is not paced, which makes the same work measure faster there
 
 The gallery (`bibui-bench gallery`, 78 pages at 2560×1600) on the GL renderer
 against Skia GL: SSIM mean 0.9994, median 0.9998, minimum 0.9913, no page
-under 0.98. The lowest are the open dialog and drawer, whose translucent
-scrims darken the page less in linear light.
+under 0.98. The lowest were the open dialog and drawer, whose translucent
+scrims darkened the page less in linear light; scrims are composited in sRGB
+values now (#164), as Skia does.
 
 ## Before the GL renderer: Wayland + managed
 
@@ -123,17 +131,61 @@ rasterizer are in gradients and wide strokes.
 
 ## Measuring
 
-The numbers above come from the maintainers' benchmark harness, which is not
-part of this repository. Text is measured by bibui's own runner,
-`tests/bibui-bench` (#144): text, path and blur scenes timed frame by frame in
-a real window on each stack (`--host wayland`, `wayland-managed`, `silk`,
-`silkgl`), with a CSV per run and a `compare` command, the
-component gallery's pages read back from the window, and #112's quality
-measures. Its baselines are in
-[proposals/gl-renderer.md](proposals/gl-renderer.md#2-the-baselines-and-the-targets). `BIBUI_PROFILE=1` prints, for every frame, the time
-`EndBuild` spent building, laying out and recording. Drawing and presenting
-happen in the app's own loop, so an app times them itself: wrap a
-`Stopwatch.GetTimestamp()` around the build, the renderer's `Draw` and the
-window's `EndDraw` (the swap or commit) in the loop. When you compare numbers, run on a quiet machine
-and record the load average with them: on a busy machine the medians inflate and
+**Numbers come from `bibui-bench run --unpaced`** (`tests/bibui-bench`,
+#164); a run in a window is for looking at a scene, not for numbers.
+
+```
+dotnet run -c Release --project tests/bibui-bench -- run --unpaced --host wayland [--seconds 10] [--scene a,b] [--out DIR]
+```
+
+- **No window, no swap, no compositor.** The host's renderer draws into an
+  offscreen framebuffer (RGBA8 with an 8-bit stencil, as a window's) of
+  2560×1600 device px, 1280×800 logical at scale 2, on a surfaceless EGL
+  context (OpenGL ES 3.0) on the machine's GPU: Mesa's render node, not
+  llvmpipe (the run warns if `LIBGL_ALWAYS_SOFTWARE` is set). The first line
+  names the GPU and driver, from `GL_RENDERER` and `GL_VERSION`.
+- **Frame after frame, for a fixed time** (`--seconds`, 10 by default) after
+  120 warm-up frames, so the GPU stays clocked up: nothing paces the frames
+  and the GPU never idles between them. The GPU's backlog is bounded by the
+  timer queries' ring of four frames; the wait for the frame four back is
+  the GPU's and is kept apart (`wait`), not counted as CPU.
+- **The same scenes for every renderer, at the same size:** `--host wayland`
+  is the GL renderer, `--host silk` is Skia on GL (`SkiaGlRenderer`, on the
+  same surfaceless context: Skia runs on OpenGL ES 3.0 there), and
+  `--host wayland-managed` the managed rasterizer, its frame uploaded as a
+  window's would be. Skia and the GL renderer are measured on one context, one
+  GPU and one framebuffer, with no window system in either.
+- **What it reports**, a line a scene, then every measure as `run` prints
+  them, and `OUT/<host>-unpaced.csv` for `bibui-bench compare`:
+  - frames drawn, and frames a second;
+  - CPU per frame, p50 and p95: the build (the runtime's frame, the text
+    layer, recording) and the renderer's draw and present;
+  - GPU per frame, p50 and p95, from timer queries around the draw;
+  - bytes allocated per frame, p50 and mean;
+  - for `Throughput`, the text drawn in MB/s (UTF-8 bytes of the lines drawn,
+    over the scene's wall time). Its stream starts again from the top when it
+    ends.
+- **Two exceptions:** `ColdAtlas` measures 300 frames, its sizes 1/16 px apart
+  (past them its text grows without bound); and the glyph and cell counts the
+  windowed run takes between frames are not taken, as they would idle the
+  GPU between frames.
+
+**In a window** (`bibui-bench run --host …` without `--unpaced`, and
+`gallery` and `quality`), the window floats on Hyprland workspace 11, kept for
+test windows, never on a workspace a monitor shows for the user, workspace 1
+or the special workspace. A paced Wayland window draws only while its
+workspace is shown, so show workspace 11 to look at one. Its timing depends on
+the compositor's pacing and on the GPU's clocks between paced frames, which is
+why it is not used for numbers.
+
+The figures of [Before the GL renderer](#before-the-gl-renderer-wayland--managed)
+come from the maintainers' benchmark harness, which is not part of this
+repository. The baselines of the GL renderer's design are in
+[proposals/gl-renderer.md](proposals/gl-renderer.md#2-the-baselines-and-the-targets).
+`BIBUI_PROFILE=1` prints, for every frame, the time `EndBuild` spent
+building, laying out and recording. Drawing and presenting happen in the app's
+own loop, so an app times them itself: wrap a `Stopwatch.GetTimestamp()`
+around the build, the renderer's `Draw` and the window's `EndDraw` (the swap
+or commit) in the loop. When you compare numbers, run on a quiet machine and
+record the load average with them: on a busy machine the medians inflate and
 p99 becomes mostly scheduler noise.
