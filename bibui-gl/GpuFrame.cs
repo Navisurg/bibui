@@ -832,7 +832,7 @@ internal sealed unsafe partial class GpuFrame
         int ua = 0, va = 0, ub = texture.Width, vb = texture.Height;
         if (plan.Step != 0)
         {
-            int result = BlurredTexture(plan, kind, source, lookupTable, format, extra, texture.Width, texture.Height);
+            int result = BlurredTexture(plan, kind, source, lookupTable, format, extra, 0, 0, texture.Width, texture.Height);
             (kind, format, source, lookupTable, extra, nearest) = (GlShaders.KindImage, GlShaders.FormatLayer, GpuTexture.RefLayer | (uint)(result - 1), 0, 0, false);
             // A target's rows are bottom up; the halved result's outer texel is left out.
             (ua, va, ub, vb) = (1, plan.Height / plan.Step - 1, plan.Width / plan.Step - 1, 1);
@@ -1060,11 +1060,9 @@ internal sealed unsafe partial class GpuFrame
     // A path, as the path pass covers it (#144, section 9): the draw list's
     // path, its fill rule (non-zero: the list carries no other), the paint's
     // stroke and the transform go in; a coverage cell comes out, drawn with
-    // the paint. A path's mask blur is item 9's: until it lands, such a path
-    // draws nothing, rather than a sharp shadow.
+    // the paint, blurred by the op's mask blur if it has one (Covered).
     private void Path(in DrawOp op)
     {
-        if (op.MaskBlurSigma > 0f) return;
         var input = new PathInput { Stroke = PathGeometry.StrokeFromPaint(op.Paint, op.Dashed, op.Dash), Transform = _state.Matrix };
         if (op.Resource >= 0) input.Kept = _list.PathAt(op.Resource);
         else
@@ -1080,7 +1078,6 @@ internal sealed unsafe partial class GpuFrame
     // is one fan, wherever it is.
     private void DashedLine(in DrawOp op)
     {
-        if (op.MaskBlurSigma > 0f) return;
         ReadOnlySpan<PathVerb> verbs = [PathVerb.Move, PathVerb.Line];
         ReadOnlySpan<float> args = [0f, 0f, op.C - op.A, op.D - op.B];
         var stroke = PathGeometry.StrokeFromPaint(op.Paint, true, op.Dash);
@@ -1094,7 +1091,6 @@ internal sealed unsafe partial class GpuFrame
     // transform.
     private void DashedRect(float x0, float y0, float x1, float y1, float rx, float ry, in DrawOp op)
     {
-        if (op.MaskBlurSigma > 0f) return;
         Span<PathVerb> verbs = stackalloc PathVerb[PathGeometry.RoundRectVerbs];
         Span<float> args = stackalloc float[PathGeometry.RoundRectArgs];
         var (v, a) = PathGeometry.RoundRectPath(x1 - x0, y1 - y0, rx, ry, verbs, args);
@@ -1111,19 +1107,49 @@ internal sealed unsafe partial class GpuFrame
     // device px. What the input may cover is the clip within the framebuffer:
     // a path larger than a cell is covered only there. A transient cell is
     // drawn at once, as the next transient cover overwrites it.
+    //
+    // With a mask blur (section 10), the cell is drawn as coverage into a
+    // layer, pad texels in, and blurred there (BlurredTexture), since path
+    // cells have no padding: the blur's margin is its layer's. The result is
+    // drawn with the paint as the cell would be, over the cell grown by the
+    // blur's reach, read between texels (a halved blur is drawn scaled up).
+    // Sigma is mapped through the transform as a rect's shadow is, capped at
+    // 532 device px. What the input may cover is then the clip grown by the
+    // blur's reach, so a path just outside the clip still blurs into it. An
+    // extent past the largest texture is the zero plan: the cell is drawn
+    // sharp, as an image blur is (C6).
     private void Covered(ref PathInput input, in DrawOp op)
     {
+        float sigma = op.MaskBlurSigma > 0f ? MathF.Min(op.MaskBlurSigma * _state.Scale, 532f) : 0f;
+        int reach = sigma > 0f ? (int)MathF.Ceiling(3f * sigma) : 0;
         var (fx, fy, fw, fh) = FramebufferRect();
         int vx0 = Math.Max(fx, (int)MathF.Floor(_state.ClipX0)), vy0 = Math.Max(fy, (int)MathF.Floor(_state.ClipY0));
         int vx1 = Math.Min(fx + fw, (int)MathF.Ceiling(_state.ClipX1)), vy1 = Math.Min(fy + fh, (int)MathF.Ceiling(_state.ClipY1));
         if (vx1 <= vx0 || vy1 <= vy0) return;
-        input.Visible = new PixelRect(vx0, vy0, vx1, vy1);
+        input.Visible = new PixelRect(vx0 - reach, vy0 - reach, vx1 + reach, vy1 + reach);
         var cell = GpuPaths.CellFrom(this, Paths, input);
         if (cell.W <= 0 || cell.H <= 0) return;
+        var plan = sigma > 0f ? BlurPlanFor(sigma, cell.W, cell.H, MaxTextureSize) : default;
+
+        // ---- The cell, or its blur: a texture, its texels, and the device rect they cover ----
+
+        uint texture = cell.Texture | GpuTexture.NearestBit;
+        int x0 = cell.X, y0 = cell.Y, x1 = cell.X + cell.W, y1 = cell.Y + cell.H;
+        int u0 = cell.U, v0 = cell.V, u1 = cell.U + cell.W, v1 = cell.V + cell.H;
+        int result = 0;
+        if (plan.Step != 0)
+        {
+            result = BlurredTexture(plan, GlShaders.KindImage, texture, 0, GlShaders.FormatA8, 0, cell.U, cell.V, cell.W, cell.H);
+            texture = GpuTexture.RefLayer | (uint)(result - 1);
+            // The cell grown by the pad, less the halved result's outer texel; a target's rows are bottom up.
+            (x0, y0) = (cell.X - (plan.Pad - plan.Step), cell.Y - (plan.Pad - plan.Step));
+            (x1, y1) = (x0 + plan.Width - 2 * plan.Step, y0 + plan.Height - 2 * plan.Step);
+            (u0, v0, u1, v1) = (1, plan.Height / plan.Step - 1, plan.Width / plan.Step - 1, 1);
+        }
 
         if (TableFull(4)) TableReset();   // the gradient's row and the clip's, in one run
         var paint = op.Paint;
-        int flags = paint.IsAntialias ? 0 : GlShaders.FlagAliased;
+        int flags = result != 0 ? GlShaders.FlagFiltered : paint.IsAntialias ? 0 : GlShaders.FlagAliased;
         ushort ramp = 0;
         uint extra = 0;
         if (op.Shading is { Present: true, ColorCount: > 0 } shading)
@@ -1133,17 +1159,17 @@ internal sealed unsafe partial class GpuFrame
             extra = GradientRow(shading, device: true);
         }
         ushort clip = ClipRow();
-        int x0 = cell.X, y0 = cell.Y, x1 = cell.X + cell.W, y1 = cell.Y + cell.H;
-        ref var batch = ref ShapeBatch(x0, y0, x1, y1, cell.Texture | GpuTexture.NearestBit, 0, out int slot, out _);
+        ref var batch = ref ShapeBatch(x0, y0, x1, y1, texture, 0, out int slot, out _);
         ref var s = ref NewShape(ref batch);
         (s.X0, s.Y0, s.X1, s.Y1) = (x0, y0, x1, y1);
         s.Color = Bytes4(paint.Color);
         s.Kind = (ushort)(GlShaders.KindPath | flags << 8);
         s.Clip = clip;
         s.Paint = ramp;
-        (s.U0, s.V0, s.U1, s.V1) = ((ushort)cell.U, (ushort)cell.V, (ushort)(cell.U + cell.W), (ushort)(cell.V + cell.H));
+        (s.U0, s.V0, s.U1, s.V1) = ((ushort)u0, (ushort)v0, (ushort)u1, (ushort)v1);
         s.Extra = extra | (uint)slot << 16;
-        if (cell.Transient) Flush();
+        if (result != 0) GiveBack(result);
+        else if (cell.Transient) Flush();
     }
 
     // ── Clear ────────────────────────────────────────────────────────────────

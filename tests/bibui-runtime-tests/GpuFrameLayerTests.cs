@@ -176,6 +176,77 @@ internal static unsafe partial class GpuFrameTests
             finally { GpuFrame.Release(f); }
         });
 
+        run("GPU frame: a path's mask blur draws its cell into a layer as coverage, blurs it, and draws the result with the paint over the cell grown by its reach", () =>
+        {
+            var f = new GpuFrame();
+            try
+            {
+                var square = KeptPath(p => { p.MoveTo(24, 24); p.LineTo(40, 24); p.LineTo(40, 40); p.LineTo(24, 40); p.Close(); });
+                foreach (var (sigma, passes) in ((float, int)[])[(2f, 2), (6f, 3)])
+                {
+                    var list = Cleared(Rgba.Black);
+                    PathOp(list, square, PaintSpec.Fill(new Rgba(200, 100, 50, 180))).MaskBlurSigma = sigma;
+                    Build(f, list);
+                    var plan = GpuFrame.BlurPlanFor(sigma, 16, 16, f.MaxTextureSize);
+                    Check(Count(f, GpuCommandKind.CoverPaths) == (sigma == 2f ? 1 : 0), $"σ {sigma}: the cell covered as an unblurred path's is, once; the next frame draws it from the cache");
+                    Check(Count(f, GpuCommandKind.Blur) == passes, $"σ {sigma}: {passes} passes ({plan.Halvings} halvings), {Count(f, GpuCommandKind.Blur)} made");
+                    var commands = GpuFrame.All<GpuCommand>(f.Commands);
+                    int into = Find(commands, GpuCommandKind.Target, 1);
+                    Check(into > 0 && commands[into].Layer == 1 && (commands[into].W, commands[into].H) == (plan.Width, plan.Height),
+                        $"σ {sigma}: then into a layer of the blur's extent");
+                    var shapes = GpuFrame.All<ShapeInstance>(f.Shapes);
+                    var batches = GpuFrame.All<GpuBatch>(f.Batches);
+                    var coverage = shapes[0];
+                    Check(shapes.Length == 2 && (coverage.Kind & 255) == GlShaders.KindImage && (coverage.Paint >> 8 & 15) == GlShaders.FormatA8
+                        && batches[0].Slots[0] == (GpuTexture.RefPathPage | GpuTexture.NearestBit)
+                        && (coverage.X0, coverage.Y0, coverage.X1, coverage.Y1) == (plan.Pad, plan.Pad, plan.Pad + 16, plan.Pad + 16)
+                        && coverage.U1 - coverage.U0 == 16 && coverage.V1 - coverage.V0 == 16 && coverage.Color >> 24 == 255,
+                        $"σ {sigma}: the cell's texels, whole, drawn as white coverage pad texels in");
+                    var result = shapes[1];
+                    uint sampled = batches[^1].Slots[(int)(result.Extra >> 16 & 15)];
+                    float grow = plan.Pad - plan.Step;
+                    Check((result.Kind & 255) == GlShaders.KindPath && (result.Kind >> 8 & GlShaders.FlagFiltered) != 0 && result.Color == 0xB43264C8u
+                        && (result.X0, result.Y0, result.X1, result.Y1) == (24 - grow, 24 - grow, 24 - grow + plan.Width - 2 * plan.Step, 24 - grow + plan.Height - 2 * plan.Step),
+                        $"σ {sigma}: the result, read between texels, with the paint's colour, over the cell grown by its reach");
+                    Check((sampled & GpuTexture.RefLayer) == GpuTexture.RefLayer && (sampled & GpuTexture.NearestBit) == 0, $"σ {sigma}: sampled from the blur's layer, filtered");
+                    SamplesWhatItsTargetHolds(f);
+                }
+
+                // A path wholly left of the clip, within the blur's reach of it: still covered, its tail drawn into the clip.
+                var clipped = Cleared(Rgba.Black);
+                clipped.Push(DrawOpKind.PushClip).Rect = new RectF(44, 0, 64, 64);
+                PathOp(clipped, square, PaintSpec.Fill(Rgba.White)).MaskBlurSigma = 3f;
+                clipped.Push(DrawOpKind.Pop);
+                Build(f, clipped);
+                Check(Count(f, GpuCommandKind.Blur) == 2 && GpuFrame.All<ShapeInstance>(f.Shapes)[^1].X1 > 44,
+                    "a path 4 px left of the clip blurs into it");
+                var far = Cleared(Rgba.Black);
+                far.Push(DrawOpKind.PushClip).Rect = new RectF(54, 0, 64, 64);
+                PathOp(far, square, PaintSpec.Fill(Rgba.White)).MaskBlurSigma = 3f;
+                far.Push(DrawOpKind.Pop);
+                Build(f, far);
+                Check(Count(f, GpuCommandKind.Blur) == 0 && GpuFrame.CountOf<ShapeInstance>(f.Shapes) == 0, "beyond its reach of the clip: nothing");
+
+                // A dashed line with a mask blur goes the same way.
+                var dashed = Cleared(Rgba.Black);
+                ref var line = ref dashed.Push(DrawOpKind.Line);
+                (line.A, line.B, line.C, line.D, line.Paint, line.MaskBlurSigma) = (4, 32, 60, 32, PaintSpec.Stroke(Rgba.White, 2), 2f);
+                (line.Dashed, line.Dash) = (true, new DashPattern(6, 4));
+                Build(f, dashed);
+                Check(Count(f, GpuCommandKind.Blur) == 2 && (GpuFrame.All<ShapeInstance>(f.Shapes)[^1].Kind >> 8 & GlShaders.FlagFiltered) != 0, "a dashed line's cell blurred");
+
+                // Past the largest texture, the zero plan: the cell, sharp.
+                var sharp = Cleared(Rgba.Black);
+                PathOp(sharp, square, PaintSpec.Fill(Rgba.White)).MaskBlurSigma = 2f;
+                f.MaxTextureSize = 16;
+                Build(f, sharp);
+                var only = GpuFrame.All<ShapeInstance>(f.Shapes);
+                Check(Count(f, GpuCommandKind.Blur) == 0 && only.Length == 1 && (only[0].Kind >> 8 & GlShaders.FlagFiltered) == 0 && (only[0].X0, only[0].X1) == (24, 40),
+                    "past the largest texture: the cell, sharp");
+            }
+            finally { GpuFrame.Release(f); }
+        });
+
         run("GPU frame: layers share a target when their lifetimes do not overlap; every draw samples the layer its target holds", () =>
         {
             var f = new GpuFrame();
@@ -202,7 +273,8 @@ internal static unsafe partial class GpuFrameTests
 
                 var every = EveryEffect(out var textures);
                 GpuFrame.Build(f, every, 128, 96, textures);
-                Check(GpuFrame.CountOf<GpuTarget>(f.Targets) <= 6, $"a frame of every effect in {GpuFrame.CountOf<GpuTarget>(f.Targets)} targets");
+                // Six for the layers and the backdrop and image blurs; the blurred path's source is a size of its own (128 × 64).
+                Check(GpuFrame.CountOf<GpuTarget>(f.Targets) <= 7, $"a frame of every effect in {GpuFrame.CountOf<GpuTarget>(f.Targets)} targets");
                 SamplesWhatItsTargetHolds(f);
             }
             finally { GpuFrame.Release(f); }
@@ -303,6 +375,8 @@ internal static unsafe partial class GpuFrameTests
 
     // Two backdrop blurs (one halved twice), an opacity group holding an
     // Overlay layer holding a matrix layer, and an image blur.
+    static readonly VectorPath BlurredPath = KeptPath(p => { p.MoveTo(20, 70); p.CubicTo(40, 50, 60, 90, 100, 70); });
+
     static DrawList EveryEffect(out TextureTable<GpuTexture> textures)
     {
         textures = new TextureTable<GpuTexture>();
@@ -321,6 +395,7 @@ internal static unsafe partial class GpuFrameTests
         list.Push(DrawOpKind.Pop);
         ref var op = ref list.Push(DrawOpKind.Texture);
         (op.Texture, op.Rect, op.Paint, op.ImageBlurSigma) = (t, new RectF(90, 10, 110, 30), new PaintSpec { Color = Rgba.Black }, 2f);
+        PathOp(list, BlurredPath, PaintSpec.Stroke(Rgba.White, 2)).MaskBlurSigma = 5f;
         return list;
     }
 

@@ -313,14 +313,17 @@ internal sealed unsafe partial class GpuFrame
     }
 
     /// <summary>
-    /// An image blur's source (#144, section 10): the texture drawn with its
-    /// look (or through its table) into a layer, pad texels in from its top
-    /// left, at one texel a texel and full alpha, then blurred. The layer
+    /// A blur's source drawn from a texture (#144, section 10): its width ×
+    /// height texels from (u0, v0), with the format's look (or through its
+    /// table), into a layer, pad texels in from its top left, at one texel a
+    /// texel and full alpha, then blurred. An image blur draws a whole
+    /// texture; a path's mask blur its coverage cell, from the path page or
+    /// the transient texture as A8 (white, its coverage as alpha). The layer
     /// holding the result comes back (index + 1), laid out as
     /// <see cref="Blur"/> says; the target drawn into before is drawn into
     /// again.
     /// </summary>
-    private int BlurredTexture(in BlurPlan plan, int kind, uint source, uint table, int format, uint extra, int width, int height)
+    private int BlurredTexture(in BlurPlan plan, int kind, uint source, uint table, int format, uint extra, int u0, int v0, int width, int height)
     {
         int target = NewLayer(0, 0, plan.Width, plan.Height);
         TargetOf(target);
@@ -332,7 +335,7 @@ internal sealed unsafe partial class GpuFrame
         s.Color = 0xFF000000u;   // full alpha: the paint's is applied where the result is drawn
         s.Kind = (ushort)kind;
         s.Paint = (ushort)(slot | tableSlot << 4 | format << 8);
-        (s.U0, s.V0, s.U1, s.V1) = (0, 0, (ushort)width, (ushort)height);
+        (s.U0, s.V0, s.U1, s.V1) = ((ushort)u0, (ushort)v0, (ushort)(u0 + width), (ushort)(v0 + height));
         s.Extra = extra;
         Flush();
         int result = Blur(target, plan);

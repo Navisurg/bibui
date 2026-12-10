@@ -244,6 +244,69 @@ static class GlPathTests
             Check(h.Error() == 0 && r.GlError() == 0, "no GL error");
         });
 
+        run("GL paths: a path's mask blur is its coverage times the Gaussian, halved or not; a path outside the clip blurs its tail into it", () =>
+        {
+            using var h = Open(128, 128);
+            if (h is null) return;
+            using var r = new GlRenderer(h.Target);
+            var square = Kept(p => { p.MoveTo(48, 48); p.LineTo(80, 48); p.LineTo(80, 80); p.LineTo(48, 80); p.Close(); });
+            // A square's blur, separably, in coverage; a byte's step and 2/255 off it at most, everywhere.
+            static (double Worst, int X, int Y) Off(byte[] px, int width, int height, float x0, float y0, float x1, float y1, float sigma, float clipX0)
+            {
+                (double worst, int wx, int wy) = (0, 0, 0);
+                for (int y = 0; y < height; y++)
+                    for (int x = 0; x < width; x++)
+                    {
+                        double want = x < clipX0 ? 0 : (GlRendererTests.Cdf((x + 0.5 - x0) / sigma) - GlRendererTests.Cdf((x + 0.5 - x1) / sigma))
+                            * (GlRendererTests.Cdf((y + 0.5 - y0) / sigma) - GlRendererTests.Cdf((y + 0.5 - y1) / sigma));
+                        double off = Math.Abs(Coverage(px, width, x, y) - want) - GlRendererTests.Quantum(want);
+                        if (off > worst) (worst, wx, wy) = (off, x, y);
+                    }
+                return (worst, wx, wy);
+            }
+            foreach (float sigma in (float[])[1.5f, 2.5f, 6.5f])
+            {
+                var list = Cleared(Rgba.Black);
+                PathOp(list, square, PaintSpec.Fill(Rgba.White)).MaskBlurSigma = sigma;
+                r.Draw(list);
+                var (worst, wx, wy) = Off(h.Read(), 128, 128, 48, 48, 80, 80, sigma, 0);
+                Check(worst <= 2.0 / 255, $"σ {sigma}: off the Gaussian by {worst * 255:0.00}/255 beyond a byte's step at ({wx}, {wy})");
+            }
+
+            // Wholly left of the clip by 4 px: its tail is drawn inside the clip, and nothing outside it.
+            var left = Kept(p => { p.MoveTo(24, 48); p.LineTo(60, 48); p.LineTo(60, 80); p.LineTo(24, 80); p.Close(); });
+            var clipped = Cleared(Rgba.Black);
+            clipped.Push(DrawOpKind.PushClip).Rect = new RectF(64, 0, 128, 128);
+            PathOp(clipped, left, PaintSpec.Fill(Rgba.White)).MaskBlurSigma = 3f;
+            clipped.Push(DrawOpKind.Pop);
+            r.Draw(clipped);
+            var cp = h.Read();
+            var (cw, cx, cy) = Off(cp, 128, 128, 24, 48, 60, 80, 3f, 64);
+            Check(cw <= 2.0 / 255 && Coverage(cp, 128, 64, 64) > 0.05, $"left of the clip: off the Gaussian's tail by {cw * 255:0.00}/255 at ({cx}, {cy}); {Coverage(cp, 128, 64, 64):0.000} at the clip's edge");
+
+            // A colour and a gradient paint the blurred coverage as they paint the cell.
+            var coloured = Cleared(Rgba.Black);
+            PathOp(coloured, square, PaintSpec.Fill(new Rgba(255, 128, 0))).MaskBlurSigma = 2.5f;
+            r.Draw(coloured);
+            var kp = h.Read();
+            int at = (64 * 128 + 64) * 4;
+            Check(kp[at] == 255 && Math.Abs(kp[at + 1] - 128) <= 1 && kp[at + 2] == 0, $"the paint's colour inside: ({kp[at]}, {kp[at + 1]}, {kp[at + 2]})");
+            int edge = (64 * 128 + 48) * 4;
+            double share = GlRendererTests.Cdf(0.5 / 2.5) - GlRendererTests.Cdf((48.5 - 80) / 2.5);
+            Check(Math.Abs(kp[edge] - 255 * share) <= 2 && Math.Abs(kp[edge + 1] - 128 * share) <= 2, $"and the Gaussian's share of it at the edge: ({kp[edge]}, {kp[edge + 1]}), {255 * share:0.0} and {128 * share:0.0}");
+
+            // Steady frames of a blurred stroke allocate nothing and make no target.
+            var stroked = Cleared(Rgba.Black);
+            PathOp(stroked, Kept(p => { p.MoveTo(20, 100); p.CubicTo(40, 60, 80, 120, 110, 90); }), Stroke(Rgba.White, 3, StrokeCap.Round, StrokeJoin.Round)).MaskBlurSigma = 5f;
+            for (int i = 0; i < 10; i++) r.Draw(stroked);
+            uint next = h.NextTextureName();
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 100; i++) r.Draw(stroked);
+            long drawn = GC.GetAllocatedBytesForCurrentThread() - before;
+            Check(drawn == 0 && h.NextTextureName() == next, $"steady: {drawn} bytes over 100 frames; no target made");
+            Check(h.Error() == 0 && r.GlError() == 0, "no GL error");
+        });
+
         run("GL paths: an empty path, a lone move, a non-finite number, a zero-area outline and a path outside the clip draw nothing", () =>
         {
             using var h = Open(48, 32);

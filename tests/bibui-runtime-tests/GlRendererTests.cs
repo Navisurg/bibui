@@ -546,7 +546,7 @@ static partial class GlRendererTests
     static double Coverage(byte[] rgba, int width, int x, int y) => rgba[(y * width + x) * 4] / 255.0;
 
     // A byte's step: what reading back can be off by.
-    static double Quantum(double v) => 1.0 / 255;
+    internal static double Quantum(double v) => 1.0 / 255;
 
     static bool AllAre(byte[] rgba, byte r, byte g, byte b)
     {
