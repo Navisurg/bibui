@@ -109,10 +109,10 @@ internal sealed class Host : IDisposable
     // Runs are comparable only at one size in one place: the window floats at a
     // fixed size on Hyprland's special workspace "bibui-test", which no monitor
     // shows unless it is toggled, so a run never lands among the user's windows
-    // or in their sight. Windows draw there, but with the GPU clocked as for a
-    // hidden window; compare GPU numbers only from the unpaced mode. Called
-    // between frames until it is placed; it allocates, so only before the
-    // measured frames.
+    // or in their sight. The Silk host draws there. The paced Wayland host
+    // does not: a hidden window gets no frame callbacks, so it is measured in
+    // the unpaced mode. Called between frames until it is placed; it
+    // allocates, so only before the measured frames.
 
     /// <summary>Floats the window at <paramref name="width"/>×<paramref name="height"/> logical px on the hidden special workspace "bibui-test", once the compositor lists it; false until then.</summary>
     public static bool Place(int width, int height)
