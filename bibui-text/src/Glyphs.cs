@@ -9,21 +9,36 @@ namespace Bibui.Text;
 /// (<see cref="GlyphRef"/>), and a renderer's atlas cell for it is derived from
 /// it (#144, section 7).
 ///
-/// <para>The text layer's table (<see cref="TextLayer.GlyphTableOf"/>, by
-/// index; index 0 is nil). A node is made the first time a glyph is recorded,
-/// with no pixels: <see cref="TextLayer.GlyphRasterInto"/> writes those into
-/// memory the caller gives. Its box is made the first time one is asked for
+/// <para>A node of the text engine's, referred to by every draw list entry and
+/// atlas cell made from it, and reused, so a <c>sealed</c> class (rules C4,
+/// M5): found by its strike, glyph id, phase and edges on the engine's hash
+/// chains, on the engine's LRU while live, and on its free list once freed. A
+/// node is made the first time a glyph is recorded, with no pixels:
+/// <see cref="TextLayer.GlyphRasterInto"/> writes those into memory the caller
+/// gives. Its box is made the first time one is asked for
 /// (<see cref="TextLayer.GlyphBoxOf"/>, or the raster), from the one load
 /// FreeType needs for both, so a renderer that never asks pays nothing for it.
 /// A node is freed once no frame has recorded it for 600 frames, or when its
 /// strike is freed, and its <see cref="Gen"/> is counted up then, so a
 /// <see cref="GlyphRef"/> made before names nothing. A live node's generation
-/// is never 0. Renderers read the table; only the text layer writes it.</para>
+/// is never 0. Renderers read a node through <see cref="TextLayer.GlyphNodeOf"/>;
+/// only the text engine writes it, on the text layer's thread.</para>
 /// </summary>
-public struct GlyphNode : IDllNode<GlyphNode>
+public sealed class GlyphNode : IHashClassNode<GlyphNode>, IDllClassNode<GlyphNode>
 {
-    // The engine's LRU while live, least recently recorded first; its free list (Next) while free.
-    internal int Next, Prev;
+    // The engine's links: its chain in TextEngine.GlyphHeads while live; the
+    // engine's LRU while live, least recently recorded first; its free list
+    // (Next) while free. Internal fields behind the constraint interfaces, so
+    // a renderer reading the node cannot relink it.
+    internal GlyphNode? HashNext, Next, Prev;
+    internal ulong Key;             // TextEngine.GlyphKey of its strike, glyph, phase and edges: what the chains find it by
+
+    /// <summary>
+    /// Its number, 1, 2, …: set when the node is first made and kept through
+    /// reuse. What a <see cref="GlyphRef"/> names it by, since a draw list's
+    /// entries are native memory and cannot hold a reference.
+    /// </summary>
+    public readonly int Id;
 
     /// <summary>
     /// Counted up each time the node is freed, from 1: a <see cref="GlyphRef"/>
@@ -32,7 +47,11 @@ public struct GlyphNode : IDllNode<GlyphNode>
     /// </summary>
     public uint Gen;
 
-    /// <summary>Its strike: a node of the text engine's, the font and the size.</summary>
+    /// <summary>
+    /// Its strike's number (the engine's strike node): equal for two live
+    /// glyph nodes set in the same font at the same size, so a renderer groups
+    /// glyphs by it. Its font and size are <see cref="TextLayer.StrikeOfGlyph"/>'s.
+    /// </summary>
     public int Strike;
 
     /// <summary>The font's glyph id.</summary>
@@ -43,6 +62,10 @@ public struct GlyphNode : IDllNode<GlyphNode>
 
     /// <summary>The edges it is rasterised with: one coverage a pixel, or three.</summary>
     public TextAntialias Antialias;
+
+    // Its strike: what it is loaded through. Live while the node is; the
+    // engine frees a strike's glyph nodes with it.
+    internal Bibui.Text.FreeType.StrikeNode StrikeNode = null!;
 
     // Its box, once Sized (TextEngine.GlyphSize): what its raster is, nothing
     // (a space) or coverage of one or three samples a pixel; the raster's left
@@ -57,8 +80,12 @@ public struct GlyphNode : IDllNode<GlyphNode>
     // The engine frame (TextEngine.Frame) that last recorded it.
     internal ulong LastFrame;
 
-    static ref int ISllNode<GlyphNode>.NextOf(ref GlyphNode node) => ref node.Next;
-    static ref int IDllNode<GlyphNode>.PrevOf(ref GlyphNode node) => ref node.Prev;
+    internal GlyphNode(int id) => Id = id;
+
+    GlyphNode? IHashClassNode<GlyphNode>.HashNext { get => HashNext; set => HashNext = value; }
+    ulong IHashClassNode<GlyphNode>.Key => Key;
+    GlyphNode? ISllClassNode<GlyphNode>.Next { get => Next; set => Next = value; }
+    GlyphNode? IDllClassNode<GlyphNode>.Prev { get => Prev; set => Prev = value; }
 }
 
 /// <summary>
@@ -76,12 +103,13 @@ public enum GlyphFormat : byte
 }
 
 /// <summary>
-/// A glyph node, by its index in the text layer's table and its generation
-/// when the ref was made: what a draw list's entry names. A ref whose
-/// generation is no longer its node's names nothing. <c>default</c> is the
-/// nil node, which is never drawn.
+/// A glyph node, by its <see cref="GlyphNode.Id"/> and its generation when the
+/// ref was made: what a draw list's entry names, a value in native memory. A
+/// ref whose generation is no longer its node's names nothing
+/// (<see cref="TextLayer.GlyphNodeOf"/> is null). <c>default</c> names no
+/// node, and is never drawn.
 /// </summary>
-public readonly record struct GlyphRef(int Node, uint Gen);
+public readonly record struct GlyphRef(int Id, uint Gen);
 
 /// <summary>
 /// A glyph node's raster box and format (<see cref="TextLayer.GlyphBoxOf"/>):

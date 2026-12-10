@@ -431,13 +431,12 @@ public sealed class ManagedRenderer : IDisposable
     // how its cell is blended: subpixel coverage for an RGB-striped panel. An
     // entry whose node has been freed since it was recorded is not drawn
     // (counted as stale): it names a glyph that is gone, and its node may be
-    // another's. Per glyph, on a hit: a generation compared in the table and in
+    // another's. Per glyph, on a hit: a generation compared in the node and in
     // the atlas, and the cell touched.
     private void Glyphs(Canvas c, in DrawOp op, DrawList list)
     {
         var entries = list.GlyphEntries.Slice(op.Start, op.Count);
         if (entries.IsEmpty || list.Fonts is not { } fonts) return;
-        var nodes = TextLayer.GlyphTableOf(fonts);
         var clip = c.DeviceClipBounds;
         var coverage = GlyphAtlas.Pixels(_atlas.Coverage);
         var subpixel = GlyphAtlas.Pixels(_atlas.Subpixel);
@@ -445,9 +444,8 @@ public sealed class ManagedRenderer : IDisposable
         ReadOnlySpan<byte> gamma = default;
         foreach (ref readonly var e in entries)
         {
-            int index = e.Glyph.Node;
-            if (index <= 0 || index >= nodes.Length || nodes[index].Gen != e.Glyph.Gen) { _atlas.Stale++; continue; }
-            ref var entry = ref GlyphAtlas.EntryOf(ref _atlas, index);
+            if (TextLayer.GlyphNodeOf(fonts, e.Glyph) is null) { _atlas.Stale++; continue; }
+            ref var entry = ref GlyphAtlas.EntryOf(ref _atlas, e.Glyph.Id);
             if (!GlyphAtlas.Holds(entry, e.Glyph))
             {
                 GlyphAtlas.Derive(ref _atlas, fonts, e.Glyph, ref entry);

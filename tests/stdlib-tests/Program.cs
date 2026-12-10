@@ -1,16 +1,14 @@
 // Tests of bibui-stdlib: the arena (push, slices, pop, alignment, capacity,
 // the zero arena), scratch scopes, the intrusive lists, over indices and
 // of class nodes (push, pop, remove, iterate, reuse through a free list), and
-// the node hash table (collisions, tombstones, growth, rebuilding in place,
-// the zero table and key). Run with:
-// the shelf packer (classes, packing, LRU order, eviction and its owners,
-// reuse of freed cells, shelves changing class, a long random sequence). Run with:
+// the hash chains (find, insert, remove, collisions, a random sequence against
+// a Dictionary, no garbage), and the shelf packer (classes, packing, LRU order,
+// eviction and its owners, reuse of freed cells, shelves changing class, a long
+// random sequence). Run with:
 // dotnet run --project tests/stdlib-tests
 //
 // Prints what failed and exits non-zero. The tests use the safe API only,
-// except Address, which reads where a span starts to check its alignment. The
-// table's tests read its internals (which keys share a first slot, its slot
-// and tombstone counts) to check what the public API cannot show.
+// except Address, which reads where a span starts to check its alignment.
 
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -637,313 +635,219 @@ Run("class-list push, pop, remove, iterate and reuse allocate no managed memory"
     Eq(0L, GC.GetAllocatedBytesForCurrentThread() - before, "bytes allocated");
 });
 
-// ---- Node hash table --------------------------------------------------------
+// ---- Hash chains ------------------------------------------------------------
 
-Console.WriteLine("Node hash table");
+Console.WriteLine("Hash chains");
 
-// Keys whose probes start at `slot` in a table of `length` slots, the first `count` from 1 up.
-ulong[] KeysAtSlot(int slot, int length, int count)
+// Keys whose chains start at `slot` among `slotCount` heads, the first `count` from 1 up.
+ulong[] KeysAtSlot(int slot, int slotCount, int count)
 {
-    int shift = 64 - System.Numerics.BitOperations.Log2((uint)length);
     var keys = new ulong[count];
     int n = 0;
     for (ulong key = 1; n < count; key++)
-        if (NodeHashTable.SlotFromKey(key, shift) == slot) keys[n++] = key;
+        if (Hash.SlotFromKey(key, slotCount) == slot) keys[n++] = key;
     return keys;
 }
 
-Run("the zero table is empty: every key is 0, removing changes nothing, setting throws", () =>
+// The keys on the chain at `slot`, front to back.
+string Chain(Entry?[] heads, int slot)
 {
-    NodeHashTable table = default;
-    Eq(0, table.Count, "Count");
-    Eq(0, NodeHashTable.NodeFromKey(table, 0), "key 0");
-    Eq(0, NodeHashTable.NodeFromKey(table, 12345), "key 12345");
-    Eq(0, NodeHashTable.Remove(ref table, 12345), "Remove");
-    Throws<OutOfMemoryException>(() => NodeHashTable.Set(ref table, 1, 1), "Set on the zero table, which has no arena");
-    Eq(0, table.Count, "Count after the failed Set");
-});
+    var s = "";
+    for (Entry? e = heads[slot]; e is not null; e = e.HashNext) s += (s.Length == 0 ? "" : ",") + e.Key;
+    return s;
+}
 
-Run("a table made with no keys pushes nothing until its first Set", () =>
+Run("SlotFromKey: within the slot count, one slot is slot 0, and small keys spread", () =>
 {
-    var arena = Arena.Create(1 << 16);
-    var table = NodeHashTable.Create(arena);
-    Eq((nuint)0, arena.Pos, "Pos after Create");
-    Eq(0, NodeHashTable.NodeFromKey(table, 7), "a key of the empty table");
-    Eq(0, NodeHashTable.Remove(ref table, 7), "Remove from the empty table");
-    NodeHashTable.Set(ref table, 7, 70);
-    Eq(NodeHashTable.MinSlots, table.Slots.Count, "slots after the first Set");
-    Eq(70, NodeHashTable.NodeFromKey(table, 7), "the key set");
-    arena.Release();
-});
-
-Run("Set, NodeFromKey, Set again to replace, Remove", () =>
-{
-    var arena = Arena.Create(1 << 16);
-    var table = NodeHashTable.Create(arena);
-    NodeHashTable.Set(ref table, 10, 1);
-    NodeHashTable.Set(ref table, 20, 2);
-    NodeHashTable.Set(ref table, 30, 3);
-    Eq(3, table.Count, "Count after three keys");
-    Eq(2, NodeHashTable.NodeFromKey(table, 20), "key 20");
-    Eq(0, NodeHashTable.NodeFromKey(table, 40), "a key never set");
-    NodeHashTable.Set(ref table, 20, 22);
-    Eq(3, table.Count, "Count after replacing a key's node");
-    Eq(22, NodeHashTable.NodeFromKey(table, 20), "key 20 replaced");
-    Eq(22, NodeHashTable.Remove(ref table, 20), "Remove returns the node");
-    Eq(0, NodeHashTable.NodeFromKey(table, 20), "key 20 after Remove");
-    Eq(0, NodeHashTable.Remove(ref table, 20), "Remove again");
-    Eq(2, table.Count, "Count after Remove");
-    Eq(1, NodeHashTable.NodeFromKey(table, 10), "key 10");
-    Eq(3, NodeHashTable.NodeFromKey(table, 30), "key 30");
-    arena.Release();
-});
-
-Run("the zero key and the largest key are keys like any other", () =>
-{
-    var arena = Arena.Create(1 << 16);
-    var table = NodeHashTable.Create(arena);
-    NodeHashTable.Set(ref table, 0, 5);
-    NodeHashTable.Set(ref table, ulong.MaxValue, 6);
-    Eq(5, NodeHashTable.NodeFromKey(table, 0), "key 0");
-    Eq(6, NodeHashTable.NodeFromKey(table, ulong.MaxValue), "the largest key");
-    Eq(5, NodeHashTable.Remove(ref table, 0), "Remove key 0");
-    Eq(0, NodeHashTable.NodeFromKey(table, 0), "key 0 after Remove");
-    Eq(6, NodeHashTable.NodeFromKey(table, ulong.MaxValue), "the largest key after key 0 went");
-    arena.Release();
-});
-
-Run("a node index of 0 or below is refused", () =>
-{
-    var arena = Arena.Create(1 << 16);
-    var table = NodeHashTable.Create(arena);
-    Throws<ArgumentOutOfRangeException>(() => NodeHashTable.Set(ref table, 1, 0), "node 0, the nil node");
-    Throws<ArgumentOutOfRangeException>(() => NodeHashTable.Set(ref table, 1, -1), "node -1");
-    Throws<ArgumentOutOfRangeException>(() => NodeHashTable.Create(arena, -1), "a negative count of keys");
-    Eq(0, table.Count, "Count");
-    arena.Release();
-});
-
-Run("keys that share a first slot are each found, and a removed one's tombstone is stepped past", () =>
-{
-    var arena = Arena.Create(1 << 16);
-    var table = NodeHashTable.Create(arena, 4);
-    Eq(16, table.Slots.Count, "slots for 4 keys");
-    ulong[] keys = KeysAtSlot(3, 16, 4);
-    for (int i = 0; i < 4; i++) NodeHashTable.Set(ref table, keys[i], i + 1);
-    for (int i = 0; i < 4; i++) Eq(i + 1, NodeHashTable.NodeFromKey(table, keys[i]), $"colliding key {i}");
-
-    Eq(2, NodeHashTable.Remove(ref table, keys[1]), "Remove the second");
-    Eq(1, table.Tombstones, "tombstones after a Remove");
-    Eq(0, NodeHashTable.NodeFromKey(table, keys[1]), "the removed key");
-    Eq(3, NodeHashTable.NodeFromKey(table, keys[2]), "the key after the tombstone");
-    Eq(4, NodeHashTable.NodeFromKey(table, keys[3]), "the last key");
-
-    NodeHashTable.Set(ref table, keys[3], 44);
-    Eq(1, table.Tombstones, "setting a key past the tombstone replaces it there, not in the tombstone");
-    Eq(44, NodeHashTable.NodeFromKey(table, keys[3]), "the last key, replaced");
-    Eq(3, table.Count, "Count");
-
-    ulong another = KeysAtSlot(3, 16, 5)[4];
-    NodeHashTable.Set(ref table, another, 5);
-    Eq(0, table.Tombstones, "a new key on the same probe reuses the tombstone");
-    Eq(5, NodeHashTable.NodeFromKey(table, another), "the new key");
-    Eq(4, table.Count, "Count");
-    arena.Release();
-});
-
-Run("a probe that starts at the last slot wraps to the first", () =>
-{
-    var arena = Arena.Create(1 << 16);
-    var table = NodeHashTable.Create(arena, 4);
-    ulong[] keys = KeysAtSlot(15, 16, 3);
-    for (int i = 0; i < 3; i++) NodeHashTable.Set(ref table, keys[i], i + 1);
-    NodeHashTable.Remove(ref table, keys[0]);
-    Eq(2, NodeHashTable.NodeFromKey(table, keys[1]), "the second, in slot 0");
-    Eq(3, NodeHashTable.NodeFromKey(table, keys[2]), "the third, in slot 1");
-    arena.Release();
-});
-
-Run("a table grows to twice its slots, keeps every key, and leaves the old slots on the arena", () =>
-{
-    var arena = Arena.Create(1 << 20);
-    var table = NodeHashTable.Create(arena);
-    int lastSlots = 0;
-    nuint pushed = 0;
-    for (int i = 1; i <= 1000; i++)
+    Eq(0, Hash.SlotFromKey(12345, 1), "a single slot");
+    Eq(0, Hash.SlotFromKey(ulong.MaxValue, 1), "a single slot, the largest key");
+    var used = new bool[64];
+    for (ulong key = 0; key < 64; key++)
     {
-        NodeHashTable.Set(ref table, (ulong)i * 7919, i);
-        if (table.Slots.Count != lastSlots)
-        {
-            True(lastSlots == 0 || table.Slots.Count == 2 * lastSlots, $"grew from {lastSlots} to {table.Slots.Count} slots");
-            pushed += (nuint)table.Slots.Count * 16;
-            lastSlots = table.Slots.Count;
-        }
-        True(table.Count * 2 <= table.Slots.Count, $"{table.Count} keys in {table.Slots.Count} slots");
+        int slot = Hash.SlotFromKey(key, 64);
+        True(slot >= 0 && slot < 64, $"key {key} at slot {slot}");
+        used[slot] = true;
     }
-    Eq(1000, table.Count, "Count");
-    Eq(2048, table.Slots.Count, "slots for 1000 keys");
-    Eq(pushed, arena.Pos, "bytes pushed: every array grown through, and nothing else");
-    True(arena.Pos < 2 * (nuint)table.Slots.Count * 16, "the old arrays together are smaller than the one in use");
-    for (int i = 1; i <= 1000; i++) Eq(i, NodeHashTable.NodeFromKey(table, (ulong)i * 7919), $"key {i}");
-    arena.Release();
-});
-
-Run("a table made for n keys holds n without pushing more", () =>
-{
-    var arena = Arena.Create(1 << 20);
-    var table = NodeHashTable.Create(arena, 1024);
-    nuint pos = arena.Pos;
-    for (int i = 1; i <= 1024; i++) NodeHashTable.Set(ref table, (ulong)i, i);
-    Eq(pos, arena.Pos, "Pos after 1024 keys");
-    Eq(2048, table.Slots.Count, "slots");
-    arena.Release();
-});
-
-Run("growth drops the tombstones", () =>
-{
-    var arena = Arena.Create(1 << 16);
-    var table = NodeHashTable.Create(arena, 4);
-    for (int i = 1; i <= 7; i++) NodeHashTable.Set(ref table, (ulong)i, i);
-    for (int i = 1; i <= 3; i++) NodeHashTable.Remove(ref table, (ulong)i);
-    Eq(3, table.Tombstones, "tombstones before growing");
-    int key = 1000, tombstonesBefore = 0;
-    while (table.Slots.Count == 16)
+    int distinct = 0;
+    foreach (bool u in used) if (u) distinct++;
+    True(distinct >= 40, $"keys 0..63 fill only {distinct} of 64 slots");
+    for (int bits = 0; bits <= 30; bits++)
     {
-        tombstonesBefore = table.Tombstones;
-        key += 1000;
-        NodeHashTable.Set(ref table, (ulong)key, key);
+        int slot = Hash.SlotFromKey(ulong.MaxValue, 1 << bits);
+        True(slot >= 0 && slot < 1 << bits, $"the largest key at slot {slot} of {1 << bits}");
     }
-    Eq(32, table.Slots.Count, "slots after growing");
-    True(tombstonesBefore > 0, "every tombstone was reused before the table grew, so this tests nothing");
-    Eq(0, table.Tombstones, "tombstones after growing");
-    for (int i = 4; i <= 7; i++) Eq(i, NodeHashTable.NodeFromKey(table, (ulong)i), $"key {i}");
-    for (int k = 2000; k <= key; k += 1000) Eq(k, NodeHashTable.NodeFromKey(table, (ulong)k), $"key {k}");
-    for (int i = 1; i <= 3; i++) Eq(0, NodeHashTable.NodeFromKey(table, (ulong)i), $"removed key {i}");
-    arena.Release();
 });
 
-Run("keys that come and go, a few at a time, rebuild in place: the table stops growing", () =>
+Run("empty heads hold no node: Find is null, Remove is false", () =>
 {
-    var arena = Arena.Create(1 << 16);
-    var table = NodeHashTable.Create(arena, 16);
-    nuint pos = arena.Pos;
-    int slots = table.Slots.Count;
-    var random = new Random(2);
-    var keys = new ulong[4];
-    for (int i = 0; i < 4; i++)
+    Entry?[] none = [];
+    True(Hash.Find<Entry>(none, 7) is null, "Find over no heads");
+    True(!Hash.Remove<Entry>(none, new Entry { Key = 7 }), "Remove over no heads");
+    var heads = new Entry?[16];
+    True(Hash.Find<Entry>(heads, 0) is null, "Find of key 0 over empty heads");
+    True(!Hash.Remove<Entry>(heads, new Entry { Key = 7 }), "Remove of a node never inserted");
+});
+
+Run("Insert, Find and Remove; key 0 and the largest key are keys like any other", () =>
+{
+    var heads = new Entry?[16];
+    var a = new Entry { Key = 10, Value = 1 };
+    var b = new Entry { Key = 0, Value = 2 };
+    var c = new Entry { Key = ulong.MaxValue, Value = 3 };
+    Hash.Insert<Entry>(heads, a);
+    Hash.Insert<Entry>(heads, b);
+    Hash.Insert<Entry>(heads, c);
+    True(Hash.Find<Entry>(heads, 10) == a, "key 10");
+    True(Hash.Find<Entry>(heads, 0) == b, "key 0");
+    True(Hash.Find<Entry>(heads, ulong.MaxValue) == c, "the largest key");
+    True(Hash.Find<Entry>(heads, 11) is null, "a key never inserted");
+    True(Hash.Remove<Entry>(heads, b), "Remove key 0");
+    True(b.HashNext is null, "a removed node kept its link");
+    True(Hash.Find<Entry>(heads, 0) is null, "key 0 after Remove");
+    True(!Hash.Remove<Entry>(heads, b), "Remove again");
+    True(Hash.Find<Entry>(heads, 10) == a && Hash.Find<Entry>(heads, ulong.MaxValue) == c, "the others after key 0 went");
+});
+
+Run("colliding keys share a chain, newest first, and each is found", () =>
+{
+    var heads = new Entry?[16];
+    ulong[] keys = KeysAtSlot(5, 16, 4);
+    foreach (ulong key in keys) Hash.Insert<Entry>(heads, new Entry { Key = key });
+    Eq($"{keys[3]},{keys[2]},{keys[1]},{keys[0]}", Chain(heads, 5), "the chain");
+    foreach (ulong key in keys) Eq(key, Hash.Find<Entry>(heads, key)?.Key ?? 0, $"key {key}");
+    for (int i = 0; i < 16; i++) if (i != 5) True(heads[i] is null, $"slot {i} is not empty");
+    ulong other = KeysAtSlot(5, 16, 5)[4];
+    True(Hash.Find<Entry>(heads, other) is null, "a key of the same chain never inserted");
+});
+
+Run("Remove unlinks the head, a middle and the last node of a chain", () =>
+{
+    var heads = new Entry?[16];
+    ulong[] keys = KeysAtSlot(9, 16, 5);
+    var nodes = new Entry[5];
+    for (int i = 0; i < 5; i++)
     {
-        keys[i] = (ulong)random.NextInt64();
-        NodeHashTable.Set(ref table, keys[i], i + 1);
+        nodes[i] = new Entry { Key = keys[i] };
+        Hash.Insert<Entry>(heads, nodes[i]);
     }
-    int rebuilds = 0;
+    // The chain is 4,3,2,1,0 by insertion order.
+    True(Hash.Remove<Entry>(heads, nodes[4]), "remove the head");
+    Eq($"{keys[3]},{keys[2]},{keys[1]},{keys[0]}", Chain(heads, 9), "after removing the head");
+    True(Hash.Remove<Entry>(heads, nodes[2]), "remove a middle node");
+    Eq($"{keys[3]},{keys[1]},{keys[0]}", Chain(heads, 9), "after removing a middle node");
+    True(Hash.Remove<Entry>(heads, nodes[0]), "remove the last node");
+    Eq($"{keys[3]},{keys[1]}", Chain(heads, 9), "after removing the last node");
+    foreach (int i in new[] { 4, 2, 0 })
+    {
+        True(nodes[i].HashNext is null, $"removed node {i} kept its link");
+        True(Hash.Find<Entry>(heads, keys[i]) is null, $"removed key {i} is found");
+        True(!Hash.Remove<Entry>(heads, nodes[i]), $"removed node {i} removed again");
+    }
+    True(Hash.Remove<Entry>(heads, nodes[3]) && Hash.Remove<Entry>(heads, nodes[1]), "remove the rest");
+    True(heads[9] is null, "the chain is not empty");
+});
+
+Run("a node is on its chain, an LRU list and a free list at once, through links of its own", () =>
+{
+    var heads = new Entry?[8];
+    Entry? first = null, last = null, free = null;
+    var a = new Entry { Key = 1 };
+    var b = new Entry { Key = 2 };
+    Hash.Insert<Entry>(heads, a);
+    Hash.Insert<Entry>(heads, b);
+    Dll.PushBack(ref first, ref last, a);
+    Dll.PushBack(ref first, ref last, b);
+    // Evict the least recently used: off the LRU, onto the free list, still found until it leaves its chain.
+    Entry evicted = first!;
+    Dll.Remove(ref first, ref last, evicted);
+    Sll.Push(ref free, evicted);
+    True(Hash.Find<Entry>(heads, evicted.Key) == evicted, "the evicted node left its chain with the LRU");
+    True(Hash.Remove<Entry>(heads, evicted), "remove the evicted node from its chain");
+    True(Hash.Find<Entry>(heads, 1) is null && Hash.Find<Entry>(heads, 2) == b, "the chains after eviction");
+    True(first == b && last == b && free == evicted, "the lists after eviction");
+});
+
+Run("100 000 random inserts, finds and removes agree with a Dictionary", () =>
+{
+    var heads = new Entry?[256];
+    var model = new Dictionary<ulong, Entry>();
+    var rng = new Random(164);
+    Entry? free = null;
     for (int step = 0; step < 100_000; step++)
     {
-        int oldest = step % 4;
-        Eq(oldest + 1, NodeHashTable.Remove(ref table, keys[oldest]), $"Remove the oldest at step {step}");
-        keys[oldest] = (ulong)random.NextInt64();
-        int tombstones = table.Tombstones;
-        NodeHashTable.Set(ref table, keys[oldest], oldest + 1);
-        if (table.Tombstones < tombstones - 1) rebuilds++; // reusing a tombstone takes one away; a rebuild, all
-    }
-    Eq(4, table.Count, "Count");
-    Eq(pos, arena.Pos, "Pos: nothing pushed after Create");
-    Eq(slots, table.Slots.Count, "slots");
-    True(rebuilds > 1000, $"only {rebuilds} rebuilds in place");
-    for (int i = 0; i < 4; i++) Eq(i + 1, NodeHashTable.NodeFromKey(table, keys[i]), $"key {i}");
-    arena.Release();
-});
-
-Run("a table on a scratch arena rebuilds in place without popping its own slots", () =>
-{
-    using var scratch = Scratch.Begin();
-    var table = NodeHashTable.Create(scratch.Arena, 8);
-    nuint pos = scratch.Arena.Pos;
-    var random = new Random(3);
-    var keys = new ulong[2];
-    int rebuilds = 0;
-    for (int step = 0; step < 1000; step++)
-    {
-        int i = step % 2;
-        if (step >= 2) NodeHashTable.Remove(ref table, keys[i]);
-        keys[i] = (ulong)random.NextInt64();
-        int tombstones = table.Tombstones;
-        NodeHashTable.Set(ref table, keys[i], step + 1);
-        if (table.Tombstones < tombstones - 1) rebuilds++;
-    }
-    True(rebuilds > 0, "no rebuild in place");
-    Eq(pos, scratch.Arena.Pos, "Pos of the scratch arena");
-    Eq(2, table.Count, "Count");
-    Eq(999, NodeHashTable.NodeFromKey(table, keys[0]), "the last key but one");
-    Eq(1000, NodeHashTable.NodeFromKey(table, keys[1]), "the last key");
-});
-
-Run("100,000 random steps agree with a dictionary", () =>
-{
-    var arena = Arena.Create(1 << 22);
-    var table = NodeHashTable.Create(arena);
-    var model = new Dictionary<ulong, int>();
-    var random = new Random(144);
-    for (int step = 0; step < 100_000; step++)
-    {
-        // Keys from a small range, so they are set, found and removed again;
-        // half of them packed pairs that differ only in their high bits.
-        ulong key = random.Next(2) == 0 ? (ulong)random.Next(600) : (ulong)random.Next(300) << 40 | 5;
-        int op = random.Next(10);
-        if (op < 4)
+        // Keys from a small range collide and come back; a few from the whole range test spread.
+        ulong key = rng.Next(8) == 0 ? (ulong)rng.NextInt64() * 3 : (ulong)rng.Next(2048);
+        Entry? found = Hash.Find<Entry>(heads, key);
+        model.TryGetValue(key, out Entry? expected);
+        if (found != expected) throw new Exception($"step {step}: key {key} found {found?.Key} but the model has {expected?.Key}");
+        if (found is null)
         {
-            int node = random.Next(1, int.MaxValue);
-            NodeHashTable.Set(ref table, key, node);
+            Entry node = Sll.NodeFromFreeList(ref free);
+            node.Key = key;
+            node.Value = step;
+            Hash.Insert<Entry>(heads, node);
             model[key] = node;
         }
-        else if (op < 7)
+        else if (rng.Next(3) != 0)
         {
-            int expected = model.Remove(key, out int node) ? node : 0;
-            Eq(expected, NodeHashTable.Remove(ref table, key), $"Remove {key} at step {step}");
+            if (!Hash.Remove<Entry>(heads, found)) throw new Exception($"step {step}: key {key} not removed");
+            model.Remove(key);
+            Sll.Push(ref free, found);
         }
-        else
-        {
-            Eq(model.GetValueOrDefault(key), NodeHashTable.NodeFromKey(table, key), $"key {key} at step {step}");
-        }
-        if (table.Count != model.Count) throw new Exception($"Count at step {step}: expected {model.Count} but got {table.Count}");
-        if ((table.Count + table.Tombstones) * 2 > table.Slots.Count) throw new Exception($"more than half the slots used at step {step}");
     }
-    foreach (var (key, node) in model) Eq(node, NodeHashTable.NodeFromKey(table, key), $"key {key} at the end");
-    arena.Release();
+    int onChains = 0;
+    foreach (Entry? head in heads)
+        for (Entry? e = head; e is not null; e = e.HashNext)
+        {
+            onChains++;
+            True(model.TryGetValue(e.Key, out Entry? m) && m == e, $"key {e.Key} is on a chain but not in the model");
+            Eq(Hash.SlotFromKey(e.Key, heads.Length), Array.IndexOf(heads, head), $"key {e.Key}'s chain");
+        }
+    Eq(model.Count, onChains, "nodes on the chains");
 });
 
-Run("steady use, rebuilds in place included, allocates no managed memory", () =>
+Run("steady find, insert and remove allocate no managed memory", () =>
 {
-    var arena = Arena.Create(1 << 16);
-    var table = NodeHashTable.Create(arena, 64);
-    var random = new Random(4);
-    var keys = new ulong[32];
-    int step = 0, found = 0, rebuilds = 0;
+    var heads = new Entry?[64];
+    Entry? free = null, first = null, last = null;
+    for (int i = 0; i < 64; i++) Sll.Push(ref free, new Entry());
+    int live = 0, hits = 0, evictions = 0;
+    ulong round = 0;
 
+    // A cache of at most 48 nodes: find a key, insert it when missed, evict the oldest past 48.
     void Work()
     {
-        for (int i = 0; i < 1000; i++, step++)
+        for (int i = 0; i < 1000; i++)
         {
-            int k = step % keys.Length;
-            if (step >= keys.Length) NodeHashTable.Remove(ref table, keys[k]);
-            keys[k] = (ulong)random.NextInt64();
-            int tombstones = table.Tombstones;
-            NodeHashTable.Set(ref table, keys[k], k + 1);
-            if (table.Tombstones < tombstones - 1) rebuilds++;
-            if (NodeHashTable.NodeFromKey(table, keys[k]) == k + 1) found++;
+            // 40 keys a round, new each round: the first finds of a round miss and evict, the rest hit.
+            ulong key = (ulong)(i % 40) * 0x1_0000_0001UL + round;
+            if (Hash.Find<Entry>(heads, key) is not null)
+            {
+                hits++;
+                continue;
+            }
+            Entry node = Sll.NodeFromFreeList(ref free);
+            node.Key = key;
+            Hash.Insert<Entry>(heads, node);
+            Dll.PushBack(ref first, ref last, node);
+            if (++live > 48)
+            {
+                Entry old = first!;
+                Dll.Remove(ref first, ref last, old);
+                Hash.Remove<Entry>(heads, old);
+                Sll.Push(ref free, old);
+                live--;
+                evictions++;
+            }
         }
+        round++;
     }
 
-    Work(); // the first run makes the thread's scratch arenas and JITs the code
-    nuint pos = arena.Pos;
-    rebuilds = 0;
+    Work(); // the first run JITs the code
     long before = GC.GetAllocatedBytesForCurrentThread();
     for (int i = 0; i < 10; i++) Work();
-    long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-    Eq(0L, allocated, "bytes allocated");
-    True(rebuilds > 0, "no rebuild in place while measured");
-    Eq(pos, arena.Pos, "Pos");
-    Eq(11_000, found, "keys found just after they were set");
-    arena.Release();
+    Eq(0L, GC.GetAllocatedBytesForCurrentThread() - before, "bytes allocated");
+    True(hits > 0 && evictions > 0, $"{hits} hits and {evictions} evictions");
 });
 
 // ---- No garbage -------------------------------------------------------------
@@ -1349,6 +1253,16 @@ sealed class Box : IDllClassNode<Box>
 {
     public Box? Next { get; set; }
     public Box? Prev { get; set; }
+    public int Value;
+}
+
+/// <summary>A class node found by key, as a cache's node declares itself: on a hash chain, an LRU list and a free list through links of its own.</summary>
+sealed class Entry : IDllClassNode<Entry>, IHashClassNode<Entry>
+{
+    public Entry? Next { get; set; }
+    public Entry? Prev { get; set; }
+    public Entry? HashNext { get; set; }
+    public ulong Key { get; set; }
     public int Value;
 }
 

@@ -17,9 +17,9 @@ namespace Bibui.Raster.Managed.Backend;
 /// load), and the raster goes into a cell of its box. So dropping the atlas
 /// (<see cref="Drop"/>) changes nothing but speed, and a node freed and reused
 /// for another glyph is never drawn from the old cell. Nothing flows back: the
-/// atlas never writes the glyph table.</para>
+/// atlas never writes a glyph node.</para>
 ///
-/// <para><b>One glyph table.</b> A node index means something only in the
+/// <para><b>One Fonts.</b> A node's id means something only in the
 /// <see cref="Fonts"/> it came from, so the entries are one Fonts' (<see cref="Of"/>).
 /// A list from another (a renderer drawing several runtimes, as a gallery's
 /// pages are drawn) drops the atlas first (<see cref="BindTo"/>).</para>
@@ -49,7 +49,7 @@ internal struct GlyphAtlas
     public AtlasPage Coverage;      // GlyphFormat.Coverage's page: made at the first such glyph
     public AtlasPage Subpixel;      // GlyphFormat.Subpixel's: made at the first such glyph
     public Arena Staging;           // a miss's raster, before it is copied into its cell: made at the first miss
-    public AtlasEntry[] Entries;    // by glyph node index of Of's table: grown by doubling, never shrunk; null until the first glyph
+    public AtlasEntry[] Entries;    // by GlyphNode.Id of Of's nodes: grown by doubling, never shrunk; null until the first glyph
     public Fonts? Of;               // whose glyph nodes the entries are of
 
     // Counted for the tests: glyphs rasterised, entries named by a draw-list
@@ -67,7 +67,7 @@ internal struct GlyphAtlas
         atlas.Of = fonts;
     }
 
-    /// <summary>The entry of glyph node <paramref name="node"/>: the zero entry, which matches no live node, until one is derived.</summary>
+    /// <summary>The entry of the glyph node whose id is <paramref name="node"/>: the zero entry, which matches no live node, until one is derived.</summary>
     public static ref AtlasEntry EntryOf(ref GlyphAtlas atlas, int node)
     {
         if (atlas.Entries is null || node >= atlas.Entries.Length)
@@ -108,7 +108,7 @@ internal struct GlyphAtlas
         if (box.Format == GlyphFormat.Empty || !rasterised) return;   // nothing to keep, or larger than any cell
 
         ref var page = ref PageOf(ref atlas, box.Format);
-        int cell = page.Packer.CellFromSize(box.Width, box.Height, glyph.Node);
+        int cell = page.Packer.CellFromSize(box.Width, box.Height, glyph.Id);
         // NOTE(k): an ask that returns 0 may have taken cells already (old
         // shelves emptied before it found the room still too short): their
         // owners forget them before the packer is asked again, which reports
@@ -119,7 +119,7 @@ internal struct GlyphAtlas
             // Every cell that could make room was drawn since the last
             // advance, and has been blended already: they may all be taken.
             page.Packer.Advance();
-            cell = page.Packer.CellFromSize(box.Width, box.Height, glyph.Node);
+            cell = page.Packer.CellFromSize(box.Width, box.Height, glyph.Id);
             Forget(ref atlas, page.Packer, box.Format);
         }
         var at = page.Packer.Cell(cell);
@@ -217,7 +217,7 @@ internal struct AtlasPage
 }
 
 /// <summary>
-/// A glyph node's entry (<see cref="GlyphAtlas.Entries"/>[node index]): what
+/// A glyph node's entry (<see cref="GlyphAtlas.Entries"/>[node id]): what
 /// was made from the node at generation <see cref="Gen"/>, its box, and the
 /// cell holding its raster on the page of the box's format, with where that
 /// cell starts in the page's pixels. No cell (0) when it has none: an empty

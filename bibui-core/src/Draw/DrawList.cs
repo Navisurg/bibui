@@ -152,7 +152,7 @@ public struct DrawOp
 }
 
 /// <summary>
-/// One glyph to draw: its glyph node (the text layer's, <see cref="TextLayer.GlyphTableOf"/>)
+/// One glyph to draw: its glyph node (the text layer's, <see cref="TextLayer.GlyphNodeOf"/>)
 /// at the generation it was recorded at, where its pen is in device px (every
 /// transform already applied), and its colour. A renderer places the node's
 /// raster at the pen's whole pixel plus the node's box; the node's phase is the
@@ -206,9 +206,8 @@ public sealed class DrawList
 
     /// <summary>
     /// The fonts this frame's text was measured and recorded with: whose glyph
-    /// table (<see cref="TextLayer.GlyphTableOf"/>) the glyph entries name nodes
-    /// of, and what <see cref="TextLayer.GlyphRasterInto"/> rasterises them
-    /// with. Null for a list no runtime recorded, which has no glyphs.
+    /// nodes (<see cref="TextLayer.GlyphNodeOf"/>) the glyph entries name, and
+    /// what <see cref="TextLayer.GlyphRasterInto"/> rasterises them with. Null for a list no runtime recorded, which has no glyphs.
     /// </summary>
     public Fonts? Fonts { get; internal set; }
 

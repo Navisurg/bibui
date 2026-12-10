@@ -308,7 +308,6 @@ internal sealed class SkiaOps : IDisposable
     {
         var entries = list.GlyphEntries.Slice(op.Start, op.Count);
         if (entries.IsEmpty || list.Fonts is not { } fonts) return;
-        var nodes = TextLayer.GlyphTableOf(fonts);
         var edging = s_edging[(int)list.TextAntialias];
         if (_runGlyphs.Length < entries.Length)
         {
@@ -325,9 +324,7 @@ internal sealed class SkiaOps : IDisposable
         GlyphEntry first = default;
         foreach (ref readonly var e in entries)
         {
-            int index = e.Glyph.Node;
-            if (index <= 0 || index >= nodes.Length || nodes[index].Gen != e.Glyph.Gen) continue;
-            ref readonly var node = ref nodes[index];
+            if (TextLayer.GlyphNodeOf(fonts, e.Glyph) is not { } node) continue;
             if (n > 0 && (node.Strike != strike || e.Color != first.Color))
             {
                 GlyphRun(canvas, fonts, first, strike, n, edging);

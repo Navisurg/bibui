@@ -44,7 +44,6 @@ internal static class Glyphs
         m.FrameSeen.Clear();
         long glyphs = 0, runs = 0, misses = 0;
         if (list.Fonts is not { } fonts) return;
-        var nodes = TextLayer.GlyphTableOf(fonts);
         foreach (ref readonly var op in list.Ops)
         {
             if (op.Kind != DrawOpKind.Glyphs) continue;
@@ -53,8 +52,8 @@ internal static class Glyphs
             for (int g = 0; g < entries.Length; g++)
             {
                 var e = entries[g];
-                ref readonly var node = ref nodes[e.Glyph.Node];
-                if (g == 0 || node.Strike != nodes[entries[g - 1].Glyph.Node].Strike || e.Color != entries[g - 1].Color) runs++;
+                var node = TextLayer.GlyphNodeOf(fonts, e.Glyph)!;
+                if (g == 0 || node.Strike != TextLayer.GlyphNodeOf(fonts, entries[g - 1].Glyph)!.Strike || e.Color != entries[g - 1].Color) runs++;
                 var key = new CellKey(TextLayer.FaceOfGlyph(fonts, e.Glyph)!.Id, TextLayer.StrikeOfGlyph(fonts, e.Glyph).Size, node.Glyph, node.Phase);
                 m.FrameSeen.Add(key);
                 if (!m.Seen.Add(key)) continue;
