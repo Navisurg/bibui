@@ -107,42 +107,27 @@ internal sealed class Host : IDisposable
 
     // ── Placement ────────────────────────────────────────────────────────────
     // Runs are comparable only at one size in one place: the window floats at a
-    // fixed size on an empty Hyprland workspace that a monitor shows. Empty, so
-    // the window never lands among the user's windows; shown, because a Wayland
-    // window draws only while its workspace is shown. Called between frames
-    // until it is placed; it allocates, so only before the measured frames.
+    // fixed size on Hyprland's special workspace "bibui-test", which no monitor
+    // shows unless it is toggled, so a run never lands among the user's windows
+    // or in their sight. Windows draw there, but with the GPU clocked as for a
+    // hidden window; compare GPU numbers only from the unpaced mode. Called
+    // between frames until it is placed; it allocates, so only before the
+    // measured frames.
 
-    /// <summary>Floats the window at <paramref name="width"/>×<paramref name="height"/> logical px on an empty, shown workspace, once the compositor lists it; false until then. Exits the process if no shown workspace is empty.</summary>
+    /// <summary>Floats the window at <paramref name="width"/>×<paramref name="height"/> logical px on the hidden special workspace "bibui-test", once the compositor lists it; false until then.</summary>
     public static bool Place(int width, int height)
     {
         using var clients = JsonDocument.Parse(Run("hyprctl", "clients -j"));
-        string window = "";
         foreach (var c in clients.RootElement.EnumerateArray())
-            if (c.GetProperty("pid").GetInt32() == Environment.ProcessId)
-                window = $"address:{c.GetProperty("address").GetString()}";
-        if (window.Length == 0) return false;
-
-        int workspace = 0;
-        using var monitors = JsonDocument.Parse(Run("hyprctl", "monitors -j"));
-        foreach (var m in monitors.RootElement.EnumerateArray())
         {
-            int shown = m.GetProperty("activeWorkspace").GetProperty("id").GetInt32();
-            int others = 0;
-            foreach (var c in clients.RootElement.EnumerateArray())
-                if (c.GetProperty("pid").GetInt32() != Environment.ProcessId
-                    && c.GetProperty("workspace").GetProperty("id").GetInt32() == shown) others++;
-            if (others == 0) { workspace = shown; break; }
+            if (c.GetProperty("pid").GetInt32() != Environment.ProcessId) continue;
+            string window = $"address:{c.GetProperty("address").GetString()}";
+            Run("hyprctl", $"dispatch 'hl.dsp.window.move({{ workspace = \"special:bibui-test\", follow = false, window = \"{window}\" }})'");
+            Run("hyprctl", $"dispatch 'hl.dsp.window.float({{ action = \"enable\", window = \"{window}\" }})'");
+            Run("hyprctl", $"dispatch 'hl.dsp.window.resize({{ x = {width}, y = {height}, window = \"{window}\" }})'");
+            return true;
         }
-        if (workspace == 0)
-        {
-            Console.Error.WriteLine("no monitor shows an empty workspace: switch one monitor to an empty workspace and run again");
-            Environment.Exit(2);
-        }
-
-        Run("hyprctl", $"dispatch 'hl.dsp.window.move({{ workspace = \"{workspace}\", follow = false, window = \"{window}\" }})'");
-        Run("hyprctl", $"dispatch 'hl.dsp.window.float({{ action = \"enable\", window = \"{window}\" }})'");
-        Run("hyprctl", $"dispatch 'hl.dsp.window.resize({{ x = {width}, y = {height}, window = \"{window}\" }})'");
-        return true;
+        return false;
     }
 
     private static string Run(string file, string args)
