@@ -83,6 +83,47 @@ static partial class GlRendererTests
             Check(r.GlError() == 0, "no GL error");
         });
 
+        run("GL renderer: a blur reads nothing past its extent, though its pooled targets hold white there and a halving leaves the full-size source above it", () =>
+        {
+            using var h = Open(160, 160);
+            if (h is null) return;
+            using var r = new GlRenderer(h.Target);
+            // Dirties a pooled target of each size the blurs below take (64², 128², 256²): white over all of it.
+            var dirty = Cleared(Rgba.Black);
+            foreach (int side in (int[])[160, 128, 64])
+            {
+                ref var clip = ref dirty.Push(DrawOpKind.PushClip);
+                clip.Rect = new RectF(0, 0, side, side);
+                Opacity(dirty, 254);
+                Rect(dirty, new RectF(0, 0, 160, 160), PaintSpec.Fill(Rgba.White));
+                dirty.Push(DrawOpKind.Pop);
+                dirty.Push(DrawOpKind.Pop);
+            }
+            // σ 3 is not halved; σ 6 is halved once and σ 11 twice, so the down pass reads a target whose rows past the halved extent are the source's.
+            foreach (float sigma in (float[])[3f, 6f, 11f])
+            {
+                r.Draw(dirty);
+                var list = Cleared(new Rgba(0, 0, 0, 0));
+                Rect(list, new RectF(64, 64, 96, 96), PaintSpec.Fill(Rgba.White));
+                Backdrop(list, new PixelRect(64, 64, 96, 96), new RectF(0, 0, 160, 160), sigma);
+                r.Draw(list);
+                var px = h.Read();
+                // Outside the square, drawn over transparency: the square times the Gaussian, separably, in alpha, within 2/255 beyond a byte's step.
+                double worst = 0;
+                int wx = 0, wy = 0;
+                for (int y = 0; y < 160; y++)
+                    for (int x = 0; x < 160; x++)
+                    {
+                        bool inside = x >= 64 && x < 96 && y >= 64 && y < 96;
+                        double want = inside ? 1 : (Cdf((x + 0.5 - 64) / sigma) - Cdf((x + 0.5 - 96) / sigma)) * (Cdf((y + 0.5 - 64) / sigma) - Cdf((y + 0.5 - 96) / sigma));
+                        double off = Math.Abs(px[(y * 160 + x) * 4 + 3] / 255.0 - want) - Quantum(want);
+                        if (off > worst) (worst, wx, wy) = (off, x, y);
+                    }
+                Check(worst <= 2.0 / 255, $"σ {sigma}: off the Gaussian by {worst * 255:0.00}/255 beyond a byte's step at ({wx}, {wy})");
+            }
+            Check(r.GlError() == 0, "no GL error");
+        });
+
         // ── sRGB values ──────────────────────────────────────────────────────
 
         run("GL renderer: a 50% black scrim over white is 127 through an opacity layer, a colour matrix, a backdrop blur and a shadow, as Skia draws it", () =>

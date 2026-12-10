@@ -63,7 +63,12 @@ internal static class GlShaders
     /// texels (an offset and weight a row of the frame table). With two source
     /// texels a texel drawn and only the centre tap, the same pass halves its
     /// source with a 2×2 box. Taps beyond the source's extent read nothing:
-    /// what the target held before is not the source's. A layer holds
+    /// what the target held before is not the source's. A tap inside the
+    /// extent reads at most its edge texel (its coordinate clamped half a
+    /// texel in), since a linear fetch within half a texel of the edge would
+    /// blend in the texel past it: a pooled target holds other data there,
+    /// and after a halving, the full-resolution source. The edge texels are
+    /// the pad, transparent, so the Gaussian's tail is unchanged. A layer holds
     /// premultiplied sRGB values, so a pass sums them, as Skia's blur does
     /// (#164: linear light for text only). The frame table is the rect
     /// program's.
@@ -92,7 +97,7 @@ internal static class GlShaders
 
         vec4 tap(vec2 t, vec2 size)
         {
-            return all(greaterThanEqual(t, vec2(0.0))) && all(lessThanEqual(t, u_taps.zw)) ? texture(u_source, t / size) : vec4(0.0);
+            return all(greaterThanEqual(t, vec2(0.0))) && all(lessThanEqual(t, u_taps.zw)) ? texture(u_source, clamp(t, vec2(0.5), u_taps.zw - 0.5) / size) : vec4(0.0);
         }
 
         void main()
