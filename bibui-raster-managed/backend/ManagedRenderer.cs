@@ -400,7 +400,7 @@ public sealed class ManagedRenderer : IDisposable
                 argb = e.Color.Argb;
                 gamma = MaskGamma.Table(e.Color.R, e.Color.G, e.Color.B);
             }
-            if (entry.Cell != 0)
+            if (entry.Cell is not null)
             {
                 bool lcd = box.Format == GlyphFormat.Subpixel;
                 ref var page = ref lcd ? ref _atlas.Subpixel : ref _atlas.Coverage;

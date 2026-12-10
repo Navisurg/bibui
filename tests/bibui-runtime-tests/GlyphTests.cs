@@ -333,7 +333,7 @@ static class GlyphTests
                 list.GlyphsCommit(start, count);
                 renderer.Draw(list, surface);
                 foreach (var glyph in drawn)
-                    if (renderer._atlas.Entries[glyph.Id] is { Cell: not 0 } entry && entry.Gen == glyph.Gen)
+                    if (renderer._atlas.Entries[glyph.Id] is { Cell: not null } entry && entry.Gen == glyph.Gen)
                         CellIsRaster(renderer, fonts, glyph, $"frame {frame}, glyph node {glyph.Id}");
                 if (drawn.Count > 400) drawn.RemoveRange(0, 200);
                 evictions = renderer._atlas.Evictions;
@@ -383,9 +383,9 @@ static class GlyphTests
         var box = TextLayer.GlyphBoxOf(fonts, glyph);
         if (box.Width > Bibui.Stdlib.ShelfPacker.MaxSide || box.Height > Bibui.Stdlib.ShelfPacker.MaxSide) return;
         var entry = renderer._atlas.Entries[glyph.Id];
-        Check(entry.Gen == glyph.Gen && entry.Cell != 0 && entry.Box == box, $"{what}: the entry is the node's at its generation, with its box");
+        Check(entry.Gen == glyph.Gen && entry.Cell is not null && entry.Box == box, $"{what}: the entry is the node's at its generation, with its box");
         var page = box.Format == GlyphFormat.Subpixel ? renderer._atlas.Subpixel : renderer._atlas.Coverage;
-        var cell = page.Packer.Cell(entry.Cell);
+        var cell = entry.Cell!;
         Check(cell.Owner == glyph.Id && cell.Width >= box.Width && cell.Height >= box.Height, $"{what}: the cell is the node's and holds its box");
         int row = box.Width * GlyphBox.BytesPerPixel(box.Format), stride = page.Width * page.BytesPerPixel;
         var expected = new byte[row * box.Height];

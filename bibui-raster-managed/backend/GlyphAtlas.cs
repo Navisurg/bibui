@@ -81,7 +81,7 @@ internal struct GlyphAtlas
     /// keep (an empty glyph, or one larger than a cell).
     /// </summary>
     public static bool Holds(in AtlasEntry entry, GlyphRef glyph)
-        => entry.Gen == glyph.Gen && (entry.Cell != 0 || entry.Box.Format == GlyphFormat.Empty || !Fits(entry.Box));
+        => entry.Gen == glyph.Gen && (entry.Cell is not null || entry.Box.Format == GlyphFormat.Empty || !Fits(entry.Box));
 
     /// <summary>Whether a raster of <paramref name="box"/> is kept in a cell: both sides at most <see cref="ShelfPacker.MaxSide"/>.</summary>
     public static bool Fits(in GlyphBox box) => box.Width <= ShelfPacker.MaxSide && box.Height <= ShelfPacker.MaxSide;
@@ -95,7 +95,7 @@ internal struct GlyphAtlas
     public static void Derive(ref GlyphAtlas atlas, Fonts fonts, GlyphRef glyph, ref AtlasEntry entry)
     {
         atlas.Misses++;
-        if (entry.Cell != 0) PageOf(ref atlas, entry.Box.Format).Packer.Free(entry.Cell);
+        if (entry.Cell is not null) PageOf(ref atlas, entry.Box.Format).Packer.Free(entry.Cell);
         if (atlas.Staging.Capacity == 0)
         {
             atlas.Staging = Arena.Create((nuint)(StagingStride * ShelfPacker.MaxSide));
@@ -108,23 +108,23 @@ internal struct GlyphAtlas
         if (box.Format == GlyphFormat.Empty || !rasterised) return;   // nothing to keep, or larger than any cell
 
         ref var page = ref PageOf(ref atlas, box.Format);
-        int cell = page.Packer.CellFromSize(box.Width, box.Height, glyph.Id);
-        // NOTE(k): an ask that returns 0 may have taken cells already (old
+        ShelfCell? cell = page.Packer.CellFromSize(box.Width, box.Height, glyph.Id);
+        // NOTE(k): an ask that returns null may have taken cells already (old
         // shelves emptied before it found the room still too short): their
         // owners forget them before the packer is asked again, which reports
         // only its own.
         Forget(ref atlas, page.Packer, box.Format);
-        if (cell == 0)
+        if (cell is null)
         {
             // Every cell that could make room was drawn since the last
             // advance, and has been blended already: they may all be taken.
             page.Packer.Advance();
             cell = page.Packer.CellFromSize(box.Width, box.Height, glyph.Id);
             Forget(ref atlas, page.Packer, box.Format);
+            if (cell is null) return;   // no room even so: drawn from scratch memory, as a glyph larger than a cell
         }
-        var at = page.Packer.Cell(cell);
         int bytesPerPixel = GlyphBox.BytesPerPixel(box.Format), stride = page.Width * bytesPerPixel, row = box.Width * bytesPerPixel;
-        int offset = at.Y * stride + at.X * bytesPerPixel;
+        int offset = cell.Y * stride + cell.X * bytesPerPixel;
         // A copy a row: the cell holds the box, and the staging area every cell.
         var pixels = Pixels(page)[offset..];
         ref byte to = ref System.Runtime.InteropServices.MemoryMarshal.GetReference(pixels);
@@ -143,7 +143,7 @@ internal struct GlyphAtlas
         foreach (int owner in packer.Evicted())
         {
             ref var evicted = ref atlas.Entries[owner];
-            if (evicted.Box.Format == format) evicted.Cell = 0;
+            if (evicted.Box.Format == format) evicted.Cell = null;
             atlas.Evictions++;
         }
     }
@@ -151,8 +151,8 @@ internal struct GlyphAtlas
     /// <summary>A frame begins: the cells drawn in the last may be taken again.</summary>
     public static void Advance(ref GlyphAtlas atlas)
     {
-        atlas.Coverage.Packer.Advance();
-        atlas.Subpixel.Packer.Advance();
+        atlas.Coverage.Packer?.Advance();   // null: a page not made
+        atlas.Subpixel.Packer?.Advance();
     }
 
     /// <summary>
@@ -189,7 +189,7 @@ internal struct GlyphAtlas
 
     private static void Release(ref AtlasPage page)
     {
-        page.Packer.Release();
+        page.Packer?.Release();
         page.Pixels.Release();
         page = default;
     }
@@ -211,7 +211,7 @@ internal struct GlyphAtlas
 /// </summary>
 internal struct AtlasPage
 {
-    public ShelfPacker Packer;
+    public ShelfPacker Packer;      // null on the zero page
     public Arena Pixels;
     public int Width, Height, BytesPerPixel;
 }
@@ -220,14 +220,14 @@ internal struct AtlasPage
 /// A glyph node's entry (<see cref="GlyphAtlas.Entries"/>[node id]): what
 /// was made from the node at generation <see cref="Gen"/>, its box, and the
 /// cell holding its raster on the page of the box's format, with where that
-/// cell starts in the page's pixels. No cell (0) when it has none: an empty
+/// cell starts in the page's pixels. No cell (null) when it has none: an empty
 /// glyph, one larger than a cell, or one whose cell was evicted. The zero
 /// entry matches no live node, whose generation is never 0.
 /// </summary>
 internal struct AtlasEntry
 {
     public uint Gen;
-    public int Cell;
+    public ShelfCell? Cell;     // the packer's node holding the raster; dropped when the packer reports it evicted or it is freed
     public int Offset;      // the cell's top-left, in bytes from its page's start
     public GlyphBox Box;
 }

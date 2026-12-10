@@ -1,6 +1,3 @@
-using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
-
 namespace Bibui.Stdlib;
 
 /// <summary>
@@ -11,11 +8,15 @@ namespace Bibui.Stdlib;
 /// and all its cells are that size, so a freed cell is exactly reusable and
 /// nothing fragments.
 ///
-/// <para>Cells are nodes on an arena, reused through a free list. Each class
-/// keeps its cells in use on a list in the order they were last touched, and
-/// the shelves are on a list in the order their newest cell was touched. A
-/// caller touches a cell (<see cref="Touch"/>) each time it draws from it, and
-/// calls <see cref="Advance"/> when what it has drawn so far is done with: at a
+/// <para>Cells (<see cref="ShelfCell"/>) and shelves are nodes linked by
+/// reference, reused through free lists: a node is made only when its free list
+/// is empty, which is when more of them are on the page at once than ever
+/// before. The page bounds that, so a page in steady use allocates nothing.
+/// Each class keeps its
+/// cells in use on a list in the order they were last touched, and the shelves
+/// are on a list in the order their newest cell was touched. A caller touches a
+/// cell (<see cref="Touch"/>) each time it draws from it, and calls
+/// <see cref="Advance"/> when what it has drawn so far is done with: at a
 /// frame's start, and after it flushes. A cell touched since the last
 /// <see cref="Advance"/> is never taken from its owner.</para>
 ///
@@ -29,22 +30,18 @@ namespace Bibui.Stdlib;
 /// free room beside it; this repeats until the room is tall enough for the
 /// class, which takes it;</item>
 /// <item>else every shelf was touched since the last <see cref="Advance"/>:
-/// it returns 0. The caller draws what it has, calls <see cref="Advance"/> and
-/// asks again, which then cannot return 0.</item>
+/// it returns null. The caller draws what it has, calls <see cref="Advance"/>
+/// and asks again, which then cannot return null.</item>
 /// </list>
 /// <para>A cell that is taken from its owner (3 and 4) is reported in
 /// <see cref="Evicted"/>, by the owner index the caller gave it, so the caller
-/// can forget it. The page never shrinks and nothing here grows past what the
-/// page can hold: the node arenas are sized from the page at
-/// <see cref="Create"/>.</para>
+/// can forget it. The page never shrinks.</para>
 ///
-/// <para><see cref="ShelfPacker"/> is a handle, as <see cref="Arena"/> is: a
-/// copy names the same packer. Whoever calls <see cref="Create"/> owns it and
-/// releases it. A packer is used from one thread at a time.
-/// <c>default(ShelfPacker)</c> is a valid packer with no page: it holds no
-/// cell, every ask returns 0 or nothing, and releasing it does nothing.</para>
+/// <para>Whoever calls <see cref="Create"/> owns the packer and releases it
+/// (<see cref="Release"/>): the evicted owners are on an arena of its own. A
+/// packer is used from one thread at a time.</para>
 /// </summary>
-public readonly struct ShelfPacker
+public sealed class ShelfPacker
 {
     /// <summary>The largest side a cell has: a side over it has no class, and is not packed.</summary>
     public const int MaxSide = 255;
@@ -60,62 +57,91 @@ public readonly struct ShelfPacker
     // A class is 1 + width index * SideCount + height index; 0 is no class.
     private const int ClassCount = SideCount * SideCount;
 
-    // null: the zero packer. The only pointer in the type; nothing public hands it out.
-    private readonly unsafe State* _s;
+    // ---- The data --------------------------------------------------------
 
-    private unsafe ShelfPacker(State* s) => _s = s;
+    private ClassLists[] _classes = [];     // per class, its lists; [0] is no class. Empty with no page
+    private Shelf? _shelvesFirst, _shelvesLast; // shelves with a class, by the newest touch of a cell, oldest first
+    private Shelf? _roomFirst, _roomLast;   // free room: shelves with no class, by Next and Prev
+    private Shelf? _freeShelves;            // shelf nodes to reuse, a stack by Next
+    private ShelfCell? _freeCells;          // cell nodes to reuse, a stack by Next
+    private Arena _evicted;                 // the owners the last CellFromSize evicted, popped at each call
+    private int _evictedCount;
+    private int _pageWidth, _pageHeight;    // 0 by 0: no page, after Release
+    private ulong _mark;                    // counted up by Advance; a cell touched at this mark is not taken
+
+    // A class's lists: list heads, so values, in one table by class.
+    private struct ClassLists
+    {
+        public ShelfCell? LruFirst, LruLast;         // the cells in use, by their last touch, oldest first
+        public Shelf? WithRoomFirst, WithRoomLast;   // the shelves with a free cell or a column never used, by RoomNext
+    }
+
+    // A band of the page: a shelf of one class's cells, or free room (Class 0).
+    internal sealed class Shelf : IDllClassNode<Shelf>
+    {
+        public Shelf? Next { get; set; }    // with a class: the shelves' list. Room: the room list. Unused node: the free shelves
+        public Shelf? Prev { get; set; }
+        public Shelf? Above, Below;         // the shelf or room above and below it on the page
+        public Shelf? RoomNext, RoomPrev;   // its class's shelves with room, while it has room
+        public int Y, Height;               // its band of the page, px
+        public int Class;                   // its cells' class; 0: free room
+        public int Columns;                 // cells across the page
+        public int Fresh;                   // columns handed out so far, from the left
+        public ShelfCell? Free;             // its freed cells, a stack by Next
+        public ShelfCell? Cells;            // every cell made on it, by ShelfNext
+        public ulong Mark;                  // the newest mark a cell of it was touched at
+    }
+
+    private ShelfPacker() { }
 
     /// <summary>
     /// A packer for a page of <paramref name="pageWidth"/> by
     /// <paramref name="pageHeight"/> px, at most <see cref="MaxPageSide"/> a side.
     /// The whole page is free room. The caller owns it and frees it with
-    /// <see cref="Release"/>. Its node arenas are sized for the most cells and
-    /// shelves the page can hold at once, and commit only what is touched.
+    /// <see cref="Release"/>.
     /// </summary>
-    public static unsafe ShelfPacker Create(int pageWidth, int pageHeight)
+    public static ShelfPacker Create(int pageWidth, int pageHeight)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(pageWidth);
         ArgumentOutOfRangeException.ThrowIfNegative(pageHeight);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(pageWidth, MaxPageSide);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(pageHeight, MaxPageSide);
 
-        // Every cell is at least 4 px a side and every shelf at least 1 px tall,
-        // so the page bounds how many of each can be live; slot 0 of each is nil.
-        nuint maxCells = 1 + (nuint)(pageWidth / 4) * (nuint)(pageHeight / 4);
-        nuint maxShelves = 2 + (nuint)pageHeight;
-
-        var stateArena = Arena.Create((nuint)(sizeof(State) + (ClassCount + 1) * sizeof(ClassLists) + 128));
-        var s = (State*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(stateArena.Push<State>(1)));
-        s->StateArena = stateArena;
-        s->Classes = (ClassLists*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(stateArena.Push<ClassLists>(ClassCount + 1)));
-        s->CellArena = Arena.Create(maxCells * (nuint)sizeof(CellNode) + 64);
-        s->Cells = (CellNode*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(s->CellArena.Push<CellNode>(1)));
-        s->CellCount = 1;
-        s->ShelfArena = Arena.Create(maxShelves * (nuint)sizeof(ShelfNode) + 64);
-        s->Shelves = (ShelfNode*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(s->ShelfArena.Push<ShelfNode>(1)));
-        s->ShelfCount = 1;
-        s->EvictedArena = Arena.Create(maxCells * sizeof(int) + 64);
-        s->PageWidth = pageWidth;
-        s->PageHeight = pageHeight;
-
+        // One ask evicts at most every cell on the page, each at least 4 px a
+        // side; only the pages of the arena an eviction touches are committed.
+        nuint maxCells = (nuint)(pageWidth / 4) * (nuint)(pageHeight / 4);
+        var packer = new ShelfPacker
+        {
+            _classes = new ClassLists[ClassCount + 1],
+            _evicted = Arena.Create(maxCells * sizeof(int) + 64),
+            _pageWidth = pageWidth,
+            _pageHeight = pageHeight,
+        };
         if (pageWidth > 0 && pageHeight > 0)
         {
-            int room = ShelfNew(s);
-            s->Shelves[room].Height = pageHeight;
-            Dll.PushBack(Shelves(s), ref s->RoomFirst, ref s->RoomLast, room);
+            var room = new Shelf { Height = pageHeight };
+            Dll.PushBack(ref packer._roomFirst, ref packer._roomLast, room);
         }
-        return new ShelfPacker(s);
+        return packer;
     }
 
-    /// <summary>Frees the packer's memory. No cell of it may be used afterwards. Does nothing for the zero packer.</summary>
-    public unsafe void Release()
+    /// <summary>
+    /// Frees the packer's memory. It holds no page afterwards: every ask returns
+    /// null or nothing, and a cell it handed out does nothing when touched or
+    /// freed. Releasing it again does nothing.
+    /// </summary>
+    public void Release()
     {
-        if (_s == null) return;
-        Arena state = _s->StateArena;
-        _s->CellArena.Release();
-        _s->ShelfArena.Release();
-        _s->EvictedArena.Release();
-        state.Release();
+        // A cell with no shelf is out of use; the caller may still hold some.
+        for (Shelf? shelf = _shelvesFirst; shelf is not null; shelf = shelf.Next)
+            for (ShelfCell? cell = shelf.Cells; cell is not null; cell = cell.ShelfNext) cell.Shelf = null;
+        _evicted.Release();
+        _evicted = default;
+        _evictedCount = 0;
+        _classes = [];
+        _shelvesFirst = _shelvesLast = _roomFirst = _roomLast = _freeShelves = null;
+        _freeCells = null;
+        _pageWidth = _pageHeight = 0;
     }
 
     /// <summary>
@@ -133,14 +159,13 @@ public readonly struct ShelfPacker
     /// True when this page holds a cell of <paramref name="width"/> by
     /// <paramref name="height"/> px: both sides at most <see cref="MaxSide"/>, and
     /// the class's cell no larger than the page. When it is false,
-    /// <see cref="CellFromSize"/> returns 0 for the size however often it is
+    /// <see cref="CellFromSize"/> returns null for the size however often it is
     /// asked: the caller draws it without a cell.
     /// </summary>
-    public unsafe bool Holds(int width, int height)
+    public bool Holds(int width, int height)
     {
-        if (_s == null) return false;
         int wi = SideIndexFromSide(width), hi = SideIndexFromSide(height);
-        return wi >= 0 && hi >= 0 && Sides[wi] <= _s->PageWidth && Sides[hi] <= _s->PageHeight;
+        return wi >= 0 && hi >= 0 && Sides[wi] <= _pageWidth && Sides[hi] <= _pageHeight;
     }
 
     /// <summary>
@@ -149,38 +174,35 @@ public readonly struct ShelfPacker
     /// caller's that the cell keeps, and that <see cref="Evicted"/> reports if
     /// the cell is taken from it (0 is reported as nothing). The cell counts as
     /// touched. Cells of other owners it had to take are in <see cref="Evicted"/>
-    /// until the next call. Returns 0 when the page does not hold the size
+    /// until the next call. Returns null when the page does not hold the size
     /// (<see cref="Holds"/>), or when every cell that could make room was touched
     /// since the last <see cref="Advance"/>: draw what is drawn so far, call
     /// <see cref="Advance"/>, and ask again.
     /// </summary>
-    public unsafe int CellFromSize(int width, int height, int owner)
+    public ShelfCell? CellFromSize(int width, int height, int owner)
     {
-        if (_s == null) return 0;
-        State* s = _s;
-        s->EvictedArena.PopTo(0);
-        s->EvictedCount = 0;
-        if (!Holds(width, height)) return 0;
+        _evicted.PopTo(0);
+        _evictedCount = 0;
+        if (!Holds(width, height)) return null;
         int wi = SideIndexFromSide(width), hi = SideIndexFromSide(height);
         int cls = 1 + wi * SideCount + hi;
         int cellHeight = Sides[hi];
-        ref ClassLists lists = ref s->Classes[cls];
+        ref ClassLists lists = ref _classes[cls];
 
         // ---- 1. a free cell of the class -------------------------------------
-        if (lists.WithRoomFirst != 0) return CellFromRoom(s, lists.WithRoomFirst, owner);
+        if (lists.WithRoomFirst is not null) return CellFromRoom(lists.WithRoomFirst, owner);
 
         // ---- 2. a new shelf, from the page's free room ------------------------
-        int room = RoomForHeight(s, cellHeight);
-        if (room != 0) return CellFromRoom(s, ShelfFromRoom(s, room, cls), owner);
+        Shelf? room = RoomForHeight(cellHeight);
+        if (room is not null) return CellFromRoom(ShelfFromRoom(room, cls), owner);
 
         // ---- 3. the class's least recently touched cell -----------------------
-        int oldest = lists.LruFirst;
-        if (oldest != 0 && s->Cells[oldest].Mark != s->Mark)
+        ShelfCell? oldest = lists.LruFirst;
+        if (oldest is not null && oldest.Mark != _mark)
         {
-            ref CellNode cell = ref s->Cells[oldest];
-            EvictedPush(s, cell.Owner);
-            cell.Owner = owner;
-            CellTouch(s, oldest);
+            EvictedPush(oldest.Owner);
+            oldest.Owner = owner;
+            CellTouch(oldest);
             return oldest;
         }
 
@@ -188,84 +210,57 @@ public readonly struct ShelfPacker
         // Emptied oldest first and joined with the room beside each, until the
         // room is tall enough. The shelves' list is in the order they were
         // touched, so once its first was touched since the last Advance, all were.
-        while (s->ShelvesFirst != 0 && s->Shelves[s->ShelvesFirst].Mark != s->Mark)
+        while (_shelvesFirst is not null && _shelvesFirst.Mark != _mark)
         {
-            room = RoomFromShelf(s, s->ShelvesFirst);
-            if (s->Shelves[room].Height >= cellHeight) return CellFromRoom(s, ShelfFromRoom(s, room, cls), owner);
+            room = RoomFromShelf(_shelvesFirst);
+            if (room.Height >= cellHeight) return CellFromRoom(ShelfFromRoom(room, cls), owner);
         }
 
         // ---- 5. every shelf was touched since the last Advance ----------------
-        return 0;
+        return null;
     }
 
     /// <summary>
     /// The owners of the cells the last <see cref="CellFromSize"/> took from
     /// them, each once, 0s left out: the caller forgets each owner's cell. Valid
-    /// until the next <see cref="CellFromSize"/>; empty for the zero packer.
+    /// until the next <see cref="CellFromSize"/>.
     /// </summary>
-    public unsafe ReadOnlySpan<int> Evicted()
+    public ReadOnlySpan<int> Evicted() => _evicted.Span(new ArenaSlice<int>(0, _evictedCount));
+
+    /// <summary>
+    /// <paramref name="cell"/> was drawn from: it becomes its class's most
+    /// recently touched cell, and its shelf the most recently touched shelf.
+    /// Only the first touch after an <see cref="Advance"/> moves anything.
+    /// Touching null, a free cell or another packer's cell does nothing.
+    /// </summary>
+    public void Touch(ShelfCell? cell)
     {
-        if (_s == null) return default;
-        return _s->EvictedArena.Span(new ArenaSlice<int>(0, _s->EvictedCount));
+        if (cell is null || cell.Mark == _mark || !InUse(cell)) return;
+        CellTouch(cell);
     }
 
     /// <summary>
-    /// The cell <paramref name="cell"/> was drawn from: it becomes its class's
-    /// most recently touched cell, and its shelf the most recently touched
-    /// shelf. Only the first touch after an <see cref="Advance"/> moves anything.
-    /// Touching 0, a free cell or an index this packer never handed out does
-    /// nothing.
+    /// <paramref name="cell"/> is no longer wanted by its owner: it is free,
+    /// and its class takes a free cell before it makes room or evicts (step 1).
+    /// Nothing is reported in <see cref="Evicted"/> for it. Freeing null, a
+    /// free cell or another packer's cell does nothing.
     /// </summary>
-    public unsafe void Touch(int cell)
+    public void Free(ShelfCell? cell)
     {
-        State* s = _s;
-        if (s == null || (uint)cell >= (uint)s->CellCount) return;
-        if (s->Cells[cell].Mark == s->Mark || !InUse(s, cell)) return;
-        CellTouch(s, cell);
-    }
-
-    /// <summary>
-    /// The cell <paramref name="cell"/> is no longer wanted by its owner: it is
-    /// free, and its class takes a free cell before it makes room or evicts
-    /// (step 1). Nothing is reported in <see cref="Evicted"/> for it. Freeing 0,
-    /// a free cell or an index this packer never handed out does nothing.
-    /// </summary>
-    public unsafe void Free(int cell)
-    {
-        State* s = _s;
-        if (s == null || (uint)cell >= (uint)s->CellCount || !InUse(s, cell)) return;
-        ref CellNode c = ref s->Cells[cell];
-        ref ShelfNode shelf = ref s->Shelves[c.Shelf];
-        ref ClassLists lists = ref s->Classes[c.Class];
-        if (!HasRoom(ref shelf)) RoomListAdd(s, ref lists, c.Shelf);
-        Dll.Remove(Cells(s), ref lists.LruFirst, ref lists.LruLast, cell);
-        c.Owner = 0;
-        Sll.Push(Cells(s), ref shelf.Free, cell);
+        if (cell is null || !InUse(cell)) return;
+        Shelf shelf = cell.Shelf!;
+        ref ClassLists lists = ref _classes[shelf.Class];
+        if (!HasRoom(shelf)) RoomListAdd(ref lists, shelf);
+        Dll.Remove(ref lists.LruFirst, ref lists.LruLast, cell);
+        cell.Owner = 0;
+        Sll.Push(ref shelf.Free, cell);
     }
 
     /// <summary>
     /// What was drawn from the cells touched so far is done with: they may be
     /// taken again. Called as a frame begins, and after a flush.
     /// </summary>
-    public unsafe void Advance()
-    {
-        if (_s != null) _s->Mark++;
-    }
-
-    /// <summary>
-    /// Where cell <paramref name="cell"/> is on the page, its size (its class's)
-    /// and its owner. The zero <see cref="ShelfCell"/> for 0 or an index this
-    /// packer never handed out.
-    /// </summary>
-    public unsafe ShelfCell Cell(int cell)
-    {
-        State* s = _s;
-        if (s == null || cell <= 0 || cell >= s->CellCount) return default;
-        ref CellNode c = ref s->Cells[cell];
-        if (c.Class == 0) return default;
-        int cls = c.Class - 1;
-        return new ShelfCell(c.X, c.Y, Sides[cls / SideCount], Sides[cls % SideCount], c.Owner);
-    }
+    public void Advance() => _mark++;
 
     // ---- The steps ---------------------------------------------------------
 
@@ -281,293 +276,223 @@ public readonly struct ShelfPacker
     }
 
     // A cell of a shelf with room, for owner: a freed one, else the next column.
-    private static unsafe int CellFromRoom(State* s, int shelfIndex, int owner)
+    private ShelfCell CellFromRoom(Shelf shelf, int owner)
     {
-        ref ShelfNode shelf = ref s->Shelves[shelfIndex];
-        ref ClassLists lists = ref s->Classes[shelf.Class];
-        int cell = Sll.Pop(Cells(s), ref shelf.Free);
-        if (cell == 0)
+        ref ClassLists lists = ref _classes[shelf.Class];
+        ShelfCell? cell = Sll.Pop(ref shelf.Free);
+        if (cell is null)
         {
-            cell = CellNew(s);
-            ref CellNode fresh = ref s->Cells[cell];
-            fresh.Shelf = shelfIndex;
-            fresh.Class = shelf.Class;
-            fresh.X = shelf.Fresh * Sides[(shelf.Class - 1) / SideCount];
-            fresh.Y = shelf.Y;
-            fresh.ShelfNext = shelf.Cells;
+            cell = Sll.Pop(ref _freeCells);
+            if (cell is null) cell = new ShelfCell { Packer = this };
+            cell.Shelf = shelf;
+            cell.Width = Sides[(shelf.Class - 1) / SideCount];
+            cell.Height = Sides[(shelf.Class - 1) % SideCount];
+            cell.X = shelf.Fresh * cell.Width;
+            cell.Y = shelf.Y;
+            cell.ShelfNext = shelf.Cells;
             shelf.Cells = cell;
             shelf.Fresh++;
         }
-        if (!HasRoom(ref shelf)) RoomListRemove(s, ref lists, shelfIndex);
-        ref CellNode c = ref s->Cells[cell];
-        c.Owner = owner;
-        c.Mark = s->Mark;
-        Dll.PushBack(Cells(s), ref lists.LruFirst, ref lists.LruLast, cell);
-        ShelfTouch(s, c.Shelf);
+        if (!HasRoom(shelf)) RoomListRemove(ref lists, shelf);
+        cell.Owner = owner;
+        cell.Mark = _mark;
+        Dll.PushBack(ref lists.LruFirst, ref lists.LruLast, cell);
+        ShelfTouch(shelf);
         return cell;
     }
 
-    // The shortest free room at least height tall, or 0.
-    private static unsafe int RoomForHeight(State* s, int height)
+    // The shortest free room at least height tall, or null.
+    private Shelf? RoomForHeight(int height)
     {
-        int best = 0;
-        foreach (int room in Sll.Each(Shelves(s), s->RoomFirst))
-        {
-            int h = s->Shelves[room].Height;
-            if (h >= height && (best == 0 || h < s->Shelves[best].Height)) best = room;
-        }
+        Shelf? best = null;
+        for (Shelf? room = _roomFirst; room is not null; room = room.Next)
+            if (room.Height >= height && (best is null || room.Height < best.Height)) best = room;
         return best;
     }
 
     // Room becomes a shelf of the class, as tall as its cells; what is left
     // below stays room.
-    private static unsafe int ShelfFromRoom(State* s, int room, int cls)
+    private Shelf ShelfFromRoom(Shelf room, int cls)
     {
-        Dll.Remove(Shelves(s), ref s->RoomFirst, ref s->RoomLast, room);
+        Dll.Remove(ref _roomFirst, ref _roomLast, room);
         int cellWidth = Sides[(cls - 1) / SideCount], cellHeight = Sides[(cls - 1) % SideCount];
-        ref ShelfNode shelf = ref s->Shelves[room];
-        if (shelf.Height > cellHeight)
+        if (room.Height > cellHeight)
         {
-            int rest = ShelfNew(s);
-            ref ShelfNode below = ref s->Shelves[rest];
-            below.Y = shelf.Y + cellHeight;
-            below.Height = shelf.Height - cellHeight;
+            Shelf? below = Sll.Pop(ref _freeShelves);
+            if (below is null) below = new Shelf();
+            below.Y = room.Y + cellHeight;
+            below.Height = room.Height - cellHeight;
             below.Above = room;
-            below.Below = shelf.Below;
-            if (shelf.Below != 0) s->Shelves[shelf.Below].Above = rest;
-            shelf.Below = rest;
-            shelf.Height = cellHeight;
-            Dll.PushBack(Shelves(s), ref s->RoomFirst, ref s->RoomLast, rest);
+            below.Below = room.Below;
+            if (room.Below is not null) room.Below.Above = below;
+            room.Below = below;
+            room.Height = cellHeight;
+            Dll.PushBack(ref _roomFirst, ref _roomLast, below);
         }
-        shelf.Class = cls;
-        shelf.Columns = s->PageWidth / cellWidth;
-        shelf.Mark = s->Mark;
-        Dll.PushBack(Shelves(s), ref s->ShelvesFirst, ref s->ShelvesLast, room);
-        RoomListAdd(s, ref s->Classes[cls], room);
+        room.Class = cls;
+        room.Columns = _pageWidth / cellWidth;
+        room.Mark = _mark;
+        Dll.PushBack(ref _shelvesFirst, ref _shelvesLast, room);
+        RoomListAdd(ref _classes[cls], room);
         return room;
     }
 
     // Empties a shelf: its cells are evicted and their nodes freed, and it
     // becomes room, joined with the room above and below it. Returns the room.
-    private static unsafe int RoomFromShelf(State* s, int shelfIndex)
+    private Shelf RoomFromShelf(Shelf shelf)
     {
-        ref ShelfNode shelf = ref s->Shelves[shelfIndex];
-        ref ClassLists lists = ref s->Classes[shelf.Class];
-        Span<CellNode> cells = Cells(s);
-        int cell = shelf.Cells;
-        while (cell != 0)
+        ref ClassLists lists = ref _classes[shelf.Class];
+        ShelfCell? cell = shelf.Cells;
+        while (cell is not null)
         {
-            int next = cells[cell].ShelfNext;
-            if (InUse(s, cell))
+            ShelfCell? next = cell.ShelfNext;
+            if (InUse(cell))
             {
-                EvictedPush(s, cells[cell].Owner);
-                Dll.Remove(cells, ref lists.LruFirst, ref lists.LruLast, cell);
+                EvictedPush(cell.Owner);
+                Dll.Remove(ref lists.LruFirst, ref lists.LruLast, cell);
             }
-            cells[cell] = default;
-            Sll.Push(cells, ref s->FreeCells, cell);
+            // Out of use: a reference the evicted owner still holds does nothing.
+            cell.Shelf = null;
+            cell.ShelfNext = null;
+            cell.Owner = 0;
+            Sll.Push(ref _freeCells, cell);
             cell = next;
         }
-        if (HasRoom(ref shelf)) RoomListRemove(s, ref lists, shelfIndex);
-        Dll.Remove(Shelves(s), ref s->ShelvesFirst, ref s->ShelvesLast, shelfIndex);
+        if (HasRoom(shelf)) RoomListRemove(ref lists, shelf);
+        Dll.Remove(ref _shelvesFirst, ref _shelvesLast, shelf);
         shelf.Class = 0;
-        shelf.Columns = shelf.Fresh = shelf.Free = shelf.Cells = 0;
+        shelf.Columns = shelf.Fresh = 0;
+        shelf.Free = shelf.Cells = null;
 
         // ---- joined with the room beside it ----------------------------------
-        int room = shelfIndex;
-        int above = shelf.Above;
-        if (above != 0 && s->Shelves[above].Class == 0)
+        Shelf room = shelf;
+        Shelf? above = shelf.Above;
+        if (above is not null && above.Class == 0)
         {
-            Dll.Remove(Shelves(s), ref s->RoomFirst, ref s->RoomLast, above);
-            room = ShelfJoin(s, above, shelfIndex);
+            Dll.Remove(ref _roomFirst, ref _roomLast, above);
+            room = ShelfJoin(above, shelf);
         }
-        int below = s->Shelves[room].Below;
-        if (below != 0 && s->Shelves[below].Class == 0)
+        Shelf? below = room.Below;
+        if (below is not null && below.Class == 0)
         {
-            Dll.Remove(Shelves(s), ref s->RoomFirst, ref s->RoomLast, below);
-            room = ShelfJoin(s, room, below);
+            Dll.Remove(ref _roomFirst, ref _roomLast, below);
+            room = ShelfJoin(room, below);
         }
-        Dll.PushBack(Shelves(s), ref s->RoomFirst, ref s->RoomLast, room);
+        Dll.PushBack(ref _roomFirst, ref _roomLast, room);
         return room;
     }
 
-    // Two pieces of room, upper right above lower, become upper; lower's node is freed.
-    private static unsafe int ShelfJoin(State* s, int upper, int lower)
+    // Two pieces of room, upper right above lower, become upper; lower's node
+    // is cleared and freed.
+    private Shelf ShelfJoin(Shelf upper, Shelf lower)
     {
-        ref ShelfNode u = ref s->Shelves[upper];
-        ref ShelfNode l = ref s->Shelves[lower];
-        u.Height += l.Height;
-        u.Below = l.Below;
-        if (l.Below != 0) s->Shelves[l.Below].Above = upper;
-        l = default;
-        Sll.Push(Shelves(s), ref s->FreeShelves, lower);
+        upper.Height += lower.Height;
+        upper.Below = lower.Below;
+        if (lower.Below is not null) lower.Below.Above = upper;
+        lower.Above = lower.Below = null;
+        lower.Y = lower.Height = 0;
+        lower.Mark = 0;
+        Sll.Push(ref _freeShelves, lower);
         return upper;
     }
 
     // Moves a cell in use, not touched at this mark, to the end of its
     // class's list, and its shelf to the end of the shelves'.
-    private static unsafe void CellTouch(State* s, int cell)
+    private void CellTouch(ShelfCell cell)
     {
-        ref CellNode c = ref s->Cells[cell];
-        ref ClassLists lists = ref s->Classes[c.Class];
+        Shelf shelf = cell.Shelf!;
+        ref ClassLists lists = ref _classes[shelf.Class];
         if (lists.LruLast != cell)
         {
-            Span<CellNode> cells = Cells(s);
-            Dll.Remove(cells, ref lists.LruFirst, ref lists.LruLast, cell);
-            Dll.PushBack(cells, ref lists.LruFirst, ref lists.LruLast, cell);
+            Dll.Remove(ref lists.LruFirst, ref lists.LruLast, cell);
+            Dll.PushBack(ref lists.LruFirst, ref lists.LruLast, cell);
         }
-        c.Mark = s->Mark;
-        ShelfTouch(s, c.Shelf);
+        cell.Mark = _mark;
+        ShelfTouch(shelf);
     }
 
-    private static unsafe void ShelfTouch(State* s, int shelf)
+    private void ShelfTouch(Shelf shelf)
     {
-        ref ShelfNode node = ref s->Shelves[shelf];
-        if (node.Mark == s->Mark) return;
-        if (s->ShelvesLast != shelf)
+        if (shelf.Mark == _mark) return;
+        if (_shelvesLast != shelf)
         {
-            Span<ShelfNode> shelves = Shelves(s);
-            Dll.Remove(shelves, ref s->ShelvesFirst, ref s->ShelvesLast, shelf);
-            Dll.PushBack(shelves, ref s->ShelvesFirst, ref s->ShelvesLast, shelf);
+            Dll.Remove(ref _shelvesFirst, ref _shelvesLast, shelf);
+            Dll.PushBack(ref _shelvesFirst, ref _shelvesLast, shelf);
         }
-        node.Mark = s->Mark;
+        shelf.Mark = _mark;
     }
 
     // ---- Nodes and lists -------------------------------------------------
 
-    // In use: on its class's list. A free cell is on its shelf's free stack
-    // and an unused node on the free nodes, both by Next alone, so neither has
-    // a Prev nor is first of a class's list.
-    private static unsafe bool InUse(State* s, int cell)
-    {
-        ref CellNode c = ref s->Cells[cell];
-        return c.Class != 0 && (c.Prev != 0 || s->Classes[c.Class].LruFirst == cell);
-    }
+    // In use: this packer's, on a shelf, and on its class's list. A free cell
+    // is on its shelf's free stack and an unused node on the free cells, both
+    // by Next alone, so neither has a Prev nor is first of a class's list; an
+    // unused node has no shelf.
+    private bool InUse(ShelfCell cell)
+        => cell.Packer == this && cell.Shelf is not null
+           && (cell.Prev is not null || _classes[cell.Shelf.Class].LruFirst == cell);
 
-    private static bool HasRoom(ref ShelfNode shelf) => shelf.Free != 0 || shelf.Fresh < shelf.Columns;
+    private static bool HasRoom(Shelf shelf) => shelf.Free is not null || shelf.Fresh < shelf.Columns;
 
-    private static unsafe Span<CellNode> Cells(State* s) => new(s->Cells, s->CellCount);
-
-    private static unsafe Span<ShelfNode> Shelves(State* s) => new(s->Shelves, s->ShelfCount);
-
-    // A zeroed cell node: a freed one, else pushed at the end of the cell arena.
-    private static unsafe int CellNew(State* s)
-    {
-        int cell = Sll.Pop(Cells(s), ref s->FreeCells);
-        if (cell == 0)
-        {
-            s->CellArena.Push<CellNode>(1);
-            cell = s->CellCount++;
-        }
-        s->Cells[cell] = default;
-        return cell;
-    }
-
-    // A zeroed shelf node: a freed one, else pushed at the end of the shelf arena.
-    private static unsafe int ShelfNew(State* s)
-    {
-        int shelf = Sll.Pop(Shelves(s), ref s->FreeShelves);
-        if (shelf == 0)
-        {
-            s->ShelfArena.Push<ShelfNode>(1);
-            shelf = s->ShelfCount++;
-        }
-        s->Shelves[shelf] = default;
-        return shelf;
-    }
-
-    private static unsafe void EvictedPush(State* s, int owner)
+    private void EvictedPush(int owner)
     {
         if (owner == 0) return;
-        s->EvictedArena.Push<int>(1)[0] = owner;
-        s->EvictedCount++;
+        _evicted.Push<int>(1)[0] = owner;
+        _evictedCount++;
     }
 
     // The class's shelves with room are linked by RoomNext and RoomPrev, a
     // second pair of links beside Next and Prev, so the list is kept here.
-    private static unsafe void RoomListAdd(State* s, ref ClassLists lists, int shelf)
+    private static void RoomListAdd(ref ClassLists lists, Shelf shelf)
     {
-        ref ShelfNode node = ref s->Shelves[shelf];
-        node.RoomNext = 0;
-        node.RoomPrev = lists.WithRoomLast;
-        if (lists.WithRoomLast != 0) s->Shelves[lists.WithRoomLast].RoomNext = shelf;
+        shelf.RoomNext = null;
+        shelf.RoomPrev = lists.WithRoomLast;
+        if (lists.WithRoomLast is not null) lists.WithRoomLast.RoomNext = shelf;
         else lists.WithRoomFirst = shelf;
         lists.WithRoomLast = shelf;
     }
 
-    private static unsafe void RoomListRemove(State* s, ref ClassLists lists, int shelf)
+    private static void RoomListRemove(ref ClassLists lists, Shelf shelf)
     {
-        ref ShelfNode node = ref s->Shelves[shelf];
-        if (node.RoomPrev != 0) s->Shelves[node.RoomPrev].RoomNext = node.RoomNext;
-        else lists.WithRoomFirst = node.RoomNext;
-        if (node.RoomNext != 0) s->Shelves[node.RoomNext].RoomPrev = node.RoomPrev;
-        else lists.WithRoomLast = node.RoomPrev;
-        node.RoomNext = node.RoomPrev = 0;
-    }
-
-    // ---- The data --------------------------------------------------------
-
-    // The packer's state, on its own arena, followed there by the class table.
-    // The handle points at it; every node index below is into Cells or Shelves,
-    // 0 is nil.
-    private unsafe struct State
-    {
-        public Arena StateArena;    // this, and the class table
-        public Arena CellArena;     // the cell nodes, pushed one at a time, so one span from Cells
-        public Arena ShelfArena;    // the shelf nodes, likewise
-        public Arena EvictedArena;  // the owners the last CellFromSize evicted, popped at each call
-        public CellNode* Cells;     // the cell arena's first node, the nil one
-        public ShelfNode* Shelves;  // the shelf arena's first node, the nil one
-        public ClassLists* Classes; // per class, its lists; [0] is no class
-        public int CellCount, ShelfCount;   // nodes pushed so far, the nil node included
-        public int FreeCells, FreeShelves;  // nodes to reuse, stacks by Next
-        public int ShelvesFirst, ShelvesLast; // shelves with a class, by the newest touch of a cell, oldest first
-        public int RoomFirst, RoomLast;       // free room: shelves with no class, by Next and Prev
-        public int PageWidth, PageHeight;
-        public int EvictedCount;
-        public ulong Mark;                    // counted up by Advance; a cell touched at this mark is not taken
-    }
-
-    private struct ClassLists
-    {
-        public int LruFirst, LruLast;           // the cells in use, by their last touch, oldest first
-        public int WithRoomFirst, WithRoomLast; // the shelves with a free cell or a column never used, by RoomNext
-    }
-
-    private struct CellNode : IDllNode<CellNode>
-    {
-        public int Next, Prev;  // in use: its class's list. Free: its shelf's free stack (Next). Unused node: the free nodes (Next)
-        public int ShelfNext;   // the cells made on its shelf, from the first made until the shelf is emptied
-        public int Shelf;       // the shelf it is on
-        public int Class;       // its shelf's class; 0 on an unused node
-        public int X, Y;        // its top-left on the page, px
-        public int Owner;       // the caller's index, reported when it is evicted; 0 while free
-        public ulong Mark;      // the mark it was last touched at
-
-        public static ref int NextOf(ref CellNode node) => ref node.Next;
-        public static ref int PrevOf(ref CellNode node) => ref node.Prev;
-    }
-
-    private struct ShelfNode : IDllNode<ShelfNode>
-    {
-        public int Next, Prev;          // with a class: the shelves' list. Room: the room list. Unused node: the free nodes (Next)
-        public int Above, Below;        // the shelf or room above and below it on the page
-        public int RoomNext, RoomPrev;  // its class's shelves with room, while it has room
-        public int Y, Height;           // its band of the page, px
-        public int Class;               // its cells' class; 0: free room
-        public int Columns;             // cells across the page
-        public int Fresh;               // columns handed out so far, from the left
-        public int Free;                // its freed cells, a stack by Next
-        public int Cells;               // every cell made on it, by ShelfNext
-        public ulong Mark;              // the newest mark a cell of it was touched at
-
-        public static ref int NextOf(ref ShelfNode node) => ref node.Next;
-        public static ref int PrevOf(ref ShelfNode node) => ref node.Prev;
+        if (shelf.RoomPrev is not null) shelf.RoomPrev.RoomNext = shelf.RoomNext;
+        else lists.WithRoomFirst = shelf.RoomNext;
+        if (shelf.RoomNext is not null) shelf.RoomNext.RoomPrev = shelf.RoomPrev;
+        else lists.WithRoomLast = shelf.RoomPrev;
+        shelf.RoomNext = shelf.RoomPrev = null;
     }
 }
 
 /// <summary>
-/// A cell of a <see cref="ShelfPacker"/>: its top-left on the page, its size
-/// (its class's, at least the size asked for) and its owner, the caller's
-/// index. <c>default</c> is no cell.
+/// A cell of a <see cref="ShelfPacker"/>, a node of the packer's handed to the
+/// caller by reference: its top-left on the page, its size (its class's, at
+/// least the size asked for) and its owner, the caller's index. The packer
+/// writes every field; the caller reads them, keeps the reference while it
+/// holds the cell, and gives it back to <see cref="ShelfPacker.Touch"/> and
+/// <see cref="ShelfPacker.Free"/>. Once the cell is freed, or its owner is
+/// reported in <see cref="ShelfPacker.Evicted"/>, the caller drops the
+/// reference: the node is reused for another owner.
 /// </summary>
-public readonly record struct ShelfCell(int X, int Y, int Width, int Height, int Owner);
+public sealed class ShelfCell : IDllClassNode<ShelfCell>
+{
+    /// <summary>Its top-left on the page, px.</summary>
+    public int X, Y;
+
+    /// <summary>Its size, px: its class's.</summary>
+    public int Width, Height;
+
+    /// <summary>The caller's index given to <see cref="ShelfPacker.CellFromSize"/>; 0 while free.</summary>
+    public int Owner;
+
+    /// <summary>The packer's link: in use, its class's list by last touch; free, its shelf's free stack; unused, the packer's free nodes.</summary>
+    public ShelfCell? Next { get; set; }
+
+    /// <summary>The packer's link: in use, its class's list by last touch.</summary>
+    public ShelfCell? Prev { get; set; }
+
+    internal ShelfPacker? Packer;           // the packer that made it; never changes
+    internal ShelfPacker.Shelf? Shelf;      // the shelf it is on; null on an unused node
+    internal ShelfCell? ShelfNext;          // the cells made on its shelf, from the first made until the shelf is emptied
+    internal ulong Mark;                    // the mark it was last touched at
+
+    internal ShelfCell() { }
+}
