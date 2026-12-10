@@ -282,6 +282,41 @@ static partial class GlRendererTests
             Check(r.GlError() == 0, "no GL error");
         });
 
+        run("GL renderer: layers sized to what they hold composite where it is: a cleared rect in an opacity group, a Multiply group in it, a shadow beside", () =>
+        {
+            using var h = Open(160, 128);
+            if (h is null) return;
+            using var r = new GlRenderer(h.Target);
+            var under = new Rgba(220, 200, 120);
+            var c = new Rgba(40, 120, 230);
+            var a = new Rgba(250, 60, 60);
+            var list = Cleared(under);
+            Opacity(list, 128);
+            Rect(list, new RectF(30, 20, 130, 110), PaintSpec.Fill(c));   // opaque, on whole pixels, 100 × 90: a clear of its rect
+            list.Push(DrawOpKind.PushBlendMode).Blend = BlendMode.Multiply;
+            Rect(list, new RectF(60, 40, 100, 90), PaintSpec.Fill(a));
+            list.Push(DrawOpKind.Pop);
+            list.Push(DrawOpKind.Pop);
+            Opacity(list, 128);
+            Rect(list, new RectF(140, 40, 150, 50), PaintSpec.Fill(Rgba.Black)).MaskBlurSigma = 2f;
+            list.Push(DrawOpKind.Pop);
+            r.Draw(list);
+            var px = h.Read();
+            var d = Premul(under);
+            double[] Half(double[] v) => [v[0] * 128 / 255.0, v[1] * 128 / 255.0, v[2] * 128 / 255.0, v[3] * 128 / 255.0];
+            Check(Near(px, 160, 10, 10, d, 1.0 / 255) && Near(px, 160, 150, 120, d, 1.0 / 255) && Near(px, 160, 135, 60, d, 1.0 / 255), "outside every group: unchanged");
+            var outer = SrcOver(Half(Premul(c)), d);
+            foreach (var (x, y) in ((int, int)[])[(31, 21), (128, 108), (40, 100)])
+                Check(Near(px, 160, x, y, outer, 3.0 / 255), $"({x}, {y}) in the cleared rect: {Show(px, 160, x, y)}, {Show(outer)}");
+            var multiplied = SrcOver(Half(Blended(BlendMode.Multiply, Premul(a), Premul(c))), d);
+            foreach (var (x, y) in ((int, int)[])[(61, 41), (98, 88), (80, 65)])
+                Check(Near(px, 160, x, y, multiplied, 3.0 / 255), $"({x}, {y}) in the Multiply group: {Show(px, 160, x, y)}, {Show(multiplied)}");
+            // The shadow's tail is drawn past its rect: a sigma out, darker than the window; its centre at half black over it.
+            Check(px[(45 * 160 + 152) * 4] < under.R - 8, $"the shadow's tail a sigma out: {Show(px, 160, 152, 45)}");
+            Check(Near(px, 160, 145, 45, SrcOver(Half(Premul(new Rgba(0, 0, 0, 255))), d), 0.08), $"the shadow's centre: {Show(px, 160, 145, 45)}");
+            Check(r.GlError() == 0, "no GL error");
+        });
+
         // ── Pooled targets ───────────────────────────────────────────────────
 
         run("GL renderer: layers and blurs draw into pooled targets: steady frames make none and allocate nothing; unused ones are deleted", () =>

@@ -24,15 +24,19 @@ internal sealed unsafe partial class GpuFrame
     {
         Flush();
         IssueClear();
-        int target = TakeTarget(w, h);
+        int target = TakeTarget(w, h, _givenBack);
         ref var l = ref Layers.Push<GpuLayer>(1)[0];
         (l.X, l.Y, l.W, l.H, l.Target) = (x, y, w, h, target);
         return CountOf<GpuLayer>(Layers);
     }
 
     // A free target of the size rounded up to powers of two from 64 (the
-    // submit's pool keeps targets by that size), or else a new one. Its index.
-    private int TakeTarget(int width, int height)
+    // submit's pool keeps targets by that size), given back by the time
+    // _givenBack was since, or else a new one. Its index. A group's layer
+    // takes its target at its pop, so it passes the count at its push: a
+    // target given back after that held another layer while the group's
+    // commands wrote into it.
+    private int TakeTarget(int width, int height, int since)
     {
         int w = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(width, 64));
         int h = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(height, 64));
@@ -41,7 +45,7 @@ internal sealed unsafe partial class GpuFrame
         for (int t = _freeTarget; t != 0; t = targets[t - 1].NextFree)
         {
             ref var g = ref targets[t - 1];
-            if (g.Width == w && g.Height == h)
+            if (g.Width == w && g.Height == h && g.GivenBack <= since)
             {
                 if (prev == 0) _freeTarget = g.NextFree;
                 else targets[prev - 1].NextFree = g.NextFree;
@@ -59,7 +63,8 @@ internal sealed unsafe partial class GpuFrame
     private void GiveBack(int layer)
     {
         int target = All<GpuLayer>(Layers)[layer - 1].Target;
-        All<GpuTarget>(Targets)[target].NextFree = _freeTarget;
+        ref var t = ref All<GpuTarget>(Targets)[target];
+        (t.NextFree, t.GivenBack) = (_freeTarget, ++_givenBack);
         _freeTarget = target + 1;
     }
 
@@ -71,20 +76,97 @@ internal sealed unsafe partial class GpuFrame
         (c.Layer, c.X, c.Y, c.W, c.H) = (layer, l.X, l.Y, l.W, l.H);
     }
 
-    // A group's layer over the clip's device rect: what is drawn to its pop
-    // goes into it, composited at the pop at the alpha, through the colour
-    // matrix at matrix in the list's floats (-1: none), by the mode.
+    // A group's layer, standing for the clip's device rect while it is open:
+    // what is drawn to its pop goes into it, composited at the pop at the
+    // alpha, through the colour matrix at matrix in the list's floats (-1:
+    // none), by the mode. Its rect and its target are decided at the pop
+    // (Fit), when what it holds is known.
     private void OpenLayer(byte alpha, BlendMode mode, int matrix)
     {
         var (fx, fy, fw, fh) = FramebufferRect();
         int x0 = Math.Max(fx, (int)MathF.Floor(_state.ClipX0)), y0 = Math.Max(fy, (int)MathF.Floor(_state.ClipY0));
         int x1 = Math.Min(fx + fw, (int)MathF.Ceiling(_state.ClipX1)), y1 = Math.Min(fy + fh, (int)MathF.Ceiling(_state.ClipY1));
-        int layer = NewLayer(x0, y0, Math.Max(1, x1 - x0), Math.Max(1, y1 - y0));
-        ref var l = ref All<GpuLayer>(Layers)[layer - 1];
+        Flush();
+        IssueClear();
+        ref var l = ref Layers.Push<GpuLayer>(1)[0];
+        (l.X, l.Y, l.W, l.H) = (x0, y0, Math.Max(1, x1 - x0), Math.Max(1, y1 - y0));
         (l.Alpha, l.Mode, l.HasMatrix, l.MatrixStart) = (alpha, mode, matrix >= 0, Math.Max(matrix, 0));
-        _state.Layer = layer;
+        (l.Opened, l.FirstCommand) = (_givenBack, CountOf<GpuCommand>(Commands));
+        _state.Layer = CountOf<GpuLayer>(Layers);
         Target();
         Command(GpuCommandKind.Clear).Color = default;   // the whole layer, transparent
+    }
+
+    // A group's rect, now that what it holds is written: the bounds of what
+    // its commands drew into it (their batches' bounds, which hold each
+    // draw's antialiasing and blur reach, and the rects they filled with a
+    // colour), in whole pixels, inside the rect it stood for while open.
+    // Outside them the layer is transparent, which its composite leaves as
+    // it was, unless the group's mode or matrix makes something of
+    // transparent: Src replaces what is under it, and a matrix that adds
+    // alpha makes it visible; those keep the open rect. The commands that
+    // named the open rect are moved to the new one, and the layer takes a
+    // target of its size that no layer used while it was open.
+    private void Fit(int layer)
+    {
+        ref var l = ref All<GpuLayer>(Layers)[layer - 1];
+        var commands = All<GpuCommand>(Commands)[l.FirstCommand..];
+        int x0 = l.X, y0 = l.Y, x1 = l.X + l.W, y1 = l.Y + l.H;
+        bool fromTransparent = l.Mode == BlendMode.Src || (l.HasMatrix && _list.Floats[l.MatrixStart + 19] > 0f);
+        if (!fromTransparent)
+        {
+            // ---- the bounds of what is drawn into it ----
+            float bx0 = float.MaxValue, by0 = float.MaxValue, bx1 = float.MinValue, by1 = float.MinValue;
+            var batches = All<GpuBatch>(Batches);
+            int into = 0;
+            foreach (ref readonly var c in commands)
+            {
+                if (c.Kind == GpuCommandKind.Target) { into = c.Layer; continue; }
+                if (into != layer) continue;
+                if (c.Kind == GpuCommandKind.Draw)
+                    foreach (ref readonly var b in batches.Slice(c.First, c.Count)) Union(b.X0, b.Y0, b.X1, b.Y1);
+                else if (c.Kind == GpuCommandKind.Clear && c.Color.A != 0)
+                {
+                    if (c.W == 0) Union(x0, y0, x1, y1);
+                    else Union(x0 + c.X, y0 + c.Y, x0 + c.X + c.W, y0 + c.Y + c.H);
+                }
+                else if (c.Kind == GpuCommandKind.Copy) Union(x0 + c.ToX, y0 + c.ToY, x0 + c.ToX + c.W, y0 + c.ToY + c.H);
+            }
+            (bx0, by0, bx1, by1) = (MathF.Max(bx0, x0), MathF.Max(by0, y0), MathF.Min(bx1, x1), MathF.Min(by1, y1));
+            // Nothing drawn into it: a pixel of transparent at its corner.
+            (x0, y0, x1, y1) = bx1 > bx0 && by1 > by0
+                ? ((int)MathF.Floor(bx0), (int)MathF.Floor(by0), (int)MathF.Ceiling(bx1), (int)MathF.Ceiling(by1))
+                : (x0, y0, x0 + 1, y0 + 1);
+
+            void Union(float ux0, float uy0, float ux1, float uy1)
+            {
+                (bx0, by0) = (MathF.Min(bx0, ux0), MathF.Min(by0, uy0));
+                (bx1, by1) = (MathF.Max(bx1, ux1), MathF.Max(by1, uy1));
+            }
+        }
+
+        // ---- the commands that named the open rect ----
+        int dx = x0 - l.X, dy = y0 - l.Y;
+        if (dx != 0 || dy != 0 || x1 - x0 != l.W || y1 - y0 != l.H)
+        {
+            int into = 0;
+            foreach (ref var c in commands)
+            {
+                if (c.Kind == GpuCommandKind.Target)
+                {
+                    into = c.Layer;
+                    if (into == layer) (c.X, c.Y, c.W, c.H) = (x0, y0, x1 - x0, y1 - y0);
+                }
+                else if (c.Kind == GpuCommandKind.Clear && into == layer && c.W > 0) (c.X, c.Y) = (c.X - dx, c.Y - dy);
+                else if (c.Kind == GpuCommandKind.Copy)
+                {
+                    if (c.Layer == layer) (c.X, c.Y) = (c.X - dx, c.Y - dy);
+                    if (into == layer) (c.ToX, c.ToY) = (c.ToX - dx, c.ToY - dy);
+                }
+            }
+        }
+        (l.X, l.Y, l.W, l.H) = (x0, y0, x1 - x0, y1 - y0);
+        l.Target = TakeTarget(l.W, l.H, l.Opened);
     }
 
     // Draws what the layer holds into the target below it, through the clip
@@ -95,6 +177,7 @@ internal sealed unsafe partial class GpuFrame
     {
         Flush();
         IssueClear();
+        Fit(layer);
         var l = All<GpuLayer>(Layers)[layer - 1];
         int under = 0;
         if (Replaces(l.Mode))
