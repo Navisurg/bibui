@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using Bibui.Gl;
+using Bibui.Platform.Wayland;
 using static Bibui.Gl.GlFunctions;
 
 /// <summary>

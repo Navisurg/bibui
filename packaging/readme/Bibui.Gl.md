@@ -15,10 +15,6 @@ Bibui's GL layer: everything bibui does with OpenGL, in one package.
 - **`GlTextures`**, the GL texture calls a renderer on that context makes its
   textures with, and **`GlCpuFramebuffer`**, CPU memory a CPU renderer draws
   into, shown on the framebuffer as one texture.
-- **`EglContext`**, an EGL display, config and context (desktop OpenGL 3.3
-  core, or OpenGL ES 3.0 with an sRGB window surface: `GlContextKind`), which
-  a platform's window presents with and a test draws with when it has no
-  window.
 
 ```csharp
 using var window = WaylandWindow.Open(new PlatformWindowOptions("My app", 960, 640),
@@ -41,10 +37,10 @@ other than SrcOver composite as SrcOver, and a colour matrix that is not an
 opacity draws its group without it. Most apps take it through
 `Bibui.App.WaylandGl`.
 
-It has its own GL and EGL bindings, written from Khronos' `GL/glcorearb.h`,
-`GLES3/gl3.h` and `EGL/egl.h` for only the functions bibui calls, and loads
-GL's through the loader the platform gives (`eglGetProcAddress`,
-`glfwGetProcAddress`). It needs a GL context of OpenGL ES 3.0 (or desktop
+It has its own GL bindings, written from Khronos' `GL/glcorearb.h` and
+`GLES3/gl3.h` for only the functions bibui calls, and loads them through the
+loader of the context the platform made current (`eglGetProcAddress`,
+`glfwGetProcAddress`): it knows no EGL, WGL or GLFW. It needs a GL context of OpenGL ES 3.0 (or desktop
 OpenGL 3.3 core) at run time. No window and no third-party package of its own.
 
 Part of bibui, a code-first native UI library for .NET:

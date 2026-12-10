@@ -1,39 +1,18 @@
 using System.Runtime.InteropServices;
 using System.Text;
-using static Bibui.Gl.Egl;
+using Bibui.Gl;
+using static Bibui.Platform.Wayland.Egl;
 
-namespace Bibui.Gl;
-
-/// <summary>
-/// Which GL a context is, and how its window surface stores colour: what a
-/// platform makes (<see cref="EglContext.Open"/>) and tells the renderer on it
-/// through <see cref="GlTarget.Kind"/>. The zero kind is the context every
-/// host has made so far.
-/// </summary>
-public enum GlContextKind : byte
-{
-    /// <summary>
-    /// Desktop OpenGL 3.3 core, its window surface linear: bytes written are
-    /// the bytes shown. What a renderer that draws on the CPU shows its frame on
-    /// (<see cref="GlCpuFramebuffer"/>), and what Skia draws on.
-    /// </summary>
-    DesktopGl33,
-
-    /// <summary>
-    /// OpenGL ES 3.0 and GLSL ES 3.00, its window surface sRGB
-    /// (<c>EGL_GL_COLORSPACE_SRGB</c>), with an 8-bit stencil: the GPU decodes
-    /// what it reads and encodes what it writes, so blending is in linear
-    /// light. What the GL renderer draws on (#144, sections 8 and 11).
-    /// </summary>
-    Gles30Srgb,
-}
+namespace Bibui.Platform.Wayland;
 
 /// <summary>
 /// An EGL display, a config and a context on it: what a window presents with,
 /// and what a test draws with when it has no window (a surfaceless display).
-/// The generic part of EGL, shared by every caller; a platform adds its own
-/// native window (Wayland's <c>wl_egl_window</c>) and the window surface on it
-/// (<see cref="WindowSurface"/>).
+/// The Wayland platform's EGL layer (#164): the generic part of EGL, beside
+/// the window's own (<see cref="EglWindow"/>: the <c>wl_egl_window</c> and the
+/// window surface on it, <see cref="WindowSurface"/>). The GL layer never sees
+/// it: it is handed the context's loader (<see cref="Loader"/>) through a
+/// <see cref="GlTarget"/>, and draws on whatever context is current.
 ///
 /// <para><b>Who owns it.</b> Whoever <see cref="Open"/>s it, on one thread:
 /// that thread makes it current, swaps its surfaces and <see cref="Destroy"/>s
@@ -78,7 +57,7 @@ public unsafe struct EglContext
 
     /// <summary>
     /// The address of libEGL's <c>eglGetProcAddress</c>: the loader a
-    /// <see cref="GlTarget"/> hands bibui-gl (and Skia), as a native function.
+    /// <see cref="GlTarget"/> hands bibui-gl, as a native function.
     /// 0 when libEGL does not load.
     /// </summary>
     public static nint Loader() =>

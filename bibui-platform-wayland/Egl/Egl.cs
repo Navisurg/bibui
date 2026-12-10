@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace Bibui.Gl;
+namespace Bibui.Platform.Wayland;
 
 // libEGL: the EGL functions and constants bibui uses, written by hand, one
 // line each. The signatures are Khronos' EGL/egl.h, and the platform constants
@@ -9,7 +9,9 @@ namespace Bibui.Gl;
 // EGLBoolean, EGLenum → uint; EGLint → int; EGLAttrib and the handles
 // (EGLDisplay, EGLConfig, EGLContext, EGLSurface) → nint; const char* → byte*.
 // Every function is core EGL 1.5, exported by libEGL. Internal: EglContext is
-// the safe face of it, and the platforms reach EGL through that.
+// the safe face of it, and the window (EglWindow) reaches EGL through that.
+// The Wayland platform's EGL layer (#164): the only user of EGL, so it lives
+// here; the GL layer (bibui-gl) knows only the loader EGL hands it.
 internal static unsafe class Egl
 {
     public const string Library = "libEGL.so.1";

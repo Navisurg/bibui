@@ -34,3 +34,27 @@ public sealed class GlTarget
     /// </summary>
     public GlContextKind Kind;
 }
+
+/// <summary>
+/// Which GL a context is, and how its window surface stores colour: what a
+/// platform makes (the Wayland platform's <c>EglContext.Open</c>) and tells
+/// the renderer on it through <see cref="GlTarget.Kind"/>. The zero kind is the context every
+/// host has made so far.
+/// </summary>
+public enum GlContextKind : byte
+{
+    /// <summary>
+    /// Desktop OpenGL 3.3 core, its window surface linear: bytes written are
+    /// the bytes shown. What a renderer that draws on the CPU shows its frame on
+    /// (<see cref="GlCpuFramebuffer"/>), and what Skia draws on.
+    /// </summary>
+    DesktopGl33,
+
+    /// <summary>
+    /// OpenGL ES 3.0 and GLSL ES 3.00, its window surface sRGB
+    /// (<c>EGL_GL_COLORSPACE_SRGB</c>), with an 8-bit stencil: the GPU decodes
+    /// what it reads and encodes what it writes, so blending is in linear
+    /// light. What the GL renderer draws on (#144, sections 8 and 11).
+    /// </summary>
+    Gles30Srgb,
+}

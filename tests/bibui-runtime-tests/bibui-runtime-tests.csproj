@@ -22,7 +22,7 @@
          draw and that drive WindowInput the way a window does. -->
     <ProjectReference Include="../../bibui-raster-managed/backend/Bibui.Raster.Managed.Backend.csproj" />
     <ProjectReference Include="../../bibui-platform-wayland/bibui-platform-wayland.csproj" />
-    <!-- The GL renderer, drawn with no window on a surfaceless EGL context (GlHarness). -->
+    <!-- The GL renderer, drawn with no window on a surfaceless EGL context: the Wayland platform's EGL layer (GlHarness). -->
     <ProjectReference Include="../../bibui-gl/bibui-gl.csproj" />
     <!-- The sample's own build (BibuiApp.App), which the full-app tests drive headless. -->
     <ProjectReference Include="../../samples/bibui-app/bibui-app.csproj" />

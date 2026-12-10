@@ -277,7 +277,7 @@ itself, so it has two:
     size is derived from the two. The outputs are on one list, and the scale
     and refresh rate are derived from those the surface is on.
   - The window presents through EGL (`EglWindow`): one struct of the
-    window's, holding an `EglContext` (`bibui-gl`'s: the EGL display on its
+    window's, holding an `EglContext` (the platform's EGL layer: the EGL display on its
     connection, a config and a context, desktop GL 3.3 core or OpenGL ES 3.0
     as `WaylandHostOptions.Gl` asks) and a window surface on a
     `wl_egl_window` at the framebuffer's size, sRGB with ES. It is made once
@@ -331,8 +331,11 @@ itself, so it has two:
 
   Each of those transformations is tested on data, without a compositor, in
   `tests/wayland-tests`. The EGL and GL bindings are exercised there on a
-  surfaceless EGL display, with no window; the generic part of EGL is
-  `bibui-gl`'s `EglContext`, which the GL renderer's tests draw on too.
+  surfaceless EGL display, with no window. EGL is this platform's own layer
+  (`Egl/`: the bindings, `EglContext` and `EglWindow`), since nothing else
+  uses it (#164); the GL layer is handed only its loader, through the
+  `GlTarget`. The GL renderer's pixel tests draw on a surfaceless
+  `EglContext` too.
 
 #### What crosses its boundaries
 

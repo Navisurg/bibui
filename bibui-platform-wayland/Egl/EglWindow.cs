@@ -20,7 +20,7 @@ internal static partial class WaylandEglNative
 
 /// <summary>
 /// The window's EGL: an <see cref="EglContext"/> on the compositor's
-/// connection (bibui-gl's: the display, config and context, desktop GL 3.3
+/// connection (this platform's EGL layer: the display, config and context, desktop GL 3.3
 /// core or OpenGL ES 3.0 as the window was asked), and a window surface on a
 /// <c>wl_egl_window</c> on the window's <c>wl_surface</c>, sRGB with ES. What
 /// the window presents with: the driver owns the buffers and attaches and

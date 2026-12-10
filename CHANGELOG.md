@@ -98,7 +98,7 @@ All notable changes to bibui are recorded here. The format is based on
 - **`Bibui.App.WaylandGl`**: the Wayland window on OpenGL ES 3.0 with an sRGB
   surface, drawn by the GL renderer. `Bibui.App.Wayland` is unchanged. Samples
   build on it with `-p:App=WaylandGl`.
-- **`EglContext`** in `Bibui.Gl`: an EGL display, config and context (desktop
+- **`EglContext`** in `Bibui.Platform.Wayland` (its EGL layer, #164): an EGL display, config and context (desktop
   OpenGL 3.3 core, or OpenGL ES 3.0 with an sRGB window surface:
   `GlContextKind`), and a window surface on a platform's native window. The
   Wayland window's EGL is built on it, and so are the GL renderer's tests,
