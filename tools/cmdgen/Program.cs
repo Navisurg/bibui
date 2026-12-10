@@ -206,7 +206,14 @@ void Fail(SyntaxNode at, string message)
 // a role (This when none is said). Its field is named by the type, its name with Id or Key cut from its
 // end (PanelId, CaseKey: Panel, Case), and the role (PanelFrom); on the wire, panel, panel_from. A node
 // (NodeId, or a kind's id) is its handle, "#7", checked against the tree; any other type is its own JSON.
+// Or a field the app declares itself, in its own part of Context (public string CaseId { get; init; }),
+// named: [Context.DependsOn(nameof(Context.CaseId))]; its type is the declaration's, on the wire case_id.
 // The Context is every field some command declares, each once, in the order first declared.
+var declaredFields = new Dictionary<string, string>();   // the app's own fields of Context: name → type
+foreach (var record in roots.SelectMany(r => r.DescendantNodes().OfType<RecordDeclarationSyntax>()))
+    if (record.Identifier.Text == "Context" && record.Modifiers.Any(m => m.Text == "partial"))
+        foreach (var property in record.Members.OfType<PropertyDeclarationSyntax>())
+            declaredFields[property.Identifier.Text] = property.Type.ToString();
 var contextFields = new List<(string Field, string Wire, string Type, string? Kind, bool Node)>();
 var dependsOn = new Dictionary<RecordDeclarationSyntax, List<(string Field, string Wire, string Type, string? Kind, bool Node)>>();
 foreach (var (set, _, commands) in sets)
@@ -216,8 +223,25 @@ foreach (var (set, _, commands) in sets)
         foreach (var a in c.AttributeLists.SelectMany(l => l.Attributes).Where(a => IsNamed(a, "DependsOn")))
         {
             var type = a.Name.DescendantNodesAndSelf().OfType<GenericNameSyntax>().FirstOrDefault()?.TypeArgumentList.Arguments.FirstOrDefault()?.ToString();
+            if (type is null)
+            {
+                // a field of the app's own, named: nameof(Context.CaseId), or "CaseId"
+                var said = a.ArgumentList?.Arguments.FirstOrDefault()?.Expression;
+                var name = said switch
+                {
+                    InvocationExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.Text: "nameof" } } call => LastName(call.ArgumentList.Arguments[0].Expression.ToString()),
+                    LiteralExpressionSyntax literal => literal.Token.ValueText,
+                    _ => null,
+                };
+                if (name is null) { Fail(a, $"{set}.{c.Identifier.Text}: DependsOn says what it reads by a type argument ([Context.DependsOn<PanelId>]) or a field of Context ([Context.DependsOn(nameof(Context.CaseId))])."); continue; }
+                if (!declaredFields.TryGetValue(name, out var declared)) { Fail(a, $"{set}.{c.Identifier.Text}: {name} is no field of Context: declare it in the app's part of Context (public string {name} {{ get; init; }})."); continue; }
+                var own = (name, Snake(name), declared, (string?)null, declared == "NodeId");
+                if (fields.Any(x => x.Field == name)) { Fail(a, $"{set}.{c.Identifier.Text} depends on {name} twice."); continue; }
+                fields.Add(own);
+                if (contextFields.FindIndex(x => x.Field == name) < 0) contextFields.Add(own);
+                continue;
+            }
             var role = a.ArgumentList?.Arguments.FirstOrDefault()?.Expression.ToString() is { } r ? r[(r.LastIndexOf('.') + 1)..] : "This";
-            if (type is null) { Fail(a, $"{set}.{c.Identifier.Text}: DependsOn says what it reads by a type argument: [Context.DependsOn<PanelId>]."); continue; }
             if (role is not ("This" or "From" or "To")) { Fail(a, $"{set}.{c.Identifier.Text}: {role} is no Role: This, From or To."); continue; }
             string? kind = KindIds.Of.TryGetValue(type, out var id) ? id.Kind : null;
             bool node = kind is not null || type == "NodeId";
@@ -422,7 +446,8 @@ if (sets.Count > 0)
             public global::Bibui.Commands.NodeId View { get; init; }
         """);
     foreach (var f in contextFields)
-        code.AppendLine($"    public {f.Type} {f.Field} {{ get; init; }}");
+        if (!declaredFields.ContainsKey(f.Field))   // the app's own are declared in its part
+            code.AppendLine($"    public {f.Type} {f.Field} {{ get; init; }}");
     code.AppendLine("""
 
             /// <summary>What a command reads from the context: a <typeparamref name="T"/> in <paramref name="role"/>, its field named by the type (PanelId: Panel, PanelFrom; CaseKey: Case).</summary>
@@ -430,6 +455,13 @@ if (sets.Count > 0)
             public sealed class DependsOnAttribute<T>(global::Bibui.Commands.Role role = global::Bibui.Commands.Role.This) : global::System.Attribute
             {
                 public global::Bibui.Commands.Role Role { get; } = role;
+            }
+
+            /// <summary>What a command reads from the context: a field the app declares in its own part of Context, by name (nameof(Context.CaseId)); on the wire, case_id.</summary>
+            [global::System.AttributeUsage(global::System.AttributeTargets.Class, AllowMultiple = true)]
+            public sealed class DependsOnAttribute(string field) : global::System.Attribute
+            {
+                public string Field { get; } = field;
             }
 
             /// <summary>Its functions, for library code that knows a field only by its wire name: the model's, a test port's.</summary>
