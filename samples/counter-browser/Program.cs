@@ -1,3 +1,5 @@
+// The managed renderer is named here on purpose: the browser host has no GL renderer yet; it draws through the obsolete managed renderer (#164).
+#pragma warning disable CS0618
 // The counter in the browser: the same build as samples/counter, on a
 // <canvas> (wwwroot/index.html) through Bibui.Platform.Browser, drawn by the
 // managed rasterizer. The browser owns the loop, so the frame's body is handed

@@ -1,3 +1,5 @@
+// The managed renderer is named here on purpose: the smoke test draws through the managed renderer, obsolete (#164), while it exists.
+#pragma warning disable CS0618
 // wayland-hello: a bibui app on the raw Wayland host.
 //
 //   dotnet run --project tests/wayland-hello -c Release            # animates: a frame per compositor callback

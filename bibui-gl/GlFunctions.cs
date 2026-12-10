@@ -12,6 +12,15 @@ namespace Bibui.Gl;
 /// </summary>
 public unsafe struct GlFunctions
 {
+    /// <summary>
+    /// True when the context is OpenGL ES (its <c>GL_VERSION</c> begins
+    /// "OpenGL ES"), false for desktop GL: asked of GL once, when the table is
+    /// loaded (<see cref="FromTarget"/>), since a platform tells nothing of
+    /// the context it made (#164). The GL renderer's shaders take their
+    /// version line from it; BGRA textures are stored by it.
+    /// </summary>
+    public bool Es;
+
     // Written by hand, one line each. The signatures are the PFNGL…PROC typedefs,
     // and the constants the #defines, of Khronos' GL/glcorearb.h from
     // KhronosGroup/OpenGL-Registry at commit
@@ -19,8 +28,10 @@ public unsafe struct GlFunctions
     // commit has every one below with the same name, signature and value. The C
     // types map as: GLenum, GLuint, GLbitfield → uint; GLint, GLsizei → int;
     // GLsizeiptr, GLintptr → nint; GLboolean → byte; GLfloat → float;
-    // const void* → void*. GL 3.3 core and GLES 3.0 both, and BGRA uploads,
-    // which only desktop GL takes (GlTextures; the GL renderer swizzles instead).
+    // const void* → void*. GL 3.3 core and GLES 3.0 both, and BGRA uploads:
+    // desktop GL's GL_BGRA, which is also GLES' GL_BGRA_EXT
+    // (EXT_texture_format_BGRA8888) by the same value (GlTextures; the GL
+    // renderer swizzles instead).
 
     public const uint GL_TEXTURE_2D = 0x0DE1;
     public const uint GL_TEXTURE_MIN_FILTER = 0x2801;
@@ -33,7 +44,6 @@ public unsafe struct GlFunctions
     public const uint GL_R8 = 0x8229;
     public const uint GL_RG8 = 0x822B;
     public const uint GL_RGBA8 = 0x8058;
-    public const uint GL_SRGB8_ALPHA8 = 0x8C43;
     public const uint GL_RGBA32F = 0x8814;
     public const uint GL_RED = 0x1903;
     public const uint GL_RG = 0x8227;
@@ -63,7 +73,6 @@ public unsafe struct GlFunctions
     public const uint GL_STENCIL_TEST = 0x0B90;
     public const uint GL_SCISSOR_TEST = 0x0C11;
     public const uint GL_CULL_FACE = 0x0B44;
-    public const uint GL_FRAMEBUFFER_SRGB = 0x8DB9;
     public const uint GL_ONE = 1;
     public const uint GL_ONE_MINUS_SRC_ALPHA = 0x0303;
     public const uint GL_ZERO = 0;
@@ -85,6 +94,7 @@ public unsafe struct GlFunctions
     public const uint GL_UNIFORM_BUFFER = 0x8A11;
     public const uint GL_MAX_UNIFORM_BLOCK_SIZE = 0x8A30;
     public const uint GL_INVALID_INDEX = 0xFFFFFFFF;
+    public const uint GL_VERSION = 0x1F02;
     public const uint GL_TRIANGLES = 0x0004;
     public const uint GL_DYNAMIC_DRAW = 0x88E8;
     public const uint GL_COPY_READ_BUFFER = 0x8F36;
@@ -119,6 +129,7 @@ public unsafe struct GlFunctions
     // What a renderer drawing with GL itself calls besides (the GL renderer):
     // state, programs, buffers, vertex arrays, samplers and instanced draws.
     internal delegate* unmanaged<uint> glGetError;                                                       // (void)
+    internal delegate* unmanaged<uint, byte*> glGetString;                                               // (GLenum name)
     internal delegate* unmanaged<uint, int*, void> glGetIntegerv;                                        // (GLenum pname, GLint *data)
     internal delegate* unmanaged<int, int, int, int, void> glViewport;                                   // (GLint x, GLint y, GLsizei width, GLsizei height)
     internal delegate* unmanaged<int, int, int, int, void> glScissor;                                    // (GLint x, GLint y, GLsizei width, GLsizei height)
@@ -208,6 +219,7 @@ public unsafe struct GlFunctions
         f.glFramebufferTexture2D = (delegate* unmanaged<uint, uint, uint, uint, int, void>)Need(load, "glFramebufferTexture2D\0"u8, ref missing);
         f.glBlitFramebuffer = (delegate* unmanaged<int, int, int, int, int, int, int, int, uint, uint, void>)Need(load, "glBlitFramebuffer\0"u8, ref missing);
         f.glGetError = (delegate* unmanaged<uint>)Need(load, "glGetError\0"u8, ref missing);
+        f.glGetString = (delegate* unmanaged<uint, byte*>)Need(load, "glGetString\0"u8, ref missing);
         f.glGetIntegerv = (delegate* unmanaged<uint, int*, void>)Need(load, "glGetIntegerv\0"u8, ref missing);
         f.glViewport = (delegate* unmanaged<int, int, int, int, void>)Need(load, "glViewport\0"u8, ref missing);
         f.glScissor = (delegate* unmanaged<int, int, int, int, void>)Need(load, "glScissor\0"u8, ref missing);
@@ -268,8 +280,18 @@ public unsafe struct GlFunctions
         f.glFramebufferRenderbuffer = (delegate* unmanaged<uint, uint, uint, uint, void>)Need(load, "glFramebufferRenderbuffer\0"u8, ref missing);
         f.glCopyBufferSubData = (delegate* unmanaged<uint, uint, nint, nint, nint, void>)Need(load, "glCopyBufferSubData\0"u8, ref missing);
         if (missing.Length > 0) throw new InvalidOperationException($"The GL context has no {missing}.");
+        f.Es = EsFromVersion(Utf8(f.glGetString(GL_VERSION)));
         return f;
     }
+
+    /// <summary>
+    /// Whether a <c>GL_VERSION</c> string names OpenGL ES: GLES answers
+    /// "OpenGL ES 3.0 …", desktop GL "3.3 …" (or "4.6 (Core Profile) …").
+    /// </summary>
+    public static bool EsFromVersion(ReadOnlySpan<byte> version) => version.StartsWith("OpenGL ES"u8);
+
+    // A string GL returns, as its bytes; empty for null (no context current).
+    private static ReadOnlySpan<byte> Utf8(byte* s) => s == null ? default : System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpanFromNullTerminated(s);
 
     // A function's address from the loader, by its NUL-terminated name; the
     // first name the loader has no address for is kept in missing.

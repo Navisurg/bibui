@@ -133,3 +133,52 @@ public static class PixelMath
         return (int)(cov * 255f + 0.5f);
     }
 }
+
+/// <summary>
+/// The sRGB transfer as two tables, for blending in linear light on the CPU
+/// (#144's text policy): what an sRGB framebuffer does on the GPU, decoding
+/// what it reads and encoding what it writes. Linear values are 12 bits
+/// (0..4095), enough that every 8-bit value survives a round trip.
+///
+/// <para>Static, immutable and built once: safe from any thread.</para>
+/// </summary>
+internal static class Srgb
+{
+    /// <summary>The most a linear value is.</summary>
+    public const int LinearMax = 4095;
+
+    /// <summary>An 8-bit sRGB value's linear light, 0..<see cref="LinearMax"/>.</summary>
+    public static readonly ushort[] ToLinear = BuildToLinear();
+
+    /// <summary>
+    /// A blend's linear light as 8-bit sRGB, rounded, indexed as a blend comes
+    /// out without dividing: entry <c>i</c> is the linear value
+    /// <c>i · 256 / 255</c>, so a sum of linear values weighted by coverages
+    /// out of 255 is looked up at <c>(sum + 128) &gt;&gt; 8</c>.
+    /// </summary>
+    public static readonly byte[] FromLinear = BuildFromLinear();
+
+    private static ushort[] BuildToLinear()
+    {
+        var t = new ushort[256];
+        for (int i = 0; i < 256; i++)
+        {
+            double c = i / 255.0;
+            double l = c <= 0.04045 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4);
+            t[i] = (ushort)Math.Round(l * LinearMax);
+        }
+        return t;
+    }
+
+    private static byte[] BuildFromLinear()
+    {
+        var t = new byte[LinearMax + 1];
+        for (int i = 0; i <= LinearMax; i++)
+        {
+            double l = Math.Min(1.0, i * 256.0 / 255.0 / LinearMax);
+            double c = l <= 0.0031308 ? l * 12.92 : 1.055 * Math.Pow(l, 1 / 2.4) - 0.055;
+            t[i] = (byte)Math.Round(c * 255);
+        }
+        return t;
+    }
+}

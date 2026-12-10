@@ -3,7 +3,6 @@ using Bibui.Core;
 using Bibui.Core.Draw;
 using Bibui.Core.Runtime;
 using Bibui.Gl;
-using Bibui.Raster.Gl;
 using Bibui.Stdlib;
 using Bibui.Text;
 using Bibui.Text.FreeType;
@@ -11,11 +10,13 @@ using Size = Bibui.Core.Size;
 
 /// <summary>
 /// The GL renderer (#144, section 13), drawn with no window: a surfaceless EGL
-/// display, an OpenGL ES 3.0 context and an sRGB framebuffer of the test's own
+/// display, an OpenGL ES 3.0 context and a framebuffer of the test's own
 /// (<see cref="GlHarness"/>), read back. Each hard case is checked by what it
-/// should show, never against another renderer: coverage is read back in
-/// linear light, where the renderer blends. Then the atlas's generations, its
-/// behaviour when full, allocation, and the ownership of its GL objects.
+/// should show, never against another renderer: coverage is read back in sRGB
+/// values, where the renderer blends (text alone in linear light). Then the
+/// atlas's pixels kept, dropped and full, allocation, and the ownership of its
+/// GL objects. What the frame's GPU work is, as data, is
+/// <see cref="GpuFrameTests"/>'s, with no context.
 /// Where this machine has no EGL with OpenGL ES 3, each says so and checks
 /// nothing (CI has Mesa's software rasterizer).
 /// </summary>
@@ -303,17 +304,72 @@ static partial class GlRendererTests
             Check(r.GlError() == 0, "no GL error");
         });
 
-        run("GL renderer: on a desktop GL 3.3 core context the same source compiles (its version line swapped) and blends in linear light", () =>
+        run("GL renderer: alpha and a fade blend in sRGB values; text blends in linear light, on dark and on light", () =>
         {
-            using var h = GlHarness.Open(32, 32, GlContextKind.DesktopGl33);
-            if (h is null) { Console.WriteLine("         (no EGL with desktop OpenGL on this machine: not run)"); return; }
+            using var h = Open(64, 64);
+            if (h is null) return;
             using var r = new GlRenderer(h.Target);
-            var list = Cleared(Rgba.Black);
-            Rect(list, new RectF(4.5f, 4, 28, 28), PaintSpec.Fill(Rgba.White));
-            r.Draw(list);
-            var px = h.Read();
-            Check(Is(px, 32, 10, 10, 255, 255, 255) && Math.Abs(Coverage(px, 32, 4, 10) - 0.5) < 0.01, "a rect, its half-covered column half white in linear light");
+
+            // A 50% black scrim over white is half of white in sRGB values (188 in linear light).
+            var scrim = Cleared(Rgba.White);
+            Rect(scrim, new RectF(0, 0, 64, 64), PaintSpec.Fill(new Rgba(0, 0, 0, 128)));
+            r.Draw(scrim);
+            Check(Near(h.Read(), 64, 32, 32, 127, 127, 127, 1), "a 50% black scrim over white: 127");
+
+            // A black-to-transparent fade over white: unpremultiplied in sRGB values, so its middle is 128.
+            var fade = Cleared(Rgba.White);
+            ref var op = ref Rect(fade, new RectF(0, 0, 64, 16), default);
+            fade.SetPaint(ref op, new RasterPaint(new PaintSpec { Color = Rgba.Black, IsAntialias = true })
+            {
+                Shader = RasterShader.Linear(new Vector2(0, 0), new Vector2(64, 0), [new Rgba(0, 0, 0, 255), new Rgba(0, 0, 0, 0)], []),
+            });
+            r.Draw(fade);
+            var fp = h.Read();
+            Check(Near(fp, 64, 0, 8, 0, 0, 0, 3) && Near(fp, 64, 63, 8, 255, 255, 255, 3) && Near(fp, 64, 32, 8, 128, 128, 128, 4),
+                $"the fade: black, then {fp[(8 * 64 + 32) * 4]} in the middle, then white");
+
+            // Text: the sRGB pixels, read in linear light, are the glyph's coverage blended linearly.
+            using var fonts = new Fonts();
+            var face = TextLayer.FaceBuiltIn(fonts, 400);
+            var o = TextLayer.GlyphFromStrike(fonts, face.Strike(30f).Node!, (ushort)face.FreeType.GlyphIndex('O'), 0, TextAntialias.Grayscale, TextLayer.HintingFromScale(1f));
+            var box = TextLayer.GlyphBoxOf(fonts, o);
+            var raster = new byte[box.Width * box.Height];
+            Check(TextLayer.GlyphRasterInto(fonts, o, raster, box.Width), "the O rasterised by the test");
+            int x0 = 20 + box.Left, y0 = 40 - box.Top;
+            foreach (var (ink, ground) in ((Rgba, Rgba)[])[(Rgba.Black, Rgba.White), (Rgba.White, Rgba.Black)])
+            {
+                var list = new DrawList { Fonts = fonts };
+                list.Push(DrawOpKind.Clear).Color = ground;
+                var entries = list.GlyphsReserve(1, out int start);
+                entries[0] = new GlyphEntry { Glyph = o, Position = new Vector2(20.3f, 40f), Color = ink };
+                list.GlyphsCommit(start, 1);
+                r.Draw(list);
+                var px = h.Read();
+                double worst = 0;
+                int partial = 0;
+                for (int y = 0; y < box.Height; y++)
+                    for (int x = 0; x < box.Width; x++)
+                    {
+                        double a = raster[y * box.Width + x] / 255.0;
+                        double want = ink.R == 0 ? 1 - a : a;
+                        double got = GlHarness.Linear(px[((y0 + y) * 64 + x0 + x) * 4]);
+                        worst = Math.Max(worst, Math.Abs(got - want));
+                        if (a > 0.1 && a < 0.9) partial++;
+                    }
+                Check(partial > 20 && worst <= 0.02, $"{(ink.R == 0 ? "dark on light" : "light on dark")}: off a linear blend by {worst:0.0000} at most, over {partial} partial pixels");
+            }
             Check(r.GlError() == 0, "no GL error");
+        });
+
+        run("GL renderer: the shaders' version line is derived from what GL answers: GLES 3.00 on an ES context, 3.30 core on desktop GL", () =>
+        {
+            Check(GlFunctions.EsFromVersion("OpenGL ES 3.2 Mesa 26.2.5"u8) && GlFunctions.EsFromVersion("OpenGL ES 3.0"u8), "GLES answers \"OpenGL ES …\"");
+            Check(!GlFunctions.EsFromVersion("4.6 (Core Profile) Mesa 26.2.5"u8) && !GlFunctions.EsFromVersion("3.3.0 NVIDIA 550.0"u8) && !GlFunctions.EsFromVersion(""u8),
+                "desktop GL answers its number first; no answer is not ES");
+            Check(GlShaders.VersionFor(es: true) == "#version 300 es\n" && GlShaders.VersionFor(es: false) == "#version 330 core\n", "the two lines");
+            using var h = Open(8, 8);
+            if (h is null) return;
+            Check(h.Gl.Es, "the Wayland platform's EGL makes an ES context, and the table says so");
         });
 
         // ── A resize while drawing ───────────────────────────────────────────
@@ -370,94 +426,6 @@ static partial class GlRendererTests
                 if (i == 11) Check(a.Distinct().Count() > 4, "text was drawn");
             }
             Check(dropped._atlas.Misses > 4 * kept._atlas.Misses, $"the dropped atlas rasterised every frame ({dropped._atlas.Misses} against {kept._atlas.Misses})");
-        });
-
-        run("GL atlas: an entry naming a node freed and reused misses and is derived again; its old ref draws nothing, never the old cell", () =>
-        {
-            using var h = Open(48, 48);
-            if (h is null) return;
-            using var fonts = new Fonts();
-            using var r = new GlRenderer(h.Target);
-            var face = TextLayer.FaceBuiltIn(fonts, 400);
-            var o = TextLayer.GlyphFromStrike(fonts, face.Strike(30f).Node, (ushort)face.FreeType.GlyphIndex('O'), 0, TextAntialias.Grayscale);
-            var oldList = ListOf(fonts, o);
-            r.Draw(oldList);
-            Check(r._atlas.Misses == 1 && r._atlas.Entries[o.Node].Gen == o.Gen, "the O rasterised into a cell for its generation");
-            var withO = h.Read();
-
-            for (ulong k = 0; k <= TextEngine.KeepGlyphFrames; k++) TextLayer.FontsEndFrame(fonts);
-            var i = TextLayer.GlyphFromStrike(fonts, face.Strike(30f).Node, (ushort)face.FreeType.GlyphIndex('i'), 0, TextAntialias.Grayscale);
-            Check(i == new GlyphRef(o.Node, o.Gen + 1), "the O's node, freed, now holds an i");
-
-            long stale = r._atlas.Stale;
-            r.Draw(oldList);
-            Check(r._atlas.Stale == stale + 1 && r._atlas.Misses == 1, "the old list's entry is stale: not drawn, nothing derived");
-            Check(AllAre(h.Read(), 255, 255, 255), "the old list draws only its clear, though the atlas still holds the O's cell");
-
-            r.Draw(ListOf(fonts, i));
-            Check(r._atlas.Misses == 2, "the i's entry has the O's generation: a miss");
-            CellIsRaster(h, r, fonts, i, "the cell holds the i, not the O");
-            var withI = h.Read();
-            Check(!withI.AsSpan().SequenceEqual(withO), "and an i is drawn, not the O");
-            r.Draw(ListOf(fonts, i));
-            Check(h.Read().AsSpan().SequenceEqual(withI) && r._atlas.Misses == 2, "drawn again, a hit");
-        });
-
-        run("GL atlas: 100,000 random steps of glyph nodes freed and reused never draw a wrong glyph", () =>
-        {
-            using var h = Open(64, 64);
-            if (h is null) return;
-            using var fonts = new Fonts();
-            using var r = new GlRenderer(h.Target);
-            var faces = new[] { TextLayer.FaceBuiltIn(fonts, 400), TextLayer.FaceBuiltIn(fonts, 600), fonts.Provider.Face(fonts.Engine.DefaultItalic) };
-            float[] sizes = [9f, 12.5f, 14f, 17f, 23.75f, 31f];
-            var rng = new Random(144);
-            var old = new List<GlyphRef>();
-            int checkedCells = 0, staleDrawn = 0, freedAll = 0, gpuChecked = 0;
-            for (int step = 0; step < 100_000; step++)
-            {
-                int roll = rng.Next(1000);
-                if (roll < 2)
-                {
-                    for (ulong k = 0; k <= TextEngine.KeepGlyphFrames; k++) TextLayer.FontsEndFrame(fonts);
-                    freedAll++;
-                }
-                else if (roll < 60) TextLayer.FontsEndFrame(fonts);
-
-                if (roll % 97 == 1 && old.Count > 0)
-                {
-                    // An entry kept from an earlier frame: drawn only while its node is still its glyph's.
-                    var kept = old[rng.Next(old.Count)];
-                    bool live = TextLayer.GlyphTableOf(fonts)[kept.Node].Gen == kept.Gen;
-                    long stale = r._atlas.Stale;
-                    r.Draw(ListOf(fonts, kept));
-                    if (!live)
-                    {
-                        Check(r._atlas.Stale == stale + 1, $"step {step}: a stale entry was not counted stale");
-                        if (staleDrawn % 25 == 0) Check(AllAre(h.Read(), 255, 255, 255), $"step {step}: a stale entry drew something");
-                        staleDrawn++;
-                    }
-                    continue;
-                }
-
-                var face = faces[rng.Next(faces.Length)];
-                int strike = face.Strike(sizes[rng.Next(sizes.Length)]).Node;
-                var glyph = TextLayer.GlyphFromStrike(fonts, strike, (ushort)rng.Next(1, 400), rng.Next(4),
-                    rng.Next(8) == 0 ? TextAntialias.Subpixel : TextAntialias.Grayscale);
-                r.Draw(ListOf(fonts, glyph));
-                if (TextLayer.GlyphBoxOf(fonts, glyph).Format != GlyphFormat.Empty)
-                {
-                    bool gpu = step % 1000 == 0;
-                    CellIsRaster(h, r, fonts, glyph, $"step {step}", gpu);
-                    checkedCells++;
-                    if (gpu) gpuChecked++;
-                }
-                if (old.Count < 64) old.Add(glyph);
-                else old[rng.Next(old.Count)] = glyph;
-            }
-            Check(freedAll > 100 && staleDrawn > 50 && checkedCells > 80_000 && gpuChecked > 50,
-                $"the steps freed and reused nodes often: {freedAll} times everything freed, {staleDrawn} stale entries, {checkedCells} cells checked ({gpuChecked} on the GPU)");
-            Check(r.GlError() == 0, "no GL error");
         });
 
         // ── The atlas when full ──────────────────────────────────────────────
@@ -574,55 +542,11 @@ static partial class GlRendererTests
         return ref op;
     }
 
-    // A list of one glyph entry, its pen at (20.3, 40), in black, on white.
-    static DrawList ListOf(Fonts fonts, GlyphRef glyph)
-    {
-        var list = new DrawList { Fonts = fonts };
-        list.Push(DrawOpKind.Clear).Color = Rgba.White;
-        var entries = list.GlyphsReserve(1, out int start);
-        entries[0] = new GlyphEntry { Glyph = glyph, Position = new Vector2(20.3f, 40f), Color = Rgba.Black };
-        list.GlyphsCommit(start, 1);
-        return list;
-    }
+    // A pixel's coverage of white over black: everything but text blends in sRGB values.
+    static double Coverage(byte[] rgba, int width, int x, int y) => rgba[(y * width + x) * 4] / 255.0;
 
-    // The renderer's cell for glyph holds exactly what the text layer
-    // rasterises for it now (a subpixel raster as the mean of its samples), in
-    // the CPU mirror and, when asked, in the texture on the GPU.
-    static void CellIsRaster(GlHarness h, GlRenderer r, Fonts fonts, GlyphRef glyph, string what, bool gpu = false)
-    {
-        var box = TextLayer.GlyphBoxOf(fonts, glyph);
-        if (box.Width > ShelfPacker.MaxSide || box.Height > ShelfPacker.MaxSide) return;
-        var entry = r._atlas.Entries[glyph.Node];
-        Check(entry.Gen == glyph.Gen && entry.Cell != 0 && entry.Box == box, $"{what}: the entry is the node's at its generation, with its box");
-        var cell = r._atlas.Packer.Cell(entry.Cell);
-        Check(cell.Owner == glyph.Node && cell.Width >= box.Width && cell.Height >= box.Height && (cell.X, cell.Y) == (entry.X, entry.Y),
-            $"{what}: the cell is the node's and holds its box");
-        int bytes = GlyphBox.BytesPerPixel(box.Format), row = box.Width * bytes;
-        var raster = new byte[row * box.Height];
-        Check(TextLayer.GlyphRasterInto(fonts, glyph, raster, row), $"{what}: rasterised by the test");
-        var expected = new byte[box.Width * box.Height];
-        for (int i = 0; i < expected.Length; i++)
-            expected[i] = bytes == 3 ? (byte)((raster[3 * i] + raster[3 * i + 1] + raster[3 * i + 2] + 1) / 3) : raster[i];
-        var mirror = r._atlas.Mirror.Span(r._atlas.Mirror.BytesSince(0));
-        for (int y = 0; y < box.Height; y++)
-            Check(mirror.Slice((entry.Y + y) * GlAtlas.PageSide + entry.X, box.Width).SequenceEqual(expected.AsSpan(y * box.Width, box.Width)),
-                $"{what}: row {y} of the cell is the node's raster");
-        if (!gpu) return;
-        var texels = h.ReadR8(r._atlas.Texture, entry.X, entry.Y, box.Width, box.Height);
-        Check(texels.AsSpan().SequenceEqual(expected), $"{what}: the texture on the GPU holds the same");
-    }
-
-    // A pixel's coverage of white over black, in linear light.
-    static double Coverage(byte[] rgba, int width, int x, int y) => GlHarness.Linear(rgba[(y * width + x) * 4]);
-
-    // An sRGB byte's step in linear light near v: what reading back can be off by.
-    internal static double Quantum(double v) => Math.Abs(GlHarness.Linear((byte)Math.Min(255, Encode(v) + 1)) - v);
-
-    static int Encode(double v)
-    {
-        double c = v <= 0.0031308 ? v * 12.92 : 1.055 * Math.Pow(v, 1 / 2.4) - 0.055;
-        return (int)Math.Round(c * 255);
-    }
+    // A byte's step: what reading back can be off by.
+    internal static double Quantum(double v) => 1.0 / 255;
 
     static bool AllAre(byte[] rgba, byte r, byte g, byte b)
     {

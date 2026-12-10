@@ -6,8 +6,8 @@ compositor's frame callbacks. No GLFW, no Silk.NET, no SkiaSharp. Linux only.
 
 ```csharp
 using var window = WaylandWindow.Open(new PlatformWindowOptions("My app", 960, 640),
-    new WaylandHostOptions { AppId = "my-app", Gl = GlContextKind.Gles30Srgb });
-using var renderer = new GlRenderer(window.Gl);        // Bibui.Raster.Gl
+    new WaylandHostOptions { AppId = "my-app" });
+using var renderer = new GlRenderer(window.Gl);        // Bibui.Gl
 ```
 
 Most apps take it through `Bibui.App.Wayland`, which runs the loop. Written
@@ -22,13 +22,11 @@ the output's refresh rate.
 `window.Gl` is the window's GL framebuffer (a `GlTarget`): between
 `WaylandWindow.BeginDraw` and `EndDraw` a renderer on it draws there. A
 renderer that draws on the CPU draws into a `GlCpuFramebuffer`'s memory, which
-is shown on it as one texture. `WaylandHostOptions.Gl` chooses the context:
-desktop OpenGL 3.3 core on a linear surface (the default), or OpenGL ES 3.0
-on an sRGB surface (`GlContextKind.Gles30Srgb`), which `Bibui.Raster.Gl`'s
-`GlRenderer` draws on. `WaylandWindow.IsSupported` says whether this
-session can open a window. With `Bibui.Raster.Gl` this is bibui's
+is shown on it as one texture. The context is OpenGL ES 3.0, the one kind
+the window's EGL makes, which `Bibui.Gl`'s `GlRenderer` draws on. `WaylandWindow.IsSupported` says whether this
+session can open a window. With the GL renderer (`Bibui.Gl`) this is bibui's
 Native AOT route (`Bibui.App.Wayland`). It needs `libwayland-client`, `libwayland-egl`, `libEGL`
-(EGL 1.5 with `EGL_KHR_platform_wayland`, and desktop OpenGL 3.3 or OpenGL ES 3.0, as Mesa has)
+(EGL 1.5 with `EGL_KHR_platform_wayland`, and OpenGL ES 3.0, as Mesa has)
 and `libxkbcommon` at run time.
 
 Part of bibui, a code-first native UI library for .NET:

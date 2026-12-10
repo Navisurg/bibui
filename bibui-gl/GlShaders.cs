@@ -1,4 +1,4 @@
-namespace Bibui.Raster.Gl;
+namespace Bibui.Gl;
 
 /// <summary>
 /// The rect program's source (#144, section 5): one vertex shader and one
@@ -19,11 +19,16 @@ namespace Bibui.Raster.Gl;
 /// time from the context's limit), whose row 0 is "no clip" (a rect far past
 /// any target); a transform row of 0 is the identity, read by no fetch.</para>
 ///
-/// <para><b>Colour.</b> Every colour enters as sRGB, straight alpha, and is
-/// made linear and premultiplied here (instance colours in the vertex stage,
-/// texels after filtering); the output is premultiplied linear colour times
-/// coverage, blended ONE, ONE_MINUS_SRC_ALPHA into an sRGB framebuffer, which
-/// encodes it. Glyph coverage is used as it is.</para>
+/// <para><b>Colour: linear light for text only</b> (#144's text policy, item
+/// 3; #164). Every colour enters as sRGB values, straight alpha, and is
+/// premultiplied here in sRGB values (instance colours in the vertex stage,
+/// texels after filtering); the output is premultiplied sRGB colour times
+/// coverage, blended ONE, ONE_MINUS_SRC_ALPHA into a framebuffer that stores
+/// sRGB values, so alpha, fades, gradients and layers blend in sRGB values,
+/// as browsers and Skia do. Text alone blends in linear light: a glyph's
+/// coverage is corrected from its colour's luminance (<c>textCoverage</c>) so
+/// that the sRGB blend gives what a linear blend over an opaque ground of the
+/// opposite lightness (white under dark text, black under light) gives.</para>
 /// </summary>
 internal static class GlShaders
 {
@@ -35,7 +40,8 @@ internal static class GlShaders
     public const int KindLookup = 4;    // a texture slot drawn through a table slot (TextureLookup)
     public const int KindShadow = 5;    // a rounded rect blurred by soft (a Gaussian's sigma), in closed form
     public const int KindGlyph = 6;     // a glyph stream instance: an atlas cell's coverage
-    public const int KindCell = 7;      // a coverage cell in a texture slot named in Extra's bits 16..19: a path's, or a glyph too large for the atlas
+    public const int KindCell = 7;      // a coverage cell in a texture slot (a glyph too large for the atlas)
+    public const int KindPath = 8;      // a path's coverage cell, in the texture slot named by Extra's bits 16..19, with the paint's colour or gradient
 
     public const int FlagAliased = 1;   // coverage is all or nothing, as an unantialiased paint draws
     public const int FlagLinear = 2;    // the colour is a linear gradient's ramp row
@@ -43,25 +49,31 @@ internal static class GlShaders
     public const int FlagRound = 8;     // a segment's caps are round
     public const int FlagSquare = 16;   // a segment's caps are square
     public const int FlagNearest = 32;  // the image is sampled nearest (the slot's sampler says so too)
-    public const int FlagFiltered = 64; // a cell is sampled between its texels, its coverage in red: a path's mask blur, drawn scaled up
+    public const int FlagFiltered = 64; // a path's cell is read between texels: a blurred cell, drawn scaled up when halved
 
     // An image's format, in the paint word's bits 8..11: how its texels become colour.
     public const int FormatRgba8 = 0, FormatR8 = 1, FormatRg8 = 2, FormatA8 = 3, FormatBgra8 = 4, FormatLayer = 5;
 
-    /// <summary>The version line: GLSL ES 3.00, or 3.30 core on a desktop context.</summary>
-    public static string VersionFor(bool desktop) => desktop ? "#version 330 core\n" : "#version 300 es\n";
+    /// <summary>The version line: GLSL ES 3.00 on an OpenGL ES context (<see cref="GlFunctions.Es"/>), or 3.30 core on a desktop one.</summary>
+    public static string VersionFor(bool es) => es ? "#version 300 es\n" : "#version 330 core\n";
 
     /// <summary>
     /// The blur program (#144, section 10): one pass of a separable Gaussian,
-    /// drawn as one quad over a pooled target's extent, from another target.
-    /// Each texel drawn is the centre tap times its weight, plus pairs of taps
-    /// either side along the pass's direction, each pair one linear fetch
-    /// between two texels (an offset and weight a row of the frame table).
-    /// With two source texels a texel drawn and only the centre tap, the same
-    /// pass halves its source with a 2×2 box. Taps beyond the source's extent
-    /// read nothing: what the target held before is not the source's. Every
-    /// target holds linear premultiplied colour in SRGB8_ALPHA8, so a pass
-    /// sums in linear light. The frame table is the rect program's.
+    /// drawn as one quad over a layer's extent, from another layer. Each texel
+    /// drawn is the centre tap times its weight, plus pairs of taps either
+    /// side along the pass's direction, each pair one linear fetch between two
+    /// texels (an offset and weight a row of the frame table). With two source
+    /// texels a texel drawn and only the centre tap, the same pass halves its
+    /// source with a 2×2 box. Taps beyond the source's extent read nothing:
+    /// what the target held before is not the source's. A tap inside the
+    /// extent reads at most its edge texel (its coordinate clamped half a
+    /// texel in), since a linear fetch within half a texel of the edge would
+    /// blend in the texel past it: a pooled target holds other data there,
+    /// and after a halving, the full-resolution source. The edge texels are
+    /// the pad, transparent, so the Gaussian's tail is unchanged. A layer holds
+    /// premultiplied sRGB values, so a pass sums them, as Skia's blur does
+    /// (#164: linear light for text only). The frame table is the rect
+    /// program's.
     /// </summary>
     public const string Blur = """
         precision highp float;
@@ -87,7 +99,7 @@ internal static class GlShaders
 
         vec4 tap(vec2 t, vec2 size)
         {
-            return all(greaterThanEqual(t, vec2(0.0))) && all(lessThanEqual(t, u_taps.zw)) ? texture(u_source, t / size) : vec4(0.0);
+            return all(greaterThanEqual(t, vec2(0.0))) && all(lessThanEqual(t, u_taps.zw)) ? texture(u_source, clamp(t, vec2(0.5), u_taps.zw - 0.5) / size) : vec4(0.0);
         }
 
         void main()
@@ -119,6 +131,7 @@ internal static class GlShaders
         #define K_SHADOW 5
         #define K_GLYPH 6
         #define K_CELL 7
+        #define K_PATH 8
         #define F_ALIASED 1
         #define F_LINEAR 2
         #define F_RADIAL 4
@@ -143,18 +156,28 @@ internal static class GlShaders
             return mix(c / 12.92, pow((max(c, 0.0) + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c));
         }
 
-        vec3 toSrgb(vec3 c)
+        float fromLinear(float l)
         {
-            c = clamp(c, 0.0, 1.0);
-            return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
+            return l <= 0.0031308 ? l * 12.92 : 1.055 * pow(l, 1.0 / 2.4) - 0.055;
         }
 
-        // Straight sRGB colour to premultiplied linear.
-        vec4 premulLinear(vec4 c) { return vec4(toLinear(c.rgb) * c.a, c.a); }
+        // Straight sRGB colour to premultiplied, in sRGB values.
+        vec4 premul(vec4 c) { return vec4(c.rgb * c.a, c.a); }
 
         // A layer's blend mode that the shader computes from a copy of what is
         // under the layer, writing the result over it (blending ONE, ZERO).
         bool replaces(int mode) { return mode == M_MULTIPLY || mode == M_OVERLAY || mode == M_SRC; }
+
+        // What text's coverage is corrected from (#144's text policy, item 3):
+        // the colour's luminance in linear light (x), the ground assumed under
+        // it, white under dark text and black under light (y, the same in
+        // linear light and sRGB values), and the luminance in sRGB values (z).
+        vec4 textGround(vec3 srgb)
+        {
+            float lum = dot(toLinear(srgb), vec3(0.2126, 0.7152, 0.0722));
+            float value = fromLinear(lum);
+            return vec4(lum, value <= 0.5 ? 1.0 : 0.0, value, 0.0);
+        }
         """;
 
     public const string Vertex = """
@@ -167,6 +190,7 @@ internal static class GlShaders
         flat out ivec4 v_paint;
         flat out vec4 v_grad;
         flat out float v_scale;
+        flat out vec4 v_text;
         out vec2 v_local;
         out vec2 v_device;
         out vec2 v_uv;
@@ -192,7 +216,8 @@ internal static class GlShaders
             vec4 c = tableAt(a_ids.x);
             v_kind = K_GLYPH;
             v_flags = int(a_flags.x);
-            v_color = vec4(c.rgb * c.a, c.a);
+            v_color = c;                    // straight: text is blended through textCoverage
+            v_text = textGround(c.rgb);
             v_clip = tableAt(a_ids.y);
             v_uv = vec2(a_cell) + corner * size;
             v_device = device;
@@ -209,7 +234,7 @@ internal static class GlShaders
         layout(location = 2) in vec4 a_color;   // sRGB, straight alpha
         layout(location = 3) in uvec4 a_ids;    // kind | flags << 8, clip row, paint, transform row
         layout(location = 4) in uvec4 a_uv;     // texels of the slot's texture: u0, v0, u1, v1
-        layout(location = 5) in uint a_extra;   // the gradient's row of the frame table; a lookup's channels
+        layout(location = 5) in uint a_extra;   // the gradient's row of the frame table (low half); a lookup's channels; a path cell's texture slot (bits 16..19)
 
         void main()
         {
@@ -252,12 +277,14 @@ internal static class GlShaders
             v_rect = a_rect;
             v_shape = a_shape;
             v_scale = scale;
-            v_color = premulLinear(a_color);
+            // A coverage cell is text: straight, blended through textCoverage. Anything else premultiplied in sRGB values.
+            v_color = kind == K_CELL ? a_color : premul(a_color);
+            v_text = kind == K_CELL ? textGround(a_color.rgb) : vec4(0.0);
             v_clip = tableAt(a_ids.y);
             v_local = local;
             v_device = device;
             v_uv = vec2(0.0);
-            if (kind == K_IMAGE || kind == K_LOOKUP || kind == K_CELL)
+            if (kind == K_IMAGE || kind == K_LOOKUP || kind == K_CELL || kind == K_PATH)
                 v_uv = mix(vec2(a_uv.xy), vec2(a_uv.zw), (local - a_rect.xy) / max(a_rect.zw - a_rect.xy, vec2(1e-6)));
             v_paint = ivec4(int(a_ids.z), int(a_extra), 0, 0);
             v_grad = (flags & (F_LINEAR | F_RADIAL)) != 0 ? tableAt(a_extra & 0xFFFFu) : vec4(0.0);
@@ -275,10 +302,23 @@ internal static class GlShaders
         flat in ivec4 v_paint;
         flat in vec4 v_grad;
         flat in float v_scale;
+        flat in vec4 v_text;
         in vec2 v_local;
         in vec2 v_device;
         in vec2 v_uv;
         out vec4 o_color;
+
+        // Text's coverage a (the glyph's, times its colour's alpha and the
+        // clip's) corrected so that blending the colour in sRGB values gives
+        // what a linear blend gives over the ground textGround assumed: the
+        // sRGB value of that linear blend, as a share of the way from the
+        // ground to the colour. A colour as light as its ground keeps a.
+        float textCoverage(float a)
+        {
+            float span = v_text.z - v_text.y;
+            if (abs(span) < 1.0 / 255.0) return a;
+            return clamp((fromLinear(mix(v_text.y, v_text.x, a)) - v_text.y) / span, 0.0, 1.0);
+        }
 
         // The share of the pixel around p inside an axis-aligned rect: exact, for edges at any fraction.
         float boxCov(vec2 p, vec4 r)
@@ -447,19 +487,19 @@ internal static class GlShaders
             return raw;
         }
 
-        // A layer's premultiplied linear colour through the 4×5 colour matrix at
-        // row (four rows of r, g, b, a coefficients, then the translations), on
+        // A layer's premultiplied colour through the 4×5 colour matrix at row
+        // (four rows of r, g, b, a coefficients, then the translations), on
         // straight sRGB values in 0..1 as the draw list defines it, so a matrix
-        // makes the colour it makes on every renderer.
+        // makes the colour it makes on every renderer; premultiplied again.
         vec4 throughMatrix(vec4 p, uint row)
         {
-            vec4 c = p.a > 0.0 ? vec4(toSrgb(p.rgb / p.a), p.a) : vec4(0.0);
+            vec4 c = p.a > 0.0 ? vec4(p.rgb / p.a, p.a) : vec4(0.0);
             vec4 o = clamp(vec4(dot(tableAt(row), c), dot(tableAt(row + 1u), c), dot(tableAt(row + 2u), c), dot(tableAt(row + 3u), c))
                 + tableAt(row + 4u), 0.0, 1.0);
-            return vec4(toLinear(o.rgb) * o.a, o.a);
+            return premul(o);
         }
 
-        // Premultiplied s over d by a mode that reads d, in linear light: Skia's
+        // Premultiplied s over d by a mode that reads d, in sRGB values: Skia's
         // formulas, as the managed renderer computes them on its bytes.
         vec4 blended(vec4 s, vec4 d, int mode)
         {
@@ -485,7 +525,8 @@ internal static class GlShaders
         {
         #ifdef GLYPH_STREAM
             // The glyph stream draws only glyphs: the one branch of the stage below it needs, compiled alone.
-            o_color = v_color * (texelFetch(u_atlas, ivec2(v_uv), 0).r * boxCov(v_device, v_clip));
+            float a = textCoverage(texelFetch(u_atlas, ivec2(v_uv), 0).r * v_color.a * boxCov(v_device, v_clip));
+            o_color = vec4(v_color.rgb, 1.0) * a;
         #else
             vec2 p = v_local;
             float cov = 1.0;
@@ -509,13 +550,20 @@ internal static class GlShaders
                 cov = segCov(p);
             else if (v_kind == K_SHADOW)
                 cov = shadowCov(p, v_rect, min(v_shape.x, v_shape.y), v_shape.w);
-            else if (v_kind == K_CELL)
+            else if (v_kind == K_PATH)
             {
                 // Its slot in the extra word's high half (the paint word is a gradient's); nothing outside its rect.
-                // A blurred cell (a target holding white's coverage) is filtered: it may be drawn scaled up.
+                // A cell by whole texels; a blurred cell, a layer of white coverage, between them.
                 int slot = (v_paint.y >> 16) & 15;
-                vec4 t = (v_flags & F_FILTERED) != 0 ? slotSample(slot, v_uv) : slotFetch(slot, ivec2(floor(v_uv)));
-                cov = t.r * boxCov(p, v_rect);
+                float c = (v_flags & F_FILTERED) != 0 ? slotSample(slot, v_uv).r : slotFetch(slot, ivec2(floor(v_uv))).r;
+                cov = c * boxCov(p, v_rect);
+            }
+            else if (v_kind == K_CELL)
+            {
+                // Text too large for the atlas: its coverage corrected as the glyph stream's is.
+                float a = textCoverage(slotFetch(v_paint.x & 15, ivec2(floor(v_uv))).r * v_color.a * boxCov(v_device, v_clip));
+                o_color = vec4(v_color.rgb, 1.0) * a;
+                return;
             }
             else
             {
@@ -528,13 +576,13 @@ internal static class GlShaders
                     vec4 raw = rawOf(s, format);
                     float x = floor(dot(raw, pick(v_paint.y & 255)) * 255.0 + 0.5);
                     float y = floor(dot(raw, pick((v_paint.y >> 8) & 255)) * 255.0 + 0.5);
-                    color = premulLinear(slotFetch((v_paint.x >> 4) & 15, ivec2(int(x), int(y)))) * v_color.a;
+                    color = premul(slotFetch((v_paint.x >> 4) & 15, ivec2(int(x), int(y)))) * v_color.a;
                 }
                 else if (format == 5)
                 {
-                    // A layer or a blur's result: linear and premultiplied already
-                    // (the sampler decoded it); through its colour matrix, if it has
-                    // one; at its alpha; then by its mode, if that reads what is under it.
+                    // A layer or a blur's result: premultiplied already; through its
+                    // colour matrix, if it has one; at its alpha; then by its mode,
+                    // if that reads what is under it.
                     color = s;
                     uint matrix = uint(v_paint.y) >> 8;
                     if (matrix != 0u) color = throughMatrix(color, matrix);
@@ -548,7 +596,7 @@ internal static class GlShaders
                     }
                 }
                 else
-                    color = premulLinear(lookOf(rawOf(s, format), format)) * v_color.a;
+                    color = premul(lookOf(rawOf(s, format), format)) * v_color.a;
             }
 
             if ((v_flags & (F_LINEAR | F_RADIAL)) != 0)
@@ -563,7 +611,7 @@ internal static class GlShaders
                 t = clamp(t, 0.0, 1.0);
                 float rows = float(textureSize(u_ramp, 0).y);
                 vec4 g = texture(u_ramp, vec2((t * 255.0 + 0.5) / 256.0, (float(v_paint.x) + 0.5) / rows));
-                color = premulLinear(g) * v_color.a;
+                color = premul(g) * v_color.a;
             }
 
             if ((v_flags & F_ALIASED) != 0) cov = cov >= 0.5 ? 1.0 : 0.0;

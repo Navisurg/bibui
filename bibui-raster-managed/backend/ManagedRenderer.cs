@@ -3,9 +3,7 @@ using System.Runtime.CompilerServices;
 using Bibui.Core;
 using Bibui.Text;
 using Bibui.Core.Draw;
-using Bibui.Glyphs;
 using Bibui.Stdlib;
-using Bibui.Raster.Managed.Backend.Damage;
 using BPaintStyle = Bibui.Core.PaintStyle;
 using BStrokeCap = Bibui.Core.StrokeCap;
 using BStrokeJoin = Bibui.Core.StrokeJoin;
@@ -25,29 +23,38 @@ namespace Bibui.Raster.Managed.Backend;
 /// <see cref="VectorPath"/>, gradient shaders by content, the mask blur and its
 /// shadow cache, the caller's textures, and its glyph atlas, a cell for each
 /// glyph node it draws (<see cref="GlyphAtlas"/>). Shapes are antialiased
-/// <see cref="Antialiasing.BaselineCompatible"/> by default, so frames match the
+/// <see cref="Antialiasing.BaselineCompatible"/> by default, so they match the
 /// fixture baselines, which Skia draws; pass <see cref="Antialiasing.Exact"/>
-/// for exact coverage.</para>
+/// for exact coverage. Text follows #144's text policy instead: the text
+/// layer's rasters, blended in linear light.</para>
 ///
-/// <para>With <see cref="DamageTracking"/> on, a frame is compared with the
-/// last before anything is drawn and rasterised only where the two differ.</para>
+/// <para>Paths, dashed strokes and strokes a device pixel wide or thinner
+/// (hairlines) are core's path geometry (#164), filled with exact coverage,
+/// so they land where the GL renderer puts them.</para>
+///
+/// <para>Every frame is drawn whole: the renderer keeps no damage tracking
+/// (#164; the GL renderer may track damage later).</para>
 ///
 /// <para>Not thread-safe: one thread draws at a time.</para>
+///
+/// <para><b>Obsolete</b> (#164): the GL renderer (<c>Bibui.Gl</c>'s
+/// <c>GlRenderer</c>) replaces it. It is kept until it is removed, and may
+/// keep blending text in sRGB over translucent pixels until then. A later CPU
+/// renderer would reimplement the GL renderer's shaders and follow its frame.</para>
 /// </summary>
+[Obsolete("The managed renderer is obsolete (#164): use the GL renderer, Bibui.Gl's GlRenderer. It draws whole frames, without damage tracking, until it is removed.")]
 public sealed class ManagedRenderer : IDisposable
 {
     /// <summary>A renderer bound to nothing: it draws into the memory or the surface each call names.</summary>
     public ManagedRenderer(Antialiasing antialiasing = Antialiasing.BaselineCompatible)
     {
         Antialiasing = antialiasing;
-        Damage = new DamageTracker();
     }
 
     /// <summary>
     /// A renderer bound to <paramref name="target"/>, memory a platform presents:
     /// <see cref="Draw(DrawList)"/> draws into whatever memory it holds then. A
-    /// platform that cycles buffers points it at each in turn; damage tracking
-    /// knows each buffer by its memory.
+    /// platform that cycles buffers points it at each in turn.
     /// </summary>
     public ManagedRenderer(CpuTarget target, Antialiasing antialiasing = Antialiasing.BaselineCompatible)
         : this(antialiasing)
@@ -68,34 +75,6 @@ public sealed class ManagedRenderer : IDisposable
 
     /// <summary>The mask blur and the shadow cache, shared by every surface this draws.</summary>
     public GaussianMaskBlur MaskBlur { get; } = new();
-
-    // ── Damage tracking ──────────────────────────────────────────────────────
-
-    /// <summary>
-    /// Damage tracking. When set, each frame's list is compared with the last
-    /// one drawn, and the frame is rasterised onto its surface only where the
-    /// two differ (<see cref="LastRepaint"/>). Pixels are byte-identical to
-    /// drawing the whole frame. The layers above are unchanged: every frame is
-    /// still built, laid out and recorded in full.
-    ///
-    /// <para>For a surface whose pixels nobody else writes between frames, such
-    /// as a <c>GlCpuFramebuffer</c>'s memory. It may hold any frame up to seven
-    /// frames old: that is counted here, per surface. Off by default; the
-    /// environment variable <c>BIBUI_DAMAGE=1</c> turns it on.</para>
-    /// </summary>
-    public bool DamageTracking { get; set; } = Environment.GetEnvironmentVariable("BIBUI_DAMAGE") == "1";
-
-    /// <summary>
-    /// The rects (physical px) the last damage-tracked frame was rasterised
-    /// into on its surface. Null when the whole surface was painted
-    /// (<see cref="LastFullRepaintReason"/> says why); empty when nothing changed.
-    /// </summary>
-    public IReadOnlyList<PixelRect>? LastRepaint => Damage.LastRepaint;
-
-    /// <summary>Why the last damage-tracked frame was painted whole, or null when it was not.</summary>
-    public string? LastFullRepaintReason => Damage.LastFullRepaintReason;
-
-    internal DamageTracker Damage { get; }
 
     // ── Textures ─────────────────────────────────────────────────────────────
     // Made by usage code, which owns them: a draw list only names a handle.
@@ -134,21 +113,17 @@ public sealed class ManagedRenderer : IDisposable
     /// <summary>Frees <paramref name="texture"/>; drawing it afterwards draws nothing.</summary>
     public void ReleaseTexture(TextureHandle texture) => _textures.Remove(texture);
 
-    /// <summary>The texture's content version: what damage tracking compares, since a handle stays the same across updates.</summary>
-    internal uint TextureVersion(TextureHandle texture) => _textures.Version(texture);
-
     // ── Targets ──────────────────────────────────────────────────────────────
 
-    // A canvas per surface drawn on: a canvas keeps its state stacks, and damage
-    // tracking counts the frame each surface holds. Surfaces over memory the
-    // caller owns are found again by the memory they were made over.
+    // A canvas per surface drawn on: a canvas keeps its state stacks. Surfaces
+    // over memory the caller owns are found again by the memory they were made over.
     private readonly Dictionary<Surface, Canvas> _canvases = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<RasterPixels, Surface> _wrapped = [];
 
     /// <summary>
     /// Draws <paramref name="target"/>'s pixels from <paramref name="list"/>:
     /// BGRA8888 premultiplied memory the caller owns. The same memory drawn into
-    /// again is the same surface, so damage tracking knows what it holds.
+    /// again is the same surface, and keeps its canvas.
     /// </summary>
     public void Draw(DrawList list, RasterPixels target)
     {
@@ -168,117 +143,116 @@ public sealed class ManagedRenderer : IDisposable
     }
 
     /// <summary>
-    /// Draws <paramref name="list"/> onto <paramref name="surface"/>: the whole
-    /// frame, or, with <see cref="DamageTracking"/>, only where it differs from
-    /// the frame the surface holds.
+    /// Draws <paramref name="list"/> onto <paramref name="surface"/>: the whole frame.
     /// </summary>
     public void Draw(DrawList list, Surface surface)
     {
         if (!_canvases.TryGetValue(surface, out var canvas))
             _canvases[surface] = canvas = new Canvas(surface) { Antialiasing = Antialiasing, MaskBlur = MaskBlur };
 
-        ResolvePaths(list);
         if (list.Fonts is { } fonts) GlyphAtlas.BindTo(ref _atlas, fonts);
         GlyphAtlas.Advance(ref _atlas);
-        if (DamageTracking) Damage.Draw(this, list, canvas, surface.Width, surface.Height);
-        else
-        {
-            Damage.Forget();
-            for (int k = 0; k < list.Ops.Length; k++) Exec(list, k, canvas);
-        }
-        _paths.EndFrame();
+        for (int k = 0; k < list.Ops.Length; k++) Exec(list, k, canvas);
     }
 
     // ── Paths ────────────────────────────────────────────────────────────────
 
-    // A kept path's native form and its content hash, built once and found by
-    // its Id. A kept path does not change after it is built.
-    internal sealed class KeptPath
+    // A path's polygons, from core's path geometry (#164), and the native path
+    // they are filled through: both rewound for each path. The arena holds
+    // only PathPoints.
+    private readonly Arena _polygons = Arena.Create(64u << 20);
+    private readonly MPath _fill = new();
+
+    /// <summary>How far a flattened curve may be from the curve, in device px: finer than the GL renderer's quarter pixel, as this fills with exact coverage, not four samples.</summary>
+    internal const float PathTolerance = 0.1f;
+
+    // A path, or a dashed line or border made a path: core's geometry makes its
+    // polygons (curves flattened, a stroke dashed and outlined, a hairline a
+    // device pixel wide with its coverage), and the canvas fills them with the
+    // op's paint, its alpha times their coverage.
+    private void Polygons(Canvas c, in PathSource source, in DrawOp op, DrawList list)
     {
-        public readonly MPath Native = new();
-        public ulong Hash;
+        var m = c.Matrix;
+        float scale = MathF.Max(MathF.Sqrt(m.M11 * m.M11 + m.M12 * m.M12), MathF.Sqrt(m.M21 * m.M21 + m.M22 * m.M22));
+        _polygons.PopTo(0);
+        var stroke = PathGeometry.StrokeFromPaint(op.Paint, op.Dashed, op.Dash);
+        var r = PathGeometry.PolygonsFromPath(source, PathFillRule.NonZero, stroke, scale, PathTolerance, _polygons);
+        if (r.Count == 0) return;
+        _fill.Rewind();
+        _fill.FillRule = r.Rule == PathFillRule.EvenOdd ? FillRule.EvenOdd : FillRule.NonZero;
+        var points = PathGeometry.Points(_polygons, 0, r.Count);
+        for (int at = 0; at < points.Length;)
+        {
+            var contour = PathGeometry.Contour(points, at);
+            at += contour.Length;
+            _fill.MoveTo(contour[0].P);
+            for (int i = 1; i < contour.Length; i++) _fill.LineTo(contour[i].P);
+            _fill.Close();
+        }
+        var paint = Convert(op, list, c);
+        paint.Style = PaintStyle.Fill;
+        if (r.Coverage < 1f) paint.Color = (paint.Color & 0x00FFFFFFu) | (uint)MathF.Round((paint.Color >> 24) * r.Coverage) << 24;
+        // Filled with exact coverage in either mode: the polygons are core's,
+        // not Skia's, so there are no baselines to match, and the rule for
+        // where an edge lands (a hairline's band among them) is each pixel's
+        // exact share. The supersampler would round a thin band's edges.
+        var mode = c.Antialiasing;
+        c.Antialiasing = Antialiasing.Exact;
+        c.DrawPath(_fill, paint);
+        c.Antialiasing = mode;
+        _polygons.PopTo(0);
     }
 
-    private readonly ResourceCache<int, KeptPath> _paths = new();
-
-    // This frame's native path per Path op, by op index; payload paths are
-    // built into pooled paths, reused frame to frame.
-    private MPath?[] _opPaths = new MPath?[64];
-    private ulong[] _opPathHashes = new ulong[64];
-    private readonly List<MPath> _pool = [];
-
-    /// <summary>The native path the <paramref name="k"/>-th op draws, and a hash of its content.</summary>
-    internal (MPath Path, ulong Hash) PathOf(int k) => (_opPaths[k]!, _opPathHashes[k]);
-
-    private void ResolvePaths(DrawList list)
+    private void Path(Canvas c, in DrawOp op, DrawList list)
     {
-        var ops = list.Ops;
-        if (_opPaths.Length < ops.Length)
-        {
-            _opPaths = new MPath?[Math.Max(ops.Length, _opPaths.Length * 2)];
-            _opPathHashes = new ulong[_opPaths.Length];
-        }
-        int pooled = 0;
-        for (int k = 0; k < ops.Length; k++)
-        {
-            ref readonly var op = ref ops[k];
-            if (op.Kind != DrawOpKind.Path) continue;
-            if (op.Resource >= 0)
-            {
-                var kept = _paths.FromKey(list.PathAt(op.Resource).Id, list.PathAt(op.Resource), static source =>
-                {
-                    var entry = new KeptPath();
-                    Build(source.Verbs, source.Args, entry.Native, source);
-                    entry.Hash = ContentHash(entry.Native);
-                    return entry;
-                });
-                (_opPaths[k], _opPathHashes[k]) = (kept.Native, kept.Hash);
-                continue;
-            }
-            if (pooled == _pool.Count) _pool.Add(new MPath());
-            var path = _pool[pooled++];
-            path.Rewind();
-            Build(list.Verbs.Slice(op.Start, op.Count), list.Floats.Slice(op.Start2, op.Count2), path, null);
-            (_opPaths[k], _opPathHashes[k]) = (path, ContentHash(path));
-        }
+        var source = op.Resource >= 0
+            ? new PathSource { Kept = list.PathAt(op.Resource) }
+            : new PathSource { Verbs = list.Verbs.Slice(op.Start, op.Count), Args = list.Floats.Slice(op.Start2, op.Count2) };
+        Polygons(c, source, op, list);
     }
 
-    // Verb for verb into a native path; an added path is built on its own first,
-    // then appended through its transform.
-    private static void Build(ReadOnlySpan<BPathVerb> verbs, ReadOnlySpan<float> a, MPath into, VectorPath? owner)
+    // Whether the paint strokes a device pixel wide or thinner, a hairline
+    // included: such a stroke is core's geometry's one-pixel band (#164: the
+    // GL renderer's placement is the rule), not the canvas's Skia hairline,
+    // which spreads one pixel of ink over each step of its major axis.
+    private static bool Hairline(Canvas c, in PaintSpec paint)
     {
-        int at = 0, added = 0;
-        foreach (var verb in verbs)
-        {
-            switch (verb)
-            {
-                case BPathVerb.Move: into.MoveTo(a[at], a[at + 1]); break;
-                case BPathVerb.Line: into.LineTo(a[at], a[at + 1]); break;
-                case BPathVerb.Quad: into.QuadTo(a[at], a[at + 1], a[at + 2], a[at + 3]); break;
-                case BPathVerb.Cubic: into.CubicTo(a[at], a[at + 1], a[at + 2], a[at + 3], a[at + 4], a[at + 5]); break;
-                case BPathVerb.Arc: into.ArcTo(a[at], a[at + 1], a[at + 2], a[at + 3] != 0f, a[at + 4] != 0f, a[at + 5], a[at + 6]); break;
-                case BPathVerb.AddArc: into.AddArc(new Rect(a[at], a[at + 1], a[at + 2], a[at + 3]), a[at + 4], a[at + 5]); break;
-                case BPathVerb.Close: into.Close(); break;
-                case BPathVerb.AddPath:
-                {
-                    var (source, transform) = owner!.Added(added++);
-                    var built = new MPath();
-                    Build(source.Verbs, source.Args, built, source);
-                    into.AddPath(built, transform);
-                    break;
-                }
-            }
-            at += VectorPath.ArgCount(verb);
-        }
+        if (paint.Style != BPaintStyle.Stroke) return false;
+        var m = c.Matrix;
+        float scale = MathF.Max(MathF.Sqrt(m.M11 * m.M11 + m.M12 * m.M12), MathF.Sqrt(m.M21 * m.M21 + m.M22 * m.M22));
+        return paint.StrokeWidth * scale <= 1f;
     }
 
-    /// <summary>A hash of a path's verbs, points, conic weights and fill rule.</summary>
-    private static ulong ContentHash(MPath path)
+    // A line drawn as a path: a dashed one (a stroke the GL renderer dashes
+    // too), or a hairline.
+    private void LineAsPath(Canvas c, float ax, float ay, float bx, float by, in DrawOp op, DrawList list)
     {
-        ulong h = Hash64.Mix(Hash64.Seed, (ulong)path.FillRule);
-        h = Hash64.Mix(h, path.Verbs);
-        h = Hash64.Mix(h, path.Points);
-        return Hash64.Mix(h, path.Weights);
+        ReadOnlySpan<BPathVerb> verbs = [BPathVerb.Move, BPathVerb.Line];
+        ReadOnlySpan<float> args = [ax, ay, bx, by];
+        Polygons(c, new PathSource { Verbs = verbs, Args = args }, op, list);
+    }
+
+    // Points joined as lines (pairs, or a polyline), each a hairline path.
+    private void PointLinesAsPaths(Canvas c, in DrawOp op, DrawList list)
+    {
+        var points = list.Points.Slice(op.Start, op.Count);
+        int step = op.Mode == PointMode.Lines ? 2 : 1;
+        for (int i = 0; i + 1 < points.Length; i += step)
+            LineAsPath(c, points[i].X, points[i].Y, points[i + 1].X, points[i + 1].Y, op, list);
+    }
+
+    // A border drawn as a path, the rect's outline moved to the rect: a
+    // dashed one, or a hairline.
+    private void RectAsPath(Canvas c, in DrawOp op, DrawList list)
+    {
+        var r = ToRect(op.Rect).Sorted();
+        Span<BPathVerb> verbs = stackalloc BPathVerb[PathGeometry.RoundRectVerbs];
+        Span<float> args = stackalloc float[PathGeometry.RoundRectArgs];
+        var (v, a) = PathGeometry.RoundRectPath(r.Width, r.Height, op.A, op.B, verbs, args);
+        c.Save();
+        c.Translate(r.Left, r.Top);
+        Polygons(c, new PathSource { Verbs = verbs[..v], Args = args[..a] }, op, list);
+        c.Restore();
     }
 
     // ── Ops ──────────────────────────────────────────────────────────────────
@@ -291,7 +265,7 @@ public sealed class ManagedRenderer : IDisposable
     private readonly Dictionary<CacheKey, GradientShader> _gradients = [];
 
     /// <summary>Draws the <paramref name="k"/>-th op of <paramref name="list"/> onto <paramref name="c"/>.</summary>
-    internal void Exec(DrawList list, int k, Canvas c)
+    private void Exec(DrawList list, int k, Canvas c)
     {
         ref readonly var op = ref list.Ops[k];
         switch (op.Kind)
@@ -314,11 +288,18 @@ public sealed class ManagedRenderer : IDisposable
             }
             case DrawOpKind.Pop: c.Restore(); break;
             case DrawOpKind.Rect:
-                c.DrawRoundRect(ToRect(op.Rect).Sorted(), op.A, op.B, Convert(op, list, c));
+                if (op.Paint.Style == BPaintStyle.Stroke && (op.Dashed || Hairline(c, op.Paint))) RectAsPath(c, op, list);
+                else c.DrawRoundRect(ToRect(op.Rect).Sorted(), op.A, op.B, Convert(op, list, c));
                 break;
-            case DrawOpKind.Line: c.DrawLine(op.A, op.B, op.C, op.D, Convert(op, list, c)); break;
-            case DrawOpKind.Path: c.DrawPath(_opPaths[k]!, Convert(op, list, c)); break;
-            case DrawOpKind.Points: Points(c, op.Mode, list.Points.Slice(op.Start, op.Count), Convert(op, list, c)); break;
+            case DrawOpKind.Line:
+                if (op.Dashed || Hairline(c, op.Paint)) LineAsPath(c, op.A, op.B, op.C, op.D, op, list);
+                else c.DrawLine(op.A, op.B, op.C, op.D, Convert(op, list, c));
+                break;
+            case DrawOpKind.Path: Path(c, op, list); break;
+            case DrawOpKind.Points:
+                if (op.Mode != PointMode.Points && Hairline(c, op.Paint)) PointLinesAsPaths(c, op, list);
+                else Points(c, op.Mode, list.Points.Slice(op.Start, op.Count), Convert(op, list, c));
+                break;
             case DrawOpKind.Texture:
                 if (_textures.Get(op.Texture) is not { } img) break;
                 Bitmap(c, img, list.LookupAt(op.Resource), op);
@@ -431,23 +412,19 @@ public sealed class ManagedRenderer : IDisposable
     // how its cell is blended: subpixel coverage for an RGB-striped panel. An
     // entry whose node has been freed since it was recorded is not drawn
     // (counted as stale): it names a glyph that is gone, and its node may be
-    // another's. Per glyph, on a hit: a generation compared in the table and in
+    // another's. Per glyph, on a hit: a generation compared in the node and in
     // the atlas, and the cell touched.
     private void Glyphs(Canvas c, in DrawOp op, DrawList list)
     {
         var entries = list.GlyphEntries.Slice(op.Start, op.Count);
         if (entries.IsEmpty || list.Fonts is not { } fonts) return;
-        var nodes = TextLayer.GlyphTableOf(fonts);
         var clip = c.DeviceClipBounds;
         var coverage = GlyphAtlas.Pixels(_atlas.Coverage);
         var subpixel = GlyphAtlas.Pixels(_atlas.Subpixel);
-        uint argb = 0;
-        ReadOnlySpan<byte> gamma = default;
         foreach (ref readonly var e in entries)
         {
-            int index = e.Glyph.Node;
-            if (index <= 0 || index >= nodes.Length || nodes[index].Gen != e.Glyph.Gen) { _atlas.Stale++; continue; }
-            ref var entry = ref GlyphAtlas.EntryOf(ref _atlas, index);
+            if (TextLayer.GlyphNodeOf(fonts, e.Glyph).Gen == 0) { _atlas.Stale++; continue; }
+            ref var entry = ref GlyphAtlas.EntryOf(ref _atlas, e.Glyph.Id);
             if (!GlyphAtlas.Holds(entry, e.Glyph))
             {
                 GlyphAtlas.Derive(ref _atlas, fonts, e.Glyph, ref entry);
@@ -460,17 +437,12 @@ public sealed class ManagedRenderer : IDisposable
             int x = (int)MathF.Floor(e.Position.X + SubpixelBias) + box.Left;
             int y = (int)MathF.Floor(e.Position.Y + 0.5f) - box.Top;
             if (x >= clip.Right || y >= clip.Bottom || x + box.Width <= clip.Left || y + box.Height <= clip.Top) continue;
-            if (gamma.IsEmpty || e.Color.Argb != argb)
-            {
-                argb = e.Color.Argb;
-                gamma = MaskGamma.Table(e.Color.R, e.Color.G, e.Color.B);
-            }
-            if (entry.Cell != 0)
+            if (entry.Cell is not null)
             {
                 bool lcd = box.Format == GlyphFormat.Subpixel;
                 ref var page = ref lcd ? ref _atlas.Subpixel : ref _atlas.Coverage;
                 page.Packer.Touch(entry.Cell);
-                Blend(c, box, (lcd ? subpixel : coverage)[entry.Offset..], page.Width * page.BytesPerPixel, x, y, argb, gamma);
+                Blend(c, box, (lcd ? subpixel : coverage)[entry.Offset..], page.Width * page.BytesPerPixel, x, y, e.Color.Argb);
                 continue;
             }
             // Larger than a cell: rasterised into scratch memory each time it is drawn.
@@ -478,18 +450,20 @@ public sealed class ManagedRenderer : IDisposable
             int rowBytes = box.Width * GlyphBox.BytesPerPixel(box.Format);
             var raster = scratch.Arena.Push<byte>(rowBytes * box.Height);
             TextLayer.GlyphRasterInto(fonts, e.Glyph, raster, rowBytes);
-            Blend(c, box, raster, rowBytes, x, y, argb, gamma);
+            Blend(c, box, raster, rowBytes, x, y, e.Color.Argb);
         }
     }
 
     // Half a quarter pixel: a pen lands on the quarter pixel x + 1/8 floors to.
     private const float SubpixelBias = 1f / 8f;
 
-    // A glyph's coverage, rows stride bytes apart, blended at (x, y) as its format says.
-    private static void Blend(Canvas c, in GlyphBox box, ReadOnlySpan<byte> coverage, int stride, int x, int y, uint argb, ReadOnlySpan<byte> gamma)
+    // A glyph's coverage, rows stride bytes apart, blended at (x, y) as its
+    // format says, in linear light (#144's text policy: the coverage is used
+    // as it is, with no gamma table).
+    private static void Blend(Canvas c, in GlyphBox box, ReadOnlySpan<byte> coverage, int stride, int x, int y, uint argb)
     {
-        if (box.Format == GlyphFormat.Subpixel) c.DrawSubpixel(coverage, box.Width, box.Height, stride, x, y, argb, gamma);
-        else c.DrawA8(coverage, box.Width, box.Height, stride, x, y, argb, gamma);
+        if (box.Format == GlyphFormat.Subpixel) c.DrawSubpixel(coverage, box.Width, box.Height, stride, x, y, argb);
+        else c.DrawA8(coverage, box.Width, box.Height, stride, x, y, argb);
     }
 
     /// <summary>Drops the glyph atlas: every glyph is rasterised again. Changes nothing but speed.</summary>
@@ -514,7 +488,6 @@ public sealed class ManagedRenderer : IDisposable
             Cap = spec.StrokeCap switch { BStrokeCap.Round => LineCap.Round, BStrokeCap.Square => LineCap.Square, _ => LineCap.Butt },
             Join = spec.StrokeJoin switch { BStrokeJoin.Round => LineJoin.Round, BStrokeJoin.Bevel => LineJoin.Bevel, _ => LineJoin.Miter },
             Aliased = !spec.IsAntialias,
-            Dash = op.Dashed ? new DashPattern(op.Dash.On, op.Dash.Off, op.Dash.Phase) : null,
         };
         // Shadows blur by sigma mapped through the transform (times the
         // geometric mean of its axis scales, capped at 532); gradients shade per
@@ -550,14 +523,14 @@ public sealed class ManagedRenderer : IDisposable
 
     public void Dispose()
     {
-        _paths.Dispose();
+        _polygons.Release();
         GlyphAtlas.Dispose(ref _atlas);
     }
 }
 
 /// <summary>
 /// One texture, as this renderer keeps it: premultiplied ARGB with the format's
-/// default look (<see cref="Argb"/>: what drawing, lookups, blurring and damage
+/// default look (<see cref="Argb"/>: what drawing, lookups and blurring
 /// read), made once and written in place. Draw thread only.
 /// </summary>
 internal sealed class ManagedTexture(TextureFormat format, TextureKind kind, int width, int height)

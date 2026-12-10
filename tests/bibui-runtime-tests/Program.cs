@@ -1,3 +1,5 @@
+// The managed renderer is named here on purpose: the managed renderer is tested while it exists; it is obsolete (#164).
+#pragma warning disable CS0618
 using System.Diagnostics;
 using Bibui.Core;
 using Bibui.Text;
@@ -2966,7 +2968,7 @@ Run("Raster: glyphs bibui shapes draw the same pixels as Skia drawing the string
     foreach (var g in glyphs)
     {
         float x = 6.25f + g.PenX, biased = x + 0.125f;
-        var glyph = TextLayer.GlyphFromStrike(fonts, g.Strike, g.Glyph, (int)((biased - MathF.Floor(biased)) * 4f) & 3, TextAntialias.Grayscale);
+        var glyph = TextLayer.GlyphFromStrike(fonts, g.Strike, g.Glyph, (int)((biased - MathF.Floor(biased)) * 4f) & 3, TextAntialias.Grayscale, GlyphHinting.Light);
         entries[used++] = new Bibui.Core.Draw.GlyphEntry { Glyph = glyph, Position = new(x, 32f + g.PenY), Color = Rgba.Black };
     }
     list.GlyphsCommit(start, used);
@@ -8633,12 +8635,25 @@ Console.WriteLine();
 Console.WriteLine("Glyph nodes and the managed atlas");
 GlyphTests.Register(Run);
 Console.WriteLine();
+Console.WriteLine("Path geometry: paths and strokes as polygons");
+PathGeometryTests.Register(Run);
+Console.WriteLine();
+Console.WriteLine("The GPU frame, with no GL context");
+GpuFrameTests.Register(Run);
+GpuFrameTests.RegisterLayers(Run);
+Console.WriteLine();
 Console.WriteLine("The GL renderer, with no window");
 GlRendererTests.Register(Run);
 GlRendererTests.RegisterLayers(Run);
 Console.WriteLine();
 Console.WriteLine("The GL renderer's paths, with no window");
 GlPathTests.Register(Run);
+Console.WriteLine();
+Console.WriteLine("Hairlines: where they land, on both renderers");
+HairlineTests.Register(Run);
+Console.WriteLine();
+Console.WriteLine("The text policy");
+TextPolicyTests.Register(Run);
 Console.WriteLine();
 Console.WriteLine("Motion");
 MotionTests.Register(Run);

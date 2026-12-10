@@ -1,13 +1,15 @@
 using Bibui.Core;
 using Bibui.Core.Draw;
-using Bibui.Raster.Gl;
+using Bibui.Gl;
 
 /// <summary>
 /// The GL renderer's layers and blur (#144, sections 10 and 13), drawn with no
-/// window as the rest of its tests are: blur against the Gaussian at edges and
-/// at fractional sigmas, each blend mode against its formula in linear light,
-/// colour matrices, nested layers, and the pooled targets reused with nothing
-/// allocated in steady frames.
+/// window as the rest of its pixel tests are: blur against the Gaussian at
+/// edges and at fractional sigmas, each blend mode against its formula, colour
+/// matrices, nested layers, all in sRGB values (#164: linear light for text
+/// only); a scrim through every kind of layer as Skia draws it; and the pooled
+/// targets reused with nothing allocated in steady frames. Which layers,
+/// passes and targets a list makes is <see cref="GpuFrameTests"/>'s, as data.
 /// </summary>
 static partial class GlRendererTests
 {
@@ -25,10 +27,9 @@ static partial class GlRendererTests
                 var list = Cleared(Rgba.Black);
                 Rect(list, new RectF(80, 0, 160, 64), PaintSpec.Fill(Rgba.White));
                 Backdrop(list, new PixelRect(0, 0, 160, 64), new RectF(8, 8, 152, 56), sigma);
-                long passes = r.BlurPasses;
                 r.Draw(list);
                 var px = h.Read();
-                // Halved (σ over 4) or not, within 2/255 of the CDF beyond a byte's step.
+                // Halved (σ over 4) or not, within 2/255 of the CDF beyond a byte's step: a blur sums sRGB values.
                 const double tolerance = 2.0 / 255;
                 double worst = 0;
                 for (int x = 80 - (int)(3 * sigma) - 2; x < 80 + (int)(3 * sigma) + 2; x++)
@@ -39,9 +40,6 @@ static partial class GlRendererTests
                 }
                 Check(worst <= tolerance, $"σ {sigma}: off the CDF by {worst * 255:0.00}/255 beyond a byte's step");
                 Check(Coverage(px, 160, 4, 32) == 0 && Coverage(px, 160, 156, 32) == 1, $"σ {sigma}: nothing drawn outside the op's rect");
-                int halvings = 0;
-                for (float s = sigma; s > 4f; s /= 2) halvings++;
-                Check(r.BlurPasses - passes == 2 + halvings, $"σ {sigma}: {halvings} halvings and two passes, not {r.BlurPasses - passes}");
             }
             Check(r.GlError() == 0, "no GL error");
         });
@@ -85,9 +83,92 @@ static partial class GlRendererTests
             Check(r.GlError() == 0, "no GL error");
         });
 
+        run("GL renderer: a blur reads nothing past its extent, though its pooled targets hold white there and a halving leaves the full-size source above it", () =>
+        {
+            using var h = Open(160, 160);
+            if (h is null) return;
+            using var r = new GlRenderer(h.Target);
+            // Dirties a pooled target of each size the blurs below take (64², 128², 256²): white over all of it.
+            var dirty = Cleared(Rgba.Black);
+            foreach (int side in (int[])[160, 128, 64])
+            {
+                ref var clip = ref dirty.Push(DrawOpKind.PushClip);
+                clip.Rect = new RectF(0, 0, side, side);
+                Opacity(dirty, 254);
+                Rect(dirty, new RectF(0, 0, 160, 160), PaintSpec.Fill(Rgba.White));
+                dirty.Push(DrawOpKind.Pop);
+                dirty.Push(DrawOpKind.Pop);
+            }
+            // σ 3 is not halved; σ 6 is halved once and σ 11 twice, so the down pass reads a target whose rows past the halved extent are the source's.
+            foreach (float sigma in (float[])[3f, 6f, 11f])
+            {
+                r.Draw(dirty);
+                var list = Cleared(new Rgba(0, 0, 0, 0));
+                Rect(list, new RectF(64, 64, 96, 96), PaintSpec.Fill(Rgba.White));
+                Backdrop(list, new PixelRect(64, 64, 96, 96), new RectF(0, 0, 160, 160), sigma);
+                r.Draw(list);
+                var px = h.Read();
+                // Outside the square, drawn over transparency: the square times the Gaussian, separably, in alpha, within 2/255 beyond a byte's step.
+                double worst = 0;
+                int wx = 0, wy = 0;
+                for (int y = 0; y < 160; y++)
+                    for (int x = 0; x < 160; x++)
+                    {
+                        bool inside = x >= 64 && x < 96 && y >= 64 && y < 96;
+                        double want = inside ? 1 : (Cdf((x + 0.5 - 64) / sigma) - Cdf((x + 0.5 - 96) / sigma)) * (Cdf((y + 0.5 - 64) / sigma) - Cdf((y + 0.5 - 96) / sigma));
+                        double off = Math.Abs(px[(y * 160 + x) * 4 + 3] / 255.0 - want) - Quantum(want);
+                        if (off > worst) (worst, wx, wy) = (off, x, y);
+                    }
+                Check(worst <= 2.0 / 255, $"σ {sigma}: off the Gaussian by {worst * 255:0.00}/255 beyond a byte's step at ({wx}, {wy})");
+            }
+            Check(r.GlError() == 0, "no GL error");
+        });
+
+        // ── sRGB values ──────────────────────────────────────────────────────
+
+        run("GL renderer: a 50% black scrim over white is 127 through an opacity layer, a colour matrix, a backdrop blur and a shadow, as Skia draws it", () =>
+        {
+            using var h = Open(64, 64);
+            if (h is null) return;
+            using var r = new GlRenderer(h.Target);
+            var black = Rgba.Black;
+
+            // An opacity group of black at 128/255.
+            var group = Cleared(Rgba.White);
+            Opacity(group, 128);
+            Rect(group, new RectF(0, 0, 64, 64), PaintSpec.Fill(black));
+            group.Push(DrawOpKind.Pop);
+            r.Draw(group);
+            Check(Near(h.Read(), 64, 32, 32, 127, 127, 127, 1), $"an opacity layer: {Show8(h.Read(), 64, 32, 32)}, not 127");
+
+            // A matrix that is not an opacity (an alpha translation too small to change a byte): alpha at 128/255.
+            var matrix = Cleared(Rgba.White);
+            Matrix(matrix, [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0.50196f, 0.0000001f]);
+            Rect(matrix, new RectF(0, 0, 64, 64), PaintSpec.Fill(black));
+            matrix.Push(DrawOpKind.Pop);
+            r.Draw(matrix);
+            Check(Near(h.Read(), 64, 32, 32, 127, 127, 127, 1), $"a colour matrix: {Show8(h.Read(), 64, 32, 32)}, not 127");
+
+            // A 50% scrim, then a backdrop blur of the whole window: a flat colour blurs to itself.
+            var blurred = Cleared(Rgba.White);
+            Rect(blurred, new RectF(0, 0, 64, 64), PaintSpec.Fill(new Rgba(0, 0, 0, 128)));
+            Backdrop(blurred, new PixelRect(0, 0, 64, 64), new RectF(0, 0, 64, 64), 3f);
+            r.Draw(blurred);
+            Check(Near(h.Read(), 64, 32, 32, 127, 127, 127, 1), $"a backdrop blur over a scrim: {Show8(h.Read(), 64, 32, 32)}, not 127");
+
+            // A shadow's inside, far from its edges: its colour at its alpha.
+            var shadow = Cleared(Rgba.White);
+            ref var s = ref Rect(shadow, new RectF(-40, -40, 104, 104), default);
+            s.Paint = PaintSpec.Fill(new Rgba(0, 0, 0, 128));
+            s.MaskBlurSigma = 4f;
+            r.Draw(shadow);
+            Check(Near(h.Read(), 64, 32, 32, 127, 127, 127, 1), $"a shadow: {Show8(h.Read(), 64, 32, 32)}, not 127");
+            Check(r.GlError() == 0, "no GL error");
+        });
+
         // ── Blend modes ──────────────────────────────────────────────────────
 
-        run("GL renderer: each blend mode composites by its formula in linear light, over opaque and translucent colour", () =>
+        run("GL renderer: each blend mode composites by its formula in sRGB values, over opaque and translucent colour", () =>
         {
             using var h = Open(64, 64);
             if (h is null) return;
@@ -203,21 +284,11 @@ static partial class GlRendererTests
 
         // ── Pooled targets ───────────────────────────────────────────────────
 
-        run("GL renderer: layers and blurs reuse pooled targets: sibling layers share one, and steady frames make none and allocate nothing", () =>
+        run("GL renderer: layers and blurs draw into pooled targets: steady frames make none and allocate nothing; unused ones are deleted", () =>
         {
             using var h = Open(128, 96);
             if (h is null) return;
             using var r = new GlRenderer(h.Target);
-            var siblings = Cleared(Rgba.Black);
-            for (int i = 0; i < 10; i++)
-            {
-                Opacity(siblings, 100);
-                Rect(siblings, new RectF(i * 10, 0, i * 10 + 8, 8), PaintSpec.Fill(Rgba.White));
-                siblings.Push(DrawOpKind.Pop);
-            }
-            r.Draw(siblings);
-            Check(r.TargetsMade == 1, $"ten sibling layers of one size draw into one target, not {r.TargetsMade}");
-
             var white = new byte[8 * 8 * 4];
             Array.Fill(white, (byte)255);
             var t = r.CreateTexture(TextureFormat.RGBA8, TextureKind.Static, 8, 8, white);
@@ -236,14 +307,13 @@ static partial class GlRendererTests
             ref var op = ref list.Push(DrawOpKind.Texture);
             (op.Texture, op.Rect, op.Paint, op.ImageBlurSigma) = (t, new RectF(90, 10, 110, 30), new PaintSpec { Color = Rgba.Black }, 2f);
             for (int i = 0; i < 10; i++) r.Draw(list);
-            long made = r.TargetsMade;
             uint next = h.NextTextureName();
             long before = GC.GetAllocatedBytesForCurrentThread();
             for (int i = 0; i < 200; i++) r.Draw(list);
             long drawn = GC.GetAllocatedBytesForCurrentThread() - before;
             Check(drawn == 0, $"drawing allocated {drawn} bytes over 200 frames");
-            Check(r.TargetsMade == made && h.NextTextureName() == next, $"no target made in steady frames ({r.TargetsMade - made} made)");
-            Check(made <= 6, $"the frame's layers and blurs share {made} targets");
+            Check(h.NextTextureName() == next, "no target made in steady frames");
+            Check(GpuFrame.CountOf<GpuTarget>(r._frame.Targets) <= 6, $"the frame's layers and blurs share {GpuFrame.CountOf<GpuTarget>(r._frame.Targets)} targets");
             Check(r.GlError() == 0, "no GL error");
 
             // Unused for 120 frames, they are deleted.
@@ -273,18 +343,16 @@ static partial class GlRendererTests
     // The standard normal's CDF.
     internal static double Cdf(double x) => 0.5 * (1 + Erf(x / Math.Sqrt(2)));
 
-    static double LinearOf(double c) => c <= 0.04045 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4);
-
-    // A colour as premultiplied linear (r, g, b, a), as the renderer blends it.
+    // A colour as premultiplied (r, g, b, a) in sRGB values, as the renderer blends it.
     static double[] Premul(Rgba c)
     {
         double a = c.A / 255.0;
-        return [LinearOf(c.R / 255.0) * a, LinearOf(c.G / 255.0) * a, LinearOf(c.B / 255.0) * a, a];
+        return [c.R / 255.0 * a, c.G / 255.0 * a, c.B / 255.0 * a, a];
     }
 
     static double[] SrcOver(double[] s, double[] d) => [s[0] + d[0] * (1 - s[3]), s[1] + d[1] * (1 - s[3]), s[2] + d[2] * (1 - s[3]), s[3] + d[3] * (1 - s[3])];
 
-    // A mode's formula on premultiplied linear colour, as section 10 and the draw list define it.
+    // A mode's formula on premultiplied colour, as section 10 and the draw list define it.
     static double[] Blended(BlendMode mode, double[] s, double[] d)
     {
         double sa = s[3], da = d[3];
@@ -307,7 +375,7 @@ static partial class GlRendererTests
         return o;
     }
 
-    // A colour through a 4×5 matrix on its straight sRGB values, then as premultiplied linear.
+    // A colour through a 4×5 matrix on its straight sRGB values, then premultiplied.
     static double[] Through(float[] m, Rgba c)
     {
         double[] v = [c.R / 255.0, c.G / 255.0, c.B / 255.0, c.A / 255.0];
@@ -315,22 +383,28 @@ static partial class GlRendererTests
         var o = new double[4];
         for (int row = 0; row < 4; row++)
             o[row] = Math.Clamp(m[5 * row] * v[0] + m[5 * row + 1] * v[1] + m[5 * row + 2] * v[2] + m[5 * row + 3] * v[3] + m[5 * row + 4], 0, 1);
-        return [LinearOf(o[0]) * o[3], LinearOf(o[1]) * o[3], LinearOf(o[2]) * o[3], o[3]];
+        return [o[0] * o[3], o[1] * o[3], o[2] * o[3], o[3]];
     }
 
-    // A pixel read back as premultiplied linear colour is within tolerance of want, beyond a byte's step.
+    // A pixel, premultiplied in sRGB values, is within tolerance of want beyond a byte's step.
     static bool Near(byte[] rgba, int width, int x, int y, double[] want, double tolerance)
     {
         int i = (y * width + x) * 4;
-        for (int c = 0; c < 3; c++)
-            if (Math.Abs(GlHarness.Linear(rgba[i + c]) - want[c]) > tolerance + Quantum(want[c])) return false;
-        return Math.Abs(rgba[i + 3] / 255.0 - want[3]) <= tolerance + 0.5 / 255;
+        for (int c = 0; c < 4; c++)
+            if (Math.Abs(rgba[i + c] / 255.0 - want[c]) > tolerance + 0.5 / 255) return false;
+        return true;
     }
 
     static string Show(byte[] rgba, int width, int x, int y)
     {
         int i = (y * width + x) * 4;
-        return Show([GlHarness.Linear(rgba[i]), GlHarness.Linear(rgba[i + 1]), GlHarness.Linear(rgba[i + 2]), rgba[i + 3] / 255.0]);
+        return Show([rgba[i] / 255.0, rgba[i + 1] / 255.0, rgba[i + 2] / 255.0, rgba[i + 3] / 255.0]);
+    }
+
+    static string Show8(byte[] rgba, int width, int x, int y)
+    {
+        int i = (y * width + x) * 4;
+        return $"({rgba[i]}, {rgba[i + 1]}, {rgba[i + 2]})";
     }
 
     static string Show(double[] c) => $"({c[0]:0.000}, {c[1]:0.000}, {c[2]:0.000}, {c[3]:0.000})";

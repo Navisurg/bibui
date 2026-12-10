@@ -1,6 +1,6 @@
 using System.Numerics;
 using Bibui.Core.Draw;
-using TextEngine = Bibui.Text.FreeType.TextEngine;
+using StrikeNode = Bibui.Text.FreeType.StrikeNode;
 
 namespace Bibui.Core;
 
@@ -56,11 +56,11 @@ public readonly ref partial struct DrawContext
 
     // The glyphs a text was walked into, its pen at (x, baselineY) in physical
     // px, recorded one entry each: the pen through the transform in force, in
-    // device px, the glyph node of its strike at the device size and of the
-    // pen's quarter pixel, and the colour. Under a rotation or a skew nothing
-    // is recorded: text is drawn only upright, as the managed renderer always
-    // drew it (#144, section 7). Every glyph is
-    // recorded, a space too: what a node's raster holds is the text layer's
+    // device px, the glyph node of its strike at the device size, of the
+    // pen's quarter pixel and hinted for the canvas's scale, and the colour.
+    // Under a rotation or a skew nothing is recorded: text is drawn only
+    // upright, as the managed renderer always drew it (#144, section 7).
+    // Every glyph is recorded, a space too: what a node's raster holds is the text layer's
     // rasteriser's, and a renderer that renders glyphs itself (Skia, a colour
     // emoji) may draw what that one has nothing for.
     //
@@ -78,20 +78,22 @@ public readonly ref partial struct DrawContext
         float s = m.M11;
         var origin = Vector2.Transform(new Vector2(x, baselineY), m);
         var entries = List.GlyphsReserve(glyphs.Length, out int start);
-        var cursor = new TextEngine.GlyphCursor(fonts.Engine, List.TextAntialias);
-        int used = 0, strike = 0;
+        var antialias = List.TextAntialias;
+        var hinting = TextLayer.HintingFromScale(Scale);
+        int used = 0;
+        StrikeNode? from = null, strike = null;   // the text's strike the glyph is set in, and the strike drawn at the device size
         foreach (ref readonly var g in glyphs)
         {
-            if (g.Strike != strike)
+            if (g.Strike != from)
             {
-                strike = g.Strike;
-                cursor.InStrike(s == 1f ? strike : TextLayer.StrikeScaled(fonts, strike, s));
+                from = g.Strike;
+                strike = s == 1f ? from : TextLayer.StrikeScaled(fonts, from, s);
             }
             float px = s == 1f ? origin.X + g.PenX : origin.X + g.PenX * s;
             float py = s == 1f ? origin.Y + g.PenY : origin.Y + g.PenY * s;
             float biased = px + SubpixelBias;
-            var glyph = cursor.Find(g.Glyph, (int)((biased - MathF.Floor(biased)) * 4f) & 3);
-            if (glyph.Node == 0) continue;   // a glyph id past its font's: nothing to name
+            var glyph = TextLayer.GlyphFromStrike(fonts, strike!, g.Glyph, (int)((biased - MathF.Floor(biased)) * 4f) & 3, antialias, hinting);
+            if (glyph.Id == 0) continue;   // a glyph id past its font's: nothing to name
             entries[used++] = new GlyphEntry { Glyph = glyph, Position = new Vector2(px, py), Color = color };
         }
         List.GlyphsCommit(start, used);

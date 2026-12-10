@@ -25,12 +25,5 @@ public sealed class GlTarget
 
     /// <summary>Stencil bits the framebuffer was made with: a renderer that clips with the stencil needs them.</summary>
     public int StencilBits;
-
-    /// <summary>
-    /// What the context is and how the framebuffer stores colour: desktop GL
-    /// 3.3 with a linear framebuffer (the zero kind), or OpenGL ES 3.0 with an
-    /// sRGB one, which a renderer blending in linear light needs. Fixed for
-    /// the window's life; the platform's.
-    /// </summary>
-    public GlContextKind Kind;
 }
+

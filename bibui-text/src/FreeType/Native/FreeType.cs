@@ -19,6 +19,7 @@ public static unsafe partial class FT
     public const int LOAD_FORCE_AUTOHINT = 1 << 5;
     public const int LOAD_IGNORE_GLOBAL_ADVANCE_WIDTH = 1 << 9;
     public const int LOAD_TARGET_NORMAL = 0;
+    public const int LOAD_TARGET_LIGHT = 1 << 16;   // FT_LOAD_TARGET_(FT_RENDER_MODE_LIGHT)
     public const int LOAD_TARGET_LCD = 3 << 16;     // FT_LOAD_TARGET_(FT_RENDER_MODE_LCD)
 
     // FT_FaceRec.face_flags
@@ -83,6 +84,9 @@ public static unsafe partial class FT
     [LibraryImport(Lib)] public static partial int FT_Get_Advance(IntPtr face, uint glyphIndex, int loadFlags, out nint advance);
     [LibraryImport(Lib)] public static partial int FT_Render_Glyph(IntPtr slot, int renderMode);
     [LibraryImport(Lib)] public static partial void FT_Outline_Translate(IntPtr outline, nint xOffset, nint yOffset);
+    // Widens an outline by xStrength on x and yStrength on y (26.6), half on
+    // each side of a stem: the text policy's stem darkening.
+    [LibraryImport(Lib)] public static partial int FT_Outline_EmboldenXY(IntPtr outline, nint xStrength, nint yStrength);
     // Moves every outline FT_Load_Glyph loads afterwards by delta (26.6), after
     // hinting and before it presets the slot's bitmap box; null resets it. The
     // matrix is always null here: the identity.
