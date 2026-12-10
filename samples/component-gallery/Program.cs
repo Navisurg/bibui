@@ -1,3 +1,5 @@
+// The managed renderer is named here on purpose: the gallery still offers the managed renderer, obsolete (#164), while it exists.
+#pragma warning disable CS0618
 using Bibui.App;
 using Bibui.Core;
 using Bibui.Core.Runtime;
@@ -94,7 +96,7 @@ using var app = BibuiApp.Open(runtime, new("Component Gallery", StartWidth, Star
 // The texture page's textures, on the renderer that draws them.
 object renderer = app.Renderer;
 (DemoTexture.SkiaGl, DemoTexture.SkiaCpu, DemoTexture.Managed, DemoTexture.Gl) =
-    (renderer as SkiaGlRenderer, renderer as SkiaCpuRenderer, renderer as ManagedRenderer, renderer as Bibui.Raster.Gl.GlRenderer);
+    (renderer as SkiaGlRenderer, renderer as SkiaCpuRenderer, renderer as ManagedRenderer, renderer as Bibui.Gl.GlRenderer);
 app.Frame = Frame;
 while (app.WaitForFrame()) Frame();
 

@@ -175,14 +175,13 @@ static class ClusterFaceTests
         var style = TextLayer.StyleFromFaceSize(fonts, TextLayer.FaceBuiltIn(fonts, 400), 16f);
         var span = TextLayer.GlyphsFromChars(fonts, text, style);
         var glyphs = TextLayer.GlyphsOf(fonts, span);
-        var nodes = TextEngine.StrikeNodes(fonts.Engine);
         bool clusterFace = fonts.ClusterFace != TextLayer.FaceBuiltIn(fonts, 400);
         var stretches = new List<Stretch>();
         for (int i = 0; i < glyphs.Length; )
         {
             int end = i + 1;
             while (end < glyphs.Length && glyphs[end].Strike == glyphs[i].Strike) end++;
-            bool inCluster = clusterFace && fonts.Engine.FontsByIndex[nodes[glyphs[i].Strike].Font] == fonts.ClusterFace.FreeType;
+            bool inCluster = clusterFace && glyphs[i].Strike.Font == fonts.ClusterFace.FreeType;
             stretches.Add(new Stretch(inCluster, end - i, glyphs[i].PenX));
             i = end;
         }

@@ -46,18 +46,21 @@ public readonly struct FontStrike : IEquatable<FontStrike>
     // over the bitmap size the strike picked. 1 for an outline face.
     internal readonly float BitmapScale;
 
-    // Its node in the engine's strikes, and the node's generation when the
-    // handle was made: the handle is stale once they differ.
-    internal readonly int Node;
+    // Its node, and the node's generation when the handle was made: the handle
+    // is stale once they differ. A reference, not an index: the engine never
+    // lets a node go (a freed one waits on its free list), so the reference
+    // always names a node, and reading it needs no store of nodes to index.
+    // Null for the default handle.
+    internal readonly StrikeNode? Node;
     internal readonly uint Gen;
 
-    internal FontStrike(Font font, in StrikeNode node, int index)
+    internal FontStrike(StrikeNode node)
     {
-        Font = font;
+        Font = node.Font;
         Size = node.Size;
         Metrics = node.Metrics;
         BitmapScale = node.BitmapScale;
-        Node = index;
+        Node = node;
         Gen = node.Gen;
     }
 
@@ -71,16 +74,14 @@ public readonly struct FontStrike : IEquatable<FontStrike>
     public void Activate()
     {
         if (Font is null) return;
-        var engine = Font.Engine;
-        TextEngine.StrikeActivate(engine, ref TextEngine.StrikeNodes(engine)[engine.StrikeNodeFrom(this)]);
+        TextEngine.StrikeActivate(Font.Engine.StrikeNodeFrom(this));
     }
 
     /// <summary>The linear advance of <paramref name="glyph"/> in px: FreeType's 16.16 linearHoriAdvance as a float.</summary>
     public float Advance(uint glyph)
     {
         if (Font is null) return 0f;
-        var engine = Font.Engine;
-        return TextEngine.StrikeAdvance(engine, ref TextEngine.StrikeNodes(engine)[engine.StrikeNodeFrom(this)], glyph);
+        return TextEngine.StrikeAdvance(Font.Engine.StrikeNodeFrom(this), glyph);
     }
 
     /// <summary>
@@ -94,7 +95,7 @@ public readonly struct FontStrike : IEquatable<FontStrike>
         into.Clear();
         if (Font is null) return;
         var engine = Font.Engine;
-        TextEngine.StrikeShape(engine, ref TextEngine.StrikeNodes(engine)[engine.StrikeNodeFrom(this)], text, into);
+        TextEngine.StrikeShape(engine, engine.StrikeNodeFrom(this), text, into);
         into.Strike = this;
     }
 
@@ -112,18 +113,26 @@ public readonly struct FontStrike : IEquatable<FontStrike>
 }
 
 /// <summary>
-/// A strike: one font at one size, and what every glyph of it shares. The
-/// engine's (<see cref="TextEngine.StrikeNodes"/>, by index; index 0 is nil),
-/// on an arena of nodes only, reused through a free list. Written only by the
-/// engine's strike functions, on the engine's thread.
+/// A strike: one font at one size, and what every glyph of it shares. A node
+/// of its engine's, referred to by handles (<see cref="FontStrike"/>) and
+/// styles, so a class (rule C4): found by its key on the engine's chains
+/// (<see cref="TextEngine.StrikeHeads"/>), on the engine's LRU while live, and
+/// on its free list once freed, its generation counted up, to be made again by
+/// the next new strike. Never let go while the engine lives. Written only by
+/// the engine's strike functions, on the engine's thread.
 /// </summary>
-internal struct StrikeNode : IDllNode<StrikeNode>
+internal sealed class StrikeNode : IHashClassNode<StrikeNode>, IDllClassNode<StrikeNode>
 {
-    public int Next, Prev;            // the LRU while live, least recently used first; the free list (Next) while free
+    public StrikeNode? HashNext { get; set; }   // its chain in TextEngine.StrikeHeads while live
+    public ulong Key { get; set; }              // StrikeKey(font, size): what the chains find it by
+    public StrikeNode? Next { get; set; }       // the LRU while live, least recently used first; the free list while free
+    public StrikeNode? Prev { get; set; }       // the LRU while live
+
     public uint Gen;                  // counted up each time the node is freed (S6): a handle with another is stale
-    public ulong Key;                 // its key in TextEngine.StrikeTable (StrikeKey), to remove it when freed
     public ulong LastFrame;           // the engine's frame (TextEngine.Frame) that last used it
-    public int Font;                  // its font, by Font.Index
+    public Font Font = null!;         // its font: the engine's, opened for the engine's life
+    public int Id;                    // 1, 2, …: its number among the engine's strike nodes, set when first made and kept
+                                      // through reuse; unique among live strikes, so a glyph node's key names its strike by it
     public float Size;                // physical px per em
     public FontMetrics Metrics;
     public float BitmapScale;         // see FontStrike.BitmapScale
@@ -131,15 +140,11 @@ internal struct StrikeNode : IDllNode<StrikeNode>
     public nint HbFont;               // its hb_font; HarfBuzz's, destroyed when the node is freed
 
     // The strike's own memory, kept with the node across reuse (popped to 0
-    // when the node is made again) and released with the engine: the advances,
-    // the direct table and the glyph nodes' directory below.
+    // when the node is made again) and released with the engine: the advances
+    // and the direct table below, bulk data read in order, so values on an arena.
     public Arena Arena;
     public ArenaSlice<float> Advances;       // per glyph id, px; NaN until loaded
     public ArenaSlice<DirectGlyph> Direct;   // per char below 256 (TextLayer.GlyphDirect)
-    public ArenaSlice<int> GlyphBlocks;      // per 256 glyph ids and edges, its block of glyph nodes; 0 until one is made (TextEngine.GlyphFromStrike)
-
-    public static ref int NextOf(ref StrikeNode node) => ref node.Next;
-    public static ref int PrevOf(ref StrikeNode node) => ref node.Prev;
 }
 
 /// <summary>

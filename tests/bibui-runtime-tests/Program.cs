@@ -1,3 +1,5 @@
+// The managed renderer is named here on purpose: the managed renderer is tested while it exists; it is obsolete (#164).
+#pragma warning disable CS0618
 using System.Diagnostics;
 using Bibui.Core;
 using Bibui.Text;
@@ -8633,11 +8635,11 @@ Console.WriteLine();
 Console.WriteLine("Glyph nodes and the managed atlas");
 GlyphTests.Register(Run);
 Console.WriteLine();
+Console.WriteLine("The GPU frame, with no GL context");
+GpuFrameTests.Register(Run);
+Console.WriteLine();
 Console.WriteLine("The GL renderer, with no window");
 GlRendererTests.Register(Run);
-Console.WriteLine();
-Console.WriteLine("The GL renderer's paths, with no window");
-GlPathTests.Register(Run);
 Console.WriteLine();
 Console.WriteLine("Motion");
 MotionTests.Register(Run);

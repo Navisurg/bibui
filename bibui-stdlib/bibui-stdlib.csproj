@@ -4,10 +4,10 @@
 
   <!-- bibui-stdlib: the bottom layer. C-style helpers several bibui projects
        want: the arena, the scratch arena, the functions intrusive lists
-       need, a hash table of node indices, and the shelf packer an atlas
-       allocates its cells with. Depends on nothing in bibui and nothing
-       outside .NET, so any project may reference it. A package since the
-       first package that references it, Bibui.Platform.Wayland. -->
+       and hash chains need, and the shelf packer an atlas allocates its
+       cells with. Depends on nothing in bibui and nothing outside .NET, so
+       any project may reference it. A package since the first package that
+       references it, Bibui.Platform.Wayland. -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <AssemblyName>Bibui.Stdlib</AssemblyName>
@@ -19,16 +19,11 @@
     <!-- The arena hands out native memory by pointer; list nodes link by pointer. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <PackageId>Bibui.Stdlib</PackageId>
-    <Description>Bibui.Stdlib, the bottom of bibui's layers: an arena of native memory handed out as spans, a scratch arena per thread for temporary memory, the functions intrusive lists need (over struct nodes linked by index and sealed class nodes linked by reference), a hash table from a 64-bit key to a node index, and a shelf packer that hands out an atlas page's cells and evicts the least recently used. Depends on nothing; no unsafe code is needed to use it.</Description>
+    <Description>Bibui.Stdlib, the bottom of bibui's layers: an arena of native memory handed out as spans, a scratch arena per thread for temporary memory, the functions intrusive lists need (over struct nodes linked by index and sealed class nodes linked by reference), the functions that find, insert and remove class nodes on intrusive hash chains by a 64-bit key, over an array of chain heads the caller owns, and a shelf packer that hands out an atlas page's cells and evicts the least recently used. Depends on nothing; no unsafe code is needed to use it.</Description>
     <PackageTags>$(PackageTags);arena;memory;lists;hashtable;atlas;aot</PackageTags>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <IsPackable>true</IsPackable>
   </PropertyGroup>
-
-  <ItemGroup>
-    <!-- The table's tests check which keys share a first slot, and its slot count. -->
-    <InternalsVisibleTo Include="stdlib-tests" />
-  </ItemGroup>
 
   <ItemGroup>
     <!-- The licence and the third-party notices travel with the package. -->

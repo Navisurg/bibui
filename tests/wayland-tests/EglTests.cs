@@ -8,11 +8,11 @@ namespace Bibui.WaylandTests;
 
 /// <summary>
 /// What the window presents with: what EGL must have, decided from the strings
-/// it answers (bibui-gl's <see cref="EglContext"/>); bibui-gl's loader; and,
+/// it answers (the platform's <see cref="EglContext"/>); bibui-gl's loader; and,
 /// where libEGL loads, a surfaceless display (<c>EGL_PLATFORM_SURFACELESS_MESA</c>)
-/// with a GL 3.3 core context, on which the EGL and GL functions the CPU frame's
-/// route binds are called with no window. One live probe makes the window's
-/// display and context of each kind on the session's compositor, with no surface.
+/// with an OpenGL ES 3.0 context, on which the EGL and GL functions the CPU
+/// frame's route binds are called with no window. One live probe makes the
+/// window's display and context on the session's compositor, with no surface.
 /// </summary>
 internal static unsafe class EglTests
 {
@@ -36,14 +36,12 @@ internal static unsafe class EglTests
             Assert.Contains(EglContext.ClientMissing("EGL_KHR_platform_wayland"u8, EglContext.SurfacelessPlatform), "EGL_MESA_platform_surfaceless");
         });
 
-        t.Run("egl: a display needs EGL 1.5, and desktop OpenGL or OpenGL ES as the context asks", () =>
+        t.Run("egl: a display needs EGL 1.5 and OpenGL ES, the one context it makes", () =>
         {
-            Assert.Eq("", EglContext.DisplayMissing(1, 5, "OpenGL OpenGL_ES"u8, GlContextKind.DesktopGl33), "1.5 with OpenGL");
-            Assert.Eq("", EglContext.DisplayMissing(2, 0, "OpenGL"u8, GlContextKind.DesktopGl33), "a later major");
-            Assert.Contains(EglContext.DisplayMissing(1, 4, "OpenGL"u8, GlContextKind.DesktopGl33), "EGL 1.4 is older than 1.5");
-            Assert.Contains(EglContext.DisplayMissing(1, 5, "OpenGL_ES"u8, GlContextKind.DesktopGl33), "no desktop OpenGL");
-            Assert.Eq("", EglContext.DisplayMissing(1, 5, "OpenGL OpenGL_ES"u8, GlContextKind.Gles30Srgb), "1.5 with OpenGL ES");
-            Assert.Contains(EglContext.DisplayMissing(1, 5, "OpenGL"u8, GlContextKind.Gles30Srgb), "no OpenGL ES");
+            Assert.Eq("", EglContext.DisplayMissing(1, 5, "OpenGL OpenGL_ES"u8), "1.5 with OpenGL ES");
+            Assert.Eq("", EglContext.DisplayMissing(2, 0, "OpenGL_ES"u8), "a later major");
+            Assert.Contains(EglContext.DisplayMissing(1, 4, "OpenGL_ES"u8), "EGL 1.4 is older than 1.5");
+            Assert.Contains(EglContext.DisplayMissing(1, 5, "OpenGL"u8), "no OpenGL ES");
         });
 
         // ── bibui-gl's loader ────────────────────────────────────────────────
@@ -67,7 +65,7 @@ internal static unsafe class EglTests
 
         // ── On a real EGL, with no window ────────────────────────────────────
 
-        t.Run("egl: a surfaceless display, a GL 3.3 core context, and every bound function called", () =>
+        t.Run("egl: a surfaceless display, an OpenGL ES 3.0 context, and every bound function called", () =>
         {
             if (!EglContext.IsAvailable) throw new SkipException("no libEGL");
             Surfaceless();
@@ -85,7 +83,7 @@ internal static unsafe class EglTests
 
     private static void Surfaceless()
     {
-        var egl = EglContext.Open(EglContext.PlatformSurfaceless, 0, EglContext.SurfacelessPlatform, window: false, GlContextKind.DesktopGl33);
+        var egl = EglContext.Open(EglContext.PlatformSurfaceless, 0, EglContext.SurfacelessPlatform, window: false);
         try
         {
             Assert.True(EglContext.MakeCurrent(egl, 0), "current with no surface");
@@ -94,6 +92,7 @@ internal static unsafe class EglTests
             // bibui-gl's table through eglGetProcAddress, as the window hands it over.
             var target = new GlTarget { GetProcAddress = EglContext.Loader(), Width = 8, Height = 4 };
             var gl = GlFunctions.FromTarget(target);
+            Assert.True(gl.Es, "GL says it is OpenGL ES (GL_VERSION), and the table keeps it");
             Assert.True(GlFunctions.ProcAddress(target, "glClear") != 0, "the same loader serves a function bibui-gl does not bind (Skia's)");
 
             uint texture = GlTextures.Create(gl, TextureFormat.R8, 3, 2);
@@ -141,8 +140,10 @@ internal static unsafe class EglTests
                     // GL's rows run bottom-up: its row 0 is memory's last row.
                     var back = new byte[8 * 4 * 4];
                     bindFramebuffer(GlFunctions.GL_READ_FRAMEBUFFER, fbo);
-                    fixed (byte* b = back) readPixels(0, 0, 8, 4, GlFunctions.GL_BGRA, GlFunctions.GL_UNSIGNED_BYTE, b);
+                    // OpenGL ES reads RGBA: each pixel's B and R swapped back to compare.
+                    fixed (byte* b = back) readPixels(0, 0, 8, 4, GlFunctions.GL_RGBA, GlFunctions.GL_UNSIGNED_BYTE, b);
                     Assert.Eq(0u, get(), "no GL error from the read");
+                    for (int i = 0; i < back.Length; i += 4) (back[i], back[i + 2]) = (back[i + 2], back[i]);
                     for (int glRow = 0; glRow < 4; glRow++)
                         Assert.True(back.AsSpan(glRow * 32, 32).SequenceEqual(memory.Slice((3 - glRow) * 32, 32)),
                             $"GL row {glRow} is memory row {3 - glRow}, byte for byte (BGRA order, flipped)");
@@ -174,12 +175,9 @@ internal static unsafe class EglTests
         Assert.True(wl != 0, "connect");
         try
         {
-            foreach (var kind in (GlContextKind[])[GlContextKind.DesktopGl33, GlContextKind.Gles30Srgb])
-            {
-                var egl = EglContext.Open(EglContext.PlatformWayland, wl, EglContext.WaylandPlatform, window: true, kind);
-                Assert.True(egl.Context != 0, $"a {kind} context for a window surface");
-                EglContext.Destroy(ref egl);
-            }
+            var egl = EglContext.Open(EglContext.PlatformWayland, wl, EglContext.WaylandPlatform, window: true);
+            Assert.True(egl.Context != 0, "an OpenGL ES 3.0 context for a window surface");
+            EglContext.Destroy(ref egl);
         }
         finally
         {

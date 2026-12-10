@@ -97,21 +97,22 @@ internal static unsafe class HostTests
 
         // ── The node arena ───────────────────────────────────────────────────
 
-        t.Run("node arena: nodes are pushed one after another, and a freed node is reused, zeroed", () =>
+        t.Run("node arena: nodes are pushed one after another after the nil node, and a freed node is reused, zeroed", () =>
         {
-            var nodes = new NodeArena<WaylandUserData>(16 << 20);
+            var nodes = Arena.Create(16 << 20);
             try
             {
-                int one = nodes.New(), two = nodes.New();
-                Assert.True(one == 1 && two == 2 && nodes.Count == 3, "contiguous after the nil node");
-                Assert.Eq(two, nodes.IndexOf(nodes.At(two)), "a node's address names it");
-                Assert.Eq(0, nodes.IndexOf(null), "null names none");
-                nodes.Nodes[one].Scale = 2;
-                nodes.Delete(one);
-                int again = nodes.New();
-                Assert.True(again == one && nodes.Nodes[again].Scale == 0 && nodes.Count == 3, "reused from the free list, zeroed; the arena did not grow");
-                for (int i = 0; i < 10_000; i++) nodes.New();
-                Assert.Eq(10_003, nodes.Count, "grows past any size given up front");
+                nodes.Push<WaylandUserData>(1); // slot 0: the nil node, as the window pushes it
+                var s = new ScaleState();
+                int one = ScaleState.AddOutput(ref s, nodes, 0, 1), two = ScaleState.AddOutput(ref s, nodes, 0, 2);
+                Assert.True(one == 1 && two == 2 && WaylandUserData.Nodes(nodes).Length == 3, "contiguous after the nil node");
+                WaylandUserData.Nodes(nodes)[one].Scale = 2;
+                ScaleState.OnOutputGone(ref s, WaylandUserData.Nodes(nodes), one);
+                int again = ScaleState.AddOutput(ref s, nodes, 0, 3);
+                Assert.True(again == one && WaylandUserData.Nodes(nodes)[again].Scale == 0 && WaylandUserData.Nodes(nodes).Length == 3,
+                    "reused from the free list, zeroed; the arena did not grow");
+                for (int i = 0; i < 10_000; i++) ScaleState.AddOutput(ref s, nodes, 0, (uint)(10 + i));
+                Assert.Eq(10_003, WaylandUserData.Nodes(nodes).Length, "grows past any size given up front");
             }
             finally { nodes.Release(); }
         });

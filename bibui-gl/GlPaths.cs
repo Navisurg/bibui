@@ -3,7 +3,6 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using Bibui.Core;
 using Bibui.Core.Draw;
-using Bibui.Gl;
 using Bibui.Stdlib;
 using static Bibui.Gl.GlFunctions;
 using Dasher = Bibui.Raster.Managed.Dasher;
@@ -17,7 +16,7 @@ using MStyle = Bibui.Raster.Managed.PaintStyle;
 using MVerb = Bibui.Raster.Managed.PathVerb;
 using PathStroker = Bibui.Raster.Managed.PathStroker;
 
-namespace Bibui.Raster.Gl;
+namespace Bibui.Gl;
 
 /// <summary>
 /// One path, as the path module takes it (#144, section 9): the path as the
@@ -116,7 +115,7 @@ internal struct CoverageCell
 /// largest region drawn), each with its framebuffer. Used on the renderer's
 /// thread, between its frame's start and end.</para>
 /// </summary>
-internal unsafe struct PathModule
+internal sealed unsafe class PathModule
 {
     public const int PageSide = 1024;
     public const int TileSide = 512;
@@ -138,31 +137,30 @@ internal unsafe struct PathModule
     public uint Resolved, ResolvedFramebuffer;          // the target resolved in place: R8, its size
     public int TargetWidth, TargetHeight;
     public uint Page, PageFramebuffer;                  // the cells' page, R8, made at the first cell
-    public ShelfPacker Packer;                          // its cells, made with it
+    public ShelfPacker? Packer;                         // its cells, made with it
     public uint Transient, TransientFramebuffer;        // the transient texture, R8, made at the first transient cell
     public int TransientWidth, TransientHeight, MaxTextureSize;
 
     // ── The cache ────────────────────────────────────────────────────────────
 
-    public FrameList<PathFan> Fans;                     // node 0 is nil
-    public int FanFirst, FanLast;                       // live fans, least recently drawn first
-    public int FanFree;
-    public FrameList<PathCell> Cells;                   // node 0 is nil
-    public int CellFree;
-    public FrameList<VertexBlock> Blocks;               // node 0 is nil; a block is a fan's or on its size's free list
-    public int[] FreeBlocks;                            // by size class (log2 of its vertices): the first free block
-    public Arena TableArena;                            // the key table's slots: 64 MiB of address space, touched as it grows
-    public NodeHashTable Table;                         // a fan's key to its node
-    public FrameList<Vector2> Staging;                  // a build's vertices, emptied after the upload
+    public PathFan? FanFirst, FanLast;                  // live fans, least recently drawn first
+    public PathFan? FanFree;
+    public int FanNodes;                                // fan nodes made: more live at once than ever before
+    public PathFan?[] FanHeads = new PathFan?[1024];    // a fan's key to its node: hash chains (bibui-stdlib's Hash)
+    public PathCell? CellFree;
+    public PathCell?[] CellById = [];                   // a cell node by its Id, which the page's packer reports evicted owners by; 0 is none
+    public int CellNodes;                               // cell nodes made: the last Id
+    public VertexBlock?[] FreeBlocks = new VertexBlock?[32];   // by size class (log2 of its vertices): the free blocks
+    public Arena Staging;                               // Vector2: a build's vertices, popped after the upload
     public ulong Frame;
 
     // The managed rasterizer's stroker and dasher, and the paths a build reads
     // and writes: made once, rewound for each build, so a build allocates
     // nothing once they have grown. Added paths are built into Added, by depth.
-    public MPath Source, Dashed, Stroked;
-    public MPath[] Added;
-    public PathStroker Stroker;
-    public Dasher Dasher;
+    public MPath Source = new(), Dashed = new(), Stroked = new();
+    public MPath[] Added = [];
+    public PathStroker Stroker = new();
+    public Dasher Dasher = new();
 
     // Counted for the tests and the benchmark: fans built, cells covered,
     // stencil passes (a generation the renderer compares, S6), transient cells,
@@ -196,7 +194,7 @@ internal unsafe struct PathModule
     // ── Life ─────────────────────────────────────────────────────────────────
 
     /// <summary>The module on <paramref name="gl"/>'s context, drawing with <paramref name="program"/>, its stencil program.</summary>
-    public static unsafe void Make(ref PathModule m, in GlFunctions gl, uint program)
+    public static unsafe void Make(PathModule m, in GlFunctions gl, uint program)
     {
         m.Program = program;
         m.LinearAt = Uniform(gl, program, "u_linear\0"u8);
@@ -222,14 +220,7 @@ internal unsafe struct PathModule
         gl.glVertexAttribPointer(0, 2, GL_FLOAT, 0, 8, null);
         gl.glBindVertexArray(0);
 
-        FrameList<PathFan>.Push(ref m.Fans);
-        FrameList<PathCell>.Push(ref m.Cells);
-        FrameList<VertexBlock>.Push(ref m.Blocks);
-        m.FreeBlocks = new int[32];
-        m.TableArena = Arena.Create(64u << 20);
-        m.Table = NodeHashTable.Create(m.TableArena);
-        (m.Source, m.Dashed, m.Stroked, m.Added) = (new MPath(), new MPath(), new MPath(), []);
-        (m.Stroker, m.Dasher) = (new PathStroker(), new Dasher());
+        m.Staging = Arena.Create(256u << 20);
     }
 
     private static unsafe int Uniform(in GlFunctions gl, uint program, ReadOnlySpan<byte> name)
@@ -238,17 +229,16 @@ internal unsafe struct PathModule
     }
 
     /// <summary>A frame starts: cells drawn before it may be taken again.</summary>
-    public static void BeginFrame(ref PathModule m, ulong frame)
+    public static void BeginFrame(PathModule m, ulong frame)
     {
         m.Frame = frame;
-        m.Packer.Advance();
+        m.Packer?.Advance();
     }
 
     /// <summary>A frame has been drawn: fans no frame has drawn for <see cref="KeepFrames"/> frames are dropped.</summary>
-    public static void EndFrame(ref PathModule m)
+    public static void EndFrame(PathModule m)
     {
-        while (m.FanFirst != 0 && m.Frame - FrameList<PathFan>.Span(m.Fans)[m.FanFirst].LastFrame > KeepFrames)
-            DropFan(ref m, m.FanFirst);
+        while (m.FanFirst is { } oldest && m.Frame - oldest.LastFrame > KeepFrames) DropFan(m, oldest);
     }
 
     /// <summary>
@@ -256,13 +246,13 @@ internal unsafe struct PathModule
     /// again, into the same GL objects. Changes nothing but time (S4).
     /// Between frames only.
     /// </summary>
-    public static void DropAll(ref PathModule m)
+    public static void DropAll(PathModule m)
     {
-        while (m.FanFirst != 0) DropFan(ref m, m.FanFirst);
+        while (m.FanFirst is { } fan) DropFan(m, fan);
     }
 
     /// <summary>Deletes the module's GL objects and frees its memory; the program is the renderer's to delete.</summary>
-    public static unsafe void Dispose(ref PathModule m, in GlFunctions gl)
+    public static unsafe void Dispose(PathModule m, in GlFunctions gl)
     {
         foreach (uint o in (uint[])[m.Page, m.Transient, m.Resolved])
         {
@@ -282,13 +272,15 @@ internal unsafe struct PathModule
         uint vertices = m.Vertices, array = m.Array;
         if (vertices != 0) gl.glDeleteBuffers(1, &vertices);
         if (array != 0) gl.glDeleteVertexArrays(1, &array);
-        m.Packer.Release();
-        FrameList<PathFan>.Release(ref m.Fans);
-        FrameList<PathCell>.Release(ref m.Cells);
-        FrameList<VertexBlock>.Release(ref m.Blocks);
-        m.TableArena.Release();
-        FrameList<Vector2>.Release(ref m.Staging);
-        m = default;
+        m.Packer?.Release();
+        m.Packer = null;
+        m.Staging.Release();
+        m.Staging = default;
+        (m.Page, m.Transient, m.Resolved, m.Target, m.PageFramebuffer, m.TransientFramebuffer, m.ResolvedFramebuffer) = (0, 0, 0, 0, 0, 0, 0);
+        (m.TargetColor, m.TargetStencil, m.Vertices, m.Array) = (0, 0, 0, 0);
+        (m.FanFirst, m.FanLast, m.FanFree, m.CellFree) = (null, null, null, null);
+        System.Array.Clear(m.FanHeads);
+        System.Array.Clear(m.FreeBlocks);
     }
 
     // ── The one function ─────────────────────────────────────────────────────
@@ -301,7 +293,7 @@ internal unsafe struct PathModule
     /// own framebuffer: the caller binds its own again when
     /// <see cref="Renders"/> has changed.
     /// </summary>
-    public static CoverageCell PathCoverage(ref PathModule m, in GlFunctions gl, in PathInput input)
+    public static CoverageCell PathCoverage(PathModule m, in GlFunctions gl, in PathInput input)
     {
         // ---- The transform: what flattening depends on, and where the cell lands ----
 
@@ -313,10 +305,8 @@ internal unsafe struct PathModule
 
         // ---- The fan: found by its key, else built ----
 
-        int fan = FanFor(ref m, gl, input, scale64);
-        if (fan == 0) return default;
-        ref var f = ref FrameList<PathFan>.Span(m.Fans)[fan];
-        if (f.Count == 0) return default;
+        PathFan? f = FanFor(m, gl, input, scale64);
+        if (f is null || f.Count == 0) return default;
 
         // ---- Where its cell lands: the translation's whole pixel, its quarter pixel, the fan's bounds ----
 
@@ -340,35 +330,31 @@ internal unsafe struct PathModule
 
         // ---- A cell of the page: found among the fan's, else covered into one ----
 
-        if (m.Page == 0) MakePage(ref m, gl);
-        if (m.Packer.Holds(w, h))
+        if (m.Page == 0) MakePage(m, gl);
+        var packer = m.Packer!;
+        if (packer.Holds(w, h))
         {
-            var cells = FrameList<PathCell>.Span(m.Cells);
-            for (int c = f.FirstCell; c != 0; c = cells[c].Next)
+            for (PathCell? cell = f.FirstCell; cell is not null; cell = cell.Next)
             {
-                ref var cell = ref cells[c];
                 if (cell.Phase != phase || cell.M11 != t.M11 || cell.M12 != t.M12 || cell.M21 != t.M21 || cell.M22 != t.M22) continue;
-                if (c != f.FirstCell)
+                if (cell != f.FirstCell)
                 {
-                    Dll.Remove(cells, ref f.FirstCell, ref f.LastCell, c);
-                    PushFront(cells, ref f.FirstCell, ref f.LastCell, c);
+                    Dll.Remove(ref f.FirstCell, ref f.LastCell, cell);
+                    PushFront(ref f.FirstCell, ref f.LastCell, cell);
                 }
-                m.Packer.Touch(cell.Packed);
+                packer.Touch(cell.Packed);
                 cell.LastFrame = m.Frame;
                 return new CoverageCell { Texture = m.Page, X = wx + cell.X, Y = wy + cell.Y, W = cell.W, H = cell.H, U = cell.U, V = cell.V };
             }
-            int made = CellFor(ref m, fan, w, h);
-            if (made != 0)
+            PathCell? made = CellFor(m, f, w, h);
+            if (made is not null)
             {
                 m.CellMisses++;
-                ref var cell = ref FrameList<PathCell>.Span(m.Cells)[made];
-                (cell.M11, cell.M12, cell.M21, cell.M22, cell.Phase) = (t.M11, t.M12, t.M21, t.M22, phase);
-                (cell.X, cell.Y, cell.W, cell.H) = (ox, oy, w, h);
-                var at = m.Packer.Cell(cell.Packed);
-                (cell.U, cell.V) = (at.X, at.Y);
-                f = ref FrameList<PathFan>.Span(m.Fans)[fan];
-                Cover(ref m, gl, fan, t, sx - ox, sy - oy, w, h, m.PageFramebuffer, at.X, at.Y);
-                return new CoverageCell { Texture = m.Page, X = wx + ox, Y = wy + oy, W = w, H = h, U = at.X, V = at.Y };
+                (made.M11, made.M12, made.M21, made.M22, made.Phase) = (t.M11, t.M12, t.M21, t.M22, phase);
+                (made.X, made.Y, made.W, made.H) = (ox, oy, w, h);
+                (made.U, made.V) = (made.Packed!.X, made.Packed.Y);
+                Cover(m, gl, f, t, sx - ox, sy - oy, w, h, m.PageFramebuffer, made.U, made.V);
+                return new CoverageCell { Texture = m.Page, X = wx + ox, Y = wy + oy, W = w, H = h, U = made.U, V = made.V };
             }
         }
 
@@ -379,10 +365,10 @@ internal unsafe struct PathModule
         int rh = Math.Min(Math.Min(wy + oy + h, visible.Bottom) - ry0, m.MaxTextureSize);
         if (rw <= 0 || rh <= 0) return default;
         m.Transients++;
-        if (rw > m.TransientWidth || rh > m.TransientHeight) GrowTransient(ref m, gl, rw, rh);
+        if (rw > m.TransientWidth || rh > m.TransientHeight) GrowTransient(m, gl, rw, rh);
         for (int ty = 0; ty < rh; ty += TileSide)
             for (int tx = 0; tx < rw; tx += TileSide)
-                Cover(ref m, gl, fan, t, wx + sx - (rx0 + tx), wy + sy - (ry0 + ty), Math.Min(TileSide, rw - tx), Math.Min(TileSide, rh - ty),
+                Cover(m, gl, f, t, wx + sx - (rx0 + tx), wy + sy - (ry0 + ty), Math.Min(TileSide, rw - tx), Math.Min(TileSide, rh - ty),
                     m.TransientFramebuffer, tx, ty);
         return new CoverageCell { Texture = m.Transient, X = rx0, Y = ry0, W = rw, H = rh, Transient = true };
     }
@@ -392,13 +378,13 @@ internal unsafe struct PathModule
     // The fan of the input at the scale: found under its key and checked
     // against all of it, else a new node, built and uploaded (a node whose
     // path draws nothing has no vertices). Drawn this frame: the most recent.
-    private static int FanFor(ref PathModule m, in GlFunctions gl, in PathInput input, int scale64)
+    private static PathFan? FanFor(PathModule m, in GlFunctions gl, in PathInput input, int scale64)
     {
         int keptId = input.Kept is { } kept ? kept.Id : -1;
         UInt128 content = 0;
         if (keptId < 0)
         {
-            if (input.Verbs.IsEmpty) return 0;
+            if (input.Verbs.IsEmpty) return null;
             ulong verbs = XxHash3.HashToUInt64(MemoryMarshal.AsBytes(input.Verbs));
             content = XxHash128.HashToUInt128(MemoryMarshal.AsBytes(input.Args), (long)verbs);
         }
@@ -408,44 +394,39 @@ internal unsafe struct PathModule
         var rule = stroke.Style == PaintStyle.Fill ? input.Rule : FillRule.NonZero;
         ulong key = KeyOf(keptId, content, scale64, stroke, rule);
 
-        int found = NodeHashTable.NodeFromKey(m.Table, key);
-        if (found != 0)
+        PathFan? hit = Hash.Find<PathFan>(m.FanHeads, key);
+        if (hit is not null)
         {
-            ref var hit = ref FrameList<PathFan>.Span(m.Fans)[found];
             if (hit.KeptId == keptId && hit.Content == content && hit.Scale64 == scale64 && hit.Rule == rule && Same(hit.Stroke, stroke))
             {
-                Touch(ref m, found);
-                return found;
+                Touch(m, hit);
+                return hit;
             }
+            // A key another fan holds, which this one now takes.
+            DropFan(m, hit);
         }
 
-        // A miss (or a key another fan holds, which this one now takes).
+        // A miss: a node from the free list, or else a new one.
         m.FanMisses++;
-        int fan = Sll.Pop(FrameList<PathFan>.Span(m.Fans), ref m.FanFree);
-        if (fan == 0)
+        PathFan? fan = Sll.Pop(ref m.FanFree);
+        if (fan is null)
         {
-            FrameList<PathFan>.Push(ref m.Fans);
-            fan = m.Fans.Count - 1;
+            fan = new PathFan();
+            m.FanNodes++;
         }
-        var fans = FrameList<PathFan>.Span(m.Fans);
-        fans[fan] = new PathFan
-        {
-            Key = key, KeptId = keptId, Content = content, Scale64 = scale64, Stroke = stroke, Rule = rule,
-            LastFrame = m.Frame,
-        };
-        Dll.PushBack(fans, ref m.FanFirst, ref m.FanLast, fan);
-        NodeHashTable.Set(ref m.Table, key, fan);
-        Build(ref m, gl, fan, input, scale64 / 64f);
+        (fan.Key, fan.KeptId, fan.Content, fan.Scale64, fan.Stroke, fan.Rule, fan.LastFrame) = (key, keptId, content, scale64, stroke, rule, m.Frame);
+        Dll.PushBack(ref m.FanFirst, ref m.FanLast, fan);
+        Hash.Insert<PathFan>(m.FanHeads, fan);
+        Build(m, gl, fan, input, scale64 / 64f);
         return fan;
     }
 
-    private static void Touch(ref PathModule m, int fan)
+    private static void Touch(PathModule m, PathFan fan)
     {
-        var fans = FrameList<PathFan>.Span(m.Fans);
-        if (fans[fan].LastFrame == m.Frame) return;
-        fans[fan].LastFrame = m.Frame;
-        Dll.Remove(fans, ref m.FanFirst, ref m.FanLast, fan);
-        Dll.PushBack(fans, ref m.FanFirst, ref m.FanLast, fan);
+        if (fan.LastFrame == m.Frame) return;
+        fan.LastFrame = m.Frame;
+        Dll.Remove(ref m.FanFirst, ref m.FanLast, fan);
+        Dll.PushBack(ref m.FanFirst, ref m.FanLast, fan);
     }
 
     // A fan's 64-bit key: every input its vertices are made from, mixed.
@@ -476,21 +457,15 @@ internal unsafe struct PathModule
     // A fan out of the cache: its cells freed, its block on its size's free
     // list, its key out of the table (if the table still names it). Only a fan
     // not drawn this frame, or between frames.
-    private static void DropFan(ref PathModule m, int fan)
+    private static void DropFan(PathModule m, PathFan fan)
     {
         m.FanDrops++;
-        var fans = FrameList<PathFan>.Span(m.Fans);
-        ref var f = ref fans[fan];
-        while (f.FirstCell != 0) DropCell(ref m, f.FirstCell, free: true);
-        if (f.Block != 0)
-        {
-            var blocks = FrameList<VertexBlock>.Span(m.Blocks);
-            Sll.Push(blocks, ref m.FreeBlocks[blocks[f.Block].Class], f.Block);
-        }
-        if (NodeHashTable.NodeFromKey(m.Table, f.Key) == fan) NodeHashTable.Remove(ref m.Table, f.Key);
-        Dll.Remove(fans, ref m.FanFirst, ref m.FanLast, fan);
-        f = default;
-        Sll.Push(fans, ref m.FanFree, fan);
+        while (fan.FirstCell is { } cell) DropCell(m, cell, free: true);
+        if (fan.Block is { } block) Sll.Push(ref m.FreeBlocks[block.Class], block);
+        Hash.Remove<PathFan>(m.FanHeads, fan);
+        Dll.Remove(ref m.FanFirst, ref m.FanLast, fan);
+        (fan.Block, fan.Count, fan.Coverage) = (null, 0, 0f);
+        Sll.Push(ref m.FanFree, fan);
     }
 
     // ── Building a fan ───────────────────────────────────────────────────────
@@ -499,14 +474,13 @@ internal unsafe struct PathModule
     // at the scale and fanned per contour, uploaded into a block of the
     // buffer. A path with a non-finite number, or verbs past its args, builds
     // nothing (C6: checked once, here).
-    private static unsafe void Build(ref PathModule m, in GlFunctions gl, int fan, in PathInput input, float scale)
+    private static unsafe void Build(PathModule m, in GlFunctions gl, PathFan f, in PathInput input, float scale)
     {
         var source = m.Source;
         source.Rewind();
         bool built = input.Kept is { } kept
-            ? BuildInto(ref m, kept.Verbs, kept.Args, kept, source, 0)
-            : BuildInto(ref m, input.Verbs, input.Args, null, source, 0);
-        ref var f = ref FrameList<PathFan>.Span(m.Fans)[fan];
+            ? BuildInto(m, kept.Verbs, kept.Args, kept, source, 0)
+            : BuildInto(m, input.Verbs, input.Args, null, source, 0);
         var stroke = f.Stroke;
         if (!built || source.IsEmpty) return;
 
@@ -563,21 +537,19 @@ internal unsafe struct PathModule
 
         // ---- Flattened into fans, on the staging list ----
 
-        FrameList<Vector2>.PopTo(ref m.Staging, 0);
-        var bounds = Flatten(outline, Tolerance / scale, ref m.Staging);
-        var vertices = FrameList<Vector2>.Span(m.Staging);
-        if (vertices.Length < 3 || !float.IsFinite(bounds.X + bounds.Y + bounds.Z + bounds.W)) return;
+        m.Staging.PopTo(0);
+        var bounds = Flatten(outline, Tolerance / scale, m.Staging);
+        var vertices = MemoryMarshal.Cast<byte, Vector2>(m.Staging.Span(m.Staging.BytesSince(0)));
+        if (vertices.Length < 3 || !float.IsFinite(bounds.X + bounds.Y + bounds.Z + bounds.W)) { m.Staging.PopTo(0); return; }
 
         // ---- Uploaded into a block ----
 
-        int block = BlockFor(ref m, gl, vertices.Length);
-        f = ref FrameList<PathFan>.Span(m.Fans)[fan];
+        var block = BlockFor(m, gl, vertices.Length);
         (f.Block, f.Count) = (block, vertices.Length);
         (f.X0, f.Y0, f.X1, f.Y1) = (bounds.X, bounds.Y, bounds.Z, bounds.W);
-        int start = FrameList<VertexBlock>.Span(m.Blocks)[block].Start;
         gl.glBindBuffer(GL_ARRAY_BUFFER, m.Vertices);
-        fixed (Vector2* p = vertices) gl.glBufferSubData(GL_ARRAY_BUFFER, (nint)start * 8, (nint)vertices.Length * 8, p);
-        FrameList<Vector2>.PopTo(ref m.Staging, 0);
+        fixed (Vector2* p = vertices) gl.glBufferSubData(GL_ARRAY_BUFFER, (nint)block.Start * 8, (nint)vertices.Length * 8, p);
+        m.Staging.PopTo(0);
     }
 
     // The draw list's verbs into a managed path, as the managed renderer
@@ -585,7 +557,7 @@ internal unsafe struct PathModule
     // module's path for its depth), then appended through its transform.
     // False, with nothing to draw, for a non-finite number, verbs past the
     // args, an added path without its owner, or nesting past 16.
-    private static bool BuildInto(ref PathModule m, ReadOnlySpan<PathVerb> verbs, ReadOnlySpan<float> a, VectorPath? owner, MPath into, int depth)
+    private static bool BuildInto(PathModule m, ReadOnlySpan<PathVerb> verbs, ReadOnlySpan<float> a, VectorPath? owner, MPath into, int depth)
     {
         if (depth > 16) return false;
         int need = 0;
@@ -616,7 +588,7 @@ internal unsafe struct PathModule
                     }
                     var built = m.Added[depth];
                     built.Rewind();
-                    if (!BuildInto(ref m, source.Verbs, source.Args, source, built, depth + 1)) return false;
+                    if (!BuildInto(m, source.Verbs, source.Args, source, built, depth + 1)) return false;
                     into.AddPath(built, transform);
                     break;
                 }
@@ -629,7 +601,7 @@ internal unsafe struct PathModule
     // Every contour of the outline (each closed) flattened to within tolerance
     // local px, and fanned from its first point: three vertices a triangle,
     // pushed on into. Returns the points' bounds (x0, y0, x1, y1).
-    private static Vector4 Flatten(MPath outline, float tolerance, ref FrameList<Vector2> into)
+    private static Vector4 Flatten(MPath outline, float tolerance, Arena into)
     {
         var verbs = outline.Verbs;
         var pts = outline.Points;
@@ -643,13 +615,13 @@ internal unsafe struct PathModule
             {
                 case MVerb.Move:
                     c.Count = 0;
-                    Point(ref c, ref into, pts[pi++]);
+                    Point(ref c, into, pts[pi++]);
                     break;
                 case MVerb.Line:
-                    Point(ref c, ref into, pts[pi++]);
+                    Point(ref c, into, pts[pi++]);
                     break;
                 case MVerb.Quad:
-                    Quad(ref c, ref into, c.Last, pts[pi], pts[pi + 1], tolerance);
+                    Quad(ref c, into, c.Last, pts[pi], pts[pi + 1], tolerance);
                     pi += 2;
                     break;
                 case MVerb.Conic:
@@ -658,7 +630,7 @@ internal unsafe struct PathModule
                     float wt = ws[wi++];
                     int pow2 = MConic.QuadPow2(p0, pts[pi], pts[pi + 1], wt, tolerance * 0.25f);
                     int n = MConic.ToQuads(p0, pts[pi], pts[pi + 1], wt, pow2, quads);
-                    for (int q = 0; q < n; q++) Quad(ref c, ref into, quads[2 * q], quads[2 * q + 1], quads[2 * q + 2], tolerance);
+                    for (int q = 0; q < n; q++) Quad(ref c, into, quads[2 * q], quads[2 * q + 1], quads[2 * q + 2], tolerance);
                     pi += 2;
                     break;
                 }
@@ -672,9 +644,9 @@ internal unsafe struct PathModule
                     for (int i = 1; i < n; i++)
                     {
                         float u = (float)i / n, v = 1 - u;
-                        Point(ref c, ref into, v * v * v * p0 + 3 * v * v * u * p1 + 3 * v * u * u * p2 + u * u * u * p3);
+                        Point(ref c, into, v * v * v * p0 + 3 * v * v * u * p1 + 3 * v * u * u * p2 + u * u * u * p3);
                     }
-                    Point(ref c, ref into, p3);
+                    Point(ref c, into, p3);
                     break;
                 }
                 case MVerb.Close:
@@ -687,16 +659,16 @@ internal unsafe struct PathModule
     }
 
     // A quad in uniform steps: its chord error is |p0 − 2p1 + p2| / (4n²).
-    private static void Quad(ref Contour c, ref FrameList<Vector2> into, Vector2 p0, Vector2 p1, Vector2 p2, float tolerance)
+    private static void Quad(ref Contour c, Arena into, Vector2 p0, Vector2 p1, Vector2 p2, float tolerance)
     {
         float dd = (p0 - 2 * p1 + p2).Length();
         int n = Math.Clamp((int)MathF.Ceiling(MathF.Sqrt(dd / (4 * tolerance))), 1, 256);
         for (int i = 1; i < n; i++)
         {
             float u = (float)i / n, v = 1 - u;
-            Point(ref c, ref into, v * v * p0 + 2 * v * u * p1 + u * u * p2);
+            Point(ref c, into, v * v * p0 + 2 * v * u * p1 + u * u * p2);
         }
-        Point(ref c, ref into, p2);
+        Point(ref c, into, p2);
     }
 
     // A contour being flattened: its first point, its last, how many it has
@@ -710,16 +682,15 @@ internal unsafe struct PathModule
 
     // The contour's next point: from the third on, each makes a triangle with
     // the first and the one before it, so the contour is a fan from its first point.
-    private static void Point(ref Contour c, ref FrameList<Vector2> into, Vector2 p)
+    private static void Point(ref Contour c, Arena into, Vector2 p)
     {
         if (c.Count > 0 && p == c.Last) return;
         c.Bounds = new Vector4(MathF.Min(c.Bounds.X, p.X), MathF.Min(c.Bounds.Y, p.Y), MathF.Max(c.Bounds.Z, p.X), MathF.Max(c.Bounds.W, p.Y));
         if (c.Count == 0) c.First = p;
         else if (c.Count >= 2)
         {
-            FrameList<Vector2>.Push(ref into) = c.First;
-            FrameList<Vector2>.Push(ref into) = c.Last;
-            FrameList<Vector2>.Push(ref into) = p;
+            var triangle = into.Push<Vector2>(3);
+            (triangle[0], triangle[1], triangle[2]) = (c.First, c.Last, p);
         }
         c.Last = p;
         c.Count++;
@@ -731,19 +702,19 @@ internal unsafe struct PathModule
     // the buffer's unused end; else, once the buffer is at its budget, a block
     // given up by the fans drawn longest ago (not this frame); else the buffer
     // grows, its vertices copied on the GPU. Never fails.
-    private static unsafe int BlockFor(ref PathModule m, in GlFunctions gl, int count)
+    private static unsafe VertexBlock BlockFor(PathModule m, in GlFunctions gl, int count)
     {
         int size = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(count, 64));
         int sizeClass = BitOperations.Log2((uint)size);
-        int block = Sll.Pop(FrameList<VertexBlock>.Span(m.Blocks), ref m.FreeBlocks[sizeClass]);
-        if (block != 0) return block;
+        VertexBlock? block = Sll.Pop(ref m.FreeBlocks[sizeClass]);
+        if (block is not null) return block;
         if (m.VertexTail + size > m.VertexCapacity && m.VertexCapacity >= m.VertexBudget)
         {
-            while (m.FanFirst != 0 && FrameList<PathFan>.Span(m.Fans)[m.FanFirst].LastFrame != m.Frame)
+            while (m.FanFirst is { } oldest && oldest.LastFrame != m.Frame)
             {
-                DropFan(ref m, m.FanFirst);
-                block = Sll.Pop(FrameList<VertexBlock>.Span(m.Blocks), ref m.FreeBlocks[sizeClass]);
-                if (block != 0) return block;
+                DropFan(m, oldest);
+                block = Sll.Pop(ref m.FreeBlocks[sizeClass]);
+                if (block is not null) return block;
             }
         }
         if (m.VertexTail + size > m.VertexCapacity)
@@ -765,9 +736,10 @@ internal unsafe struct PathModule
             gl.glBindVertexArray(0);
             m.BufferGrows++;
         }
-        FrameList<VertexBlock>.Push(ref m.Blocks) = new VertexBlock { Start = m.VertexTail, Class = sizeClass };
+        // A block never handed out before: the only allocation, while the buffer grows.
+        block = new VertexBlock { Start = m.VertexTail, Class = sizeClass };
         m.VertexTail += size;
-        return m.Blocks.Count - 1;
+        return block;
     }
 
     // ── Cells ────────────────────────────────────────────────────────────────
@@ -777,56 +749,50 @@ internal unsafe struct PathModule
     // CellsPerFan, unless drawn this frame. 0, taking nothing, when the page
     // has no cell to spare this frame. The cells the packer took for it are
     // their fans' no longer.
-    private static int CellFor(ref PathModule m, int fan, int w, int h)
+    private static PathCell? CellFor(PathModule m, PathFan fan, int w, int h)
     {
-        var fans = FrameList<PathFan>.Span(m.Fans);
         int held = 0;
-        for (int c = fans[fan].FirstCell; c != 0; c = FrameList<PathCell>.Span(m.Cells)[c].Next) held++;
-        if (held >= CellsPerFan)
+        for (PathCell? c = fan.FirstCell; c is not null; c = c.Next) held++;
+        if (held >= CellsPerFan && fan.LastCell is { } oldest && oldest.LastFrame != m.Frame) DropCell(m, oldest, free: true);
+        // A node from the free list, or else a new one with the next id: the packer names owners by it.
+        PathCell? cell = Sll.Pop(ref m.CellFree);
+        if (cell is null)
         {
-            int oldest = fans[fan].LastCell;
-            if (FrameList<PathCell>.Span(m.Cells)[oldest].LastFrame != m.Frame) DropCell(ref m, oldest, free: true);
+            cell = new PathCell { Id = ++m.CellNodes };
+            if (cell.Id >= m.CellById.Length) System.Array.Resize(ref m.CellById, Math.Max(64, m.CellById.Length * 2));
+            m.CellById[cell.Id] = cell;
         }
-        int cell = Sll.Pop(FrameList<PathCell>.Span(m.Cells), ref m.CellFree);
-        if (cell == 0)
-        {
-            FrameList<PathCell>.Push(ref m.Cells);
-            cell = m.Cells.Count - 1;
-        }
-        int packed = m.Packer.CellFromSize(w, h, cell);
+        ShelfCell? packed = m.Packer!.CellFromSize(w, h, cell.Id);
         // The owners of the cells it took lose them, whether or not it found one.
-        foreach (int owner in m.Packer.Evicted()) DropCell(ref m, owner, free: false);
-        var cells = FrameList<PathCell>.Span(m.Cells);
-        if (packed == 0)
+        foreach (int owner in m.Packer.Evicted()) DropCell(m, m.CellById[owner]!, free: false);
+        if (packed is null)
         {
-            Sll.Push(cells, ref m.CellFree, cell);
-            return 0;
+            Sll.Push(ref m.CellFree, cell);
+            return null;
         }
-        cells[cell] = new PathCell { Fan = fan, Packed = packed, LastFrame = m.Frame };
-        fans = FrameList<PathFan>.Span(m.Fans);
-        PushFront(cells, ref fans[fan].FirstCell, ref fans[fan].LastCell, cell);
+        (cell.Fan, cell.Packed, cell.LastFrame) = (fan, packed, m.Frame);
+        PushFront(ref fan.FirstCell, ref fan.LastCell, cell);
         return cell;
     }
 
+
     // A cell out of its fan's list and onto the free list; its packer cell
     // freed too when the packer did not take it itself.
-    private static void DropCell(ref PathModule m, int cell, bool free)
+    private static void DropCell(PathModule m, PathCell cell, bool free)
     {
         m.CellDrops++;
-        var cells = FrameList<PathCell>.Span(m.Cells);
-        ref var c = ref cells[cell];
-        if (free) m.Packer.Free(c.Packed);
-        ref var f = ref FrameList<PathFan>.Span(m.Fans)[c.Fan];
-        Dll.Remove(cells, ref f.FirstCell, ref f.LastCell, cell);
-        c = default;
-        Sll.Push(cells, ref m.CellFree, cell);
+        if (free) m.Packer!.Free(cell.Packed);
+        var fan = cell.Fan!;
+        Dll.Remove(ref fan.FirstCell, ref fan.LastCell, cell);
+        (cell.Fan, cell.Packed) = (null, null);
+        Sll.Push(ref m.CellFree, cell);
     }
 
-    private static void PushFront(Span<PathCell> cells, ref int first, ref int last, int cell)
+    private static void PushFront(ref PathCell? first, ref PathCell? last, PathCell cell)
     {
-        cells[cell].Prev = 0;
-        cells[cell].Next = first;
-        if (first != 0) cells[first].Prev = cell;
+        cell.Prev = null;
+        cell.Next = first;
+        if (first is not null) first.Prev = cell;
         else last = cell;
         first = cell;
     }
@@ -839,11 +805,10 @@ internal unsafe struct PathModule
     // state it changes (framebuffer, viewport, program, vertex array, blend,
     // stencil, colour mask, scissor, clear colour) it sets back to the
     // renderer's but for the framebuffer and viewport, which Renders tells of.
-    private static void Cover(ref PathModule m, in GlFunctions gl, int fan, in Matrix3x2 t, float ox, float oy, int w, int h, uint into, int dx, int dy)
+    private static void Cover(PathModule m, in GlFunctions gl, PathFan f, in Matrix3x2 t, float ox, float oy, int w, int h, uint into, int dx, int dy)
     {
-        var f = FrameList<PathFan>.Span(m.Fans)[fan];
-        int start = FrameList<VertexBlock>.Span(m.Blocks)[f.Block].Start;
-        if (w > m.TargetWidth || h > m.TargetHeight) GrowTarget(ref m, gl, w, h);
+        int start = f.Block!.Start;
+        if (w > m.TargetWidth || h > m.TargetHeight) GrowTarget(m, gl, w, h);
         m.Renders++;
         gl.glBindFramebuffer(GL_FRAMEBUFFER, m.Target);
         gl.glViewport(0, 0, w, h);
@@ -894,7 +859,7 @@ internal unsafe struct PathModule
     // two, at most TileSide): an R8 colour and a stencil, Samples each, and
     // the texture it resolves into. A context that cannot multisample R8 gets
     // one sample, and aliased paths.
-    private static unsafe void GrowTarget(ref PathModule m, in GlFunctions gl, int w, int h)
+    private static unsafe void GrowTarget(PathModule m, in GlFunctions gl, int w, int h)
     {
         int tw = Math.Max(m.TargetWidth, (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(w, 64)));
         int th = Math.Max(m.TargetHeight, (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(h, 64)));
@@ -925,14 +890,14 @@ internal unsafe struct PathModule
     }
 
     // The page, at the first cell: an R8 texture of PageSide², its framebuffer, and its packer.
-    private static unsafe void MakePage(ref PathModule m, in GlFunctions gl)
+    private static unsafe void MakePage(PathModule m, in GlFunctions gl)
     {
         m.Packer = ShelfPacker.Create(PageSide, PageSide);
         (m.Page, m.PageFramebuffer) = R8Target(gl, PageSide, PageSide);
     }
 
     // The transient texture, made again at least w × h (sides in powers of two, at most the context's largest).
-    private static unsafe void GrowTransient(ref PathModule m, in GlFunctions gl, int w, int h)
+    private static unsafe void GrowTransient(PathModule m, in GlFunctions gl, int w, int h)
     {
         int tw = Math.Min(m.MaxTextureSize, Math.Max(m.TransientWidth, (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(w, 64))));
         int th = Math.Min(m.MaxTextureSize, Math.Max(m.TransientHeight, (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(h, 64))));
@@ -964,55 +929,53 @@ internal unsafe struct PathModule
 /// A path's flattened outline at one scale (a cache node of the path module):
 /// its key and everything the key stands for, its block of the vertex buffer
 /// and its bounds, the coverage its cover writes, the frame that last drew it
-/// and its cells. On the live list, least recently drawn first, or the free
-/// list. A fan with no vertices draws nothing.
+/// and its cells. On the live list (least recently drawn first) and its key's
+/// hash chain, or on the free list. A fan with no vertices draws nothing.
 /// </summary>
-internal struct PathFan : IDllNode<PathFan>
+internal sealed class PathFan : IDllClassNode<PathFan>, IHashClassNode<PathFan>
 {
-    public int Next, Prev;
-    public ulong Key;
+    public PathFan? Next { get; set; }      // the live list, or the free list
+    public PathFan? Prev { get; set; }
+    public PathFan? HashNext { get; set; }  // its key's chain, while live
+    public ulong Key { get; set; }
     public int KeptId;              // the kept path's Id; -1 for a payload
     public UInt128 Content;         // the payload's content hash; 0 for a kept path
     public int Scale64;             // the scale it was flattened at, × 64
     public PathStroke Stroke;
     public FillRule Rule;           // the input's; a stroke's outline, once built, non-zero
-    public int Block, Count;        // its vertex block, and the vertices in it (three a triangle)
+    public VertexBlock? Block;      // its vertex block; null with no vertices
+    public int Count;               // the vertices in its block (three a triangle)
     public float X0, Y0, X1, Y1;    // its vertices' bounds, local px
     public float Coverage;          // what its cover writes: 1, or a thin stroke's share of a pixel
     public ulong LastFrame;
-    public int FirstCell, LastCell; // its cells, most recently drawn first
-
-    public static ref int NextOf(ref PathFan node) => ref node.Next;
-    public static ref int PrevOf(ref PathFan node) => ref node.Prev;
+    public PathCell? FirstCell, LastCell;   // its cells, most recently drawn first
 }
 
 /// <summary>
 /// A fan's coverage at one transform (a cache node of the path module): the
 /// transform's linear part and the translation's quarter pixel it was covered
 /// at, its cell of the page, and where it lands from the translation's whole
-/// pixel. On its fan's list, or the free list.
+/// pixel. On its fan's list, or the free list. Its <see cref="Id"/> is the
+/// owner the page's packer reports it by, fixed for the node's life.
 /// </summary>
-internal struct PathCell : IDllNode<PathCell>
+internal sealed class PathCell : IDllClassNode<PathCell>
 {
-    public int Next, Prev;
-    public int Fan;
+    public PathCell? Next { get; set; }     // its fan's cells, or the free list
+    public PathCell? Prev { get; set; }
+    public int Id;
+    public PathFan? Fan;
     public float M11, M12, M21, M22;
     public int Phase;               // the translation's quarter pixels: x | y << 2
-    public int Packed;              // the page's cell
+    public ShelfCell? Packed;       // the page's cell
     public int X, Y, W, H;          // its device rect, from the translation's whole pixel
     public int U, V;                // its top-left on the page
     public ulong LastFrame;
-
-    public static ref int NextOf(ref PathCell node) => ref node.Next;
-    public static ref int PrevOf(ref PathCell node) => ref node.Prev;
 }
 
 /// <summary>A block of the path module's vertex buffer: a power of two of vertices from Start. A fan's, or on its size's free list.</summary>
-internal struct VertexBlock : ISllNode<VertexBlock>
+internal sealed class VertexBlock : ISllClassNode<VertexBlock>
 {
-    public int Next;
+    public VertexBlock? Next { get; set; }
     public int Start;
     public int Class;               // log2 of its vertices
-
-    public static ref int NextOf(ref VertexBlock node) => ref node.Next;
 }
