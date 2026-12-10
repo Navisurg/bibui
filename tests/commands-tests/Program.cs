@@ -332,33 +332,6 @@ Run("rows: a value as the expressions it is given, a part each, it the value, ea
     Eq("\"a\"", Exprs.ValueText(Eval.Bare(Eval.Member(seen, "name"))), "by name: the value's own member");
 });
 
-Run("Own view rules: a node's own rule is a view_rule child of it; it wins over its kind's for that node only; built into the context each frame", () =>
-{
-    var t = Nodes.NewTree();
-    var lists = ListsOrNew(t);
-    var (a, b) = (ItemId.New(t, lists), ItemId.New(t, lists));
-    var types = ModelEval.MakeEvalTypes(ShelfKinds.Schema);
-    var ctx = new EvalContext();
-    Eval.Select(ctx);
-    ModelEval.AddSymbols(ctx, types, () => t);
-    var lenses = new LensTable();
-    ctx.Add(Lenses.Text.Name, new Value(lenses.Callable, 0, 0, 0, Lenses.Text));
-    var items = Exprs.Name("root").Get("lists").Get("item");
-
-    ModelEval.SetViewRuleForNode(t, null, a, Exprs.Call("text", Exprs.It));   // what view_rule.set does
-    var rule = ModelEval.ViewRuleFromNode(t, a);
-    Eq(true, !rule.IsNone && Nodes.At(t, Nodes.SlotOf(t, rule)).Parent == a.SlotIn(t), "a view_rule child of the node");
-    ModelEval.FillViewRulesFromModel(ctx, types, t);
-    Eq("text", Eval.Run(items.At(0)).Type?.Lens?.Func.Name, "the node: seen through its own rule");
-    Eq(null, Eval.Run(items.At(1)).Type?.Lens, "another of its kind: not");
-    Eq(null, Eval.Run(items).Type?.Lens, "nor the set holding it");
-
-    ModelEval.SetViewRuleForNode(t, null, a, null);
-    Eq(true, ModelEval.ViewRuleFromNode(t, a).IsNone, "released: none");
-    ModelEval.FillViewRulesFromModel(ctx, types, t);
-    Eq(null, Eval.Run(items.At(0)).Type?.Lens, "removed: its kind's again (none here)");
-});
-
 Run("Typed ids by node: a node's children of a kind (First, Next; none past the last), a typed id where a NodeId is taken, a release by id total", () =>
 {
     var t = Nodes.NewTree();
@@ -670,7 +643,6 @@ Run("Schema: a handle argument's [Kind] is in the table, and kinds are found by 
     Eq("item", Schemas.Of(schema, ShelfKinds.Item)!.Name, "and by index: its name");
     Eq("What it is called.", Schemas.Of(schema, ShelfKinds.Item)!.Shape!.Members![0].Type.Description, "its fields: its row's shape, each its own type");
     Eq(null, Schemas.Named(schema, "line"), "a kind not described");
-    Eq(Kinds.ViewRule, Schemas.Named(schema, Schemas.ViewRuleKey)!.Index, "the library's kinds beside the app's");
 });
 
 Run("Nodes.HasKind: an id is of a kind only while its node is live and of that kind", () =>
@@ -737,14 +709,14 @@ Run("CmdJson: one JSON for Cmd, the app's commands and the library's by their $c
 {
     var json = CmdJson.For(Json.Default.Options, TestCmdOps.All);
     Eq(new TestCmd.Counter_IncrementBy(4), JsonSerializer.Deserialize("{\"$cmd\":\"counter.increment_by\",\"Amount\":4}", json), "the app's");
-    var set = JsonSerializer.Deserialize("{\"$cmd\":\"view_rule.set\",\"Type\":\"item\",\"Lens\":\"frame(it)\"}", json) as BuiltinCmd.ViewRule_Set;
-    Eq("item frame(it)", set is null ? "none" : $"{set.Type} {Exprs.Text(set.Lens!)}", "the library's, through the same JSON");
-    Eq("{\"$cmd\":\"view_rule.set\",\"Type\":\"item\",\"Lens\":\"frame(it)\"}", JsonSerializer.Serialize<Cmd>(set!, json), "written as read");
-    OpInfo clash = TestCmdOps.All[0] with { Wire = "view_rule.set" };
+    var set = JsonSerializer.Deserialize("{\"$cmd\":\"node.set\",\"Node\":\"#4\",\"Key\":\"zoom\",\"Value\":\"2\"}", json) as BuiltinCmd.Node_Set;
+    Eq("#4 zoom 2", set is null ? "none" : $"{set.Node} {set.Key} {Exprs.Text(set.Value!)}", "the library's, through the same JSON");
+    Eq("{\"$cmd\":\"node.set\",\"Node\":\"#4\",\"Key\":\"zoom\",\"Value\":\"2\"}", JsonSerializer.Serialize<Cmd>(set!, json), "written as read");
+    OpInfo clash = TestCmdOps.All[0] with { Wire = "node.set" };
     bool refused;
     try { CmdJson.For(Json.Default.Options, [clash]); refused = false; }
     catch (InvalidOperationException) { refused = true; }
-    Eq(true, refused, "an app's view_rule.set: two commands of one name");
+    Eq(true, refused, "an app's node.set: two commands of one name");
 });
 
 Run("cmdgen: the wire ctx are the JSON's", () =>
@@ -834,7 +806,7 @@ Run("Parts: a node, a list and a record are parts; a node is told from them by M
     Eq("text", Lenses.Generic(rule).Name, "an opaque value: drawn as text");
 });
 
-Run("Lenses: called, the value seen through the lens; lenses stack; arguments split as the lens says; a view rule seen wherever its values are read, raw(x) without it", () =>
+Run("Lenses: called, the value seen through the lens; lenses stack; arguments split as the lens says; a field read kept where it is", () =>
 {
     var t = Nodes.NewTree();
     var lists = ListsOrNew(t);
@@ -873,27 +845,11 @@ Run("Lenses: called, the value seen through the lens; lenses stack; arguments sp
     Eq(types.Sets[ShelfKinds.Item], EvalTypes.Bare(both.Type), "under both, the list");
     Eq("1", Exprs.ValueText(Eval.Run(Lenses.Of(both, crop)!.Once[0])), "a once argument, kept as written, evaluated when asked");
 
-    // A view rule: every value of the type seen through it, wherever it is read; raw(x) without it. Kept
-    // in the evaluation context (EvalContext.ViewRules), not on the type.
-    var name = types.ByField[("item", "name")];
-    ctx.ViewRules.Add(name, Exprs.Call("text", Exprs.It));
+    // A field read: a leaf, read where it was stepped to, kept where it is (its node and key).
     var seen = Eval.Run(items.At(0).Get("name"));
-    Eq("text", seen.Type?.Lens?.Func.Name, "a field read: seen through its view rule");
     Eq(EvalKind.Text, seen.Kind, "a leaf: read where it was stepped to, by the node's shape");
-    Eq("\"a\"", Exprs.ValueText(seen with { Type = EvalTypes.Bare(seen.Type) }), "its value");
+    Eq("\"a\"", Exprs.ValueText(seen), "its value");
     Eq(true, ModelEval.AddressOf(types, seen) is ({ } on, "name") && on == Nodes.IdOf(t, Nodes.Child(t, ListsOrNew(t), ShelfKinds.Item)), "kept where it is: its node and key, from its place in the model space");
-    Eq(null, Eval.Run(Exprs.Call("raw", items.At(0).Get("name"))).Type?.Lens, "raw: without its view");
-    Eq("text", Eval.At(Eval.Run(items.At(0)), 0).Type?.Lens?.Func.Name, "a part, x[0] (Eval.At): seen through its view too");
-    var item = Eval.Run(items.At(0));
-    var byHook = item.Type!.Member!(item, "name");   // a field read by its hook, as a settings row reads one
-    Eq(null, byHook.Type?.Lens, "read by its hook: not yet seen through its view");
-    Eq("text", Eval.View(byHook).Type?.Lens?.Func.Name, "Eval.View: seen through it, as a drawer sees it");
-    var other = new EvalContext();
-    Eval.Select(other);
-    ModelEval.AddSymbols(other, types, () => t);
-    Eq(null, Eval.Run(Exprs.Name("root").Get("lists").Get("item").At(0).Get("name")).Type?.Lens, "another context, the same types: not seen through this one's views");
-    Eval.Select(ctx);
-    ctx.ViewRules.Remove(name);
 
     // A data lens: its steps in place of what it shows', for whoever reads it.
     var first = new LensFunc { Name = "first", Count = (in Value _) => 1 };
@@ -945,81 +901,6 @@ Run("Tables: a node's row from its making, its last versions in a ring; a write 
     Eq("#42", new NodeId(42).ToString(), "an id written #42");
 });
 
-Run("View rules: in the tree a model starts with (the schema's: NodeKinds.NewTree), changed by the built-in command (Model.SetViewRuleForType), logged, read each frame", () =>
-{
-    var model = new Model<Context>((_, _, in _, _) => { }, tree: ShelfKinds.NewTree());   // an app's apply that knows nothing of view rules
-    var types = ModelEval.MakeEvalTypes(ShelfKinds.Schema);
-    var ctx = new EvalContext();
-    Eval.Select(ctx);
-    var (item, zoom) = (types.Kinds[ShelfKinds.Item]!, types.ByField[("frame", "zoom")]);
-    var framed = Exprs.Call("frame", Exprs.It);
-    void Fill() => ModelEval.FillViewRulesFromModel(ctx, types, model.Tree);
-
-    ModelEval.FillViewRulesFromModel(ctx, types, model.Tree);
-    Eq(0L, model.Gen, "the schema's rules are the tree's start, not commands");
-    Eq("range(it, 0.5, 2.0, 0.25)", ctx.ViewRules.TryGetValue(zoom, out var range) ? Exprs.Text(range) : "none", "[Range] frame.zoom: read from the tree, as any rule");
-
-    model.SetViewRuleForType(ShelfKinds.Types.Item, framed);
-    model.Run();
-    Eq(1L, model.Gen, "set at runtime: a built-in command, its own generation; the app's apply never asked");
-    Eq(true, model.TryEntry(1, out var first) && first.Cmd is BuiltinCmd.ViewRule_Set { Type.Name: "item" }, "logged, as the library's");
-    Fill();
-    Eq(true, ReferenceEquals(framed, ctx.ViewRules[item]), "the expression the tree holds, not a copy");
-    model.SetViewRuleForType(ShelfKinds.Types.FrameZoom, framed);
-    model.Run();
-    Fill();
-    Eq(true, ReferenceEquals(framed, ctx.ViewRules[zoom]), "a rule the schema started with, replaced as any is");
-    model.SetViewRuleForType(ShelfKinds.Types.Item, null);
-    model.Run();
-    Fill();
-    Eq(false, ctx.ViewRules.ContainsKey(item), "removed: no rule");
-    long gen = model.Gen;
-    model.SetViewRuleForType(ShelfKinds.Types.FrameZoom, framed);
-    model.Run();
-    Eq(gen, model.Gen, "the same rule again: no change, no generation");
-    model.SetViewRuleForType(new("items"), framed);
-    model.SetViewRuleForType(new("item.nope"), framed);
-    model.Run();
-    Eq(gen, model.Gen, "a type the schema does not name: refused, nothing written");
-    model.SetViewRuleForType(ShelfKinds.Types.ItemList, framed);
-    model.SetViewRuleForType(ShelfKinds.Types.ItemName, framed);
-    model.Run();
-    Fill();
-    Eq(true, ReferenceEquals(framed, ctx.ViewRules[types.Named["item[]"]]) && ReferenceEquals(framed, ctx.ViewRules[types.Named["item.name"]]), "a list of a kind, a field: named by the schema, set");
-});
-
-Run("View rules: a node's own, by the same built-in command (Model.SetViewRuleForNode), read before its kind's; a gone node or a call of no lens refused", () =>
-{
-    var model = new Model<Context>((_, _, in _, _) => { }, tree: ShelfKinds.NewTree());
-    var lenses = new LensTable();
-    lenses.ByName.Add("frame", new LensFunc { Name = "frame", Description = "" });
-    model.Lenses = lenses;
-    var types = ModelEval.MakeEvalTypes(ShelfKinds.Schema);
-    var ctx = new EvalContext();
-    Eval.Select(ctx);
-    var item = types.Kinds[ShelfKinds.Item]!;
-    var framed = Exprs.Call("frame", Exprs.It);
-    var lists = ListsOrNew(model.Tree);
-    var a = Nodes.IdOf(model.Tree, Nodes.New(model.Tree, lists, ShelfKinds.Item));
-
-    model.SetViewRuleForNode(a, framed);
-    model.Run();
-    ModelEval.FillViewRulesFromModel(ctx, types, model.Tree);
-    Eq(true, ctx.NodeViewRules.TryGetValue((item, a.Value), out var own) && ReferenceEquals(framed, own), "its own: by its kind's type and its id");
-    Eq(false, ctx.ViewRules.ContainsKey(item), "its kind's untouched");
-
-    long gen = model.Gen;
-    model.SetViewRuleForNode(a, Exprs.Call("nolens", Exprs.It));
-    model.SetViewRuleForNode(new NodeId(9999), framed);
-    model.Run();
-    Eq(gen, model.Gen, "a call of no lens, a node gone: nothing written");
-
-    model.SetViewRuleForNode(a, null);
-    model.Run();
-    ModelEval.FillViewRulesFromModel(ctx, types, model.Tree);
-    Eq(false, ctx.NodeViewRules.ContainsKey((item, a.Value)), "removed: its kind's again");
-});
-
 Run("node.set: a built-in; its value an expression over the model alone, `it` the node; refused for a field not editable, a value not of its type, none", () =>
 {
     var model = new Model<Context>((_, _, in _, _) => { }, tree: ShelfKinds.NewTree());
@@ -1064,9 +945,9 @@ Run("node.set: a built-in; its value an expression over the model alone, `it` th
     Eq(true, ReferenceEquals(frames, Eval.Current) && Name(a) == "again", "the thread's context as it was");
 });
 
-Run("Fields: a frame's, each sort an editable field may be: a range's and a pick's view rules, an enum, a handle; set by key", () =>
+Run("Fields: a frame's, each sort an editable field may be: a number, an enum, a handle; set by key", () =>
 {
-    var t = ShelfKinds.NewTree();   // with the schema's view rules
+    var t = ShelfKinds.NewTree();
     var schema = ShelfKinds.Schema;
     var types = ModelEval.MakeEvalTypes(schema);
     var ctx = new EvalContext();
@@ -1076,10 +957,6 @@ Run("Fields: a frame's, each sort an editable field may be: a range's and a pick
     Eq("none", Zoom(), "no frame: none");
     var fr = FrameId.New(t, Nodes.Root);
     Eq("1", Zoom(), "a frame: its default before it is set");
-    var zoom = types.ByField[("frame", "zoom")];
-    ModelEval.FillViewRulesFromModel(ctx, types, t);
-    Eq("range(it, 0.5, 2.0, 0.25)", ctx.ViewRules.TryGetValue(zoom, out var range) ? Exprs.Text(range) : "none", "[Range]: its view rule, from its schema, through the tree");
-    Eq("pick(it, frame_styles)", ctx.ViewRules.TryGetValue(types.ByField[("frame", "style")], out var pick) ? Exprs.Text(pick) : "none", "[Pick]: the same");
 
     // An enum field: kept as its value's name, its choices the enum's names, only those set.
     Eq("thin,thick", string.Join(",", types.ByField[("frame", "border")].Choices.Holder as string[] ?? []), "[EnumTable]: the field's choices, from the table's rows");
@@ -1103,28 +980,20 @@ Run("Fields: a frame's, each sort an editable field may be: a range's and a pick
     Eq(ShelfKinds.Item, ModelEval.KindOf(framed.Choices), "the kind they are every node of: what the field may name (the schema's ref)");
     var field = Eval.Run(Exprs.Name("root").Get("frame").Get("framed"));
     Eq(2L, Eval.Count(Lenses.ChoicesOf(field)), "read in the tree the context reads (its Model's), as every model value is: its two items");
-    var fromSchema = ctx.ViewRules[zoom];
-    ctx.ViewRules[zoom] = Exprs.Call("text", Exprs.It);
     var lenses = new LensTable();
-    ctx.Add(Lenses.Text.Name, new Value(lenses.Callable, 0, 0, 0, Lenses.Text));
     var setting = Exprs.Name("root").Get("frame").Get("zoom");
-    Eq("text", Eval.Run(setting).Type?.Lens?.Func.Name, "the field's one type, its view, before it is set");
     Eq(true, ModelEval.Set(t, writing, fr.Id, "zoom", Exprs.Lit(2.0)), "set at the node, by its key");
-    Eq("text", Eval.Run(setting).Type?.Lens?.Func.Name, "the same type, its view, after");
     Eq<(bool, string?)>((true, "zoom"), ModelEval.AddressOf(types, Eval.Run(setting)) is var (n, k) ? (Nodes.At(t, Nodes.SlotOf(t, n)).Kind == ShelfKinds.Frame, k) : default, "its address: the node (the frame), and the key");
     // A lens's argument, with `it` the field it is applied to: owner(it), the node it is on.
     ctx.Add(Lenses.Range.Name, new Value(lenses.Callable, 0, 0, 0, Lenses.Range));
-    ctx.ViewRules[zoom] = Exprs.Call("range", Exprs.It, Exprs.Lit(0), Exprs.Call(ModelEval.OwnerName, Exprs.It).Get("zoom"));
-    var slid = Eval.Run(setting);
+    var slid = Eval.Run(Exprs.Call("range", setting, Exprs.Lit(0), Exprs.Call(ModelEval.OwnerName, Exprs.It).Get("zoom")));
     ctx.DynamicVar = Value.Of("unrelated");   // what `it` was before: not what the argument sees
     Eq("2", Exprs.ValueText(Lenses.Arg(Lenses.Of(slid, Lenses.Range)!, 1, slid)), "its max: owner(it).zoom, read through, `it` the field");
     Eq("\"unrelated\"", Exprs.ValueText(ctx.DynamicVar), "`it` put back after");
     Eq("none", Exprs.ValueText(Eval.Run(Exprs.Call(ModelEval.OwnerName, Exprs.Lit(3)))), "owner of what is not a field: none");
     ctx.DynamicVar = default;
-    ctx.ViewRules.Remove(zoom);
     Eq("2", Zoom(), "read back");
     Eq(false, ModelEval.Set(t, writing, Nodes.IdOf(t, Nodes.Root), "zoom", Exprs.Lit(3.0)), "a key its kind has not: refused");
-    ctx.ViewRules[zoom] = fromSchema;
 });
 
 //- the text form: ExpParser reads what Exprs.Text prints (docs/proposals/expression-grammar.md)
@@ -1399,8 +1268,8 @@ public static partial class Shelf
 
     [Description("How a shelf is framed: a field of each sort an editable field may be.")]
     public sealed record Frame(
-        [Description("Its magnification.")] [Editable] [Range(0.5, 2, Step = 0.25)] [DefaultValue(1.0)] double Zoom,
-        [Description("Its style, by name.")] [Editable] [Pick("frame_styles")] [DefaultValue("plain")] string Style,
+        [Description("Its magnification.")] [Editable] [DefaultValue(1.0)] double Zoom,
+        [Description("Its style, by name.")] [Editable] [DefaultValue("plain")] string Style,
         [Description("Its border: one of Frames.Edges.")] [Editable] [DefaultValue(Edge.Thin)] Edge Border,
         [Description("The item it frames.")] [Editable] ItemId Framed);
 }

@@ -219,7 +219,6 @@ public sealed partial class TestPort : IDisposable
                     schema["pattern"] = "^#?[0-9]+$";
                 }
                 bool expression = context.TypeInfo.Type == typeof(Bibui.Commands.Expr);   // its JSON is its text (ExprJson)
-                if (context.TypeInfo.Type == typeof(Bibui.Commands.ViewRuleType)) schema["type"] = "string";   // its JSON is its name (ViewRuleTypeJson)
                 if (expression) schema["type"] = "string";
                 if (arg is { Description.Length: > 0 }) schema["description"] = arg.Description;
                 else if (handle)

@@ -48,13 +48,12 @@ public static class Nodes
     /// <summary>The root's name, to the evaluator and the port (<c>root</c>); its kind is <see cref="Kinds.Root"/>.</summary>
     public const string RootKey = "root";
 
-    /// <summary>A model's state with its root, generation <paramref name="gen"/> being written, its tables the library's (the view rules); an app's are added by its schema (Schemas.TablesOf).</summary>
+    /// <summary>A model's state with its root, generation <paramref name="gen"/> being written, its tables an app's, added by its schema (Schemas.TablesOf).</summary>
     public static ModelStore NewTree(long gen = 1)
     {
         var t = new ModelStore();
         (t.Clock.Gen, t.Clock.Live) = (gen, t);
         t.Tables = new object?[Kinds.FirstApp];
-        t.Tables[Kinds.ViewRule] = ViewRules.NewTable(t.Clock);
         return t;
     }
 
@@ -130,7 +129,7 @@ public static class Nodes
 
     /// <summary>
     /// Releases <paramref name="slot"/>'s node and everything under it: their rows removed (each while the tree
-    /// still holds it: its kind's, and a view rule's), then from the tree (their ids
+    /// still holds it: its kind's), then from the tree (their ids
     /// find nothing from here on). Kept in the edit log once, for its top.
     /// </summary>
     public static void Release(ModelStore t, int slot)
@@ -141,7 +140,6 @@ public static class Nodes
         for (int at = slot; at != 0; at = NextInTree(t, at, slot))
         {
             var id = IdOf(t, at);
-            ViewRules.Table(t).RemoveRow(id);   // the library's
             if (t.Schema is not { } s) continue;
             Schemas.Of(s, At(t, at).Kind)?.RemoveRow?.Invoke(t, id);
         }

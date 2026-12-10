@@ -12,10 +12,10 @@ All notable changes to bibui are recorded here. The format is based on
   declares the app's kinds of node as records; each kind gets a typed id whose zero value is
   no node, and a table of rows, read with `RowFromId` and written whole with `Modify`. A
   command is a record in a `[CommandSet]`; a `Model` applies them in the order pushed, as the
-  only writer of the tree, and logs a generation per change. The built-ins `node.set` (a field
-  set to the value of an expression) and `view_rule.set` go through the same model and wire.
-  Values are read through a small expression language (`Expr`) over the model and any
-  `[Place]` the app registers, and seen through lenses and view rules. cmdgen, a build step
+  only writer of the tree, and logs a generation per change. The built-in `node.set` (a field
+  set to the value of an expression) goes through the same model and wire.
+  Values are read through a small expression language (`Expr`) over the model and the symbols
+  the app adds for its layers, and seen through lenses. cmdgen, a build step
   the package brings, writes the typed ids, tables, wire names, push methods, an `OpInfo`
   per command, and the app's `Context`: the environment a command runs in, a field per value a
   command declares it reads (`[Context.DependsOn<PanelId>]`: a node, or any type, such as a

@@ -12,10 +12,8 @@ namespace Bibui.Commands;
 //
 // A lens is a call too: `bitmap(x, w, h)` evaluates x and gives it back as the same value with a lensed
 // type, which records the lens and its arguments past x as written; a lens over a lens keeps both. So
-// how a value is to be seen travels with the value, and the reader decides what to do with it. A type
-// may have a view rule: a lens call over `it`, applied to every value of that type an evaluation gives,
-// so the value is seen through it by whoever reads it; raw(x) is x without its view rule. Evaluating never shows anything: what a lens draws
-// is the UI's, found by the lens's name (Lenses.cs).
+// how a value is to be seen travels with the value, and the reader decides what to do with it. Evaluating
+// never shows anything: what a lens draws is the UI's, found by the lens's name (Lenses.cs).
 //
 // A step to a field gives its address, not its value: where the value lives, as its type's Read reads
 // it; whatever needs the value (an operator, a function's hook, printing) reads through it. Stepping
@@ -24,7 +22,7 @@ namespace Bibui.Commands;
 // a command that writes there.
 //
 // A part is evaluation too: a set's part i is what of[i] evaluates to
-// (Eval.At), seen through its view rule as any value is. There is no other way to a part: a reader
+// (Eval.At). There is no other way to a part: a reader
 // counts (Eval.Count) and asks for each, and evaluates what it wants of it (a table's columns, a
 // tree's parent) with `it` bound to it.
 //
@@ -169,7 +167,7 @@ public sealed class EvalType
     // --- The language: what Eval.Run steps through, one hook per kind of Expr. Kind says how a value
     // of it compares and whether a call evaluates all its arguments (a lens: only the first); Read is
     // what Eval.Load reads an address through. A null hook is "no such step": the step gives None.
-    // How a value of it is seen is not the type's: it is its view rule, the context's (EvalContext.ViewRules). ---
+    // ---
     public EvalKind Kind;
     public MemberHook? Member;   // of.name
     public IndexHook? Index;     // of[at]: a set's part at a place (0 to Count - 1), a thing's by its place among its parts
@@ -250,8 +248,8 @@ public static class EvalTypes
 
 /// <summary>
 /// What an evaluation sees: its symbol table, what each name in an expression means (Symbols); how an
-/// address literal finds what it names (AddressLiterals); the view rules (ViewRules, NodeViewRules); how a number in
-/// a space is read (ReadSpace); and the evaluation's own state (DynamicVar, Viewing). Filled by the layers that own the
+/// address literal finds what it names (AddressLiterals); how a number in
+/// a space is read (ReadSpace); and the evaluation's own state (DynamicVar). Filled by the layers that own the
 /// state, each adding its own: the language its builtin functions, the model its root and its handles, a layer its
 /// items, the lens table its lenses.
 /// Nothing else is reachable: what an app lets be evaluated is what it named.
@@ -270,27 +268,10 @@ public sealed class EvalContext
     /// <summary>
     /// What <c>it</c> names now: a dynamically scoped variable, bound by whoever evaluates over a value
     /// and put back after, so a nested evaluation over another value never leaves `it` changed: a part while a table's columns
-    /// are evaluated over it, a value while its view rule is applied, a
+    /// are evaluated over it, a
     /// field while its lens's arguments are (<see cref="Lenses.Arg"/>), a panel's node while its lens is.
     /// </summary>
     public Value DynamicVar;
-
-    /// <summary>
-    /// The view rules: by type, how every value of it is seen, an expression over it (it), almost always
-    /// a lens call, applied when it is evaluated (Eval.View), so every reader sees it: a case as card(it),
-    /// a board's zoom as range(it, 0.25, 4). Kept in the evaluation's context, not on the types, which
-    /// every context shares: two contexts may see the same type differently. Filled by the layers (a
-    /// field's own, from its schema: ModelEval.AddSymbols) and by the app where it hooks up its layers
-    /// (its own choices). One table for both: a field's type is its own (board.zoom, not every double), so
-    /// a view rule by type is a view rule of that one field, with no separate table keyed by field.
-    /// </summary>
-    public readonly Dictionary<EvalType, Expr> ViewRules = new();
-
-    /// <summary>
-    /// A value's own view rule, before its type's: the value of that type with that id (a model node's own
-    /// rule: one case seen otherwise than the rest); the more specific rule wins. Keyed by the type too, so a node's rule is not its sets' (they carry its id). Filled as ViewRules is.
-    /// </summary>
-    public readonly Dictionary<(EvalType Type, long Id), Expr> NodeViewRules = new();
 
     /// <summary>
     /// How a number in a space is read (an array's element): the app's, installed once. Given
@@ -301,9 +282,6 @@ public sealed class EvalContext
     /// <summary>The model this context reads, when it reads one: its types, its published tree, and its Place (ModelEval.AddSymbols).</summary>
     public ModelRoot? Model;
 
-    /// <summary>The types whose view is being applied now: one is not applied again inside itself (a view rule over `it` that evaluates to the same type would otherwise recurse forever).</summary>
-    public readonly List<EvalType> Viewing = new();
-
     // A name added twice is a mistake (two layers claiming one name, a lens named as a function): Add throws.
     public void Add(string name, Func<Value> value) => Symbols.Add(name, value);
     public void Add(string name, Value value) => Symbols.Add(name, () => value);
@@ -313,7 +291,7 @@ public static partial class Eval
 {
     /// <summary>
     /// <paramref name="v"/> without the lenses it is seen through: its own type's value (an artifact type, not
-    /// dot(...) over it), as it prints by its type's Text. What raw(x) is to an expression, for a value evaluated already.
+    /// dot(...) over it), as it prints by its type's Text.
     /// </summary>
     public static Value Bare(in Value v) => v with { Type = EvalTypes.Bare(v.Type) };
 
@@ -328,23 +306,18 @@ public static partial class Eval
     public static void Select(EvalContext ctx) => Current = ctx;
 
     /// <summary>The language's own functions' names: what code calls them by (Exprs.Call(Eval.CountName, …)).</summary>
-    public const string CountName = "count", RawName = "raw";
+    public const string CountName = "count";
 
-    // raw(x): x without its view rule. Eval.Run evaluates it itself, since it must stop the view rule
-    // that evaluating x would apply; it has no body.
-    static readonly EvalType Raw = new() { Name = RawName, Description = "A value as it is, without its view rule.", Kind = EvalKind.Function };
-
-    /// <summary>The language's own functions, as symbols: count(set), raw(x).</summary>
+    /// <summary>The language's own functions, as symbols: count(set).</summary>
     public static void AddBuiltinFunctionSymbols(EvalContext ctx)
     {
         ctx.Add(CountName, EvalTypes.Function(CountName, "How many parts a set has.",
             (in Value _, ReadOnlySpan<Value> args, Expr.Call _) => args.Length == 1 ? Value.Of(Count(args[0])) : Value.None));
-        ctx.Add(RawName, new Value(Raw, 0, 0, 0, null));
     }
 
     /// <summary>
-    /// <paramref name="e"/>'s value, in the context selected (<see cref="Select"/>: what its names mean), seen
-    /// through its view rule (<see cref="View"/>). Total: None where there is nothing, or no context is selected.
+    /// <paramref name="e"/>'s value, in the context selected (<see cref="Select"/>: what its names mean). Total:
+    /// None where there is nothing, or no context is selected.
     /// </summary>
     public static Value Run(Expr e) => Current is { } ctx ? Run(e, ctx) : Value.None;
 
@@ -352,36 +325,14 @@ public static partial class Eval
     static Value Run(Expr e, EvalContext ctx)
     {
         Current = ctx;   // hooks are given values, not contexts: they read the selected one
-        var v = Step(e, ctx, out bool raw);
+        var v = Step(e, ctx);
         if (v.Status != Status.Produced && v.Holder is null) v = v with { Holder = e };   // why is the step's or its hook's; where, this
-        return raw || e is Expr.It or Expr.Not or Expr.Binary ? v : View(v, ctx);
+        return v;
     }
 
-    /// <summary>
-    /// <paramref name="v"/> seen through its view rule: the view's lens call evaluated with `it` as
-    /// <paramref name="v"/>; as it is when its type has none, while that view is being applied (a view
-    /// over a value of its own type), or when the view gives nothing.
-    /// </summary>
-    public static Value View(in Value v) => Current is { } ctx ? View(v, ctx) : v;
-
-    static Value View(in Value v, EvalContext ctx)
+    // One step of an expression, its parts evaluated by Run.
+    static Value Step(Expr e, EvalContext ctx)
     {
-        if (v.Type is not { } type || ctx.Viewing.Contains(type)) return v;
-        if (!(ctx.NodeViewRules.Count > 0 && ctx.NodeViewRules.TryGetValue((type, v.AsNodeId.Value), out var view)) && !ctx.ViewRules.TryGetValue(type, out view)) return v;
-        ctx.Viewing.Add(type);
-        var outer = ctx.DynamicVar;
-        ctx.DynamicVar = v;
-        var seen = Run(view, ctx);
-        ctx.DynamicVar = outer;
-        ctx.Viewing.Remove(type);
-        return seen.IsNone ? v : seen;
-    }
-
-    // One step of an expression, its parts evaluated (and seen through their views) by Run. raw says
-    // the result is not to be seen through its view either: raw(x).
-    static Value Step(Expr e, EvalContext ctx, out bool raw)
-    {
-        raw = false;
         switch (e)
         {
             case Expr.Lit lit:
@@ -403,11 +354,6 @@ public static partial class Eval
             case Expr.Call call:
             {
                 var callee = Run(call.Callee, ctx);
-                if (callee.Type == Raw)
-                {
-                    raw = true;
-                    return call.Args.Length == 1 ? Step(call.Args[0], ctx, out _) : Value.None;
-                }
                 if (callee.Type?.Call is not { } body) return callee.IsNone ? callee : Value.None with { Status = Status.NotCallable };
                 var args = new Args();
                 // A lens evaluates only what it shows; the rest are its own, kept as written.
@@ -460,18 +406,17 @@ public static partial class Eval
     public static long CountFromExpr(Expr? e) => e is null ? 0 : Count(Run(e));
 
     /// <summary>
-    /// The value of <c>of[i]</c>: its part at <paramref name="i"/>, seen through its view rule, as any
-    /// evaluation of <c>of[i]</c> is. The one way a reader gets a
-    /// part: a board's, a table's rows, a tree's paths; none past the last.
-    /// </summary>
-    /// <summary>
     /// The expression that, evaluated, gives <paramref name="v"/> back (case("x").artifacts[3]), as its type's
     /// ExprFromValue says: what a view keeps to show it again, as opening a table's row does. Through its lenses, its
     /// bare type's. Null for a value whose type cannot say.
     /// </summary>
     public static Expr? ExprFromValue(in Value v) => EvalTypes.Bare(v.Type)?.ExprFromValue?.Invoke(v);
 
-    public static Value At(in Value of, long i) => View(IndexStep(of, Value.Of(i)));
+    /// <summary>
+    /// The value of <c>of[i]</c>: its part at <paramref name="i"/>, as any evaluation of <c>of[i]</c> is. The one
+    /// way a reader gets a part: a table's rows, a tree's paths; none past the last.
+    /// </summary>
+    public static Value At(in Value of, long i) => IndexStep(of, Value.Of(i));
 
     /// <summary>How many parts <paramref name="of"/> has (count(x)), as its type's Count hook says: 0 for anything that has none.</summary>
     public static long Count(in Value of)
@@ -480,7 +425,7 @@ public static partial class Eval
         return v.Type?.Count is { } count ? count(v) : 0;
     }
 
-    /// <summary>The value of <c>of.name</c>, as its type's Member hook gives it; NoMember for a type with none; not yet seen through its view rule.</summary>
+    /// <summary>The value of <c>of.name</c>, as its type's Member hook gives it; NoMember for a type with none.</summary>
     public static Value Member(in Value of, string name)
     {
         var v = Load(of);

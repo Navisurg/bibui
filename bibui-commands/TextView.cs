@@ -58,7 +58,7 @@ public sealed class TextView
     /// </summary>
     public static void Draw(TextView view, in Value value, string name, int depth = 0)
     {
-        var shown = Eval.View(value);   // seen through its view rule, however it was reached (a field read by its hook)
+        var shown = value;
         var drawer = view.Drawers[DrawnBy(view, shown).Name];
         view.Out.WriteLine($"{Pad(depth)}{name}: {drawer.Line(view, shown)}");
         drawer.Block?.Invoke(view, shown, depth + 1);
@@ -67,8 +67,7 @@ public sealed class TextView
     /// <summary><paramref name="value"/> on one line, through the lens it is drawn through: a table's cell.</summary>
     public static string Line(TextView view, in Value value)
     {
-        var shown = Eval.View(value);
-        return view.Drawers[DrawnBy(view, shown).Name].Line(view, shown);
+        return view.Drawers[DrawnBy(view, value).Name].Line(view, value);
     }
 
     /// <summary>The lens <paramref name="value"/> is drawn through: the first in its lens chain with a drawer here, else the core lens for its shape (<see cref="Lenses.Generic"/>).</summary>

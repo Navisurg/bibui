@@ -9,8 +9,8 @@ namespace Bibui.Commands;
 // The typing of a node's values is its row's: a record with real fields, checked by the compiler. So a
 // kind does not type values; it says where a node's row is kept and what may sit under it. A kind is an
 // index rather than a name, because the tree is built by code, not parsed from text; the name is kept for
-// the edges (the port, expressions). cmdgen writes an app's kinds ([NodeSet]); the library adds its own
-// (the root's place, the view rules).
+// the edges (the port, expressions). cmdgen writes an app's kinds ([NodeSet]); the library adds the root's
+// place.
 
 /// <summary>
 /// A node set: a static class (or a record) whose nested records are the model's kinds of node, as
@@ -72,16 +72,14 @@ public readonly record struct RowEntry(string Name, OpInfo? Op);
 public readonly record struct RowItem(string? Field, EvalType? Type, OpInfo? Command);
 
 /// <summary>
-/// The kind indices the library gives: none (a free slot), the root, the view rules. An app's kinds
+/// The kind indices the library gives: none (a free slot), the root. An app's kinds
 /// follow, from <see cref="FirstApp"/> (cmdgen numbers them; an app's <c>Root</c> record is the root).
 /// </summary>
 public static class Kinds
 {
     public const ushort None = 0;
     public const ushort Root = 1;
-    public const ushort ViewRules = 2;
-    public const ushort ViewRule = 3;
-    public const ushort FirstApp = 4;
+    public const ushort FirstApp = 2;
 }
 
 /// <summary>A kind that sits under another: its index, and whether many may (a list) or one.</summary>
@@ -144,49 +142,6 @@ public sealed class EnumTableAttribute(string enumName) : Attribute
     public string EnumName { get; } = enumName;
 }
 
-/// <summary>
-/// A field picked from a set: its view rule is <c>pick(it, choices)</c>, <paramref name="choices"/>
-/// the name of a symbol holding the set (<c>[Pick("board_bodies")]</c>), so it is drawn as a dropdown
-/// of them. The attribute is the field's view rule written at its declaration, so every reader of the
-/// field sees it through the pick, not only the drawer.
-/// </summary>
-[AttributeUsage(AttributeTargets.Parameter)]
-public sealed class PickAttribute(string choices) : Attribute
-{
-    public string Choices { get; } = choices;
-}
-
-/// <summary>
-/// A number field between <paramref name="min"/> and <paramref name="max"/>, moving by
-/// <see cref="Step"/> (0: continuously): its view rule is <c>range(it, min, max, step)</c>, so it is
-/// drawn as a slider.
-/// </summary>
-[AttributeUsage(AttributeTargets.Parameter)]
-public sealed class RangeAttribute(double min, double max) : Attribute
-{
-    public double Min { get; } = min;
-    public double Max { get; } = max;
-    public double Step { get; init; }
-}
-
-/// <summary>
-/// The view rule a model starts with for a kind's nodes, or a field's values; one the app sets later replaces it:
-/// an expression, as written (<c>[ViewRule("rows(it, it.title, it.picked)")]</c>, <c>it</c> the value); or
-/// a lens called over the node (<c>[ViewRule(typeof(BoardLenses.Board))]</c>: board(it)), or over a member
-/// of it, a dotted path (<c>[ViewRule(typeof(BoardLenses.Board), "case")]</c>: board(it.case)). cmdgen
-/// writes it into the tree the model starts with (NodeKinds.NewTree), as a view_rule node, where a command
-/// may change it like any rule.
-/// </summary>
-[AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct | AttributeTargets.Parameter)]
-public sealed class ViewRuleAttribute : Attribute
-{
-    public ViewRuleAttribute(Type lens, string? of = null) => (Lens, Of) = (lens, of);
-    public ViewRuleAttribute(string rule) => Rule = rule;
-    public Type? Lens { get; }
-    public string? Of { get; }
-    public string? Rule { get; }
-}
-
 /// <summary>An app's kinds, by index (a node's Kind), and by name (the port's, an expression's). Made by <see cref="Schemas.Make"/>.</summary>
 public sealed class Schema
 {
@@ -196,29 +151,15 @@ public sealed class Schema
 
 public static class Schemas
 {
-    /// <summary>The built-in kinds' names and keys: the view rules under the root, each a type's name and its lens (<see cref="ModelEval.SetViewRuleForType"/>).</summary>
-    public const string ViewRulesKey = "view_rules", ViewRuleKey = "view_rule", TypeKey = "type", LensKey = "lens";
-
     /// <summary>
-    /// A schema of an app's kinds and the library's: the view rules, a list under the root of the rules the
-    /// model holds for a type. They are the model's nodes, so they are logged and read like any other
-    /// (an app declares no kind for them; it sets them with <c>Model.SetViewRuleForType</c>). An app without a
-    /// root kind gets a bare one. Two kinds at one
-    /// index, or one name twice, is a mistake: it throws.
+    /// A schema of an app's kinds. An app without a root kind gets a bare one. Two kinds at one index, or one
+    /// name twice, is a mistake: it throws.
     /// </summary>
     public static Schema Make(params KindInfo[] kinds)
     {
         var s = new Schema();
         var root = Array.Find(kinds, k => k.Index == Kinds.Root) ?? new KindInfo { Index = Kinds.Root, Name = Nodes.RootKey, Label = "Root" };
-        if (!Array.Exists(root.Children, c => c.Kind == Kinds.ViewRules)) root.Children = [.. root.Children, new(Kinds.ViewRules, false)];
         Add(s, root);
-        Add(s, new KindInfo
-        {
-            Index = Kinds.ViewRules, Name = ViewRulesKey, Label = "View rules",
-            Description = "The rules for how values of a type are seen: those the tree started with (the schema's), and any set since.",
-            Children = [new(Kinds.ViewRule, true)],
-        });
-        Add(s, ViewRules.Info);
         foreach (var k in kinds) if (k != root) Add(s, k);
         return s;
     }
@@ -258,29 +199,6 @@ public static class Schemas
     public static KindInfo? Named(Schema s, string name) => s.ByName.TryGetValue(name, out var at) ? s.Kinds[at] : null;
 
     /// <summary>
-    /// Whether <paramref name="type"/> names a type of <paramref name="s"/>'s, as a view rule names one: a kind
-    /// (case), a list of a kind that sits under another as many (case[]), or a kind's field, plain, not a list
-    /// or a record (case.title). What ModelEval.MakeEvalTypes names, said from the schema alone.
-    /// </summary>
-    public static bool NamesType(Schema s, ViewRuleType rule)
-    {
-        if (rule == ViewRuleType.None) return false;
-        var type = rule.Name!;
-        if (s.ByName.ContainsKey(type)) return true;
-        if (type.EndsWith("[]") && s.ByName.TryGetValue(type[..^2], out var of))
-        {
-            foreach (var k in s.Kinds)
-                foreach (var child in k?.Children ?? [])
-                    if (child.Many && child.Kind == of) return true;
-            return false;
-        }
-        foreach (var k in s.Kinds)
-            foreach (var (_, field) in k?.Shape?.Members ?? [])
-                if (field.Members is null && field.PartType is null && field.Name == type) return true;
-        return false;
-    }
-
-    /// <summary>
     /// <paramref name="t"/>'s tables, one per row kind, at its index: made the first time a tree is asked for
     /// them (a tree made without them, a test's), and shared by its generations from then on.
     /// </summary>
@@ -297,135 +215,4 @@ public static class Schemas
             Of(s, Nodes.At(t, slot).Kind)?.AddRow?.Invoke(t, Nodes.IdOf(t, slot));
         return all;
     }
-}
-
-/// <summary>A view rule's row: the type's name (a kind, case; a list of one, case[]; a field, frame.zoom) and the lens its values are seen through (none: no rule).</summary>
-public readonly record struct ViewRuleRow(ViewRuleType Type, Expr? Lens);
-
-/// <summary>
-/// The type a view rule is for, by its name: a kind (case), a list of one (case[]), a field (case.picked).
-/// <see cref="None"/> (default): a node's own rule, for no type. An app's are cmdgen's ({Set}Types.CasePicked),
-/// so code names a type no other way; a client's are read from its name, and checked against the schema.
-/// In JSON, its name (none: null).
-/// </summary>
-[System.Text.Json.Serialization.JsonConverter(typeof(ViewRuleTypeJson))]
-public readonly record struct ViewRuleType(string? Name)
-{
-    public static readonly ViewRuleType None = default;
-    public override string ToString() => Name ?? "";
-}
-
-/// <summary>A <see cref="ViewRuleType"/> in JSON: its name, a string; none, null.</summary>
-public sealed class ViewRuleTypeJson : System.Text.Json.Serialization.JsonConverter<ViewRuleType>
-{
-    public override bool HandleNull => true;
-    public override ViewRuleType Read(ref System.Text.Json.Utf8JsonReader reader, Type type, System.Text.Json.JsonSerializerOptions options) =>
-        reader.TokenType == System.Text.Json.JsonTokenType.String && reader.GetString() is { Length: > 0 } name ? new(name) : ViewRuleType.None;
-    public override void Write(System.Text.Json.Utf8JsonWriter writer, ViewRuleType value, System.Text.Json.JsonSerializerOptions options)
-    {
-        if (value == ViewRuleType.None) writer.WriteNullValue();
-        else writer.WriteStringValue(value.Name);
-    }
-}
-
-/// <summary>
-/// A view_rule node's id (the library's kind; as cmdgen writes {Kind}Id for an app's): made only by a check
-/// (From, At, New), so one is a view rule's for good (an id is given once, its node's kind never changes).
-/// default is none.
-/// </summary>
-public readonly record struct ViewRuleId
-{
-    public readonly NodeId Id;
-    ViewRuleId(NodeId id) => Id = id;
-
-    /// <summary>None: no view rule (default).</summary>
-    public bool IsNone => Id.IsNone;
-
-    /// <summary>The id, when <paramref name="t"/> holds a view rule by it; none for another kind's, or one it does not hold.</summary>
-    public static ViewRuleId From(ModelStore t, NodeId id) => Nodes.HasKind(t, id, Kinds.ViewRule) ? new(id) : default;
-
-    /// <summary>The id of the node in <paramref name="slot"/>, when it is a view rule; none for any other.</summary>
-    public static ViewRuleId At(ModelStore t, int slot) => slot != 0 && Nodes.At(t, slot) is { Kind: Kinds.ViewRule } n ? new(n.Id) : default;
-
-    /// <summary>A new view rule, the last child of <paramref name="parent"/>: its id.</summary>
-    public static ViewRuleId New(ModelStore t, int parent) => new(Nodes.IdOf(t, Nodes.New(t, parent, Kinds.ViewRule)));
-
-    /// <summary>Its row: its newest; the default for none, or once it is released.</summary>
-    public ViewRuleRow RowFromId(ModelStore t) => ViewRules.Table(t).FromId(Id);
-
-    /// <summary>Writes <paramref name="row"/> as its newest.</summary>
-    public void Modify(ModelStore t, in ViewRuleRow row) => ViewRules.Table(t).SetRow(Id, row);
-
-    public static implicit operator NodeId(ViewRuleId id) => id.Id;
-    public override string ToString() => Id.ToString();
-}
-
-/// <summary>
-/// The library's row kind: the view rules, in the tree's table at <see cref="Kinds.ViewRule"/> (every tree
-/// has it: Nodes.NewTree). A type's rule is a <c>view_rule</c> node under the root's <c>view_rules</c>, its
-/// row by that node's id (ModelEval.SetViewRuleForType). A node's own rule is a <c>view_rule</c>
-/// child of that node (its type ""): the node is seen through it instead of its kind's rule, so one node
-/// can be seen otherwise than the rest of its kind; view_rule.set with a node makes, changes or releases it
-/// (ModelEval.SetViewRuleForNode), its type none. Both read each frame (FillViewRulesFromModel).
-/// </summary>
-public static class ViewRules
-{
-    /// <summary>The view rules' rows in <paramref name="t"/>'s model, by their view_rule nodes' ids.</summary>
-    public static Table<ViewRuleRow, NodeId> Table(ModelStore t) => (Table<ViewRuleRow, NodeId>)t.Tables[Kinds.ViewRule]!;
-
-    static readonly EvalType Shape = new()
-    {
-        Name = ViewRuleKey, Kind = EvalKind.Parts,
-        Members = [(Schemas.TypeKey, new EvalType { Name = $"{ViewRuleKey}.{Schemas.TypeKey}", Kind = EvalKind.Text, Description = "The type's name: a kind (case), a list of one (case[]), a field (frame.zoom)." }),
-                   (Schemas.LensKey, new EvalType { Name = $"{ViewRuleKey}.{Schemas.LensKey}", Kind = EvalKind.Opaque, Description = "The lens call over it: card(it).", Text = EvalTypes.Expression.Text })],
-        Fields = [Schemas.TypeKey, Schemas.LensKey],
-    };
-    const string ViewRuleKey = Schemas.ViewRuleKey;
-
-    /// <summary>The kind.</summary>
-    public static readonly KindInfo Info = new()
-    {
-        Index = Kinds.ViewRule, Name = ViewRuleKey, Label = "View rule",
-        Description = "How every value of a type is seen: the lens called over it (it).", Shape = Shape, NewTable = NewTable,
-        ReadRow = ValueFromPath, WriteRow = SetValueForKey, RemoveRow = (t, node) => Table(t).RemoveRow(node), DiffRow = RowChanges,
-    };
-
-    static ViewRules() => Shape.PartName = i => Shape.Members![i].Name;
-
-    /// <summary>A new, empty table of them, on the model's clock.</summary>
-    public static Table<ViewRuleRow, NodeId> NewTable(ModelClock clock) => new() { Clock = clock, Default = new(ViewRuleType.None, null) };
-
-    //- its row functions (Info): by path, set by key, what changed
-
-    public static Value ValueFromPath(ModelStore t, NodeId node, ReadOnlySpan<Step> path) => path switch
-    {
-        [{ Kind: StepKind.Member, At: 0 }] => TypeValue(Table(t).FromId(node).Type),
-        [{ Kind: StepKind.Member, At: 1 }] => Value.Of(Table(t).FromId(node).Lens),
-        _ => Value.None,
-    };
-
-    public static bool SetValueForKey(ModelStore t, NodeId node, string key, Value v)
-    {
-        var r = Table(t).FromId(node);
-        if (key == Schemas.TypeKey && v.Kind == EvalKind.Text) r = r with { Type = new(v.AsText) };
-        else if (key == Schemas.LensKey && v.Type == EvalTypes.Expression) r = r with { Lens = v.Holder as Expr };
-        else return false;
-        Table(t).SetRow(node, r);
-        return true;
-    }
-
-    public static void RowChanges(ModelStore t, NodeId node, long gen, List<(string Field, Value Before, Value After)> into)
-    {
-        Table(t).FromIdAt(node, gen, out var before);
-        Diff(before, Table(t).FromId(node), into);
-    }
-
-    static void Diff(in ViewRuleRow a, in ViewRuleRow b, List<(string Field, Value Before, Value After)> into)
-    {
-        if (a.Type != b.Type) into.Add((Schemas.TypeKey, TypeValue(a.Type), TypeValue(b.Type)));
-        if (!Equals(a.Lens, b.Lens)) into.Add((Schemas.LensKey, Value.Of(a.Lens), Value.Of(b.Lens)));
-    }
-
-    // A rule's type as a value: its name; none for a node's own rule.
-    static Value TypeValue(ViewRuleType type) => type == ViewRuleType.None ? Value.None : Value.Of(type.Name!);
 }

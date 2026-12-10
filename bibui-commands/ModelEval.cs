@@ -43,7 +43,6 @@ public sealed class ModelTypes
     public readonly EvalType?[] Sets;                             // the children of a kind under one node (a kind that sits under another as many), by its index
     public readonly Dictionary<EvalType, string> Fields = new();  // a field's type → its key
     public readonly Dictionary<(string Kind, string Key), EvalType> ByField = new();   // the same, by kind and key: to give one a lens
-    public readonly Dictionary<string, EvalType> Named = new();   // a type by the name a view rule gives it: a kind (case), a list of one (case[]), a field (frame.zoom)
 
     public ModelTypes(Schema schema)
     {
@@ -63,13 +62,12 @@ public static class ModelEval
         {
             if (kind is null) continue;
             var k = kind;
-            // Its fields: its row's leaves, each its own type (cmdgen's: its view rule's name, whether it is
-            // editable, its choices), registered by key and by name.
+            // Its fields: its row's leaves, each its own type (cmdgen's: whether it is editable, its choices),
+            // registered by key.
             foreach (var (key, field) in k.Shape?.Members ?? [])
                 if (field.Members is null && field.PartType is null)
                 {
                     types.ByField[(k.Name, key)] = field;
-                    types.Named[field.Name] = field;   // what a view rule names it by: its [Pick], [Range] (NodeKinds.NewTree)
                     types.Fields[field] = key;
                 }
             types.Kinds[k.Index] = new EvalType
@@ -85,7 +83,6 @@ public static class ModelEval
                 Text = (in Value v) => $"{k.Name} {v.AsNodeId}",
                 Label = (in Value v) => $"{k.Name} {v.AsNodeId}",
             };
-            types.Named[k.Name] = types.Kinds[k.Index]!;
 
             // What is inside a field, stepped by hooks over its node's row: a list's count and elements, a record's
             // members (a list's element, a record field). A leaf inside is read now, as data: nothing addresses it.
@@ -114,78 +111,8 @@ public static class ModelEval
                         Count = (in Value set) => Count(set, under),
                         Index = (in Value set, in Value at) => at is { Kind: EvalKind.Int, At: >= 0 } ? Child(types, set, under, at.At) : Value.None,
                     };
-                    types.Named[$"{of.Name}[]"] = types.Sets[under]!;
                 }
         return types;
-    }
-
-    //- view rules: the model's, for a type of model node, each replacing the type's default
-
-    /// <summary>
-    /// Sets the model's view rule for <paramref name="type"/> (a kind, case; a list of one, case[]; a field,
-    /// case.picked): every value of it seen through <paramref name="lens"/>, a lens called over it (it); none
-    /// removes it. A rule is a view_rule node under the root's view_rules (Schemas.Make), one per type,
-    /// whether the tree started with it (cmdgen's NewTree) or a command set it since. Nothing for a type the
-    /// tree's schema does not name (Schemas.NamesType), or a lens that is not a call of a lens
-    /// <paramref name="lenses"/> has (any call, without a table): refused as it is set, not shown later as nothing.
-    /// </summary>
-    public static void SetViewRuleForType(ModelStore t, LensTable? lenses, ViewRuleType type, Expr? lens)
-    {
-        if (lens is not null && !Lenses.IsCall(lenses, lens)) return;
-        if (t.Schema is not { } s || !Schemas.NamesType(s, type)) return;
-        int rules = Nodes.Child(t, Nodes.Root, Kinds.ViewRules);
-        if (rules == 0 && lens is null) return;
-        if (rules == 0) rules = Nodes.New(t, Nodes.Root, Kinds.ViewRules);
-        for (int r = Nodes.Child(t, rules, Kinds.ViewRule); r != 0; r = Nodes.NextOfKind(t, r))
-        {
-            var rule = ViewRuleId.At(t, r);
-            var row = rule.RowFromId(t);
-            if (row.Type != type) continue;
-            if (lens is null) Nodes.Release(t, rule);
-            else rule.Modify(t, row with { Lens = lens });
-            return;
-        }
-        if (lens is null) return;
-        ViewRuleId.New(t, rules).Modify(t, new(type, lens));
-    }
-
-    /// <summary>
-    /// Sets <paramref name="node"/>'s own view rule: a view_rule child of it, its type none, made, changed or
-    /// released (<paramref name="lens"/> none); seen through before its type's. Nothing for a node gone, or a
-    /// lens that is not a call of a lens <paramref name="lenses"/> has.
-    /// </summary>
-    public static void SetViewRuleForNode(ModelStore t, LensTable? lenses, NodeId node, Expr? lens)
-    {
-        if (lens is not null && !Lenses.IsCall(lenses, lens)) return;
-        int slot = Nodes.SlotOf(t, node);
-        if (slot == 0) return;
-        var own = ViewRuleFromNode(t, node);
-        if (lens is null) { Nodes.Release(t, own); return; }   // nothing for none
-        (own.IsNone ? ViewRuleId.New(t, slot) : own).Modify(t, new(ViewRuleType.None, lens));
-    }
-
-    /// <summary>The node's own view rule: its view_rule child; none (default) for none, or a node gone.</summary>
-    public static ViewRuleId ViewRuleFromNode(ModelStore t, NodeId node) =>
-        Nodes.SlotOf(t, node) is var slot and not 0 ? ViewRuleId.At(t, Nodes.Child(t, slot, Kinds.ViewRule)) : default;
-
-    /// <summary>
-    /// Makes <paramref name="ctx"/>'s view rules again from <paramref name="t"/>: the rules the tree
-    /// holds, and only those (the schema's are in the tree it started with), and each node's own (its
-    /// view_rule child), by its kind's type and its id. Rebuilt from the tree each frame rather than
-    /// updated by events, so a rule set, undone or replayed from the log is in effect the frame after,
-    /// with nothing to keep in step. Called once a frame, after Model.Run. Allocates nothing once warm: the
-    /// dictionaries are cleared, not made, and each lens is the expression the tree holds.
-    /// </summary>
-    public static void FillViewRulesFromModel(EvalContext ctx, ModelTypes types, ModelStore t)
-    {
-        ctx.ViewRules.Clear();
-        ctx.NodeViewRules.Clear();
-        foreach (var (id, row, _) in ViewRules.Table(t))
-        {
-            if (row.Type != ViewRuleType.None) { if (types.Named.TryGetValue(row.Type.Name!, out var type)) ctx.ViewRules[type] = row.Lens!; }   // a type's (one the schema names)
-            else if (Nodes.At(t, Nodes.SlotOf(t, id)).Parent is var owner and not 0)                                            // a node's own: its parent's, by its kind's type
-                ctx.NodeViewRules[(types.Kinds[Nodes.At(t, owner).Kind]!, Nodes.IdOf(t, owner).Value)] = row.Lens!;
-        }
     }
 
     /// <summary>The model's function owner(x): the node a field's address is on.</summary>
@@ -343,7 +270,7 @@ public static class ModelEval
     /// <summary>
     /// The context node.set evaluates its value in (<see cref="Set"/>): the model's symbols over
     /// <paramref name="t"/> as it is (root, owner, $15) and the language's own functions; no other Place,
-    /// no view rules, no lenses. So a write depends on the tree alone: what the log's command did is
+    /// no lenses. So a write depends on the tree alone: what the log's command did is
     /// what it does again on the same tree. Made once per model (Model.Run). Leaves the thread's context as it was.
     /// </summary>
     public static EvalContext WriteContext(ModelStore t, Schema schema)
@@ -450,7 +377,7 @@ public static class ModelEval
     }
 
     //- a node's row, as the model space has it: a top-level field is the last place a value names (node, field: what a
-    //  write and a view rule hang on); what is inside a field (a list's elements, a record's members) is read as data
+    //  write hangs on); what is inside a field (a list's elements, a record's members) is read as data
 
     // A node's m-th field, its value's place (the node, the field, 1 up): a leaf, read now from the node's newest row; a
     // handle field, read as the node it names when it is loaded (ReadNode); a list or a record, stepped by its hooks.

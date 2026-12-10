@@ -65,26 +65,12 @@ public readonly struct Pushes<TCtx> where TCtx : struct
 /// <summary>
 /// The commands every model runs itself, beside its app's: the library's, so an app neither declares
 /// nor applies them (Model.Run runs them; the app's apply never sees one). Pushed as any command is
-/// (<see cref="Model{TCtx}.SetViewRuleForType"/> is one), logged as any is, and on the wire by their $cmd names, beside
+/// (<see cref="Model{TCtx}.SetField"/> pushes one), logged as any is, and on the wire by their $cmd names, beside
 /// the app's (<see cref="CmdJson"/>): an app's command of the same name is a mistake its JSON refuses.
 /// </summary>
 public abstract record BuiltinCmd : Cmd
 {
     private BuiltinCmd() { }
-
-    /// <summary>
-    /// Sets a view rule: a type's (a kind, case; a list of one, case[]; a field, frame.zoom), how every
-    /// value of it is seen; or, given a node, that node's own, seen so before its type's rule. None removes
-    /// it. Nothing for a node gone, a type the schema does not name, or a lens that is not a call of a lens the model's table has.
-    /// </summary>
-    public sealed record ViewRule_Set : BuiltinCmd
-    {
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-        public ViewRuleType Type;  // a type's rule: the type; none when Node names one (not written)
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-        public NodeId Node;        // a node's own rule: the node; none for a type's (not written)
-        public Expr? Lens;         // none: the rule removed
-    }
 
     /// <summary>
     /// Sets an editable field of a node, by its key (title, picked), to
@@ -103,12 +89,6 @@ public abstract record BuiltinCmd : Cmd
     /// <summary>The built-in commands as a client lists them, beside the app's (a test port's schema): each its wire name and type.</summary>
     public static readonly OpInfo[] Ops =
     [
-        new("view_rule.set", "Set view rule",
-            "Sets a view rule: a type's (Type: case, case[], frame.zoom), how every value of it is seen; or a node's own (Node: #4), seen before its type's. No Lens removes it. Nothing for a node gone, a type the schema does not name, or a lens that is not a call of a lens.",
-            OpKind.Command, OpFlags.None, typeof(ViewRule_Set),
-            [new("Type", "string", "The type whose rule it is; none when Node is given."),
-             new("Node", "NodeId", "The node whose own rule it is; none for a type's."),
-             new("Lens", "Expr?", "A lens called over it (rows(it, it.title)); none removes the rule.")]),
         new("node.set", "Set field",
             "Sets an editable field of a node, by its key (title, picked): an expression field to the expression; any other to its value, evaluated against the model with it the node (2, \"text\", $7, $7.title). Nothing for a node gone, a key that is no editable field, or a value none or not of its type.",
             OpKind.Command, OpFlags.None, typeof(Node_Set),
@@ -121,7 +101,6 @@ public abstract record BuiltinCmd : Cmd
 /// <summary>The built-in commands' JSON metadata, generated at compile time; read through <see cref="CmdJson"/>, with the app's.</summary>
 [JsonSourceGenerationOptions(IncludeFields = true)]
 [JsonSerializable(typeof(Cmd))]
-[JsonSerializable(typeof(BuiltinCmd.ViewRule_Set))]
 [JsonSerializable(typeof(BuiltinCmd.Node_Set))]
 public partial class BuiltinJson : JsonSerializerContext;
 
@@ -193,9 +172,6 @@ public sealed class Model<TCtx> where TCtx : struct
 {
     /// <summary>The tree, and through it the tables: read by anyone on the owner thread; written only by the apply, inside <see cref="Run"/>.</summary>
     public readonly ModelStore Tree;
-
-    /// <summary>The lenses a view rule may call, checked as one is set (view_rule.set); null: any call. Set once, by the app, before the first Run.</summary>
-    public LensTable? Lenses;
 
     /// <summary>The last published generation; 0 before any command changed the tree. Readers compare it.</summary>
     public long Gen;
@@ -282,16 +258,6 @@ public sealed class Model<TCtx> where TCtx : struct
         _wake?.Invoke();
     }
 
-    /// <summary>
-    /// Queues the built-in command that sets the view rule for <paramref name="type"/> (a kind, case;
-    /// a list of one, case[]; a field, frame.zoom): every value of it seen through <paramref name="lens"/>,
-    /// a lens called over it; none, no rule. Run with the app's commands, in the order pushed, and logged.
-    /// </summary>
-    public void SetViewRuleForType(ViewRuleType type, Expr? lens) => Push(new BuiltinCmd.ViewRule_Set { Type = type, Lens = lens });
-
-    /// <summary>Queues the built-in command that sets <paramref name="node"/>'s own view rule: seen through <paramref name="lens"/> before its type's; none, its type's again.</summary>
-    public void SetViewRuleForNode(NodeId node, Expr? lens) => Push(new BuiltinCmd.ViewRule_Set { Node = node, Lens = lens });
-
     /// <summary>Queues the built-in node.set: <paramref name="node"/>'s field <paramref name="key"/> set to <paramref name="value"/> (a literal, Exprs.Lit, from a drawer; any expression over the model).</summary>
     public void SetField(NodeId node, string key, Expr value) => Push(new BuiltinCmd.Node_Set { Node = node, Key = key, Value = value });
 
@@ -331,8 +297,6 @@ public sealed class Model<TCtx> where TCtx : struct
                     // The library's commands, the app's never seeing them; then the app's.
                     switch (cmd)
                     {
-                        case BuiltinCmd.ViewRule_Set { Node.IsNone: true } set: ModelEval.SetViewRuleForType(Tree, Lenses, set.Type, set.Lens); break;
-                        case BuiltinCmd.ViewRule_Set set: ModelEval.SetViewRuleForNode(Tree, Lenses, set.Node, set.Lens); break;
                         case BuiltinCmd.Node_Set set when Tree.Schema is { } schema:
                             ModelEval.Set(Tree, _writing ??= ModelEval.WriteContext(Tree, schema), set.Node, set.Key, set.Value);
                             break;

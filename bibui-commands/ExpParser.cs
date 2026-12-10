@@ -104,7 +104,7 @@ public ref struct ExpParserState
 public static class ExpParser
 {
     /// <summary>
-    /// The expression <paramref name="text"/> writes, which an app wrote itself (a [ViewRule]'s, cmdgen's): an
+    /// The expression <paramref name="text"/> writes, which an app wrote itself (cmdgen's): an
     /// expression that does not parse is the app's mistake, found at startup, so it throws with where and why.
     /// </summary>
     public static Expr Required(string text) =>

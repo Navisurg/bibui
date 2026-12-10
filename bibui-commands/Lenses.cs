@@ -17,10 +17,8 @@ namespace Bibui.Commands;
 // A drawer draws the value through the first lens in its chain that it has a drawer for; a value seen
 // through none it draws by its shape (Generic: named parts as fields, parts alike as a table, an
 // editable field edited or picked, anything else as text), so every value can be drawn without an app
-// declaring anything. Which lens a value of a type is seen through is its view rule (EvalContext.ViewRules,
-// kept in the evaluation's context: a field's own from its schema, such as [Range], and the app's, such as
-// a case as a card). The rule is applied when the value is evaluated, so every reader sees it, not only a
-// drawer.
+// declaring anything. A value is seen through a lens because an expression calls one over it: a view's,
+// or one an app's type view gives a value of a type (the app's, read by its drawers, not the evaluator).
 //
 // The lenses an app has are the lens layer's table (LensTable): every lens by name, the core ones (here)
 // and the app's, each entry written out where the app hooks its layers up, read after: what lenses
@@ -31,7 +29,7 @@ namespace Bibui.Commands;
 // to be evaluated once (a pick's choices) or once per part with `it` bound to it (a table's columns,
 // a bar's length): Lens.Once, read by the lens's drawer (a pick's choices), and Lenses.Columns, which
 // a table's drawer evaluates per row. A lens's arguments live in its call, nowhere else: to change one
-// is to set another call (a panel's lens, a view rule). How a view is being looked at (a board's pan and
+// is to set another call (a view's expression). How a view is being looked at (a board's pan and
 // zoom, a tree's layout) is view state, by the node it is drawn for (ViewStates), never a fact.
 
 /// <summary>
@@ -85,7 +83,7 @@ public sealed class LensTable
     public readonly Dictionary<string, LensFunc> ByName = new();   // lens name → the lens
 
     // Lens, type seen and call → the type of a value of that type seen through that lens so called. Looked
-    // up on every application, made on a miss: a lens applied each frame (a panel's, a view rule, a
+    // up on every application, made on a miss: a lens applied each frame (a view's, a
     // table's cells) gives the same type each time, made the first, not a new one each. Filled by the
     // thread that evaluates (the app's owner thread), as the EvalContext is read by it: not locked.
     public readonly Dictionary<(LensFunc Lens, EvalType Inner, Expr.Call Call), EvalType> LensedTypes = new();
@@ -248,7 +246,7 @@ public static class Lenses
     /// evaluated now with `it` the value it is applied to (<paramref name="of"/>, under its lenses), as it
     /// was in the call's first argument: so range(it, 0, owner(it).source.frames) bounds each field by its
     /// own node's frame count, not one bound shared by every field of the type. The result is read through
-    /// (a field reads as its value) and bare (the value as it is, not through its view rule). None past its
+    /// (a field reads as its value) and bare (the value as it is, not through its lenses). None past its
     /// arguments.
     /// </summary>
     public static Value Arg(Lens lens, int i, in Value of) => Run(lens, i, of) is var v ? v with { Type = EvalTypes.Bare(v.Type) } : v;
@@ -275,7 +273,7 @@ public static class Lenses
         return v;
     }
 
-    /// <summary>A call of a lens <paramref name="table"/> has, by its name (any call, without a table): what a view rule or a view's lens must be.</summary>
+    /// <summary>A call of a lens <paramref name="table"/> has, by its name (any call, without a table): what a view's lens must be.</summary>
     public static bool IsCall(LensTable? table, Expr lens) =>
         lens is Expr.Call { Callee: Expr.Name name } && (table is null || table.ByName.ContainsKey(name.Id));
 

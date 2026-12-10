@@ -52,9 +52,9 @@ using (model.ContextScope(model.GetCtx() with { Panel = panel }))
   itself (`ModelStore`, edited through `Nodes`) holds only ids, kinds and links.
 - **Commands.** A command is a record nested in an `abstract partial record` marked
   `[CommandSet]`. Its wire name comes from its type name (`Panel_Close` is `panel.close`, the
-  `$cmd` its JSON carries). The library's own commands (`BuiltinCmd`: `node.set`, which sets
-  one field of a node to the value of an expression, and `view_rule.set`) go through the same
-  model, log and wire (`CmdJson.For`).
+  `$cmd` its JSON carries). The library's own command (`BuiltinCmd`: `node.set`, which sets
+  one field of a node to the value of an expression) goes through the same model, log and wire
+  (`CmdJson.For`).
 - **The context** is the environment a command runs in (which panel, which case); its
   arguments are what to do. A command declares what it reads, `[Context.DependsOn<PanelId>]`,
   with a `Role` (`From`, `To`) for a second of a type. What it reads may be any type: a node of
@@ -70,9 +70,9 @@ using (model.ContextScope(model.GetCtx() with { Panel = panel }))
   publishes a generation, kept in a log with the command that made it and its context
   (`TryEntry`), so an older generation can still be read.
 - **Expressions and lenses.** `Expr` is a small language over everything the app exposes:
-  the model's nodes and fields, and any `[Place]` an app registers (a cache, a computed layer).
-  A lens is a function call that says how a value is seen (`board(it.case)`, `rows(it, …)`);
-  a view rule says which lens a type, or one node, is seen through by default.
+  the model's nodes and fields, and whatever symbols an app adds for its layers (a cache, a
+  file, a computed layer). A lens is a function call that says how a value is seen
+  (`bitmap(it, 960, 540, RGBA8)`, `rows(it, …)`); the app draws a value by its lens.
 - **What a command is.** `[Description]` on the record and its arguments, `[Label]`, `[Short]`
   and `[Icon]` for where it is shown, and `[ReadsOnly]`. cmdgen copies them into a table,
   `<Set>Ops.All`: an `OpInfo` per command, with what it reads from the context and, for one

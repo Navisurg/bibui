@@ -527,12 +527,12 @@ foreach (var (set, ns, kinds) in nodeSets)
     if (ns is not null) code.AppendLine($"namespace {ns}\n{{");
 
     // The kinds: each one's index (what a tree node's Kind holds, and its table's place in the tree's
-    // tables: the root's is the library's, Kinds.Root; the rest follow the library's own), a row kind's
+    // tables: the root's is the library's, Kinds.Root; the rest follow from Kinds.FirstApp), a row kind's
     // table, then each kind's KindInfo and the schema. The KindInfos come before the schema: a static field
     // is set in the order written.
     var rowKinds = kinds.Where(IsRowKind).ToList();
     var indexOf = new Dictionary<string, int>();
-    int nextIndex = 4;   // Kinds.FirstApp
+    int nextIndex = 2;   // Kinds.FirstApp
     foreach (var k in kinds) indexOf[k.Identifier.Text] = k.Identifier.Text == "Root" ? 1 : nextIndex++;
     code.AppendLine($$"""
         /// <summary>The kinds of <see cref="{{set}}"/>: each one's index (a tree node's Kind; its table's place), a row kind's table, and the schema (model.schema). Written from their records.</summary>
@@ -549,12 +549,9 @@ foreach (var (set, ns, kinds) in nodeSets)
         RowModule(code, $"{set}.{kn}", IdType(kn), k,
             [.. (k.ParameterList?.Parameters ?? default).Where(p => IsRowField(k, p))], [.. (k.ParameterList?.Parameters ?? default).Where(p => !IsPlaced(placedBy, kn, p))], kindNames);
     }
-    var startRules = new List<(string Type, string Lens)>();   // the view rules the tree starts with: NewTree, below
-    var viewTypes = new List<(string Const, string Name)>();   // the types a view rule may be for: a kind, a list of one, a plain field (Types, below)
     foreach (var k in kinds)
     {
         var name = k.Identifier.Text;
-        viewTypes.Add((name, Snake(name)));
         var label = Text(Attribute(k.AttributeLists, "Label")) ?? Quote(Label(name));
         var description = Text(Attribute(k.AttributeLists, "Description")) ?? "\"\"";
         var children = new List<string>();
@@ -562,25 +559,9 @@ foreach (var (set, ns, kinds) in nodeSets)
         {
             var (value, _, _, _) = Field(p, kindNames);
             bool many = Attribute(p.AttributeLists, "Many") is not null;
-            if (value == "None" && many) viewTypes.Add((TypeName(p) + "List", Snake(TypeName(p)) + "[]"));
-            else if (IsRowField(k, p) && EvalLeaf(p.Type!.ToString().TrimEnd('?')) is not null) viewTypes.Add((name + p.Identifier.Text, $"{Snake(name)}.{Snake(p.Identifier.Text)}"));
             bool editable = Attribute(p.AttributeLists, "Editable") is not null;
-            // [Pick(choices)], [Range(min, max)]: the lens the field's type is seen through, written at its
-            // declaration and kept as a view rule the tree starts with (NewTree), so an app can replace it.
-            string? view = null;
-            if (Attribute(p.AttributeLists, "ViewRule") is { ArgumentList.Arguments: [{ Expression: LiteralExpressionSyntax fieldRule }] })
-                view = $"global::Bibui.Commands.ExpParser.Required({fieldRule})";
-            else if (Attribute(p.AttributeLists, "Pick") is { ArgumentList.Arguments: [var choices] })
-                view = $"global::Bibui.Commands.Exprs.Call(global::Bibui.Commands.Lenses.Pick.Name, global::Bibui.Commands.Exprs.It, global::Bibui.Commands.Exprs.Name({choices.Expression}))";
-            else if (Attribute(p.AttributeLists, "Range") is { ArgumentList.Arguments: [var min, var max, ..] rangeArgs })
-            {
-                var step = rangeArgs.FirstOrDefault(a => a.NameEquals?.Name.Identifier.Text == "Step")?.Expression;
-                view = $"global::Bibui.Commands.Exprs.Call(global::Bibui.Commands.Lenses.Range.Name, global::Bibui.Commands.Exprs.It, global::Bibui.Commands.Exprs.Lit((double)({min.Expression})), global::Bibui.Commands.Exprs.Lit((double)({max.Expression}))"
-                    + (step is null ? ")" : $", global::Bibui.Commands.Exprs.Lit((double)({step})))");
-            }
             if (editable && (value == "None" || many))
                 Console.Error.WriteLine($"{Where(p)}: warning CMDGEN10: {name}.{p.Identifier.Text} is [Editable], but it is a child node, not a field: only a field's value is set (node.set), or typed into in place.");
-            if (view is not null) startRules.Add(($"{Snake(name)}.{Snake(p.Identifier.Text)}", view));
             if (value == "None")
             {
                 children.Add($"new({set}Kinds.{TypeName(p)}, {(many ? "true" : "false")})");
@@ -617,20 +598,6 @@ foreach (var (set, ns, kinds) in nodeSets)
             }
         }
         var kindIcon = Text(Attribute(k.AttributeLists, "Icon"));
-        // [ViewRule("rows(it, it.title, it.picked)")]: the view rule the tree starts with for it (NewTree), as
-        // written; [ViewRule(typeof(BoardLenses.Board))]: the lens (its generated part, BoardLens) called over
-        // the node, board(it); with a dotted path, over that member of it: [ViewRule(typeof(BoardLenses.Board), "case")], board(it.case).
-        var ruleArgs = Attribute(k.AttributeLists, "ViewRule")?.ArgumentList?.Arguments;
-        if (ruleArgs is [{ Expression: LiteralExpressionSyntax kindRule }])   // an expression, as written
-            startRules.Add((Snake(name), $"global::Bibui.Commands.ExpParser.Required({kindRule})"));
-        else if (ruleArgs is { Count: > 0 } && ruleArgs.Value[0].Expression is TypeOfExpressionSyntax { Type: var lensType })
-        {
-            var lensRecord = lensType.ToString()[(lensType.ToString().LastIndexOf('.') + 1)..];
-            var over = "global::Bibui.Commands.Exprs.It";
-            if (ruleArgs.Value.Count > 1 && ruleArgs.Value[1].Expression is LiteralExpressionSyntax path)
-                foreach (var member in path.Token.ValueText.Split('.')) over += $".Get({Quote(member)})";
-            startRules.Add((Snake(name), $"global::{lensRecord}Lens.Call({over})"));
-        }
         var info = new List<string> { $"Index = {name}", $"Name = {Quote(Snake(name))}", $"Label = {label}", $"Description = {description}" };
         if (IsRowKind(k))
         {
@@ -653,26 +620,17 @@ foreach (var (set, ns, kinds) in nodeSets)
     }
     code.AppendLine($$"""
 
-            /// <summary>The kinds, with the library's (the root's place, the view rules): what code that holds only an id reads a node through.</summary>
+            /// <summary>The kinds, with the library's (the root's place): what code that holds only an id reads a node through.</summary>
             public static readonly global::Bibui.Commands.Schema Schema = global::Bibui.Commands.Schemas.Make({{string.Join(", ", kinds.Select(k => k.Identifier.Text + "Info"))}});
 
-            /// <summary>The types a view rule may be for, by name: each kind (case), a list of one (case[]), each plain field (case.picked). What code names a type's rule by.</summary>
-            public static class Types
-            {
-            {{string.Join("\n    ", viewTypes.DistinctBy(v => v.Const).Select(v => $"    public static readonly global::Bibui.Commands.ViewRuleType {v.Const} = new({Quote(v.Name)});"))}}
-            }
-
             /// <summary>
-            /// A tree to start a model with (Model's tree): its root, its tables, and the view rules its kinds
-            /// and fields declare ([ViewRule], [Pick], [Range]), each a view_rule node, as a command would later set one.
+            /// A tree to start a model with (Model's tree): its root and its tables.
             /// </summary>
             public static global::Bibui.Commands.ModelStore NewTree()
             {
                 var t = global::Bibui.Commands.Nodes.NewTree(gen: 1);
                 TablesOf(t);
         """);
-    foreach (var (type, lens) in startRules)
-        code.AppendLine($"        global::Bibui.Commands.ModelEval.SetViewRuleForType(t, null, new({Quote(type)}), {lens});");
     code.AppendLine($$"""
                 return t;
             }
@@ -843,8 +801,7 @@ foreach (var root in rowTypes)
             public static readonly {{Ev}}.EvalType Type;
         """);
     foreach (var rec in records) code.AppendLine($"    static readonly {Ev}.EvalType T_{rec.Identifier.Text};");
-    // A row kind's record: each leaf field's own type, what the evaluator gives it a view rule by (case.title),
-    // whether a person or an agent may set it (node.set), and what it may be set to (an enum's names; every
+    // A row kind's record: each leaf field's own type (case.title), whether a person or an agent may set it (node.set), and what it may be set to (an enum's names; every
     // node of the kind a [Kind] id names).
     bool rowRecord = rowRecordKind.TryGetValue(root, out var rowKindName);
     var ownFields = FieldsOf(root).Where(f => IsRead(f.Type, typesHere) && !kindNames.Contains(LastName(f.Type))).ToList();
