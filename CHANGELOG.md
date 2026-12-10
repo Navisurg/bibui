@@ -199,6 +199,11 @@ All notable changes to bibui are recorded here. The format is based on
 
 - **Breaking:** `RunHandle` (`Bibui.Text`): a text's glyphs are a span of the
   frame's glyphs, and runs are the walk's own business.
+- **Breaking:** the managed renderer's damage tracking
+  (`ManagedRenderer.DamageTracking`, `LastRepaint`, `LastFullRepaintReason`,
+  `BIBUI_DAMAGE`, and the damage tests), as #164 decides: the managed renderer
+  draws each frame whole. Damage tracking is to be redone for the GL renderer,
+  once tracking damage costs less than drawing the tree.
 - **Breaking:** `GlyphMasks`, `GlyphMask` and `PlacedGlyph` (`Bibui.Glyphs`).
   A glyph's coverage is the text layer's `TextLayer.GlyphRasterInto`, into the
   renderer's memory; `Bibui.Glyphs` keeps `MaskGamma` until linear blending

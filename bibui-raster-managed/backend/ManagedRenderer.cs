@@ -5,7 +5,6 @@ using Bibui.Text;
 using Bibui.Core.Draw;
 using Bibui.Glyphs;
 using Bibui.Stdlib;
-using Bibui.Raster.Managed.Backend.Damage;
 using BPaintStyle = Bibui.Core.PaintStyle;
 using BStrokeCap = Bibui.Core.StrokeCap;
 using BStrokeJoin = Bibui.Core.StrokeJoin;
@@ -29,8 +28,8 @@ namespace Bibui.Raster.Managed.Backend;
 /// fixture baselines, which Skia draws; pass <see cref="Antialiasing.Exact"/>
 /// for exact coverage.</para>
 ///
-/// <para>With <see cref="DamageTracking"/> on, a frame is compared with the
-/// last before anything is drawn and rasterised only where the two differ.</para>
+/// <para>Every frame is drawn whole: the renderer keeps no damage tracking
+/// (#164; the GL renderer may track damage later).</para>
 ///
 /// <para>Not thread-safe: one thread draws at a time.</para>
 /// </summary>
@@ -40,14 +39,12 @@ public sealed class ManagedRenderer : IDisposable
     public ManagedRenderer(Antialiasing antialiasing = Antialiasing.BaselineCompatible)
     {
         Antialiasing = antialiasing;
-        Damage = new DamageTracker();
     }
 
     /// <summary>
     /// A renderer bound to <paramref name="target"/>, memory a platform presents:
     /// <see cref="Draw(DrawList)"/> draws into whatever memory it holds then. A
-    /// platform that cycles buffers points it at each in turn; damage tracking
-    /// knows each buffer by its memory.
+    /// platform that cycles buffers points it at each in turn.
     /// </summary>
     public ManagedRenderer(CpuTarget target, Antialiasing antialiasing = Antialiasing.BaselineCompatible)
         : this(antialiasing)
@@ -68,34 +65,6 @@ public sealed class ManagedRenderer : IDisposable
 
     /// <summary>The mask blur and the shadow cache, shared by every surface this draws.</summary>
     public GaussianMaskBlur MaskBlur { get; } = new();
-
-    // ── Damage tracking ──────────────────────────────────────────────────────
-
-    /// <summary>
-    /// Damage tracking. When set, each frame's list is compared with the last
-    /// one drawn, and the frame is rasterised onto its surface only where the
-    /// two differ (<see cref="LastRepaint"/>). Pixels are byte-identical to
-    /// drawing the whole frame. The layers above are unchanged: every frame is
-    /// still built, laid out and recorded in full.
-    ///
-    /// <para>For a surface whose pixels nobody else writes between frames, such
-    /// as a <c>GlCpuFramebuffer</c>'s memory. It may hold any frame up to seven
-    /// frames old: that is counted here, per surface. Off by default; the
-    /// environment variable <c>BIBUI_DAMAGE=1</c> turns it on.</para>
-    /// </summary>
-    public bool DamageTracking { get; set; } = Environment.GetEnvironmentVariable("BIBUI_DAMAGE") == "1";
-
-    /// <summary>
-    /// The rects (physical px) the last damage-tracked frame was rasterised
-    /// into on its surface. Null when the whole surface was painted
-    /// (<see cref="LastFullRepaintReason"/> says why); empty when nothing changed.
-    /// </summary>
-    public IReadOnlyList<PixelRect>? LastRepaint => Damage.LastRepaint;
-
-    /// <summary>Why the last damage-tracked frame was painted whole, or null when it was not.</summary>
-    public string? LastFullRepaintReason => Damage.LastFullRepaintReason;
-
-    internal DamageTracker Damage { get; }
 
     // ── Textures ─────────────────────────────────────────────────────────────
     // Made by usage code, which owns them: a draw list only names a handle.
@@ -134,21 +103,17 @@ public sealed class ManagedRenderer : IDisposable
     /// <summary>Frees <paramref name="texture"/>; drawing it afterwards draws nothing.</summary>
     public void ReleaseTexture(TextureHandle texture) => _textures.Remove(texture);
 
-    /// <summary>The texture's content version: what damage tracking compares, since a handle stays the same across updates.</summary>
-    internal uint TextureVersion(TextureHandle texture) => _textures.Version(texture);
-
     // ── Targets ──────────────────────────────────────────────────────────────
 
-    // A canvas per surface drawn on: a canvas keeps its state stacks, and damage
-    // tracking counts the frame each surface holds. Surfaces over memory the
-    // caller owns are found again by the memory they were made over.
+    // A canvas per surface drawn on: a canvas keeps its state stacks. Surfaces
+    // over memory the caller owns are found again by the memory they were made over.
     private readonly Dictionary<Surface, Canvas> _canvases = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<RasterPixels, Surface> _wrapped = [];
 
     /// <summary>
     /// Draws <paramref name="target"/>'s pixels from <paramref name="list"/>:
     /// BGRA8888 premultiplied memory the caller owns. The same memory drawn into
-    /// again is the same surface, so damage tracking knows what it holds.
+    /// again is the same surface, and keeps its canvas.
     /// </summary>
     public void Draw(DrawList list, RasterPixels target)
     {
@@ -168,9 +133,7 @@ public sealed class ManagedRenderer : IDisposable
     }
 
     /// <summary>
-    /// Draws <paramref name="list"/> onto <paramref name="surface"/>: the whole
-    /// frame, or, with <see cref="DamageTracking"/>, only where it differs from
-    /// the frame the surface holds.
+    /// Draws <paramref name="list"/> onto <paramref name="surface"/>: the whole frame.
     /// </summary>
     public void Draw(DrawList list, Surface surface)
     {
@@ -180,35 +143,20 @@ public sealed class ManagedRenderer : IDisposable
         ResolvePaths(list);
         if (list.Fonts is { } fonts) GlyphAtlas.BindTo(ref _atlas, fonts);
         GlyphAtlas.Advance(ref _atlas);
-        if (DamageTracking) Damage.Draw(this, list, canvas, surface.Width, surface.Height);
-        else
-        {
-            Damage.Forget();
-            for (int k = 0; k < list.Ops.Length; k++) Exec(list, k, canvas);
-        }
+        for (int k = 0; k < list.Ops.Length; k++) Exec(list, k, canvas);
         _paths.EndFrame();
     }
 
     // ── Paths ────────────────────────────────────────────────────────────────
 
-    // A kept path's native form and its content hash, built once and found by
-    // its Id. A kept path does not change after it is built.
-    internal sealed class KeptPath
-    {
-        public readonly MPath Native = new();
-        public ulong Hash;
-    }
-
-    private readonly ResourceCache<int, KeptPath> _paths = new();
+    // A kept path's native form, built once and found by its Id. A kept path
+    // does not change after it is built.
+    private readonly ResourceCache<int, MPath> _paths = new();
 
     // This frame's native path per Path op, by op index; payload paths are
     // built into pooled paths, reused frame to frame.
     private MPath?[] _opPaths = new MPath?[64];
-    private ulong[] _opPathHashes = new ulong[64];
     private readonly List<MPath> _pool = [];
-
-    /// <summary>The native path the <paramref name="k"/>-th op draws, and a hash of its content.</summary>
-    internal (MPath Path, ulong Hash) PathOf(int k) => (_opPaths[k]!, _opPathHashes[k]);
 
     private void ResolvePaths(DrawList list)
     {
@@ -216,7 +164,6 @@ public sealed class ManagedRenderer : IDisposable
         if (_opPaths.Length < ops.Length)
         {
             _opPaths = new MPath?[Math.Max(ops.Length, _opPaths.Length * 2)];
-            _opPathHashes = new ulong[_opPaths.Length];
         }
         int pooled = 0;
         for (int k = 0; k < ops.Length; k++)
@@ -227,19 +174,18 @@ public sealed class ManagedRenderer : IDisposable
             {
                 var kept = _paths.FromKey(list.PathAt(op.Resource).Id, list.PathAt(op.Resource), static source =>
                 {
-                    var entry = new KeptPath();
-                    Build(source.Verbs, source.Args, entry.Native, source);
-                    entry.Hash = ContentHash(entry.Native);
-                    return entry;
+                    var native = new MPath();
+                    Build(source.Verbs, source.Args, native, source);
+                    return native;
                 });
-                (_opPaths[k], _opPathHashes[k]) = (kept.Native, kept.Hash);
+                _opPaths[k] = kept;
                 continue;
             }
             if (pooled == _pool.Count) _pool.Add(new MPath());
             var path = _pool[pooled++];
             path.Rewind();
             Build(list.Verbs.Slice(op.Start, op.Count), list.Floats.Slice(op.Start2, op.Count2), path, null);
-            (_opPaths[k], _opPathHashes[k]) = (path, ContentHash(path));
+            _opPaths[k] = path;
         }
     }
 
@@ -272,15 +218,6 @@ public sealed class ManagedRenderer : IDisposable
         }
     }
 
-    /// <summary>A hash of a path's verbs, points, conic weights and fill rule.</summary>
-    private static ulong ContentHash(MPath path)
-    {
-        ulong h = Hash64.Mix(Hash64.Seed, (ulong)path.FillRule);
-        h = Hash64.Mix(h, path.Verbs);
-        h = Hash64.Mix(h, path.Points);
-        return Hash64.Mix(h, path.Weights);
-    }
-
     // ── Ops ──────────────────────────────────────────────────────────────────
 
     private readonly ImageShader _imageShader = new();
@@ -291,7 +228,7 @@ public sealed class ManagedRenderer : IDisposable
     private readonly Dictionary<CacheKey, GradientShader> _gradients = [];
 
     /// <summary>Draws the <paramref name="k"/>-th op of <paramref name="list"/> onto <paramref name="c"/>.</summary>
-    internal void Exec(DrawList list, int k, Canvas c)
+    private void Exec(DrawList list, int k, Canvas c)
     {
         ref readonly var op = ref list.Ops[k];
         switch (op.Kind)
@@ -555,7 +492,7 @@ public sealed class ManagedRenderer : IDisposable
 
 /// <summary>
 /// One texture, as this renderer keeps it: premultiplied ARGB with the format's
-/// default look (<see cref="Argb"/>: what drawing, lookups, blurring and damage
+/// default look (<see cref="Argb"/>: what drawing, lookups and blurring
 /// read), made once and written in place. Draw thread only.
 /// </summary>
 internal sealed class ManagedTexture(TextureFormat format, TextureKind kind, int width, int height)
