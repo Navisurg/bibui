@@ -36,10 +36,9 @@ from core's path geometry. Textures are made, updated and released with
 `CreateTexture`, `UpdateTexture` and `ReleaseTexture`, as on every bibui
 renderer.
 
-Not yet drawn: backdrop and image blur, and a path's mask blur; blend modes
-other than SrcOver composite as SrcOver, and a colour matrix that is not an
-opacity draws its group without it. Most apps take it through
-`Bibui.App.Wayland`.
+Layers (an opacity, a colour matrix, any blend mode), backdrop and image
+blur, and a path's mask blur composite in sRGB values, as Skia and browsers
+do. Most apps take it through `Bibui.App.Wayland`.
 
 It has its own GL bindings, written from Khronos' `GL/glcorearb.h` and
 `GLES3/gl3.h` for only the functions bibui calls, and loads them through the

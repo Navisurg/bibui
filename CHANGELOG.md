@@ -120,6 +120,19 @@ All notable changes to bibui are recorded here. The format is based on
   hairline a device pixel wide with its coverage (`PathPolygons`).
   `RoundRectPath` writes a dashed border's outline. Both renderers draw paths
   from it; the GL renderer no longer depends on `Bibui.Raster.Managed`.
+- **Layers and blur in the GL renderer** (#144, #164): every blend mode the
+  draw list has (Multiply, Overlay and Src from a copy of what is under the
+  layer; Screen and Plus by blending), colour matrices (on straight sRGB
+  values, as the other renderers apply them), and backdrop and image blur by
+  a blur program of its own: a separable Gaussian in two passes, on a copy
+  halved by a box while sigma is over 4 px, transparent beyond its source.
+  All of it composites in sRGB values, as Skia does. They are GPU-frame data
+  (layers, the targets that hold them, and Copy, Blur and Blend commands);
+  layers whose lifetimes in a frame do not overlap share a target. A path's
+  mask blur is its coverage cell blurred the same way, drawn over the cell
+  grown by the blur's reach.
+  `Bibui.Gl.GlFunctions` gains the constants `GL_ZERO` and
+  `GL_ONE_MINUS_SRC_COLOR`.
 - **`EglContext`** in `Bibui.Platform.Wayland` (its EGL layer, #164): an EGL display, config and context (desktop
   OpenGL ES 3.0 context, the one kind it makes), and a window surface on a
   platform's native window. The Wayland window's EGL is built on it, and so

@@ -75,6 +75,8 @@ public unsafe struct GlFunctions
     public const uint GL_CULL_FACE = 0x0B44;
     public const uint GL_ONE = 1;
     public const uint GL_ONE_MINUS_SRC_ALPHA = 0x0303;
+    public const uint GL_ZERO = 0;
+    public const uint GL_ONE_MINUS_SRC_COLOR = 0x0301;
     public const uint GL_VERTEX_SHADER = 0x8B31;
     public const uint GL_FRAGMENT_SHADER = 0x8B30;
     public const uint GL_COMPILE_STATUS = 0x8B81;

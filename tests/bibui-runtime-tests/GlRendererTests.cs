@@ -20,7 +20,7 @@ using Size = Bibui.Core.Size;
 /// Where this machine has no EGL with OpenGL ES 3, each says so and checks
 /// nothing (CI has Mesa's software rasterizer).
 /// </summary>
-static class GlRendererTests
+static partial class GlRendererTests
 {
     public static void Register(Action<string, Action> run)
     {

@@ -922,7 +922,7 @@ show. Edges are transparent beyond the source, as the managed renderer's
   3 sigma.
 
 **Layers** (blend modes other than SrcOver, colour matrices, opacity): a pooled
-RGBA8 sRGB render target at the group's clipped device bounds; batches are
+RGBA8 render target holding sRGB values (#164) at the group's clipped device bounds; batches are
 flushed into it; at `Pop` it is drawn as an image instance with the mode's
 blend state or the matrix. Targets are pooled by size class (power-of-two
 sides) and reused; a target unused for 120 frames is freed.
