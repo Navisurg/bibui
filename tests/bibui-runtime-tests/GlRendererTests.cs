@@ -471,6 +471,42 @@ static partial class GlRendererTests
             Check(r.Flushes - flushes == 5, $"one flush a steady frame ({r.Flushes - flushes} in 5)");
         });
 
+        run("GL atlas: a glyph larger than a cell, between glyphs uploaded to the page in the same frame, draws its raster", () =>
+        {
+            const int W = 400, H = 400;
+            using var h = Open(W, H);
+            if (h is null) return;
+            using var r = new GlRenderer(h.Target);
+            using var fonts = new Fonts();
+            var face = TextLayer.FaceBuiltIn(fonts, 400);
+            GlyphRef Glyph(char c, float px) => TextLayer.GlyphFromStrike(fonts, face.Strike(px).Node!, (ushort)face.FreeType.GlyphIndex(c), 0, TextAntialias.Grayscale, TextLayer.HintingFromScale(1f));
+            var big = Glyph('O', 380f);
+            var box = TextLayer.GlyphBoxOf(fonts, big);
+            Check(box.Width > ShelfPacker.MaxSide || box.Height > ShelfPacker.MaxSide, $"the O is larger than any cell ({box.Width} × {box.Height})");
+            var raster = new byte[box.Width * box.Height];
+            Check(TextLayer.GlyphRasterInto(fonts, big, raster, box.Width), "the O rasterised by the test");
+
+            // A small glyph before and after it: the page's uploads and the big glyph's read the frame's bytes in turn.
+            var list = new DrawList { Fonts = fonts };
+            list.Push(DrawOpKind.Clear).Color = Rgba.White;
+            var entries = list.GlyphsReserve(3, out int start);
+            entries[0] = new GlyphEntry { Glyph = Glyph('a', 20f), Position = new Vector2(W - 20f, 24f), Color = Rgba.Black };
+            entries[1] = new GlyphEntry { Glyph = big, Position = new Vector2(10f - box.Left, 10f + box.Top), Color = Rgba.Black };
+            entries[2] = new GlyphEntry { Glyph = Glyph('b', 20f), Position = new Vector2(W - 20f, H - 6f), Color = Rgba.Black };
+            list.GlyphsCommit(start, 3);
+            r.Draw(list);
+            var px = h.Read();
+            double worst = 0;
+            for (int y = 0; y < box.Height; y++)
+                for (int x = 0; x < box.Width; x++)
+                {
+                    double want = 1 - raster[y * box.Width + x] / 255.0;
+                    worst = Math.Max(worst, Math.Abs(GlHarness.Linear(px[((10 + y) * W + 10 + x) * 4]) - want));
+                }
+            Check(worst <= 0.02, $"the O is its raster blended linearly, off by {worst:0.0000} at most");
+            Check(r._atlas.Misses == 3 && r.GlError() == 0, "three misses, no GL error");
+        });
+
         // ── Memory and ownership ─────────────────────────────────────────────
 
         run("GL renderer: steady frames draw text, shapes and textures allocating nothing", () =>

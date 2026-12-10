@@ -185,8 +185,6 @@ internal static unsafe partial class GpuFrameTests
                 var all = ListOf(fonts, glyphs.ToArray());
                 Build(f, all);
                 Check(f.Atlas.FullFlushes > 0 && Count(f, GpuCommandKind.Draw) == f.Atlas.FullFlushes + 1, $"the frame flushed to make room ({f.Atlas.FullFlushes} times)");
-                Check(GpuFrame.All<GpuCommand>(f.Commands).ToArray().Count(c => c.Kind == GpuCommandKind.UploadAtlas && c.Start != GpuCommand.FromAtlasPage) == f.Atlas.FullFlushes,
-                    "each upload made before a flush for room keeps its texels: copied out of the page");
                 int sampled = page.Apply(f, (inst, n) => ExpectRaster(fonts, glyphs[n], inst));
                 Check(sampled == glyphs.Count, $"every glyph drawn from its raster ({sampled})");
 
@@ -208,6 +206,49 @@ internal static unsafe partial class GpuFrameTests
                 Check(f.Atlas.Misses == misses + 1 && Holds(evicted), "a miss that gets a cell");
                 Check(lost.Count == f.Atlas.Evictions - evictions, $"the cells taken ({f.Atlas.Evictions - evictions}) are the cells lost ({lost.Count})");
                 page.Apply(f, (inst, _) => ExpectRaster(fonts, evicted, inst));
+            }
+            finally { GpuFrame.Release(f); }
+        });
+
+        run("GPU frame: a cold frame uploads the rects of the shelves its new cells are on, not the page between them", () =>
+        {
+            using var fonts = new Fonts();
+            var f = new GpuFrame();
+            try
+            {
+                // Letters at four sizes: many cell classes, so many shelves, spread down the page.
+                var face = TextLayer.FaceBuiltIn(fonts, 400);
+                var glyphs = new List<GlyphRef>();
+                foreach (float px in (float[])[10f, 17f, 26f, 40f])
+                    foreach (char c in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
+                        glyphs.Add(TextLayer.GlyphFromStrike(fonts, face.Strike(px).Node!, (ushort)face.FreeType.GlyphIndex(c), 0, TextAntialias.Grayscale, GlyphHinting.Light));
+                Build(f, ListOf(fonts, glyphs.ToArray()));
+
+                var tops = new HashSet<int>();
+                long cells = 0;
+                int x0 = int.MaxValue, y0 = int.MaxValue, x1 = 0, y1 = 0;
+                foreach (var g in glyphs)
+                    if (f.Atlas.Entries[g.Id].Cell is { } cell)
+                    {
+                        tops.Add(cell.Y);
+                        cells += cell.Width * cell.Height;
+                        (x0, y0, x1, y1) = (Math.Min(x0, cell.X), Math.Min(y0, cell.Y), Math.Max(x1, cell.X + cell.Width), Math.Max(y1, cell.Y + cell.Height));
+                    }
+                long uploaded = 0;
+                int uploads = 0;
+                foreach (var c in GpuFrame.All<GpuCommand>(f.Commands))
+                    if (c.Kind == GpuCommandKind.UploadAtlas)
+                    {
+                        uploads++;
+                        uploaded += c.W * c.H;
+                        Check(tops.Contains(c.Y), $"an upload starts at a shelf's top ({c.Y})");
+                    }
+                Check(tops.Count > 4, $"the glyphs took cells on many shelves ({tops.Count})");
+                Check(uploads == tops.Count, $"an upload a shelf ({uploads} for {tops.Count})");
+                Check(uploaded > 0 && uploaded <= cells, $"no more texels than the cells taken ({uploaded} of {cells})");
+                Check(uploaded * 4 < (long)(x1 - x0) * (y1 - y0), $"far fewer than the rect around them all ({uploaded} of {(x1 - x0) * (y1 - y0)})");
+                int sampled = new Page(f.Atlas.Side).Apply(f, (inst, n) => ExpectRaster(fonts, LiveInked(fonts, glyphs)[n], inst));
+                Check(sampled > 0, "and every draw samples its glyph's raster");
             }
             finally { GpuFrame.Release(f); }
         });
@@ -490,6 +531,10 @@ internal static unsafe partial class GpuFrameTests
 
     static void Build(GpuFrame f, DrawList list) => GpuFrame.Build(f, list, 64, 64, NoTextures);
 
+    // The glyphs that are drawn, in order: live, with pixels.
+    static List<GlyphRef> LiveInked(Fonts fonts, List<GlyphRef> glyphs) =>
+        glyphs.Where(g => TextLayer.GlyphNodeOf(fonts, g).Gen != 0 && TextLayer.GlyphBoxOf(fonts, g).Format != GlyphFormat.Empty).ToList();
+
     static int Count(GpuFrame f, GpuCommandKind kind)
     {
         int n = 0;
@@ -567,7 +612,6 @@ internal static unsafe partial class GpuFrameTests
         // Carries out f's commands; returns the glyph instances checked. expected(instance, n) is the n-th drawn glyph's raster.
         public int Apply(GpuFrame f, Func<GlyphInstance, int, byte[]> expected)
         {
-            var page = f.Atlas.Mirror.Span(f.Atlas.Mirror.BytesSince(0));
             var bytes = f.Bytes.Span(f.Bytes.BytesSince(0));
             var batches = GpuFrame.All<GpuBatch>(f.Batches).ToArray();
             var glyphs = GpuFrame.All<GlyphInstance>(f.Glyphs).ToArray();
@@ -578,7 +622,7 @@ internal static unsafe partial class GpuFrameTests
                 {
                     for (int y = 0; y < c.H; y++)
                     {
-                        var from = c.Start == GpuCommand.FromAtlasPage ? page.Slice((c.Y + y) * c.Stride + c.X, c.W) : bytes.Slice(c.Start + y * c.Stride, c.W);
+                        var from = bytes.Slice(c.Start + y * c.Stride, c.W);
                         from.CopyTo(_texels.AsSpan((c.Y + y) * side + c.X, c.W));
                     }
                 }

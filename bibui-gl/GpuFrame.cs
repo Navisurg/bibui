@@ -84,7 +84,7 @@ internal sealed unsafe partial class GpuFrame
     public Arena Commands;      // GpuCommand, in the order the submit carries them out
     public Arena Table;         // Vector4, the frame table's rows, every run of the frame one after another
     public Arena Ramp;          // uint (R, G, B, A bytes), 256 texels a ramp row, every run one after another
-    public Arena Bytes;         // what uploads copy from, besides the atlas page itself
+    public Arena Bytes;         // what uploads copy from: atlas rects, big glyphs, path vertices
     public Arena Layers;        // GpuLayer, the frame's layers by GpuCommand.Layer - 1
     public Arena Targets;       // GpuTarget, what holds the layers, by GpuLayer.Target
     public Arena Covers;        // GpuCover, the path covers, by CoverPaths commands
@@ -487,16 +487,29 @@ internal sealed unsafe partial class GpuFrame
 
     // Upload commands for what was written since the last ones: the atlas's
     // new cells, the table run's new rows and the ramp run's new rows. For a
-    // draw, or a blur pass, that reads them.
+    // draw, or a blur pass, that reads them. The atlas's dirty rects are
+    // copied out of the page into Bytes, packed: the page may change before
+    // the submit runs (a full atlas takes cells again within the frame), and
+    // the frame's uploads then all read one buffer, which the submit gives
+    // the GPU at once.
     private void Uploads()
     {
         var atlas = Atlas;
-        if (atlas.DirtyX1 > atlas.DirtyX0)
+        var dirty = All<PixelRect>(atlas.Dirty);
+        if (!dirty.IsEmpty)
         {
-            ref var up = ref Command(GpuCommandKind.UploadAtlas);
-            (up.X, up.Y, up.W, up.H) = (atlas.DirtyX0, atlas.DirtyY0, atlas.DirtyX1 - atlas.DirtyX0, atlas.DirtyY1 - atlas.DirtyY0);
-            (up.Start, up.Stride) = (GpuCommand.FromAtlasPage, atlas.Side);
-            atlas.DirtyX0 = atlas.DirtyX1 = 0;
+            var page = atlas.Mirror.Span(atlas.Mirror.BytesSince(0));
+            int side = atlas.Side;
+            foreach (var r in dirty)
+            {
+                int w = r.Right - r.Left, h = r.Bottom - r.Top, offset = (int)Bytes.Pos;
+                var to = Bytes.Push<byte>(w * h);
+                for (int y = 0; y < h; y++) page.Slice((r.Top + y) * side + r.Left, w).CopyTo(to.Slice(y * w, w));
+                ref var up = ref Command(GpuCommandKind.UploadAtlas);
+                (up.X, up.Y, up.W, up.H) = (r.Left, r.Top, w, h);
+                (up.Start, up.Stride) = (offset, w);
+            }
+            atlas.Dirty.PopTo(0);
         }
         int rows = CountOf<Vector4>(Table) - _tableRun;
         if (rows > _tableUploaded)
@@ -982,34 +995,18 @@ internal sealed unsafe partial class GpuFrame
         !GpuAtlas.Derive(Atlas, fonts, glyph, ref entry) || GpuAtlas.CellFor(Atlas, glyph.Id, ref entry);
 
     // Every cell that could make room is drawn by a batch not yet in a draw
-    // command: what is written so far becomes one, the uploads it names keep
-    // the texels they had (they are copied out of the page, which the cells
-    // taken next will change), the packer may take any cell again, and the
-    // miss gets its cell.
+    // command: what is written so far becomes one, after the uploads it
+    // names (their texels copied out of the page, which the cells taken next
+    // will change), the packer may take any cell again, and the miss gets its
+    // cell.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void Full(int node, ref GpuAtlasEntry entry)
     {
         Atlas.FullFlushes++;
         Flush();
-        KeepAtlasUploads();
         Atlas.Packer!.Advance();
         _touchEpoch++;
         GpuAtlas.CellFor(Atlas, node, ref entry);
-    }
-
-    // The frame's uploads that read the atlas page as the submit runs copy
-    // their texels into Bytes now: the page is about to change under them.
-    private void KeepAtlasUploads()
-    {
-        var page = Atlas.Mirror.Span(Atlas.Mirror.BytesSince(0));
-        foreach (ref var c in All<GpuCommand>(Commands))
-        {
-            if (c.Kind != GpuCommandKind.UploadAtlas || c.Start != GpuCommand.FromAtlasPage) continue;
-            int offset = (int)Bytes.Pos;
-            var to = Bytes.Push<byte>(c.W * c.H);
-            for (int y = 0; y < c.H; y++) page.Slice((c.Y + y) * c.Stride + c.X, c.W).CopyTo(to.Slice(y * c.W, c.W));
-            (c.Start, c.Stride) = (offset, c.W);
-        }
     }
 
     // The entry's cell drawn this frame (once a frame): the packer keeps it.
@@ -1200,9 +1197,6 @@ internal sealed unsafe partial class GpuFrame
 /// </summary>
 internal struct GpuCommand
 {
-    /// <summary>An upload's <see cref="Start"/> that reads the atlas page itself (the atlas's mirror), not <see cref="GpuFrame.Bytes"/>.</summary>
-    public const int FromAtlasPage = -1;
-
     public GpuCommandKind Kind;
     public bool Stencil;            // Clear: the stencil too
     public GpuBlend Blend;          // Blend: how the draws that follow blend
@@ -1211,7 +1205,7 @@ internal struct GpuCommand
     public int X, Y, W, H;          // Target: the framebuffer's device rect. Clear: the rect cleared, px from the target's top-left; W 0 all of it. UploadAtlas: the rect of the page. UploadBig: the raster's size. Copy: the rect read, px from its layer's top-left. Blur: the source's extent, texels
     public int ToX, ToY;            // Copy: where the rect goes in the target drawn into now, px from its top-left
     public Rgba Color;              // Clear: straight, in sRGB values
-    public int Start;               // UploadTable, UploadRamp: the run's first row; UploadAtlas, UploadBig, UploadPathVertices: the first byte in GpuFrame.Bytes, or FromAtlasPage
+    public int Start;               // UploadTable, UploadRamp: the run's first row; UploadAtlas, UploadBig, UploadPathVertices: the first byte in GpuFrame.Bytes
     public int Stride;              // UploadAtlas, UploadBig: bytes from one row to the next
     public int First, Count;        // UploadTable: the run's rows (First 0); UploadRamp: rows of the run; Draw: batches; CoverPaths: covers; UploadPathVertices: at vertex First, Count vertices; GrowPathVertices: First kept, Count all; Blur: the table rows of its pairs of taps
     public Vector4 Pass;            // Blur: the direction (x, y); source texels per texel written (1, or 2 to halve); the centre tap's weight

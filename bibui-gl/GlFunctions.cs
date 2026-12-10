@@ -92,6 +92,7 @@ public unsafe struct GlFunctions
     public const uint GL_TEXTURE_SWIZZLE_R = 0x8E42;
     public const uint GL_NO_ERROR = 0;
     public const uint GL_UNIFORM_BUFFER = 0x8A11;
+    public const uint GL_PIXEL_UNPACK_BUFFER = 0x88EC;
     public const uint GL_MAX_UNIFORM_BLOCK_SIZE = 0x8A30;
     public const uint GL_INVALID_INDEX = 0xFFFFFFFF;
     public const uint GL_VERSION = 0x1F02;
