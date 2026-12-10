@@ -185,13 +185,6 @@ internal static unsafe partial class GpuFrameTests
                 var all = ListOf(fonts, glyphs.ToArray());
                 Build(f, all);
                 Check(f.Atlas.FullFlushes > 0 && Count(f, GpuCommandKind.Draw) == f.Atlas.FullFlushes + 1, $"the frame flushed to make room ({f.Atlas.FullFlushes} times)");
-                // The draws for room are the first FullFlushes draws; the last draw is the frame's own.
-                var commands = GpuFrame.All<GpuCommand>(f.Commands).ToArray();
-                int lastForRoom = -1;
-                for (int i = 0, draws = 0; i < commands.Length && draws < f.Atlas.FullFlushes; i++)
-                    if (commands[i].Kind == GpuCommandKind.Draw && ++draws == f.Atlas.FullFlushes) lastForRoom = i;
-                Check(commands.Select((c, i) => (c, i)).All(p => p.c.Kind != GpuCommandKind.UploadAtlas || (p.c.Start != GpuCommand.FromAtlasPage) == (p.i < lastForRoom)),
-                    "each upload made before a flush for room keeps its texels: copied out of the page");
                 int sampled = page.Apply(f, (inst, n) => ExpectRaster(fonts, glyphs[n], inst));
                 Check(sampled == glyphs.Count, $"every glyph drawn from its raster ({sampled})");
 
@@ -619,7 +612,6 @@ internal static unsafe partial class GpuFrameTests
         // Carries out f's commands; returns the glyph instances checked. expected(instance, n) is the n-th drawn glyph's raster.
         public int Apply(GpuFrame f, Func<GlyphInstance, int, byte[]> expected)
         {
-            var page = f.Atlas.Mirror.Span(f.Atlas.Mirror.BytesSince(0));
             var bytes = f.Bytes.Span(f.Bytes.BytesSince(0));
             var batches = GpuFrame.All<GpuBatch>(f.Batches).ToArray();
             var glyphs = GpuFrame.All<GlyphInstance>(f.Glyphs).ToArray();
@@ -630,7 +622,7 @@ internal static unsafe partial class GpuFrameTests
                 {
                     for (int y = 0; y < c.H; y++)
                     {
-                        var from = c.Start == GpuCommand.FromAtlasPage ? page.Slice((c.Y + y) * c.Stride + c.X, c.W) : bytes.Slice(c.Start + y * c.Stride, c.W);
+                        var from = bytes.Slice(c.Start + y * c.Stride, c.W);
                         from.CopyTo(_texels.AsSpan((c.Y + y) * side + c.X, c.W));
                     }
                 }

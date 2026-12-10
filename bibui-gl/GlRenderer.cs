@@ -85,6 +85,7 @@ public sealed unsafe partial class GlRenderer : IDisposable
     private uint _shapeBuffer, _glyphBuffer;        // the instance streams: given the frame's instances whole
     private uint _linear, _nearest;                 // samplers
     private uint _tableBuffer;                      // the frame table's uniform buffer: orphaned and written at each table upload
+    private uint _unpackBuffer;                     // the frame's Bytes, given whole at its first texture upload: what atlas and big-glyph uploads read
     private uint _rampTexture, _bigTexture, _atlasTexture;
     private int _rampRows, _bigWidth, _bigHeight, _atlasSide;
 
@@ -133,6 +134,8 @@ public sealed unsafe partial class GlRenderer : IDisposable
         uint a;
         _gl.glGenBuffers(1, &a);
         _tableBuffer = a;
+        _gl.glGenBuffers(1, &a);
+        _unpackBuffer = a;
         _gl.glGenVertexArrays(1, &a);
         _shapeArray = a;
         _gl.glGenVertexArrays(1, &a);
@@ -300,6 +303,7 @@ public sealed unsafe partial class GlRenderer : IDisposable
 
         // ---- the commands, in order --------------------------------------------
         var batches = GpuFrame.All<GpuBatch>(f.Batches);
+        bool unpacked = false;      // the frame's Bytes are in the unpack buffer
         foreach (ref readonly var c in GpuFrame.All<GpuCommand>(f.Commands))
         {
             switch (c.Kind)
@@ -337,10 +341,8 @@ public sealed unsafe partial class GlRenderer : IDisposable
                         _atlasTexture = Remake(_atlasTexture, GL_R8, f.Atlas.Side, f.Atlas.Side, GL_RED, GL_UNSIGNED_BYTE, GL_NEAREST);
                         _atlasSide = f.Atlas.Side;
                     }
-                    var source = c.Start == GpuCommand.FromAtlasPage
-                        ? f.Atlas.Mirror.Span(f.Atlas.Mirror.BytesSince(0))[(c.Y * c.Stride + c.X)..]
-                        : f.Bytes.Span(f.Bytes.BytesSince(0))[c.Start..];
-                    SubImage(_atlasTexture, c.X, c.Y, c.W, c.H, c.Stride, GL_RED, source);
+                    Unpack(f, ref unpacked);
+                    UnpackImage(_atlasTexture, c.X, c.Y, c.W, c.H, c.Stride, c.Start);
                     break;
                 }
                 case GpuCommandKind.UploadBig:
@@ -350,7 +352,8 @@ public sealed unsafe partial class GlRenderer : IDisposable
                         (_bigWidth, _bigHeight) = (Math.Max(_bigWidth, (int)BitOperations.RoundUpToPowerOf2((uint)c.W)), Math.Max(_bigHeight, (int)BitOperations.RoundUpToPowerOf2((uint)c.H)));
                         _bigTexture = Remake(_bigTexture, GL_R8, _bigWidth, _bigHeight, GL_RED, GL_UNSIGNED_BYTE, GL_NEAREST);
                     }
-                    SubImage(_bigTexture, 0, 0, c.W, c.H, c.Stride, GL_RED, f.Bytes.Span(f.Bytes.BytesSince(0))[c.Start..]);
+                    Unpack(f, ref unpacked);
+                    UnpackImage(_bigTexture, 0, 0, c.W, c.H, c.Stride, c.Start);
                     break;
                 }
                 case GpuCommandKind.UploadTable:
@@ -441,6 +444,34 @@ public sealed unsafe partial class GlRenderer : IDisposable
         if (bytes.IsEmpty) return;
         _gl.glBindBuffer(GL_ARRAY_BUFFER, buffer);
         fixed (byte* p = bytes) _gl.glBufferData(GL_ARRAY_BUFFER, bytes.Length, p, GL_STREAM_DRAW);
+    }
+
+    // The frame's Bytes into the unpack buffer, once a frame, at its first
+    // texture upload: every upload of the frame then copies from the GPU's
+    // buffer, with one copy of the bytes into GL instead of one a call.
+    private void Unpack(GpuFrame f, ref bool unpacked)
+    {
+        if (unpacked) return;
+        unpacked = true;
+        var bytes = f.Bytes.Span(f.Bytes.BytesSince(0));
+        _gl.glBindBuffer(GL_PIXEL_UNPACK_BUFFER, _unpackBuffer);
+        fixed (byte* p = bytes) _gl.glBufferData(GL_PIXEL_UNPACK_BUFFER, bytes.Length, p, GL_STREAM_DRAW);
+        _gl.glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    }
+
+    // A rect of an R8 texture from the unpack buffer, from byte offset, rows
+    // stride apart. The buffer is bound only for the call: bound, every
+    // texture upload reads it, the app's and the ramps' among them.
+    private void UnpackImage(uint texture, int x, int y, int w, int h, int stride, int offset)
+    {
+        _gl.glBindBuffer(GL_PIXEL_UNPACK_BUFFER, _unpackBuffer);
+        _gl.glBindTexture(GL_TEXTURE_2D, texture);
+        _gl.glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        _gl.glPixelStorei(GL_UNPACK_ROW_LENGTH, stride);
+        _gl.glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, GL_RED, GL_UNSIGNED_BYTE, (void*)offset);
+        _gl.glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        _gl.glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        _gl.glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
     }
 
     // A rect of a texture from bytes, rows stride apart.
@@ -686,7 +717,7 @@ public sealed unsafe partial class GlRenderer : IDisposable
             }
             for (var t = _pooledFirst; t is not null; t = t.Next) DeleteTarget(t);
             for (var t = _usedFirst; t is not null; t = t.Next) DeleteTarget(t);
-            foreach (uint b in (ReadOnlySpan<uint>)[_shapeBuffer, _glyphBuffer, _tableBuffer])
+            foreach (uint b in (ReadOnlySpan<uint>)[_shapeBuffer, _glyphBuffer, _tableBuffer, _unpackBuffer])
             {
                 uint buffer = b;
                 if (buffer != 0) _gl.glDeleteBuffers(1, &buffer);
@@ -711,7 +742,7 @@ public sealed unsafe partial class GlRenderer : IDisposable
             if (_glyphProgram != 0) _gl.glDeleteProgram(_glyphProgram);
             DisposeBlur();
         }
-        (_shapeBuffer, _glyphBuffer, _tableBuffer, _rampTexture, _bigTexture, _atlasTexture) = (0, 0, 0, 0, 0, 0);
+        (_shapeBuffer, _glyphBuffer, _tableBuffer, _unpackBuffer, _rampTexture, _bigTexture, _atlasTexture) = (0, 0, 0, 0, 0, 0, 0);
         (_linear, _nearest, _shapeArray, _glyphArray, _shapeProgram, _glyphProgram) = (0, 0, 0, 0, 0, 0);
         (_atlasSide, _rampRows, _bigWidth, _bigHeight) = (0, 0, 0, 0);
         (_usedFirst, _usedLast, _pooledFirst, _pooledLast, _dead) = (null, null, null, null, null);
