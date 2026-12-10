@@ -28,6 +28,10 @@ namespace Bibui.Raster.Managed.Backend;
 /// fixture baselines, which Skia draws; pass <see cref="Antialiasing.Exact"/>
 /// for exact coverage.</para>
 ///
+/// <para>Paths, dashed strokes and strokes a device pixel wide or thinner
+/// (hairlines) are core's path geometry (#164), filled with exact coverage,
+/// so they land where the GL renderer puts them.</para>
+///
 /// <para>Every frame is drawn whole: the renderer keeps no damage tracking
 /// (#164; the GL renderer may track damage later).</para>
 ///
@@ -188,7 +192,14 @@ public sealed class ManagedRenderer : IDisposable
         var paint = Convert(op, list, c);
         paint.Style = PaintStyle.Fill;
         if (r.Coverage < 1f) paint.Color = (paint.Color & 0x00FFFFFFu) | (uint)MathF.Round((paint.Color >> 24) * r.Coverage) << 24;
+        // Filled with exact coverage in either mode: the polygons are core's,
+        // not Skia's, so there are no baselines to match, and the rule for
+        // where an edge lands (a hairline's band among them) is each pixel's
+        // exact share. The supersampler would round a thin band's edges.
+        var mode = c.Antialiasing;
+        c.Antialiasing = Antialiasing.Exact;
         c.DrawPath(_fill, paint);
+        c.Antialiasing = mode;
         _polygons.PopTo(0);
     }
 
@@ -200,16 +211,39 @@ public sealed class ManagedRenderer : IDisposable
         Polygons(c, source, op, list);
     }
 
-    // A dashed line (a stroke the GL renderer dashes too), as a path.
-    private void DashedLine(Canvas c, in DrawOp op, DrawList list)
+    // Whether the paint strokes a device pixel wide or thinner, a hairline
+    // included: such a stroke is core's geometry's one-pixel band (#164: the
+    // GL renderer's placement is the rule), not the canvas's Skia hairline,
+    // which spreads one pixel of ink over each step of its major axis.
+    private static bool Hairline(Canvas c, in PaintSpec paint)
+    {
+        if (paint.Style != BPaintStyle.Stroke) return false;
+        var m = c.Matrix;
+        float scale = MathF.Max(MathF.Sqrt(m.M11 * m.M11 + m.M12 * m.M12), MathF.Sqrt(m.M21 * m.M21 + m.M22 * m.M22));
+        return paint.StrokeWidth * scale <= 1f;
+    }
+
+    // A line drawn as a path: a dashed one (a stroke the GL renderer dashes
+    // too), or a hairline.
+    private void LineAsPath(Canvas c, float ax, float ay, float bx, float by, in DrawOp op, DrawList list)
     {
         ReadOnlySpan<BPathVerb> verbs = [BPathVerb.Move, BPathVerb.Line];
-        ReadOnlySpan<float> args = [op.A, op.B, op.C, op.D];
+        ReadOnlySpan<float> args = [ax, ay, bx, by];
         Polygons(c, new PathSource { Verbs = verbs, Args = args }, op, list);
     }
 
-    // A dashed border: the rect's outline as a path, moved to the rect.
-    private void DashedRect(Canvas c, in DrawOp op, DrawList list)
+    // Points joined as lines (pairs, or a polyline), each a hairline path.
+    private void PointLinesAsPaths(Canvas c, in DrawOp op, DrawList list)
+    {
+        var points = list.Points.Slice(op.Start, op.Count);
+        int step = op.Mode == PointMode.Lines ? 2 : 1;
+        for (int i = 0; i + 1 < points.Length; i += step)
+            LineAsPath(c, points[i].X, points[i].Y, points[i + 1].X, points[i + 1].Y, op, list);
+    }
+
+    // A border drawn as a path, the rect's outline moved to the rect: a
+    // dashed one, or a hairline.
+    private void RectAsPath(Canvas c, in DrawOp op, DrawList list)
     {
         var r = ToRect(op.Rect).Sorted();
         Span<BPathVerb> verbs = stackalloc BPathVerb[PathGeometry.RoundRectVerbs];
@@ -254,15 +288,18 @@ public sealed class ManagedRenderer : IDisposable
             }
             case DrawOpKind.Pop: c.Restore(); break;
             case DrawOpKind.Rect:
-                if (op.Dashed && op.Paint.Style == BPaintStyle.Stroke) DashedRect(c, op, list);
+                if (op.Paint.Style == BPaintStyle.Stroke && (op.Dashed || Hairline(c, op.Paint))) RectAsPath(c, op, list);
                 else c.DrawRoundRect(ToRect(op.Rect).Sorted(), op.A, op.B, Convert(op, list, c));
                 break;
             case DrawOpKind.Line:
-                if (op.Dashed) DashedLine(c, op, list);
+                if (op.Dashed || Hairline(c, op.Paint)) LineAsPath(c, op.A, op.B, op.C, op.D, op, list);
                 else c.DrawLine(op.A, op.B, op.C, op.D, Convert(op, list, c));
                 break;
             case DrawOpKind.Path: Path(c, op, list); break;
-            case DrawOpKind.Points: Points(c, op.Mode, list.Points.Slice(op.Start, op.Count), Convert(op, list, c)); break;
+            case DrawOpKind.Points:
+                if (op.Mode != PointMode.Points && Hairline(c, op.Paint)) PointLinesAsPaths(c, op, list);
+                else Points(c, op.Mode, list.Points.Slice(op.Start, op.Count), Convert(op, list, c));
+                break;
             case DrawOpKind.Texture:
                 if (_textures.Get(op.Texture) is not { } img) break;
                 Bitmap(c, img, list.LookupAt(op.Resource), op);

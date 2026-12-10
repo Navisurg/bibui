@@ -183,21 +183,33 @@ public static class PathGeometry
     /// <summary>
     /// <paramref name="path"/> filled by <paramref name="rule"/> or stroked by
     /// <paramref name="stroke"/>, as closed polygons pushed on
-    /// <paramref name="into"/> (an arena of <see cref="PathPoint"/>s that is
-    /// not a scratch arena). Curves are flattened to within
+    /// <paramref name="into"/> (an arena of <see cref="PathPoint"/>s; its
+    /// work is on the other scratch arena when it is one). Curves are flattened to within
     /// <paramref name="tolerance"/> device px at <paramref name="scale"/>
     /// device px a local px; a stroke is dashed, then outlined, its outline
     /// filled non-zero.
     ///
-    /// <para><b>Hairlines.</b> A stroke whose width maps to a device pixel or
-    /// less (a width of 0 included) is outlined a device pixel wide, centred
-    /// on the path, with <see cref="PathPolygons.Coverage"/> its width's share
-    /// of that pixel (1 for 0). Its coverage is then the exact area of each
-    /// pixel the one-pixel band covers, wherever it lies: a horizontal
-    /// hairline at y + 0.5 covers its row, one at y + 0 half of each row
-    /// beside y, one at y + 0.25 three quarters and a quarter. Every column a
-    /// hairline crosses sums to one pixel, so it moves smoothly between
-    /// positions and is as heavy at each.</para>
+    /// <para><b>Hairlines</b> (#164: the GL renderer's placement is the rule).
+    /// A stroke whose width maps to a device pixel or less (a width of 0
+    /// included) is outlined a device pixel wide, centred on the path, with
+    /// <see cref="PathPolygons.Coverage"/> its width's share of that pixel (1
+    /// for 0). Filled, each pixel gets the exact share of the one-pixel band
+    /// it holds, wherever the band lies: a horizontal hairline at y + 0.5
+    /// covers row y; at y + 0 half of rows y − 1 and y; at y + 0.25 a quarter
+    /// and three quarters; at y + 0.75 three quarters and a quarter.</para>
+    ///
+    /// <para>Why this placement: (1) a hairline is then the limit of a stroke,
+    /// the same band a stroke one device pixel wide is and a fill one pixel
+    /// high is, so 0.9, 1 and 1.1 px look alike and a 1 px border lines up
+    /// with the fill beside it; (2) the ink is conserved: every pixel's share
+    /// is the area it holds, so a line carries one pixel of ink per pixel of
+    /// length at any offset and any angle, moves smoothly as it is animated
+    /// and is as heavy wherever it lies; (3) it needs no snapping or
+    /// rounding to a grid, so it is one rule for both renderers and any
+    /// scale. Skia's hairline (which the managed canvas copied) spreads one
+    /// pixel of ink over each step of the line's major axis instead, which
+    /// agrees on the axes but makes a diagonal lighter by up to a
+    /// third.</para>
     ///
     /// <para>The zero result, with nothing pushed, for a path with a
     /// non-finite number, verbs past its args, added paths nested past

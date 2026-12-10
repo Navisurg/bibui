@@ -264,7 +264,7 @@ internal static class PathGeometryTests
 
     // ── Helpers ──────────────────────────────────────────────────────────────
 
-    // The arena the polygons are pushed on: the caller's, not a scratch arena.
+    // The arena the polygons are pushed on: the test's own.
     private sealed class Into : IDisposable
     {
         public Arena Arena = Arena.Create(16 << 20);

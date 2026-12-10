@@ -138,6 +138,14 @@ All notable changes to bibui are recorded here. The format is based on
   path geometry (#164), filled by its canvas, rather than with the
   rasterizer's own stroker and dasher. Path pixels change along their edges;
   its curves are flattened to a tenth of a device pixel.
+- **Hairlines on both renderers are the one-pixel band** (#164, decided: the GL
+  renderer's placement is the rule). A stroke a device pixel wide or thinner
+  (hairlines, 1 px lines and borders, joined points) covers, in each pixel,
+  the exact share of the band one device pixel wide centred on its line, at
+  any offset and angle. The managed renderer now draws such strokes from
+  core's geometry with exact coverage, rather than with Skia's hairline, so
+  diagonal hairlines there carry the band's ink (they were up to a third
+  lighter); on the axes the two already agreed.
 - `GlFunctions.FromTarget` (`Bibui.Gl`) also loads the functions the GL
   renderer draws with (programs, buffers, vertex arrays, samplers, instanced
   draws, the stencil, renderbuffers, buffer copies; all in GL 3.3 core and

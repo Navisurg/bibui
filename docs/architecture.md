@@ -144,6 +144,9 @@ It also holds the geometry every renderer draws paths from (`PathGeometry`,
 flattened to a tolerance, a stroke is dashed and outlined (its joins, caps
 and hairlines), and the polygons are filled non-zero. The GL renderer covers
 them, the managed renderer fills them, and neither depends on the other.
+A hairline (a stroke a device pixel wide or thinner) is the one-pixel band
+centred on its line, each pixel its exact share: the GL renderer's
+placement, the rule for both (#164; why, in `PathGeometry.PolygonsFromPath`).
 
 **Public**
 This defines the core data structures of Bibui. This includes the bibui
