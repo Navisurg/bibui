@@ -384,7 +384,9 @@ Together with the platform, this can render either on the CPU or OpenGL
   with a comment why.
 - [bibui-gl](../bibui-gl), the GL layer, draws with OpenGL ES 3.0 itself
 (`GlRenderer`), through one broad instanced shader, its text from its own
-atlas of the text layer's glyph nodes ([the design](proposals/gl-renderer.md)).
+atlas of the text layer's glyph nodes, its paths by stencil-then-cover into
+cells of coverage, from the polygons of core's path geometry
+([the design](proposals/gl-renderer.md)).
 The GL bindings and the GL renderer are one layer (#164): it needs only the
 loader of a context the platform made current.
   The renderer is two steps (#164): a transformation from the draw list to

@@ -41,6 +41,7 @@ internal static class GlShaders
     public const int KindShadow = 5;    // a rounded rect blurred by soft (a Gaussian's sigma), in closed form
     public const int KindGlyph = 6;     // a glyph stream instance: an atlas cell's coverage
     public const int KindCell = 7;      // a coverage cell in a texture slot (a glyph too large for the atlas)
+    public const int KindPath = 8;      // a path's coverage cell, in the texture slot named by Extra's bits 16..19, with the paint's colour or gradient
 
     public const int FlagAliased = 1;   // coverage is all or nothing, as an unantialiased paint draws
     public const int FlagLinear = 2;    // the colour is a linear gradient's ramp row
@@ -68,6 +69,7 @@ internal static class GlShaders
         #define K_SHADOW 5
         #define K_GLYPH 6
         #define K_CELL 7
+        #define K_PATH 8
         #define F_ALIASED 1
         #define F_LINEAR 2
         #define F_RADIAL 4
@@ -162,7 +164,7 @@ internal static class GlShaders
         layout(location = 2) in vec4 a_color;   // sRGB, straight alpha
         layout(location = 3) in uvec4 a_ids;    // kind | flags << 8, clip row, paint, transform row
         layout(location = 4) in uvec4 a_uv;     // texels of the slot's texture: u0, v0, u1, v1
-        layout(location = 5) in uint a_extra;   // the gradient's row of the frame table; a lookup's channels
+        layout(location = 5) in uint a_extra;   // the gradient's row of the frame table (low half); a lookup's channels; a path cell's texture slot (bits 16..19)
 
         void main()
         {
@@ -209,10 +211,10 @@ internal static class GlShaders
             v_local = local;
             v_device = device;
             v_uv = vec2(0.0);
-            if (kind == K_IMAGE || kind == K_LOOKUP || kind == K_CELL)
+            if (kind == K_IMAGE || kind == K_LOOKUP || kind == K_CELL || kind == K_PATH)
                 v_uv = mix(vec2(a_uv.xy), vec2(a_uv.zw), (local - a_rect.xy) / max(a_rect.zw - a_rect.xy, vec2(1e-6)));
             v_paint = ivec4(int(a_ids.z), int(a_extra), 0, 0);
-            v_grad = (flags & (F_LINEAR | F_RADIAL)) != 0 ? tableAt(a_extra) : vec4(0.0);
+            v_grad = (flags & (F_LINEAR | F_RADIAL)) != 0 ? tableAt(a_extra & 0xFFFFu) : vec4(0.0);
         }
         #endif
         """;
@@ -448,6 +450,9 @@ internal static class GlShaders
                 cov = segCov(p);
             else if (v_kind == K_SHADOW)
                 cov = shadowCov(p, v_rect, min(v_shape.x, v_shape.y), v_shape.w);
+            else if (v_kind == K_PATH)
+                // Its slot in the extra word's high half (the paint word is a gradient's); nothing outside its rect.
+                cov = slotFetch((v_paint.y >> 16) & 15, ivec2(floor(v_uv))).r * boxCov(p, v_rect);
             else if (v_kind == K_CELL)
             {
                 // Text too large for the atlas: its coverage corrected as the glyph stream's is.

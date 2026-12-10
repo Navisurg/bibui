@@ -1,138 +1,48 @@
-using System.IO.Hashing;
 using System.Numerics;
-using System.Runtime.InteropServices;
-using Bibui.Core;
 using Bibui.Core.Draw;
-using Bibui.Stdlib;
 using static Bibui.Gl.GlFunctions;
 
 namespace Bibui.Gl;
 
 /// <summary>
-/// One path, as the path module takes it (#144, section 9): the path as the
-/// draw list carries it, its fill rule, its stroke and the transform in force,
-/// and the device pixels drawn into. Nothing of the renderer.
+/// The path pass's GL objects and the three commands it carries out for the
+/// submit (#144, section 9; #164): a path's vertices uploaded, the vertex
+/// buffer grown, and covers. What is covered where, and every cache, is the
+/// build's (<see cref="GpuPaths"/>); this file is only its GL.
+///
+/// <para><b>A cover</b> (<see cref="GpuCover"/>) is stencil-then-cover: the
+/// fan's triangles are drawn into the stencil of a 4× multisampled R8 target
+/// with colour writes off (even-odd by inverting, non-zero by incrementing
+/// front faces and decrementing back faces); one quad over the tile then
+/// writes the cover's coverage where the stencil is not 0, and the target is
+/// resolved with <c>glBlitFramebuffer</c>: in place, into a single-sampled
+/// texture of its size (GLES 3.0 resolves only to the same rectangle), then
+/// copied into the tile of the path page or of the transient texture. The
+/// antialiasing is the multisampling's.</para>
+///
+/// <para><b>GL objects</b>, all made at first use and deleted in
+/// <see cref="Dispose"/>: the stencil program, a vertex array and the vertex
+/// buffer (grown by copying on the GPU, never shrunk), the multisampled target
+/// (two renderbuffers, grown to the largest tile, at most
+/// <see cref="GpuPaths.TileSide"/> a side) and its resolve texture, the page
+/// (an R8 texture of <see cref="GpuPaths.PageSide"/>²) and the transient
+/// texture (R8, grown to the largest region drawn), each with its framebuffer.
+/// The renderer's, on its thread; a cover changes the framebuffer, viewport,
+/// program and vertex array, which the submit sets again.</para>
 /// </summary>
-internal ref struct PathInput
+internal sealed unsafe class GlPaths
 {
-    public VectorPath? Kept;                // a kept path: its Id keys the cache, its verbs and args are the path
-    public ReadOnlySpan<PathVerb> Verbs;    // else a payload path's verbs and args, keyed by their content
-    public ReadOnlySpan<float> Args;
-    public PathFillRule Rule;               // how a fill's contours enclose; a stroke's outline is always non-zero
-    public PathStroke Stroke;               // the zero stroke: a fill
-    public Matrix3x2 Transform;             // local to device: its linear part sets the flattening, its translation where the cell lands
-    public PixelRect Visible;               // the device px drawn into: a path larger than a cell is covered only there
-}
-
-/// <summary>
-/// What the path module gives for a path: a cell of R8 coverage, drawn by the
-/// rect program like a glyph's, with the op's paint. The zero cell (no size)
-/// draws nothing. A transient cell (a path larger than a cell, or a page with
-/// no cell to spare in this frame) is valid until the next
-/// <see cref="PathModule.PathCoverage"/>: it is drawn, and flushed, first.
-/// </summary>
-internal struct CoverageCell
-{
-    public uint Texture;                    // R8: the module's page, or its transient texture
-    public int X, Y, W, H;                  // device px
-    public int U, V;                        // its top-left texel
-    public bool Transient;
-}
-
-/// <summary>
-/// The GL renderer's path module (#144, section 9). All of path drawing is
-/// <see cref="PathCoverage"/>: a path in, a coverage cell out. The rest of the
-/// renderer knows only that a path became a cell; swapping the method (CPU
-/// masks, another GPU technique) changes this file.
-///
-/// <para><b>Stencil-then-cover, into a cell.</b> A path's polygons come from
-/// core's path geometry (<see cref="PathGeometry"/>): flattened to a quarter
-/// of a device pixel, a stroke dashed and outlined first. Each polygon is a
-/// triangle fan from its first point. The fans are drawn into the stencil of a 4×
-/// multisampled R8 target with colour writes off (even-odd by inverting,
-/// non-zero by incrementing front faces and decrementing back faces); one quad
-/// over the cell then writes coverage where the stencil is not 0, and the
-/// target is resolved with <c>glBlitFramebuffer</c>: in place, into a
-/// single-sampled texture of its size (GLES 3.0 resolves only to the same
-/// rectangle), then copied into the cell. The antialiasing is the
-/// multisampling's.</para>
-///
-/// <para><b>The cache, keyed by the path and its flattening scale</b> (S4).
-/// A fan's key is the path (a kept path's <see cref="VectorPath.Id"/>, a
-/// payload's 128-bit content hash), the transform's scale quantised to 1/64,
-/// the stroke and the fill rule: everything its vertices are made from. They
-/// live in one vertex buffer of the module's, in a block of a power-of-two
-/// size from a free list per size. A fan's cells are keyed further by the
-/// transform's linear part and the translation's quarter pixel, as a glyph's
-/// by its phase, and live on a page of their own, cut by
-/// <see cref="ShelfPacker"/>. An unchanged path at the same transform, up to a
-/// whole-pixel move, is not drawn again: it is one instance, as a glyph is.
-/// Dropping the cache changes nothing but time (<see cref="DropAll"/>).</para>
-///
-/// <para><b>Memory</b> (M4, M5). Fans, cells and vertex blocks are sealed class
-/// nodes reused through free lists; fans are found by key on hash chains; a
-/// build's polygons and vertices are staged on arenas of the module's, popped
-/// after it. A fan unused for <see cref="KeepFrames"/> frames is dropped
-/// at a frame's end, and a fan not drawn this frame gives its block up when the
-/// buffer is at its budget and needs one. A cell is dropped when the page needs
-/// its room (the packer's least recently used), with its fan, or when its fan
-/// holds <see cref="CellsPerFan"/> others. Nothing is full: past the budget
-/// the buffer grows, and a cell the page cannot give this frame is drawn
-/// through the transient texture.</para>
-///
-/// <para><b>GL objects</b>, all the module's, made in <see cref="Make"/> or at
-/// first use and deleted in <see cref="Dispose"/>: the stencil program (the
-/// renderer's to compile), a vertex array and the vertex buffer, the
-/// multisampled target (two renderbuffers, grown to the largest tile, at most
-/// <see cref="TileSide"/> a side) and its resolve texture, the page (an R8 texture of
-/// <see cref="PageSide"/>²) and the transient texture (R8, grown to the
-/// largest region drawn), each with its framebuffer. Used on the renderer's
-/// thread, between its frame's start and end.</para>
-/// </summary>
-internal sealed unsafe class PathModule
-{
-    public const int PageSide = 1024;
-    public const int TileSide = 512;
-    public const ulong KeepFrames = 120;
-    public const int CellsPerFan = 16;   // every quarter-pixel phase of one transform
-
-    /// <summary>How far a flattened curve may be from the curve, in device px.</summary>
-    public const float Tolerance = 0.25f;
-
-    // ── GL objects ───────────────────────────────────────────────────────────
-
     public uint Program;
     public int LinearAt, OffsetAt, CoverAt;             // the program's uniforms
     public uint Array, Vertices;                        // the fans' vertex array and buffer: two floats a vertex, local px
-    public int VertexCapacity, VertexTail;              // vertices: the buffer's, and the first never handed out
-    public int VertexBudget;                            // past it, fans not drawn this frame give their blocks up before the buffer grows
-    public int Samples;                                 // the target's: 4, or what the context has
+    public int VertexCapacity;                          // vertices the buffer holds
+    public int Samples = -1;                            // the target's: 4, or what the context has; -1 until asked
     public uint Target, TargetColor, TargetStencil;     // the multisampled target: a framebuffer and its renderbuffers
     public uint Resolved, ResolvedFramebuffer;          // the target resolved in place: R8, its size
     public int TargetWidth, TargetHeight;
-    public uint Page, PageFramebuffer;                  // the cells' page, R8, made at the first cell
-    public ShelfPacker? Packer;                         // its cells, made with it
-    public uint Transient, TransientFramebuffer;        // the transient texture, R8, made at the first transient cell
-    public int TransientWidth, TransientHeight, MaxTextureSize;
-
-    // ── The cache ────────────────────────────────────────────────────────────
-
-    public PathFan? FanFirst, FanLast;                  // live fans, least recently drawn first
-    public PathFan? FanFree;
-    public int FanNodes;                                // fan nodes made: more live at once than ever before
-    public PathFan?[] FanHeads = new PathFan?[1024];    // a fan's key to its node: hash chains (bibui-stdlib's Hash)
-    public PathCell? CellFree;
-    public PathCell?[] CellById = [];                   // a cell node by its Id, which the page's packer reports evicted owners by; 0 is none
-    public int CellNodes;                               // cell nodes made: the last Id
-    public VertexBlock?[] FreeBlocks = new VertexBlock?[32];   // by size class (log2 of its vertices): the free blocks
-    public Arena Staging;                               // Vector2: a build's vertices, popped after the upload
-    public Arena Polygons;                              // PathPoint: a build's outline, from core's path geometry, popped after it
-    public ulong Frame;
-
-    // Counted for the tests and the benchmark: fans built, cells covered,
-    // stencil passes (a generation the renderer compares, S6), transient cells,
-    // cells taken back, fans dropped, buffer growths.
-    public long FanMisses, CellMisses, Renders, Transients, CellDrops, FanDrops, BufferGrows;
+    public uint Page, PageFramebuffer;                  // the path page, R8, made at the first cover into it
+    public uint Transient, TransientFramebuffer;        // the transient texture, R8, made at the first transient cover
+    public int TransientWidth, TransientHeight;
 
     /// <summary>The stencil program's vertex stage, after the version line.</summary>
     public const string VertexSource = """
@@ -158,441 +68,83 @@ internal sealed unsafe class PathModule
         void main() { o_color = vec4(u_cover.y); }
         """;
 
-    // ── Life ─────────────────────────────────────────────────────────────────
-
-    /// <summary>The module on <paramref name="gl"/>'s context, drawing with <paramref name="program"/>, its stencil program.</summary>
-    public static unsafe void Make(PathModule m, in GlFunctions gl, uint program)
+    /// <summary>The pass on <paramref name="gl"/>'s context, drawing with <paramref name="program"/>, its stencil program (the renderer's to compile).</summary>
+    public static void Make(GlPaths p, in GlFunctions gl, uint program)
     {
-        m.Program = program;
-        m.LinearAt = Uniform(gl, program, "u_linear\0"u8);
-        m.OffsetAt = Uniform(gl, program, "u_offset\0"u8);
-        m.CoverAt = Uniform(gl, program, "u_cover\0"u8);
-        int max;
-        gl.glGetIntegerv(GL_MAX_SAMPLES, &max);
-        m.Samples = Math.Clamp(max, 0, 4);
-        gl.glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max);
-        m.MaxTextureSize = max;
-        m.VertexBudget = 1 << 19;   // 4 MiB of vertices
-
+        p.Program = program;
+        p.LinearAt = Uniform(gl, program, "u_linear\0"u8);
+        p.OffsetAt = Uniform(gl, program, "u_offset\0"u8);
+        p.CoverAt = Uniform(gl, program, "u_cover\0"u8);
         uint a;
         gl.glGenVertexArrays(1, &a);
-        m.Array = a;
+        p.Array = a;
         gl.glGenBuffers(1, &a);
-        m.Vertices = a;
-        m.VertexCapacity = 4096;
-        gl.glBindVertexArray(m.Array);
-        gl.glBindBuffer(GL_ARRAY_BUFFER, m.Vertices);
-        gl.glBufferData(GL_ARRAY_BUFFER, m.VertexCapacity * 8, null, GL_DYNAMIC_DRAW);
+        p.Vertices = a;
+        gl.glBindVertexArray(p.Array);
+        gl.glBindBuffer(GL_ARRAY_BUFFER, p.Vertices);
         gl.glEnableVertexAttribArray(0);
         gl.glVertexAttribPointer(0, 2, GL_FLOAT, 0, 8, null);
         gl.glBindVertexArray(0);
-
-        m.Staging = Arena.Create(256u << 20);
-        m.Polygons = Arena.Create(256u << 20);
     }
 
-    private static unsafe int Uniform(in GlFunctions gl, uint program, ReadOnlySpan<byte> name)
+    private static int Uniform(in GlFunctions gl, uint program, ReadOnlySpan<byte> name)
     {
         fixed (byte* n = name) return gl.glGetUniformLocation(program, n);
     }
 
-    /// <summary>A frame starts: cells drawn before it may be taken again.</summary>
-    public static void BeginFrame(PathModule m, ulong frame)
+    // ── The commands ─────────────────────────────────────────────────────────
+
+    /// <summary>The vertex buffer made <paramref name="capacity"/> vertices, its first <paramref name="keep"/> copied over on the GPU.</summary>
+    public static void Grow(GlPaths p, in GlFunctions gl, int capacity, int keep)
     {
-        m.Frame = frame;
-        m.Packer?.Advance();
+        uint grown;
+        gl.glGenBuffers(1, &grown);
+        gl.glBindBuffer(GL_COPY_WRITE_BUFFER, grown);
+        gl.glBufferData(GL_COPY_WRITE_BUFFER, (nint)capacity * 8, null, GL_DYNAMIC_DRAW);
+        if (keep > 0 && p.VertexCapacity > 0)
+        {
+            gl.glBindBuffer(GL_COPY_READ_BUFFER, p.Vertices);
+            gl.glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, (nint)Math.Min(keep, p.VertexCapacity) * 8);
+        }
+        uint old = p.Vertices;
+        gl.glDeleteBuffers(1, &old);
+        (p.Vertices, p.VertexCapacity) = (grown, capacity);
+        gl.glBindVertexArray(p.Array);
+        gl.glBindBuffer(GL_ARRAY_BUFFER, p.Vertices);
+        gl.glVertexAttribPointer(0, 2, GL_FLOAT, 0, 8, null);
+        gl.glBindVertexArray(0);
     }
 
-    /// <summary>A frame has been drawn: fans no frame has drawn for <see cref="KeepFrames"/> frames are dropped.</summary>
-    public static void EndFrame(PathModule m)
+    /// <summary><paramref name="vertices"/> into the vertex buffer from vertex <paramref name="first"/>.</summary>
+    public static void Upload(GlPaths p, in GlFunctions gl, int first, ReadOnlySpan<Vector2> vertices)
     {
-        while (m.FanFirst is { } oldest && m.Frame - oldest.LastFrame > KeepFrames) DropFan(m, oldest);
+        gl.glBindBuffer(GL_ARRAY_BUFFER, p.Vertices);
+        fixed (Vector2* v = vertices) gl.glBufferSubData(GL_ARRAY_BUFFER, (nint)first * 8, (nint)vertices.Length * 8, v);
     }
 
     /// <summary>
-    /// Drops every fan and cell: the next frame builds and covers each path
-    /// again, into the same GL objects. Changes nothing but time (S4).
-    /// Between frames only.
+    /// Stencil, then cover, the cover's fan into its tile of the multisampled
+    /// target, resolved into the page or the transient texture at the tile's
+    /// place. Leaves blending on, the stencil test off and colour writes on, as
+    /// the submit draws; the framebuffer, viewport, program and vertex array
+    /// are the submit's to set again.
     /// </summary>
-    public static void DropAll(PathModule m)
+    public static void Cover(GlPaths p, in GlFunctions gl, in GpuCover c)
     {
-        while (m.FanFirst is { } fan) DropFan(m, fan);
-    }
-
-    /// <summary>Deletes the module's GL objects and frees its memory; the program is the renderer's to delete.</summary>
-    public static unsafe void Dispose(PathModule m, in GlFunctions gl)
-    {
-        foreach (uint o in (uint[])[m.Page, m.Transient, m.Resolved])
+        int w = c.W, h = c.H;
+        if (w > p.TargetWidth || h > p.TargetHeight) GrowTarget(p, gl, w, h);
+        uint into;
+        if (c.Transient)
         {
-            uint texture = o;
-            if (texture != 0) gl.glDeleteTextures(1, &texture);
+            if (c.NeedW > p.TransientWidth || c.NeedH > p.TransientHeight) GrowTransient(p, gl, c.NeedW, c.NeedH);
+            into = p.TransientFramebuffer;
         }
-        foreach (uint o in (uint[])[m.Target, m.PageFramebuffer, m.TransientFramebuffer, m.ResolvedFramebuffer])
+        else
         {
-            uint framebuffer = o;
-            if (framebuffer != 0) gl.glDeleteFramebuffers(1, &framebuffer);
+            if (p.Page == 0) (p.Page, p.PageFramebuffer) = R8Target(gl, GpuPaths.PageSide, GpuPaths.PageSide);
+            into = p.PageFramebuffer;
         }
-        foreach (uint o in (uint[])[m.TargetColor, m.TargetStencil])
-        {
-            uint renderbuffer = o;
-            if (renderbuffer != 0) gl.glDeleteRenderbuffers(1, &renderbuffer);
-        }
-        uint vertices = m.Vertices, array = m.Array;
-        if (vertices != 0) gl.glDeleteBuffers(1, &vertices);
-        if (array != 0) gl.glDeleteVertexArrays(1, &array);
-        m.Packer?.Release();
-        m.Packer = null;
-        m.Staging.Release();
-        m.Polygons.Release();
-        (m.Staging, m.Polygons) = (default, default);
-        (m.Page, m.Transient, m.Resolved, m.Target, m.PageFramebuffer, m.TransientFramebuffer, m.ResolvedFramebuffer) = (0, 0, 0, 0, 0, 0, 0);
-        (m.TargetColor, m.TargetStencil, m.Vertices, m.Array) = (0, 0, 0, 0);
-        (m.FanFirst, m.FanLast, m.FanFree, m.CellFree) = (null, null, null, null);
-        System.Array.Clear(m.FanHeads);
-        System.Array.Clear(m.FreeBlocks);
-    }
-
-    // ── The one function ─────────────────────────────────────────────────────
-
-    /// <summary>
-    /// The coverage of <paramref name="input"/>, as a cell to draw with the
-    /// op's paint; the zero cell when it covers nothing that is visible. A
-    /// cached cell costs a key, a lookup and a touch; a miss flattens (if its
-    /// fan is new) and covers it with the stencil, which binds the module's
-    /// own framebuffer: the caller binds its own again when
-    /// <see cref="Renders"/> has changed.
-    /// </summary>
-    public static CoverageCell PathCoverage(PathModule m, in GlFunctions gl, in PathInput input)
-    {
-        // ---- The transform: what flattening depends on, and where the cell lands ----
-
-        var t = input.Transform;
-        float scale = MathF.Max(MathF.Sqrt(t.M11 * t.M11 + t.M12 * t.M12), MathF.Sqrt(t.M21 * t.M21 + t.M22 * t.M22));
-        if (!(scale > 0f) || !float.IsFinite(scale + t.M31 + t.M32) || MathF.Abs(t.M31) > 1e7f || MathF.Abs(t.M32) > 1e7f) return default;
-        if (input.Visible.Width <= 0 || input.Visible.Height <= 0) return default;
-        int scale64 = (int)MathF.Max(1f, MathF.Min(MathF.Round(scale * 64f), 1 << 24));
-
-        // ---- The fan: found by its key, else built ----
-
-        PathFan? f = FanFor(m, gl, input, scale64);
-        if (f is null || f.Count == 0) return default;
-
-        // ---- Where its cell lands: the translation's whole pixel, its quarter pixel, the fan's bounds ----
-
-        float qx = MathF.Round(t.M31 * 4f) * 0.25f, qy = MathF.Round(t.M32 * 4f) * 0.25f;
-        int wx = (int)MathF.Floor(qx), wy = (int)MathF.Floor(qy);
-        float sx = qx - wx, sy = qy - wy;
-        float bx0 = float.MaxValue, by0 = float.MaxValue, bx1 = float.MinValue, by1 = float.MinValue;
-        for (int c = 0; c < 4; c++)
-        {
-            float lx = (c & 1) == 0 ? f.X0 : f.X1, ly = (c & 2) == 0 ? f.Y0 : f.Y1;
-            float dx = lx * t.M11 + ly * t.M21 + sx, dy = lx * t.M12 + ly * t.M22 + sy;
-            (bx0, by0, bx1, by1) = (MathF.Min(bx0, dx), MathF.Min(by0, dy), MathF.Max(bx1, dx), MathF.Max(by1, dy));
-        }
-        if (!float.IsFinite(bx0 + by0 + bx1 + by1) || bx1 - bx0 > 1e6f || by1 - by0 > 1e6f) return default;
-        int ox = (int)MathF.Floor(bx0), oy = (int)MathF.Floor(by0);
-        int w = (int)MathF.Ceiling(bx1) - ox, h = (int)MathF.Ceiling(by1) - oy;
-        if (w <= 0 || h <= 0) return default;
-        var visible = input.Visible;
-        if (wx + ox >= visible.Right || wy + oy >= visible.Bottom || wx + ox + w <= visible.Left || wy + oy + h <= visible.Top) return default;
-        int phase = (int)(sx * 4f) | (int)(sy * 4f) << 2;
-
-        // ---- A cell of the page: found among the fan's, else covered into one ----
-
-        if (m.Page == 0) MakePage(m, gl);
-        var packer = m.Packer!;
-        if (packer.Holds(w, h))
-        {
-            for (PathCell? cell = f.FirstCell; cell is not null; cell = cell.Next)
-            {
-                if (cell.Phase != phase || cell.M11 != t.M11 || cell.M12 != t.M12 || cell.M21 != t.M21 || cell.M22 != t.M22) continue;
-                if (cell != f.FirstCell)
-                {
-                    Dll.Remove(ref f.FirstCell, ref f.LastCell, cell);
-                    PushFront(ref f.FirstCell, ref f.LastCell, cell);
-                }
-                packer.Touch(cell.Packed);
-                cell.LastFrame = m.Frame;
-                return new CoverageCell { Texture = m.Page, X = wx + cell.X, Y = wy + cell.Y, W = cell.W, H = cell.H, U = cell.U, V = cell.V };
-            }
-            PathCell? made = CellFor(m, f, w, h);
-            if (made is not null)
-            {
-                m.CellMisses++;
-                (made.M11, made.M12, made.M21, made.M22, made.Phase) = (t.M11, t.M12, t.M21, t.M22, phase);
-                (made.X, made.Y, made.W, made.H) = (ox, oy, w, h);
-                (made.U, made.V) = (made.Packed!.X, made.Packed.Y);
-                Cover(m, gl, f, t, sx - ox, sy - oy, w, h, m.PageFramebuffer, made.U, made.V);
-                return new CoverageCell { Texture = m.Page, X = wx + ox, Y = wy + oy, W = w, H = h, U = made.U, V = made.V };
-            }
-        }
-
-        // ---- Else the transient texture: the visible part only, in tiles ----
-
-        int rx0 = Math.Max(wx + ox, visible.Left), ry0 = Math.Max(wy + oy, visible.Top);
-        int rw = Math.Min(Math.Min(wx + ox + w, visible.Right) - rx0, m.MaxTextureSize);
-        int rh = Math.Min(Math.Min(wy + oy + h, visible.Bottom) - ry0, m.MaxTextureSize);
-        if (rw <= 0 || rh <= 0) return default;
-        m.Transients++;
-        if (rw > m.TransientWidth || rh > m.TransientHeight) GrowTransient(m, gl, rw, rh);
-        for (int ty = 0; ty < rh; ty += TileSide)
-            for (int tx = 0; tx < rw; tx += TileSide)
-                Cover(m, gl, f, t, wx + sx - (rx0 + tx), wy + sy - (ry0 + ty), Math.Min(TileSide, rw - tx), Math.Min(TileSide, rh - ty),
-                    m.TransientFramebuffer, tx, ty);
-        return new CoverageCell { Texture = m.Transient, X = rx0, Y = ry0, W = rw, H = rh, Transient = true };
-    }
-
-    // ── Fans ─────────────────────────────────────────────────────────────────
-
-    // The fan of the input at the scale: found under its key and checked
-    // against all of it, else a new node, built and uploaded (a node whose
-    // path draws nothing has no vertices). Drawn this frame: the most recent.
-    private static PathFan? FanFor(PathModule m, in GlFunctions gl, in PathInput input, int scale64)
-    {
-        int keptId = input.Kept is { } kept ? kept.Id : -1;
-        UInt128 content = 0;
-        if (keptId < 0)
-        {
-            if (input.Verbs.IsEmpty) return null;
-            ulong verbs = XxHash3.HashToUInt64(MemoryMarshal.AsBytes(input.Verbs));
-            content = XxHash128.HashToUInt128(MemoryMarshal.AsBytes(input.Args), (long)verbs);
-        }
-        var stroke = input.Stroke;
-        if (stroke.Style == PaintStyle.Fill) stroke = default;
-        else if (!stroke.Dashed || stroke.Style != PaintStyle.Stroke) (stroke.Dashed, stroke.Dash) = (false, default);
-        var rule = stroke.Style == PaintStyle.Fill ? input.Rule : PathFillRule.NonZero;
-        ulong key = KeyOf(keptId, content, scale64, stroke, rule);
-
-        PathFan? hit = Hash.Find<PathFan>(m.FanHeads, key);
-        if (hit is not null)
-        {
-            if (hit.KeptId == keptId && hit.Content == content && hit.Scale64 == scale64 && hit.Rule == rule && Same(hit.Stroke, stroke))
-            {
-                Touch(m, hit);
-                return hit;
-            }
-            // A key another fan holds, which this one now takes.
-            DropFan(m, hit);
-        }
-
-        // A miss: a node from the free list, or else a new one.
-        m.FanMisses++;
-        PathFan? fan = Sll.Pop(ref m.FanFree);
-        if (fan is null)
-        {
-            fan = new PathFan();
-            m.FanNodes++;
-        }
-        (fan.Key, fan.KeptId, fan.Content, fan.Scale64, fan.Stroke, fan.Rule, fan.LastFrame) = (key, keptId, content, scale64, stroke, rule, m.Frame);
-        Dll.PushBack(ref m.FanFirst, ref m.FanLast, fan);
-        Hash.Insert<PathFan>(m.FanHeads, fan);
-        Build(m, gl, fan, input, scale64 / 64f);
-        return fan;
-    }
-
-    private static void Touch(PathModule m, PathFan fan)
-    {
-        if (fan.LastFrame == m.Frame) return;
-        fan.LastFrame = m.Frame;
-        Dll.Remove(ref m.FanFirst, ref m.FanLast, fan);
-        Dll.PushBack(ref m.FanFirst, ref m.FanLast, fan);
-    }
-
-    // A fan's 64-bit key: every input its vertices are made from, mixed.
-    private static ulong KeyOf(int keptId, UInt128 content, int scale64, in PathStroke s, PathFillRule rule)
-    {
-        ulong h = Mix(0x9E3779B97F4A7C15UL, (ulong)(uint)keptId);
-        h = Mix(h, (ulong)content);
-        h = Mix(h, (ulong)(content >> 64));
-        h = Mix(h, (ulong)(uint)scale64 | (ulong)(byte)rule << 32 | (ulong)(byte)s.Style << 40 | (ulong)(byte)s.Cap << 48 | (ulong)(byte)s.Join << 56);
-        h = Mix(h, Bits(s.Width));
-        if (s.Dashed) h = Mix(Mix(h, Bits(s.Dash.On) | (ulong)Bits(s.Dash.Off) << 32), Bits(s.Dash.Phase));
-        return h;
-
-        static ulong Mix(ulong h, ulong v)
-        {
-            h ^= v * 0xC2B2AE3D27D4EB4FUL;
-            h = BitOperations.RotateLeft(h, 31);
-            return h * 0x9E3779B185EBCA87UL + 0x27D4EB2F165667C5UL;
-        }
-    }
-
-    private static uint Bits(float f) => BitConverter.SingleToUInt32Bits(f);
-
-    private static bool Same(in PathStroke a, in PathStroke b) =>
-        a.Style == b.Style && Bits(a.Width) == Bits(b.Width) && a.Cap == b.Cap && a.Join == b.Join
-        && a.Dashed == b.Dashed && Bits(a.Dash.On) == Bits(b.Dash.On) && Bits(a.Dash.Off) == Bits(b.Dash.Off) && Bits(a.Dash.Phase) == Bits(b.Dash.Phase);
-
-    // A fan out of the cache: its cells freed, its block on its size's free
-    // list, its key out of the table (if the table still names it). Only a fan
-    // not drawn this frame, or between frames.
-    private static void DropFan(PathModule m, PathFan fan)
-    {
-        m.FanDrops++;
-        while (fan.FirstCell is { } cell) DropCell(m, cell, free: true);
-        if (fan.Block is { } block) Sll.Push(ref m.FreeBlocks[block.Class], block);
-        Hash.Remove<PathFan>(m.FanHeads, fan);
-        Dll.Remove(ref m.FanFirst, ref m.FanLast, fan);
-        (fan.Block, fan.Count, fan.Coverage) = (null, 0, 0f);
-        Sll.Push(ref m.FanFree, fan);
-    }
-
-    // ── Building a fan ───────────────────────────────────────────────────────
-
-    // The fan's outline from core's path geometry (the path, dashed and
-    // stroked as it says, flattened at the scale), fanned per polygon and
-    // uploaded into a block of the buffer. A path that draws nothing (C6:
-    // core's geometry checks it once) builds no vertices.
-    private static unsafe void Build(PathModule m, in GlFunctions gl, PathFan f, in PathInput input, float scale)
-    {
-        m.Polygons.PopTo(0);
-        var source = new PathSource { Kept = input.Kept, Verbs = input.Verbs, Args = input.Args };
-        var outline = PathGeometry.PolygonsFromPath(source, f.Rule, f.Stroke, scale, Tolerance, m.Polygons);
-        if (outline.Count == 0) return;
-        (f.Coverage, f.Rule) = (outline.Coverage, outline.Rule);
-
-        // ---- Fanned: each polygon a fan of triangles from its first point ----
-
-        m.Staging.PopTo(0);
-        var points = PathGeometry.Points(m.Polygons, 0, outline.Count);
-        for (int at = 0; at < points.Length;)
-        {
-            var c = PathGeometry.Contour(points, at);
-            at += c.Length;
-            if (c.Length < 3) continue;
-            var triangles = m.Staging.Push<Vector2>(3 * (c.Length - 2));
-            for (int i = 1; i + 1 < c.Length; i++)
-                (triangles[3 * (i - 1)], triangles[3 * (i - 1) + 1], triangles[3 * (i - 1) + 2]) = (c[0].P, c[i].P, c[i + 1].P);
-        }
-        m.Polygons.PopTo(0);
-        var vertices = MemoryMarshal.Cast<byte, Vector2>(m.Staging.Span(m.Staging.BytesSince(0)));
-        if (vertices.Length < 3) { m.Staging.PopTo(0); return; }
-
-        // ---- Uploaded into a block ----
-
-        var block = BlockFor(m, gl, vertices.Length);
-        (f.Block, f.Count) = (block, vertices.Length);
-        (f.X0, f.Y0, f.X1, f.Y1) = (outline.X0, outline.Y0, outline.X1, outline.Y1);
-        gl.glBindBuffer(GL_ARRAY_BUFFER, m.Vertices);
-        fixed (Vector2* p = vertices) gl.glBufferSubData(GL_ARRAY_BUFFER, (nint)block.Start * 8, (nint)vertices.Length * 8, p);
-        m.Staging.PopTo(0);
-    }
-
-    // ── The vertex buffer's blocks ───────────────────────────────────────────
-
-    // A block of at least count vertices: a free one of its size; else from
-    // the buffer's unused end; else, once the buffer is at its budget, a block
-    // given up by the fans drawn longest ago (not this frame); else the buffer
-    // grows, its vertices copied on the GPU. Never fails.
-    private static unsafe VertexBlock BlockFor(PathModule m, in GlFunctions gl, int count)
-    {
-        int size = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(count, 64));
-        int sizeClass = BitOperations.Log2((uint)size);
-        VertexBlock? block = Sll.Pop(ref m.FreeBlocks[sizeClass]);
-        if (block is not null) return block;
-        if (m.VertexTail + size > m.VertexCapacity && m.VertexCapacity >= m.VertexBudget)
-        {
-            while (m.FanFirst is { } oldest && oldest.LastFrame != m.Frame)
-            {
-                DropFan(m, oldest);
-                block = Sll.Pop(ref m.FreeBlocks[sizeClass]);
-                if (block is not null) return block;
-            }
-        }
-        if (m.VertexTail + size > m.VertexCapacity)
-        {
-            int capacity = m.VertexCapacity;
-            while (m.VertexTail + size > capacity) capacity *= 2;
-            uint grown;
-            gl.glGenBuffers(1, &grown);
-            gl.glBindBuffer(GL_COPY_WRITE_BUFFER, grown);
-            gl.glBufferData(GL_COPY_WRITE_BUFFER, (nint)capacity * 8, null, GL_DYNAMIC_DRAW);
-            gl.glBindBuffer(GL_COPY_READ_BUFFER, m.Vertices);
-            gl.glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, (nint)m.VertexTail * 8);
-            uint old = m.Vertices;
-            gl.glDeleteBuffers(1, &old);
-            (m.Vertices, m.VertexCapacity) = (grown, capacity);
-            gl.glBindVertexArray(m.Array);
-            gl.glBindBuffer(GL_ARRAY_BUFFER, m.Vertices);
-            gl.glVertexAttribPointer(0, 2, GL_FLOAT, 0, 8, null);
-            gl.glBindVertexArray(0);
-            m.BufferGrows++;
-        }
-        // A block never handed out before: the only allocation, while the buffer grows.
-        block = new VertexBlock { Start = m.VertexTail, Class = sizeClass };
-        m.VertexTail += size;
-        return block;
-    }
-
-    // ── Cells ────────────────────────────────────────────────────────────────
-
-    // A new cell of the fan, w × h, on the page: its node first among the
-    // fan's, and its packer cell. The fan's oldest cell goes when it holds
-    // CellsPerFan, unless drawn this frame. 0, taking nothing, when the page
-    // has no cell to spare this frame. The cells the packer took for it are
-    // their fans' no longer.
-    private static PathCell? CellFor(PathModule m, PathFan fan, int w, int h)
-    {
-        int held = 0;
-        for (PathCell? c = fan.FirstCell; c is not null; c = c.Next) held++;
-        if (held >= CellsPerFan && fan.LastCell is { } oldest && oldest.LastFrame != m.Frame) DropCell(m, oldest, free: true);
-        // A node from the free list, or else a new one with the next id: the packer names owners by it.
-        PathCell? cell = Sll.Pop(ref m.CellFree);
-        if (cell is null)
-        {
-            cell = new PathCell { Id = ++m.CellNodes };
-            if (cell.Id >= m.CellById.Length) System.Array.Resize(ref m.CellById, Math.Max(64, m.CellById.Length * 2));
-            m.CellById[cell.Id] = cell;
-        }
-        ShelfCell? packed = m.Packer!.CellFromSize(w, h, cell.Id);
-        // The owners of the cells it took lose them, whether or not it found one.
-        foreach (int owner in m.Packer.Evicted()) DropCell(m, m.CellById[owner]!, free: false);
-        if (packed is null)
-        {
-            Sll.Push(ref m.CellFree, cell);
-            return null;
-        }
-        (cell.Fan, cell.Packed, cell.LastFrame) = (fan, packed, m.Frame);
-        PushFront(ref fan.FirstCell, ref fan.LastCell, cell);
-        return cell;
-    }
-
-
-    // A cell out of its fan's list and onto the free list; its packer cell
-    // freed too when the packer did not take it itself.
-    private static void DropCell(PathModule m, PathCell cell, bool free)
-    {
-        m.CellDrops++;
-        if (free) m.Packer!.Free(cell.Packed);
-        var fan = cell.Fan!;
-        Dll.Remove(ref fan.FirstCell, ref fan.LastCell, cell);
-        (cell.Fan, cell.Packed) = (null, null);
-        Sll.Push(ref m.CellFree, cell);
-    }
-
-    private static void PushFront(ref PathCell? first, ref PathCell? last, PathCell cell)
-    {
-        cell.Prev = null;
-        cell.Next = first;
-        if (first is not null) first.Prev = cell;
-        else last = cell;
-        first = cell;
-    }
-
-    // ── Covering ─────────────────────────────────────────────────────────────
-
-    // Stencil, then cover, a w × h tile of the fan into the multisampled
-    // target, the fan's local 0 landing at (ox, oy) of it under t's linear
-    // part; resolved into the framebuffer into at (dx, dy). The renderer's
-    // state it changes (framebuffer, viewport, program, vertex array, blend,
-    // stencil, colour mask, scissor, clear colour) it sets back to the
-    // renderer's but for the framebuffer and viewport, which Renders tells of.
-    private static void Cover(PathModule m, in GlFunctions gl, PathFan f, in Matrix3x2 t, float ox, float oy, int w, int h, uint into, int dx, int dy)
-    {
-        int start = f.Block!.Start;
-        if (w > m.TargetWidth || h > m.TargetHeight) GrowTarget(m, gl, w, h);
-        m.Renders++;
-        gl.glBindFramebuffer(GL_FRAMEBUFFER, m.Target);
+        gl.glBindFramebuffer(GL_FRAMEBUFFER, p.Target);
         gl.glViewport(0, 0, w, h);
         gl.glEnable(GL_SCISSOR_TEST);
         gl.glScissor(0, 0, w, h);
@@ -600,52 +152,60 @@ internal sealed unsafe class PathModule
         gl.glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
         gl.glDisable(GL_SCISSOR_TEST);
         gl.glDisable(GL_BLEND);
-        gl.glUseProgram(m.Program);
-        gl.glBindVertexArray(m.Array);
-        gl.glUniform4f(m.LinearAt, t.M11, t.M12, t.M21, t.M22);
-        gl.glUniform4f(m.OffsetAt, ox, oy, 2f / w, 2f / h);
+        gl.glUseProgram(p.Program);
+        gl.glBindVertexArray(p.Array);
+        gl.glUniform4f(p.LinearAt, c.M11, c.M12, c.M21, c.M22);
+        gl.glUniform4f(p.OffsetAt, c.OffsetX, c.OffsetY, 2f / w, 2f / h);
 
         // The stencil: each fan's triangles count their winding into it.
-        gl.glUniform4f(m.CoverAt, 0f, f.Coverage, w, h);
+        gl.glUniform4f(p.CoverAt, 0f, c.Coverage, w, h);
         gl.glColorMask(0, 0, 0, 0);
         gl.glEnable(GL_STENCIL_TEST);
         gl.glStencilFunc(GL_ALWAYS, 0, 0xFF);
-        if (f.Rule == PathFillRule.EvenOdd) gl.glStencilOpSeparate(GL_FRONT_AND_BACK, GL_KEEP, GL_KEEP, GL_INVERT);
+        if (c.Rule == PathFillRule.EvenOdd) gl.glStencilOpSeparate(GL_FRONT_AND_BACK, GL_KEEP, GL_KEEP, GL_INVERT);
         else
         {
             gl.glStencilOpSeparate(GL_FRONT, GL_KEEP, GL_KEEP, GL_INCR_WRAP);
             gl.glStencilOpSeparate(GL_BACK, GL_KEEP, GL_KEEP, GL_DECR_WRAP);
         }
-        gl.glDrawArrays(GL_TRIANGLES, start, f.Count);
+        gl.glDrawArrays(GL_TRIANGLES, c.VertexStart, c.VertexCount);
 
         // The cover: the tile's quad, its coverage where the stencil is not 0.
         gl.glColorMask(1, 1, 1, 1);
         gl.glStencilFunc(GL_NOTEQUAL, 0, 0xFF);
         gl.glStencilOpSeparate(GL_FRONT_AND_BACK, GL_KEEP, GL_KEEP, GL_KEEP);
-        gl.glUniform4f(m.CoverAt, 1f, f.Coverage, w, h);
+        gl.glUniform4f(p.CoverAt, 1f, c.Coverage, w, h);
         gl.glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         gl.glDisable(GL_STENCIL_TEST);
         gl.glEnable(GL_BLEND);
         gl.glBindVertexArray(0);
 
-        // The resolve: the samples averaged in place, then copied into the cell.
-        gl.glBindFramebuffer(GL_READ_FRAMEBUFFER, m.Target);
-        gl.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m.ResolvedFramebuffer);
+        // The resolve: the samples averaged in place, then copied into the tile.
+        gl.glBindFramebuffer(GL_READ_FRAMEBUFFER, p.Target);
+        gl.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, p.ResolvedFramebuffer);
         gl.glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-        gl.glBindFramebuffer(GL_READ_FRAMEBUFFER, m.ResolvedFramebuffer);
+        gl.glBindFramebuffer(GL_READ_FRAMEBUFFER, p.ResolvedFramebuffer);
         gl.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, into);
-        gl.glBlitFramebuffer(0, 0, w, h, dx, dy, dx + w, dy + h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        gl.glBlitFramebuffer(0, 0, w, h, c.X, c.Y, c.X + w, c.Y + h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
     }
+
+    // ── The targets ──────────────────────────────────────────────────────────
 
     // The multisampled target, made again at least w × h (sides in powers of
     // two, at most TileSide): an R8 colour and a stencil, Samples each, and
     // the texture it resolves into. A context that cannot multisample R8 gets
     // one sample, and aliased paths.
-    private static unsafe void GrowTarget(PathModule m, in GlFunctions gl, int w, int h)
+    private static void GrowTarget(GlPaths p, in GlFunctions gl, int w, int h)
     {
-        int tw = Math.Max(m.TargetWidth, (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(w, 64)));
-        int th = Math.Max(m.TargetHeight, (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(h, 64)));
-        uint framebuffer = m.Target, color = m.TargetColor, stencil = m.TargetStencil;
+        if (p.Samples < 0)
+        {
+            int max;
+            gl.glGetIntegerv(GL_MAX_SAMPLES, &max);
+            p.Samples = Math.Clamp(max, 0, 4);
+        }
+        int tw = Math.Max(p.TargetWidth, (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(w, 64)));
+        int th = Math.Max(p.TargetHeight, (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(h, 64)));
+        uint framebuffer = p.Target, color = p.TargetColor, stencil = p.TargetStencil;
         if (color != 0) gl.glDeleteRenderbuffers(1, &color);
         if (stencil != 0) gl.glDeleteRenderbuffers(1, &stencil);
         if (framebuffer == 0) gl.glGenFramebuffers(1, &framebuffer);
@@ -655,42 +215,35 @@ internal sealed unsafe class PathModule
         while (true)
         {
             gl.glBindRenderbuffer(GL_RENDERBUFFER, color);
-            gl.glRenderbufferStorageMultisample(GL_RENDERBUFFER, m.Samples, GL_R8, tw, th);
+            gl.glRenderbufferStorageMultisample(GL_RENDERBUFFER, p.Samples, GL_R8, tw, th);
             gl.glBindRenderbuffer(GL_RENDERBUFFER, stencil);
-            gl.glRenderbufferStorageMultisample(GL_RENDERBUFFER, m.Samples, GL_DEPTH24_STENCIL8, tw, th);
+            gl.glRenderbufferStorageMultisample(GL_RENDERBUFFER, p.Samples, GL_DEPTH24_STENCIL8, tw, th);
             gl.glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
             gl.glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, stencil);
-            if (gl.glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE || m.Samples == 0) break;
-            m.Samples = 0;
+            if (gl.glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE || p.Samples == 0) break;
+            p.Samples = 0;
         }
         gl.glBindRenderbuffer(GL_RENDERBUFFER, 0);
-        (m.Target, m.TargetColor, m.TargetStencil, m.TargetWidth, m.TargetHeight) = (framebuffer, color, stencil, tw, th);
-        uint resolved = m.Resolved, resolvedFramebuffer = m.ResolvedFramebuffer;
+        (p.Target, p.TargetColor, p.TargetStencil, p.TargetWidth, p.TargetHeight) = (framebuffer, color, stencil, tw, th);
+        uint resolved = p.Resolved, resolvedFramebuffer = p.ResolvedFramebuffer;
         if (resolved != 0) gl.glDeleteTextures(1, &resolved);
         if (resolvedFramebuffer != 0) gl.glDeleteFramebuffers(1, &resolvedFramebuffer);
-        (m.Resolved, m.ResolvedFramebuffer) = R8Target(gl, tw, th);
+        (p.Resolved, p.ResolvedFramebuffer) = R8Target(gl, tw, th);
     }
 
-    // The page, at the first cell: an R8 texture of PageSide², its framebuffer, and its packer.
-    private static unsafe void MakePage(PathModule m, in GlFunctions gl)
+    // The transient texture, made again at least w × h (sides in powers of two).
+    private static void GrowTransient(GlPaths p, in GlFunctions gl, int w, int h)
     {
-        m.Packer = ShelfPacker.Create(PageSide, PageSide);
-        (m.Page, m.PageFramebuffer) = R8Target(gl, PageSide, PageSide);
-    }
-
-    // The transient texture, made again at least w × h (sides in powers of two, at most the context's largest).
-    private static unsafe void GrowTransient(PathModule m, in GlFunctions gl, int w, int h)
-    {
-        int tw = Math.Min(m.MaxTextureSize, Math.Max(m.TransientWidth, (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(w, 64))));
-        int th = Math.Min(m.MaxTextureSize, Math.Max(m.TransientHeight, (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(h, 64))));
-        uint texture = m.Transient, framebuffer = m.TransientFramebuffer;
+        int tw = Math.Max(p.TransientWidth, (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(w, 64)));
+        int th = Math.Max(p.TransientHeight, (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(h, 64)));
+        uint texture = p.Transient, framebuffer = p.TransientFramebuffer;
         if (texture != 0) gl.glDeleteTextures(1, &texture);
         if (framebuffer != 0) gl.glDeleteFramebuffers(1, &framebuffer);
-        (m.Transient, m.TransientFramebuffer) = R8Target(gl, tw, th);
-        (m.TransientWidth, m.TransientHeight) = (tw, th);
+        (p.Transient, p.TransientFramebuffer) = R8Target(gl, tw, th);
+        (p.TransientWidth, p.TransientHeight) = (tw, th);
     }
 
-    private static unsafe (uint Texture, uint Framebuffer) R8Target(in GlFunctions gl, int w, int h)
+    private static (uint Texture, uint Framebuffer) R8Target(in GlFunctions gl, int w, int h)
     {
         uint texture, framebuffer;
         gl.glGenTextures(1, &texture);
@@ -705,59 +258,31 @@ internal sealed unsafe class PathModule
         gl.glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
         return (texture, framebuffer);
     }
-}
 
-/// <summary>
-/// A path's flattened outline at one scale (a cache node of the path module):
-/// its key and everything the key stands for, its block of the vertex buffer
-/// and its bounds, the coverage its cover writes, the frame that last drew it
-/// and its cells. On the live list (least recently drawn first) and its key's
-/// hash chain, or on the free list. A fan with no vertices draws nothing.
-/// </summary>
-internal sealed class PathFan : IDllClassNode<PathFan>, IHashClassNode<PathFan>
-{
-    public PathFan? Next { get; set; }      // the live list, or the free list
-    public PathFan? Prev { get; set; }
-    public PathFan? HashNext { get; set; }  // its key's chain, while live
-    public ulong Key { get; set; }
-    public int KeptId;              // the kept path's Id; -1 for a payload
-    public UInt128 Content;         // the payload's content hash; 0 for a kept path
-    public int Scale64;             // the scale it was flattened at, × 64
-    public PathStroke Stroke;
-    public PathFillRule Rule;       // the input's; a stroke's outline, once built, non-zero
-    public VertexBlock? Block;      // its vertex block; null with no vertices
-    public int Count;               // the vertices in its block (three a triangle)
-    public float X0, Y0, X1, Y1;    // its vertices' bounds, local px
-    public float Coverage;          // what its cover writes: 1, or a thin stroke's share of a pixel
-    public ulong LastFrame;
-    public PathCell? FirstCell, LastCell;   // its cells, most recently drawn first
-}
-
-/// <summary>
-/// A fan's coverage at one transform (a cache node of the path module): the
-/// transform's linear part and the translation's quarter pixel it was covered
-/// at, its cell of the page, and where it lands from the translation's whole
-/// pixel. On its fan's list, or the free list. Its <see cref="Id"/> is the
-/// owner the page's packer reports it by, fixed for the node's life.
-/// </summary>
-internal sealed class PathCell : IDllClassNode<PathCell>
-{
-    public PathCell? Next { get; set; }     // its fan's cells, or the free list
-    public PathCell? Prev { get; set; }
-    public int Id;
-    public PathFan? Fan;
-    public float M11, M12, M21, M22;
-    public int Phase;               // the translation's quarter pixels: x | y << 2
-    public ShelfCell? Packed;       // the page's cell
-    public int X, Y, W, H;          // its device rect, from the translation's whole pixel
-    public int U, V;                // its top-left on the page
-    public ulong LastFrame;
-}
-
-/// <summary>A block of the path module's vertex buffer: a power of two of vertices from Start. A fan's, or on its size's free list.</summary>
-internal sealed class VertexBlock : ISllClassNode<VertexBlock>
-{
-    public VertexBlock? Next { get; set; }
-    public int Start;
-    public int Class;               // log2 of its vertices
+    /// <summary>Deletes the pass's GL objects, its program among them.</summary>
+    public static void Dispose(GlPaths p, in GlFunctions gl)
+    {
+        foreach (uint o in (ReadOnlySpan<uint>)[p.Page, p.Transient, p.Resolved])
+        {
+            uint texture = o;
+            if (texture != 0) gl.glDeleteTextures(1, &texture);
+        }
+        foreach (uint o in (ReadOnlySpan<uint>)[p.Target, p.PageFramebuffer, p.TransientFramebuffer, p.ResolvedFramebuffer])
+        {
+            uint framebuffer = o;
+            if (framebuffer != 0) gl.glDeleteFramebuffers(1, &framebuffer);
+        }
+        foreach (uint o in (ReadOnlySpan<uint>)[p.TargetColor, p.TargetStencil])
+        {
+            uint renderbuffer = o;
+            if (renderbuffer != 0) gl.glDeleteRenderbuffers(1, &renderbuffer);
+        }
+        uint vertices = p.Vertices, array = p.Array;
+        if (vertices != 0) gl.glDeleteBuffers(1, &vertices);
+        if (array != 0) gl.glDeleteVertexArrays(1, &array);
+        if (p.Program != 0) gl.glDeleteProgram(p.Program);
+        (p.Page, p.Transient, p.Resolved, p.Target, p.PageFramebuffer, p.TransientFramebuffer, p.ResolvedFramebuffer) = (0, 0, 0, 0, 0, 0, 0);
+        (p.TargetColor, p.TargetStencil, p.Vertices, p.Array, p.Program, p.VertexCapacity) = (0, 0, 0, 0, 0, 0);
+        (p.TargetWidth, p.TargetHeight, p.TransientWidth, p.TransientHeight) = (0, 0, 0, 0);
+    }
 }

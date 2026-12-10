@@ -37,7 +37,9 @@ namespace Bibui.Gl;
 /// each frame), two samplers, the frame table's uniform buffer, the ramp
 /// texture, the atlas page and the big-glyph texture (grown, never shrunk),
 /// the pooled layer targets (deleted after 120 frames unused) and the app's
-/// textures (the app's to release). The frame's data is the
+/// textures (the app's to release), and the path pass's (<see cref="GlPaths"/>:
+/// its program, vertex buffer, multisampled target, page and transient
+/// texture). The frame's data is the
 /// <see cref="GpuFrame"/>'s arenas. A steady frame allocates nothing managed.
 /// On the thread where the GL context is current, one frame at a time;
 /// dispose it before the context goes.</para>
@@ -72,6 +74,9 @@ public sealed unsafe class GlRenderer : IDisposable
     // The app's textures: their GL names and what they were made as.
     private readonly TextureTable<GpuTexture> _textures = new();
 
+    // The path pass's GL objects: covers carried out for the frame's CoverPaths commands.
+    internal readonly GlPaths _paths = new();
+
     // ── GL objects: made by Make, deleted by Dispose ─────────────────────────
 
     private uint _shapeProgram, _glyphProgram;
@@ -95,6 +100,8 @@ public sealed unsafe class GlRenderer : IDisposable
     private uint _viewGen;                          // counted up when the target drawn into changes
     private uint _shapeViewGen, _glyphViewGen;      // the view each program was last given
     private int _targetHeight;                      // the target's height, for a scissor's bottom-up y
+    private uint _targetFramebuffer;                // the target's framebuffer, bound again after a cover binds its own
+    private bool _targetLost;                       // a cover bound another framebuffer since the target was bound
 
     // Counted for the tests and the benchmark.
     internal long Draws, LastFrameDraws;
@@ -110,6 +117,7 @@ public sealed unsafe class GlRenderer : IDisposable
         _gl.glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max);
         _maxTextureSize = max;
         _frame.RampRows = max;
+        _frame.MaxTextureSize = max;
         _gl.glGetIntegerv(GL_MAX_UNIFORM_BLOCK_SIZE, &max);
         // As many rows as the context's uniform blocks hold (GLES 3.0 promises 16 KiB: 1,024), at most 4,096.
         _frame.TableRows = Math.Clamp(max / 16, 1024, 4096);
@@ -117,6 +125,8 @@ public sealed unsafe class GlRenderer : IDisposable
         string version = GlShaders.VersionFor(_gl.Es) + $"#define TABLE_ROWS {_frame.TableRows}\n";
         _shapeProgram = Program(version + GlShaders.Common, out _shapeView);
         _glyphProgram = Program(version + "#define GLYPH_STREAM\n" + GlShaders.Common, out _glyphView);
+        string line = GlShaders.VersionFor(_gl.Es);
+        GlPaths.Make(_paths, _gl, Linked(line + GlPaths.VertexSource, line + GlPaths.FragmentSource));
 
         uint a;
         _gl.glGenBuffers(1, &a);
@@ -148,22 +158,7 @@ public sealed unsafe class GlRenderer : IDisposable
     // uniform buffer binding 0.
     private uint Program(string source, out int view)
     {
-        uint vs = Shader(GL_VERTEX_SHADER, source + GlShaders.Vertex);
-        uint fs = Shader(GL_FRAGMENT_SHADER, source + GlShaders.Fragment);
-        uint p = _gl.glCreateProgram();
-        _gl.glAttachShader(p, vs);
-        _gl.glAttachShader(p, fs);
-        _gl.glLinkProgram(p);
-        _gl.glDeleteShader(vs);
-        _gl.glDeleteShader(fs);
-        int ok;
-        _gl.glGetProgramiv(p, GL_LINK_STATUS, &ok);
-        if (ok == 0)
-        {
-            string log = Log(p, program: true);
-            _gl.glDeleteProgram(p);
-            throw new InvalidOperationException($"The GL renderer's program did not link: {log}");
-        }
+        uint p = Linked(source + GlShaders.Vertex, source + GlShaders.Fragment);
         _gl.glUseProgram(p);
         _gl.glUniform1i(Uniform(p, "u_atlas\0"u8), 0);
         fixed (byte* block = "FrameTable\0"u8)
@@ -182,6 +177,29 @@ public sealed unsafe class GlRenderer : IDisposable
         }
         view = Uniform(p, "u_view\0"u8);
         _gl.glUseProgram(0);
+        return p;
+    }
+
+    // A program of the two stages' sources, its shaders deleted once linked: a
+    // context that cannot compile or link it is found here, at the entry (C6).
+    private uint Linked(string vertex, string fragment)
+    {
+        uint vs = Shader(GL_VERTEX_SHADER, vertex);
+        uint fs = Shader(GL_FRAGMENT_SHADER, fragment);
+        uint p = _gl.glCreateProgram();
+        _gl.glAttachShader(p, vs);
+        _gl.glAttachShader(p, fs);
+        _gl.glLinkProgram(p);
+        _gl.glDeleteShader(vs);
+        _gl.glDeleteShader(fs);
+        int ok;
+        _gl.glGetProgramiv(p, GL_LINK_STATUS, &ok);
+        if (ok == 0)
+        {
+            string log = Log(p, program: true);
+            _gl.glDeleteProgram(p);
+            throw new InvalidOperationException($"The GL renderer's program did not link: {log}");
+        }
         return p;
     }
 
@@ -283,16 +301,18 @@ public sealed unsafe class GlRenderer : IDisposable
             {
                 case GpuCommandKind.Target:
                 {
-                    uint framebuffer = c.Layer == 0 ? _target.Framebuffer : _layerTargets[c.Layer - 1]!.Framebuffer;
-                    _gl.glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+                    _targetFramebuffer = c.Layer == 0 ? _target.Framebuffer : _layerTargets[c.Layer - 1]!.Framebuffer;
+                    _gl.glBindFramebuffer(GL_FRAMEBUFFER, _targetFramebuffer);
                     _gl.glViewport(0, 0, c.W, c.H);
                     _view = new Vector4(c.X, c.Y, c.W, c.H);
                     _viewGen++;
                     _targetHeight = c.H;
+                    _targetLost = false;
                     break;
                 }
                 case GpuCommandKind.Clear:
                 {
+                    if (_targetLost) BindTarget();
                     // Premultiplied, in sRGB values, as the framebuffer stores colour.
                     float a = c.Color.A / 255f;
                     _gl.glClearColor(c.Color.R / 255f * a, c.Color.G / 255f * a, c.Color.B / 255f * a, a);
@@ -352,8 +372,24 @@ public sealed unsafe class GlRenderer : IDisposable
                     break;
                 }
                 case GpuCommandKind.Draw:
+                    if (_targetLost) BindTarget();
                     DrawBatches(batches.Slice(c.First, c.Count));
                     break;
+                case GpuCommandKind.GrowPathVertices:
+                    GlPaths.Grow(_paths, _gl, c.Count, c.First);
+                    break;
+                case GpuCommandKind.UploadPathVertices:
+                {
+                    var bytes = f.Bytes.Span(f.Bytes.BytesSince(0)).Slice(c.Start, c.Count * sizeof(Vector2));
+                    GlPaths.Upload(_paths, _gl, c.First, System.Runtime.InteropServices.MemoryMarshal.Cast<byte, Vector2>(bytes));
+                    break;
+                }
+                case GpuCommandKind.CoverPaths:
+                {
+                    foreach (ref readonly var cover in GpuFrame.All<GpuCover>(f.Covers).Slice(c.First, c.Count)) GlPaths.Cover(_paths, _gl, cover);
+                    _targetLost = true;
+                    break;
+                }
             }
         }
 
@@ -372,6 +408,14 @@ public sealed unsafe class GlRenderer : IDisposable
             DeleteTarget(old);
             Sll.Push(ref _dead, old);
         }
+    }
+
+    // The target drawn into, bound again with its viewport after a cover bound its own.
+    private void BindTarget()
+    {
+        _gl.glBindFramebuffer(GL_FRAMEBUFFER, _targetFramebuffer);
+        _gl.glViewport(0, 0, (int)_view.Z, (int)_view.W);
+        _targetLost = false;
     }
 
     // A buffer given an arena's bytes whole, orphaning what it held.
@@ -442,6 +486,7 @@ public sealed unsafe class GlRenderer : IDisposable
         {
             GpuTexture.RefLayer => _layerTargets[(int)(value & ~GpuTexture.RefKinds)]!.Texture,
             GpuTexture.RefBig => _bigTexture,
+            GpuTexture.RefPath => (value & ~GpuTexture.RefKinds) == 0 ? _paths.Page : _paths.Transient,
             _ => value,
         };
     }
@@ -605,6 +650,9 @@ public sealed unsafe class GlRenderer : IDisposable
     /// <summary>Drops the glyph atlas: every glyph is rasterised again. Changes nothing but speed.</summary>
     internal void DropGlyphAtlas() => GpuAtlas.Drop(_frame.Atlas);
 
+    /// <summary>Drops the path cache: every path is flattened and covered again. Changes nothing but speed.</summary>
+    internal void DropPaths() => GpuPaths.DropAll(_frame.Paths);
+
     /// <summary>GL's error flag, read and cleared: for the tests.</summary>
     internal uint GlError() => GlFunctions.Loaded(_gl) ? _gl.glGetError() : GL_NO_ERROR;
 
@@ -642,6 +690,7 @@ public sealed unsafe class GlRenderer : IDisposable
                 uint array = a;
                 if (array != 0) _gl.glDeleteVertexArrays(1, &array);
             }
+            GlPaths.Dispose(_paths, _gl);
             if (_shapeProgram != 0) _gl.glDeleteProgram(_shapeProgram);
             if (_glyphProgram != 0) _gl.glDeleteProgram(_glyphProgram);
         }

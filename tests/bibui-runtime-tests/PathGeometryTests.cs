@@ -103,7 +103,7 @@ internal static class PathGeometryTests
             var circle = Kept(p => p.AddArc(new RectF(-20, -20, 20, 20), 0, 360));
             r = Polygons(circle, new PathStroke { Style = PaintStyle.Stroke, Width = 6 }, into, tolerance: 0.1f);
             Near(Area(into, r), Math.PI * (23 * 23 - 17 * 17), 6, "a circle's ring, with no miter spikes");
-            Check(r.X1 <= 23.01f && r.X0 >= -23.01f, $"its outline stays within the outer radius ({r.X0:0.00}, {r.X1:0.00})");
+            Check(r.X1 <= 23.1f && r.X0 >= -23.1f, $"its outline stays within the tolerance of the outer radius ({r.X0:0.00}, {r.X1:0.00})");
         });
 
         run("Path geometry: an outline's windings add and never cancel: a stroke over itself, a stroke and fill run either way", () =>

@@ -279,11 +279,214 @@ internal static unsafe class GpuFrameTests
             }
             finally { GpuFrame.Release(f); }
         });
+
+        // ── Paths (#162): the path pass as data ──────────────────────────────
+
+        run("GPU frame: a path's first frame uploads its fan and covers its cell; the next draws the cell with no command", () =>
+        {
+            var f = new GpuFrame();
+            try
+            {
+                var square = KeptPath(p => { p.MoveTo(10, 10); p.LineTo(30, 10); p.LineTo(30, 26); p.LineTo(10, 26); p.Close(); });
+                var list = Cleared(Rgba.Black);
+                PathOp(list, square, PaintSpec.Fill(Rgba.White));
+                Build(f, list);
+                Check(Count(f, GpuCommandKind.GrowPathVertices) == 1 && Count(f, GpuCommandKind.UploadPathVertices) == 1 && Count(f, GpuCommandKind.CoverPaths) == 1,
+                    "the buffer made, the fan uploaded, the cell covered");
+                var commands = GpuFrame.All<GpuCommand>(f.Commands).ToArray();
+                int upload = Array.FindIndex(commands, c => c.Kind == GpuCommandKind.UploadPathVertices);
+                int cover = Array.FindIndex(commands, c => c.Kind == GpuCommandKind.CoverPaths);
+                int draw = Array.FindIndex(commands, c => c.Kind == GpuCommandKind.Draw);
+                Check(upload < cover && cover < draw, "in that order, before the draw that samples the cell");
+                // The fan: a square is two triangles, from its first point, in local px.
+                var u = commands[upload];
+                var tris = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, Vector2>(f.Bytes.Span(f.Bytes.BytesSince(0)).Slice(u.Start, u.Count * 8)).ToArray();
+                Check(u.Count == 6 && tris[0] == new Vector2(10, 10) && tris[3] == new Vector2(10, 10), $"two triangles fanned from the first point ({u.Count} vertices)");
+                double area = 0;
+                for (int t = 0; t < tris.Length; t += 3) area += Math.Abs((tris[t + 1].X - tris[t].X) * (tris[t + 2].Y - tris[t].Y) - (tris[t + 2].X - tris[t].X) * (tris[t + 1].Y - tris[t].Y)) / 2;
+                Check(area == 20 * 16, $"covering the square ({area})");
+                var c0 = GpuFrame.All<GpuCover>(f.Covers)[0];
+                Check(c0.VertexCount == 6 && c0.Rule == PathFillRule.NonZero && c0.Coverage == 1f && !c0.Transient && (c0.W, c0.H) == (20, 16), "one cover of the fan into a 20 × 16 tile of the page");
+                var shapes = GpuFrame.All<ShapeInstance>(f.Shapes).ToArray();
+                Check(shapes.Length == 1 && (shapes[0].Kind & 255) == GlShaders.KindPath && (shapes[0].X0, shapes[0].Y0, shapes[0].X1, shapes[0].Y1) == (10f, 10f, 30f, 26f),
+                    "one instance of the path kind over the square's device rect");
+                var batch = GpuFrame.All<GpuBatch>(f.Batches)[0];
+                int slot = (int)(shapes[0].Extra >> 16) & 15;
+                Check((batch.Slots[slot] & ~GpuTexture.NearestBit) == GpuTexture.RefPathPage, "sampling the path page, named in the extra word's high half");
+                Check((shapes[0].U0, shapes[0].V0) == (c0.X, c0.Y), "at the cell the cover wrote");
+
+                Build(f, list);
+                Check(Count(f, GpuCommandKind.UploadPathVertices) == 0 && Count(f, GpuCommandKind.CoverPaths) == 0 && GpuFrame.CountOf<GpuCover>(f.Covers) == 0,
+                    "the second frame: no upload and no cover");
+                Check(GpuFrame.All<ShapeInstance>(f.Shapes)[0].Equals(shapes[0]), "and the same instance");
+            }
+            finally { GpuFrame.Release(f); }
+        });
+
+        run("GPU frame: a whole-pixel move reuses the cell; a quarter-pixel move covers the next phase's; dropping the cache covers the same again", () =>
+        {
+            var f = new GpuFrame();
+            try
+            {
+                var icon = KeptPath(p => { p.MoveTo(4, 4); p.LineTo(20, 20); p.MoveTo(20, 4); p.LineTo(4, 20); });
+                var stroke = new PaintSpec { Color = Rgba.White, Style = PaintStyle.Stroke, StrokeWidth = 2, StrokeCap = StrokeCap.Round, IsAntialias = true };
+                DrawList At(float x, float y)
+                {
+                    var list = Cleared(Rgba.Black);
+                    list.Push(DrawOpKind.PushTransform).Matrix = Matrix3x2.CreateTranslation(x, y);
+                    PathOp(list, icon, stroke);
+                    list.Push(DrawOpKind.Pop);
+                    return list;
+                }
+                Build(f, At(10, 10));
+                var first = GpuFrame.All<GpuCover>(f.Covers)[0];
+                long covers = f.Paths.Covers;
+                Build(f, At(13, 12));
+                Check(f.Paths.Covers == covers && Count(f, GpuCommandKind.CoverPaths) == 0, "moved by whole pixels: no cover");
+                Build(f, At(13.25f, 12));
+                Check(f.Paths.Covers == covers + 1 && f.Paths.FanMisses == 1, "moved by a quarter pixel: a cover of the same fan");
+                Check(GpuFrame.All<GpuCover>(f.Covers)[0].OffsetX - first.OffsetX == 0.25f, "a quarter pixel on in its tile");
+                GpuPaths.DropAll(f.Paths);
+                Build(f, At(10, 10));
+                var again = GpuFrame.All<GpuCover>(f.Covers)[0];
+                Check(f.Paths.FanMisses == 2 && again.VertexCount == first.VertexCount && (again.W, again.H, again.OffsetX, again.OffsetY) == (first.W, first.H, first.OffsetX, first.OffsetY),
+                    "dropped: the same fan built and covered again");
+            }
+            finally { GpuFrame.Release(f); }
+        });
+
+        run("GPU frame: a path larger than a cell is covered in tiles of the transient texture where visible, and drawn at once", () =>
+        {
+            var f = new GpuFrame();
+            try
+            {
+                var big = KeptPath(p => { p.MoveTo(20, 20); p.LineTo(660, 20); p.LineTo(660, 540); p.LineTo(20, 540); p.Close(); });
+                var list = Cleared(Rgba.Black);
+                list.Push(DrawOpKind.PushClip).Rect = new RectF(0, 0, 600, 560);
+                PathOp(list, big, PaintSpec.Fill(Rgba.White));
+                list.Push(DrawOpKind.Pop);
+                Rect(list, new RectF(1, 1, 5, 5), PaintSpec.Fill(Rgba.White));
+                GpuFrame.Build(f, list, 700, 560, NoTextures);
+                var covers = GpuFrame.All<GpuCover>(f.Covers).ToArray();
+                Check(covers.Length == 4 && covers.All(c => c.Transient && c.W <= GpuPaths.TileSide && c.H <= GpuPaths.TileSide && (c.NeedW, c.NeedH) == (580, 520)),
+                    $"the visible 580 × 520 in four tiles of at most {GpuPaths.TileSide} ({covers.Length})");
+                var shapes = GpuFrame.All<ShapeInstance>(f.Shapes).ToArray();
+                Check((shapes[0].X0, shapes[0].X1) == (20f, 600f), "its instance only where it is visible");
+                var commands = GpuFrame.All<GpuCommand>(f.Commands).ToArray();
+                int cover = Array.FindIndex(commands, c => c.Kind == GpuCommandKind.CoverPaths);
+                int next = Array.FindIndex(commands, cover, c => c.Kind == GpuCommandKind.Draw);
+                Check(next > cover && commands[next].Count == 1, "drawn alone by the next draw, before anything else may cover the texture again");
+                for (int i = cover + 1; i < next; i++) Check(commands[i].Kind is GpuCommandKind.UploadTable or GpuCommandKind.UploadRamp or GpuCommandKind.Clear, $"with only the rows it names, and the target's clear, between ({commands[i].Kind})");
+                Check((GpuFrame.All<GpuBatch>(f.Batches)[0].Slots[0] & ~GpuTexture.NearestBit) == GpuTexture.RefPathTransient, "from the transient texture");
+            }
+            finally { GpuFrame.Release(f); }
+        });
+
+        run("GPU frame: paths that draw nothing make no command and no instance; a dashed line and border are paths", () =>
+        {
+            var f = new GpuFrame();
+            try
+            {
+                var list = Cleared(Rgba.Black);
+                PathOp(list, KeptPath(_ => { }), PaintSpec.Fill(Rgba.White));
+                PathOp(list, KeptPath(p => p.MoveTo(5, 5)), PaintSpec.Fill(Rgba.White));
+                PathOp(list, KeptPath(p => { p.MoveTo(5, 5); p.LineTo(float.NaN, 9); p.LineTo(20, 20); }), PaintSpec.Fill(Rgba.White));
+                PathOp(list, KeptPath(p => { p.MoveTo(5, 5); p.LineTo(30, 5); }), PaintSpec.Fill(Rgba.White));
+                PathOp(list, KeptPath(p => { p.MoveTo(100, 100); p.LineTo(140, 100); p.LineTo(140, 140); }), PaintSpec.Fill(Rgba.White));
+                Build(f, list);
+                Check(GpuFrame.CountOf<GpuCover>(f.Covers) == 0 && f.Shapes.Pos == 0 && Count(f, GpuCommandKind.Draw) == 0, "nothing covered or drawn");
+
+                list = Cleared(Rgba.Black);
+                ref var line = ref list.Push(DrawOpKind.Line);
+                (line.A, line.B, line.C, line.D, line.Paint) = (4, 10.5f, 60, 10.5f, PaintSpec.Stroke(Rgba.White, 1));
+                (line.Dashed, line.Dash) = (true, new DashPattern(4, 4));
+                ref var rect = ref Rect(list, new RectF(4, 20, 60, 60), PaintSpec.Stroke(Rgba.White, 2), 6, 6);
+                (rect.Dashed, rect.Dash) = (true, new DashPattern(8, 4));
+                Build(f, list);
+                var shapes = GpuFrame.All<ShapeInstance>(f.Shapes).ToArray();
+                Check(shapes.Length == 2 && shapes.All(s => (s.Kind & 255) == GlShaders.KindPath) && GpuFrame.CountOf<GpuCover>(f.Covers) == 2, "each a covered path");
+            }
+            finally { GpuFrame.Release(f); }
+        });
+
+        run("GPU frame: fans and cells are reused through their free lists; past its budget the buffer gives up old blocks before it grows", () =>
+        {
+            var f = new GpuFrame();
+            try
+            {
+                f.Paths.VertexBudget = 4096;
+                var rng = new Random(3);
+                for (int frame = 0; frame < 300; frame++)
+                {
+                    var list = Cleared(Rgba.Black);
+                    for (int i = 0; i < 12; i++)
+                    {
+                        float x = rng.Next(0, 150), y = rng.Next(0, 150), size = 20 + rng.Next(0, 60);
+                        list.Push(DrawOpKind.PushTransform).Matrix = Matrix3x2.CreateTranslation(x, y);
+                        PathOp(list, KeptPath(p => p.AddArc(new RectF(0, 0, size, size * 0.8f), rng.Next(0, 360), 200)),
+                            new PaintSpec { Color = Rgba.White, Style = PaintStyle.Stroke, StrokeWidth = 3, StrokeCap = StrokeCap.Round, IsAntialias = true });
+                        list.Push(DrawOpKind.Pop);
+                    }
+                    GpuFrame.Build(f, list, 256, 256, NoTextures);
+                }
+                var paths = f.Paths;
+                Check(paths.FanDrops > 2000 && paths.FanNodes < 200, $"fans dropped ({paths.FanDrops}) and their nodes reused ({paths.FanNodes} made)");
+                Check(paths.CellNodes < 400, $"cell nodes reused ({paths.CellNodes} made)");
+                Check(paths.VertexCapacity <= 4 * 4096, $"the buffer stays near its budget ({paths.VertexCapacity} vertices, {paths.BufferGrows} growths)");
+                Check(Count(f, GpuCommandKind.GrowPathVertices) == 0 || paths.BufferGrows <= 3, "and grows by commands, rarely");
+                var empty = Cleared(Rgba.Black);
+                for (int i = 0; i < 122; i++) GpuFrame.Build(f, empty, 256, 256, NoTextures);
+                Check(paths.FanFirst is null, "unused for 120 frames: every fan dropped");
+            }
+            finally { GpuFrame.Release(f); }
+        });
+
+        run("GPU frame: steady paths build nothing and allocate nothing", () =>
+        {
+            var f = new GpuFrame();
+            try
+            {
+                var list = Cleared(Rgba.Black);
+                var icon = KeptPath(p => { p.MoveTo(4, 4); p.LineTo(20, 20); p.MoveTo(20, 4); p.LineTo(4, 20); p.AddArc(new RectF(2, 2, 22, 22), 0, 360); });
+                for (int i = 0; i < 8; i++)
+                {
+                    list.Push(DrawOpKind.PushTransform).Matrix = Matrix3x2.CreateTranslation(4 + i * 26, 8);
+                    PathOp(list, icon, new PaintSpec { Color = Rgba.White, Style = PaintStyle.Stroke, StrokeWidth = 2, StrokeCap = StrokeCap.Round, IsAntialias = true });
+                    list.Push(DrawOpKind.Pop);
+                }
+                ref var dashed = ref list.Push(DrawOpKind.Line);
+                (dashed.A, dashed.B, dashed.C, dashed.D, dashed.Paint, dashed.Dashed, dashed.Dash) = (4, 50, 200, 50, PaintSpec.Stroke(Rgba.White, 1), true, new DashPattern(3, 3));
+                for (int i = 0; i < 5; i++) GpuFrame.Build(f, list, 256, 64, NoTextures);
+                long covers = f.Paths.Covers;
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                for (int i = 0; i < 200; i++) GpuFrame.Build(f, list, 256, 64, NoTextures);
+                long drawn = GC.GetAllocatedBytesForCurrentThread() - before;
+                Check(f.Paths.Covers == covers, "no cover");
+                Check(drawn == 0, $"building allocated {drawn} bytes over 200 frames");
+            }
+            finally { GpuFrame.Release(f); }
+        });
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
 
     private static readonly TextureTable<GpuTexture> NoTextures = new();
+
+    static VectorPath KeptPath(Action<VectorPath> build)
+    {
+        var path = new VectorPath { Kept = true };
+        build(path);
+        return path;
+    }
+
+    // A path op naming a kept path.
+    static ref DrawOp PathOp(DrawList list, VectorPath path, PaintSpec paint)
+    {
+        int resource = list.AddPath(path);
+        ref var op = ref list.Push(DrawOpKind.Path);
+        (op.Resource, op.Paint) = (resource, paint);
+        return ref op;
+    }
 
     static void Build(GpuFrame f, DrawList list) => GpuFrame.Build(f, list, 64, 64, NoTextures);
 

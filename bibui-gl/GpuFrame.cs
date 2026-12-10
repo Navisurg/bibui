@@ -28,8 +28,9 @@ namespace Bibui.Gl;
 /// <item>the frame table's rows (clips, transforms, palette, gradient
 /// geometry), in runs: a run starts over when the rows an instance can name
 /// run out (<see cref="TableRows"/>);</item>
-/// <item>the ramps' texels, the bytes uploads copy from, and the opacity
-/// layers (<see cref="GpuLayer"/>), which the submit gives targets.</item>
+/// <item>the ramps' texels, the bytes uploads copy from (path vertices
+/// among them), the opacity layers (<see cref="GpuLayer"/>), which the submit
+/// gives targets, and the path covers (<see cref="GpuCover"/>).</item>
 /// </list>
 ///
 /// <para><b>Memory.</b> The lists are bulk data, written in order and read in
@@ -41,18 +42,21 @@ namespace Bibui.Gl;
 /// renderer's thread; <see cref="Release"/> frees it.</para>
 ///
 /// <para><b>Kept between frames:</b> the glyph atlas (<see cref="Atlas"/>:
-/// which cell holds which glyph node, and the page's texels on the CPU) and
-/// the counts the tests and the benchmark read. Everything else of the build
+/// which cell holds which glyph node, and the page's texels on the CPU), the
+/// path cache (<see cref="Paths"/>: fans and their cells, and where they are
+/// in the GPU's buffer and page) and the counts the tests and the benchmark
+/// read. Everything else of the build
 /// is its cursor, valid while <see cref="Build"/> runs.</para>
 ///
-/// <para><b>What it draws</b> (this is the renderer's core, #144 section 14
-/// item 7): rects, rounded rects, borders and shadows, lines, points,
-/// gradients, glyphs, textures and texture lookups, clips, transforms and
-/// opacity layers. Until the path module and the blur and layer work land
-/// (items 8 and 9), a <c>Path</c> op and a <c>BackdropBlur</c> draw nothing,
-/// an image blur draws the image unblurred, a dashed stroke is drawn solid, a
-/// blend mode other than SrcOver composites as SrcOver, and a colour matrix
-/// that is not an opacity draws its group without the matrix.</para>
+/// <para><b>What it draws</b> (#144 section 14, items 7 and 8): rects, rounded
+/// rects, borders and shadows, lines, points, gradients, glyphs, textures and
+/// texture lookups, clips, transforms, opacity layers, and paths and dashed
+/// strokes, through the path pass (<see cref="GpuPaths"/>: covers of fans into
+/// coverage cells, drawn with the op's paint). Until the blur and layer work
+/// lands (item 9), a <c>BackdropBlur</c> draws nothing, an image blur draws
+/// the image unblurred, a path with a mask blur draws nothing, a blend mode
+/// other than SrcOver composites as SrcOver, and a colour matrix that is not
+/// an opacity draws its group without the matrix.</para>
 /// </summary>
 internal sealed unsafe class GpuFrame
 {
@@ -64,6 +68,9 @@ internal sealed unsafe class GpuFrame
     /// <summary>The rows of one ramp run: what the ramp texture may be high.</summary>
     public int RampRows = 4096;
 
+    /// <summary>The largest side of a texture: what the transient path texture may be.</summary>
+    public int MaxTextureSize = 4096;
+
     // ── The frame's data: pushed by Build, read by the submit ────────────────
 
     public Arena Shapes;        // ShapeInstance, the shape stream
@@ -74,12 +81,16 @@ internal sealed unsafe class GpuFrame
     public Arena Ramp;          // uint (R, G, B, A bytes), 256 texels a ramp row, every run one after another
     public Arena Bytes;         // what uploads copy from, besides the atlas page itself
     public Arena Layers;        // GpuLayer, the frame's opacity layers by GpuCommand.Layer - 1
+    public Arena Covers;        // GpuCover, the path covers, by CoverPaths commands
     public int Width, Height;   // the window's framebuffer, px
 
     // ── Kept between frames ──────────────────────────────────────────────────
 
     /// <summary>The glyph atlas on the CPU: its cells, the page's texels and an entry per glyph node.</summary>
     public readonly GpuAtlas Atlas = new();
+
+    /// <summary>The path cache on the CPU: fans, their cells, the vertex buffer's blocks and the path page's cells.</summary>
+    public readonly GpuPaths Paths = new();
 
     // Counted for the tests and the benchmark: flushes (draw commands), table
     // runs started over, and the batches of the last frame.
@@ -99,15 +110,17 @@ internal sealed unsafe class GpuFrame
         Ramp = Arena.Create(ListBytes);
         Bytes = Arena.Create(ByteBytes);
         Layers = Arena.Create(ListBytes);
+        Covers = Arena.Create(ListBytes);
         _stack = Arena.Create(ListBytes);
     }
 
     /// <summary>Frees the frame's arenas and the atlas's memory: the renderer is done with it.</summary>
     public static void Release(GpuFrame f)
     {
-        foreach (var a in (ReadOnlySpan<Arena>)[f.Shapes, f.Glyphs, f.Batches, f.Commands, f.Table, f.Ramp, f.Bytes, f.Layers, f._stack]) a.Release();
-        (f.Shapes, f.Glyphs, f.Batches, f.Commands, f.Table, f.Ramp, f.Bytes, f.Layers, f._stack) = (default, default, default, default, default, default, default, default, default);
+        foreach (var a in (ReadOnlySpan<Arena>)[f.Shapes, f.Glyphs, f.Batches, f.Commands, f.Table, f.Ramp, f.Bytes, f.Layers, f.Covers, f._stack]) a.Release();
+        (f.Shapes, f.Glyphs, f.Batches, f.Commands, f.Table, f.Ramp, f.Bytes, f.Layers, f.Covers, f._stack) = (default, default, default, default, default, default, default, default, default, default);
         GpuAtlas.Dispose(f.Atlas);
+        GpuPaths.Release(f.Paths);
     }
 
     /// <summary>Everything pushed on <paramref name="a"/>, which holds only <typeparamref name="T"/>s, from its start.</summary>
@@ -174,23 +187,28 @@ internal sealed unsafe class GpuFrame
                 }
                 case DrawOpKind.Pop: f.Pop(); break;
                 case DrawOpKind.Rect: f.Rect(op); break;
-                case DrawOpKind.Line: f.Line(op.A, op.B, op.C, op.D, op); break;
+                case DrawOpKind.Line:
+                    if (op.Dashed) f.DashedLine(op);
+                    else f.Line(op.A, op.B, op.C, op.D, op);
+                    break;
                 case DrawOpKind.Points: f.Points(op); break;
                 case DrawOpKind.Texture: f.Texture(op); break;
                 case DrawOpKind.Glyphs: f.GlyphRun(op); break;
-                // Path (#144, item 8) and BackdropBlur (item 9): nothing yet.
+                case DrawOpKind.Path: f.Path(op); break;
+                // BackdropBlur (#144, item 9): nothing yet.
             }
         }
         while (CountOf<DrawState>(f._stack) > 0) f.Pop();
         f.Flush();
         f.IssueClear();
         f.LastFrameBatches = CountOf<GpuBatch>(f.Batches);
+        GpuPaths.EndFrame(f.Paths);
         (f._list, f._textures) = (null!, null!);
     }
 
     private void BeginFrame(int width, int height)
     {
-        foreach (var a in (ReadOnlySpan<Arena>)[Shapes, Glyphs, Batches, Commands, Table, Ramp, Bytes, Layers, _stack]) a.PopTo(0);
+        foreach (var a in (ReadOnlySpan<Arena>)[Shapes, Glyphs, Batches, Commands, Table, Ramp, Bytes, Layers, Covers, _stack]) a.PopTo(0);
         (Width, Height) = (width, height);
         _tableGen++;
         (_tableRun, _tableUploaded, _rampRun, _rampUploaded, _flushed) = (0, 0, 0, 0, 0);
@@ -201,10 +219,12 @@ internal sealed unsafe class GpuFrame
         if (_list.Fonts is { } fonts) GpuAtlas.BindTo(Atlas, fonts);
         Atlas.Packer?.Advance();   // null: no page made yet
         _touchEpoch++;
+        GpuPaths.BeginFrame(Paths);
         Target();
     }
 
-    private ref GpuCommand Command(GpuCommandKind kind)
+    /// <summary>A new command of <paramref name="kind"/>, last in the frame's order, zeroed but for its kind.</summary>
+    public ref GpuCommand Command(GpuCommandKind kind)
     {
         ref var c = ref Commands.Push<GpuCommand>(1)[0];
         c.Kind = kind;
@@ -606,6 +626,11 @@ internal sealed unsafe class GpuFrame
         {
             case PaintStyle.Stroke:
             {
+                if (op.Dashed)
+                {
+                    DashedRect(x0, y0, x1, y1, rx, ry, op);
+                    return;
+                }
                 // A hairline is a device pixel wide.
                 float stroke = w > 0f ? w : 1f / _state.Scale;
                 Clamp(x0, y0, x1, y1, ref rx, ref ry);
@@ -765,12 +790,13 @@ internal sealed unsafe class GpuFrame
     }
 
     // The gradient's geometry in the instance's units: device px when the
-    // transform is folded into the coordinates, local px otherwise.
-    private ushort GradientRow(in Shading s)
+    // transform is folded into the coordinates or the instance is in device
+    // px (a path's cell), local px otherwise.
+    private ushort GradientRow(in Shading s, bool device = false)
     {
         Vector2 start = s.Start, end = s.End;
         float radius = s.Radius;
-        if (!_state.General)
+        if (device || !_state.General)
         {
             start = Vector2.Transform(start, _state.Matrix);
             end = Vector2.Transform(end, _state.Matrix);
@@ -1018,6 +1044,97 @@ internal sealed unsafe class GpuFrame
         Flush();
     }
 
+    // ── Paths ────────────────────────────────────────────────────────────────
+
+    // A path, as the path pass covers it (#144, section 9): the draw list's
+    // path, its fill rule (non-zero: the list carries no other), the paint's
+    // stroke and the transform go in; a coverage cell comes out, drawn with
+    // the paint. A path's mask blur is item 9's: until it lands, such a path
+    // draws nothing, rather than a sharp shadow.
+    private void Path(in DrawOp op)
+    {
+        if (op.MaskBlurSigma > 0f) return;
+        var input = new PathInput { Stroke = PathGeometry.StrokeFromPaint(op.Paint, op.Dashed, op.Dash), Transform = _state.Matrix };
+        if (op.Resource >= 0) input.Kept = _list.PathAt(op.Resource);
+        else
+        {
+            input.Verbs = _list.Verbs.Slice(op.Start, op.Count);
+            input.Args = _list.Floats.Slice(op.Start2, op.Count2);
+        }
+        Covered(ref input, op);
+    }
+
+    // A dashed line (section 4: the path pass's), as a path from its start,
+    // moved there by the transform: every dashed line of one length and angle
+    // is one fan, wherever it is.
+    private void DashedLine(in DrawOp op)
+    {
+        if (op.MaskBlurSigma > 0f) return;
+        ReadOnlySpan<PathVerb> verbs = [PathVerb.Move, PathVerb.Line];
+        ReadOnlySpan<float> args = [0f, 0f, op.C - op.A, op.D - op.B];
+        var stroke = PathGeometry.StrokeFromPaint(op.Paint, true, op.Dash);
+        (stroke.Style, stroke.Dashed, stroke.Dash) = (PaintStyle.Stroke, true, op.Dash);
+        var input = new PathInput { Verbs = verbs, Args = args, Stroke = stroke, Transform = Matrix3x2.CreateTranslation(op.A, op.B) * _state.Matrix };
+        Covered(ref input, op);
+    }
+
+    // A dashed border (section 4: the path pass's): the rect's outline from
+    // core's geometry, as a path from its top-left corner moved there by the
+    // transform.
+    private void DashedRect(float x0, float y0, float x1, float y1, float rx, float ry, in DrawOp op)
+    {
+        if (op.MaskBlurSigma > 0f) return;
+        Span<PathVerb> verbs = stackalloc PathVerb[PathGeometry.RoundRectVerbs];
+        Span<float> args = stackalloc float[PathGeometry.RoundRectArgs];
+        var (v, a) = PathGeometry.RoundRectPath(x1 - x0, y1 - y0, rx, ry, verbs, args);
+        var input = new PathInput
+        {
+            Verbs = verbs[..v], Args = args[..a], Stroke = PathGeometry.StrokeFromPaint(op.Paint, op.Dashed, op.Dash),
+            Transform = Matrix3x2.CreateTranslation(x0, y0) * _state.Matrix,
+        };
+        Covered(ref input, op);
+    }
+
+    // The input's coverage cell, drawn with the op's paint: one shape
+    // instance of the path kind over its device rect, the paint's gradient in
+    // device px. What the input may cover is the clip within the framebuffer:
+    // a path larger than a cell is covered only there. A transient cell is
+    // drawn at once, as the next transient cover overwrites it.
+    private void Covered(ref PathInput input, in DrawOp op)
+    {
+        var (fx, fy, fw, fh) = FramebufferRect();
+        int vx0 = Math.Max(fx, (int)MathF.Floor(_state.ClipX0)), vy0 = Math.Max(fy, (int)MathF.Floor(_state.ClipY0));
+        int vx1 = Math.Min(fx + fw, (int)MathF.Ceiling(_state.ClipX1)), vy1 = Math.Min(fy + fh, (int)MathF.Ceiling(_state.ClipY1));
+        if (vx1 <= vx0 || vy1 <= vy0) return;
+        input.Visible = new PixelRect(vx0, vy0, vx1, vy1);
+        var cell = GpuPaths.CellFrom(this, Paths, input);
+        if (cell.W <= 0 || cell.H <= 0) return;
+
+        if (TableFull(4)) TableReset();   // the gradient's row and the clip's, in one run
+        var paint = op.Paint;
+        int flags = paint.IsAntialias ? 0 : GlShaders.FlagAliased;
+        ushort ramp = 0;
+        uint extra = 0;
+        if (op.Shading is { Present: true, ColorCount: > 0 } shading)
+        {
+            flags |= shading.Type == GradientType.Radial ? GlShaders.FlagRadial : GlShaders.FlagLinear;
+            ramp = RampRow(shading);
+            extra = GradientRow(shading, device: true);
+        }
+        ushort clip = ClipRow();
+        int x0 = cell.X, y0 = cell.Y, x1 = cell.X + cell.W, y1 = cell.Y + cell.H;
+        ref var batch = ref ShapeBatch(x0, y0, x1, y1, cell.Texture | GpuTexture.NearestBit, 0, out int slot, out _);
+        ref var s = ref NewShape(ref batch);
+        (s.X0, s.Y0, s.X1, s.Y1) = (x0, y0, x1, y1);
+        s.Color = Bytes4(paint.Color);
+        s.Kind = (ushort)(GlShaders.KindPath | flags << 8);
+        s.Clip = clip;
+        s.Paint = ramp;
+        (s.U0, s.V0, s.U1, s.V1) = ((ushort)cell.U, (ushort)cell.V, (ushort)(cell.U + cell.W), (ushort)(cell.V + cell.H));
+        s.Extra = extra | (uint)slot << 16;
+        if (cell.Transient) Flush();
+    }
+
     // ── Clear ────────────────────────────────────────────────────────────────
 
     // Fills the target drawn into now (the window's, or a layer's), ignoring
@@ -1054,9 +1171,9 @@ internal struct GpuCommand
     public int Layer;               // Target: the layer drawn into from here on, by GpuFrame.Layers index + 1; 0 the window
     public int X, Y, W, H;          // Target: the framebuffer's device rect. Clear: the rect cleared, px from the target's top-left; W 0 all of it. UploadAtlas: the rect of the page. UploadBig: the raster's size
     public Rgba Color;              // Clear: straight, in sRGB values
-    public int Start;               // UploadTable, UploadRamp: the run's first row; UploadAtlas, UploadBig: the first byte in GpuFrame.Bytes, or FromAtlasPage
+    public int Start;               // UploadTable, UploadRamp: the run's first row; UploadAtlas, UploadBig, UploadPathVertices: the first byte in GpuFrame.Bytes, or FromAtlasPage
     public int Stride;              // UploadAtlas, UploadBig: bytes from one row to the next
-    public int First, Count;        // UploadTable: the run's rows (First 0); UploadRamp: rows of the run; Draw: batches
+    public int First, Count;        // UploadTable: the run's rows (First 0); UploadRamp: rows of the run; Draw: batches; CoverPaths: covers; UploadPathVertices: at vertex First, Count vertices; GrowPathVertices: First kept, Count all
 }
 
 internal enum GpuCommandKind : byte
@@ -1076,6 +1193,12 @@ internal enum GpuCommandKind : byte
     UploadRamp,
     /// <summary>Batches, one instanced draw each.</summary>
     Draw,
+    /// <summary>A path's fan into the path vertex buffer: Count vertices from GpuFrame.Bytes at Start, at vertex First.</summary>
+    UploadPathVertices,
+    /// <summary>The path vertex buffer made Count vertices, its first First kept.</summary>
+    GrowPathVertices,
+    /// <summary>Path covers First to First + Count of GpuFrame.Covers, in order.</summary>
+    CoverPaths,
 }
 
 /// <summary>
@@ -1125,7 +1248,7 @@ internal struct DrawState
 /// <see cref="GlRenderer.CreateTexture"/>) and what it was made as, which the
 /// build reads. A batch names a texture by a reference: an app texture's
 /// name, or one of the textures the submit makes for the frame
-/// (<see cref="RefLayer"/>, <see cref="RefBig"/>).
+/// (<see cref="RefLayer"/>, <see cref="RefBig"/>, <see cref="RefPath"/>).
 /// </summary>
 internal sealed class GpuTexture
 {
@@ -1134,6 +1257,15 @@ internal sealed class GpuTexture
 
     /// <summary>A reference to the texture glyphs too large for the atlas are drawn from.</summary>
     public const uint RefBig = 2u << 29;
+
+    /// <summary>A reference to a texture of the path pass's: its index in the bits below (<see cref="RefPathPage"/>, <see cref="RefPathTransient"/>).</summary>
+    public const uint RefPath = 3u << 29;
+
+    /// <summary>The path page, whose cells hold paths' coverage from frame to frame.</summary>
+    public const uint RefPathPage = RefPath | 0;
+
+    /// <summary>The transient path texture: a path larger than a cell, or one the page had no cell for.</summary>
+    public const uint RefPathTransient = RefPath | 1;
 
     /// <summary>The reference's kind; an app texture's name has none.</summary>
     public const uint RefKinds = 3u << 29;

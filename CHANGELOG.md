@@ -99,8 +99,19 @@ All notable changes to bibui are recorded here. The format is based on
   atlas (on `ShelfPacker`) and checked by its generation on every use.
   `CreateTexture`, `UpdateTexture` and `ReleaseTexture` as on every renderer;
   a texture larger than the context allows is refused (`TextureHandle.None`).
-  Not yet drawn: vector paths and backdrop and image blur; blend modes other
-  than SrcOver composite as SrcOver.
+  Not yet drawn: backdrop and image blur, and a path's mask blur; blend modes
+  other than SrcOver composite as SrcOver.
+- **Paths in the GL renderer** (#144): vector paths, and dashed lines and
+  borders, are drawn by stencil-then-cover into cells of coverage, which the
+  renderer draws with the op's paint, gradients included. Their polygons come
+  from core's path geometry, flattened to a quarter of a device pixel; the
+  GPU frame holds the pass as data (the fans' vertices to upload, the covers
+  to carry out), and the submit counts each fan into a 4× multisampled
+  stencil and covers it. The fans are kept on the GPU by the path and its
+  scale, and their cells by the transform and the quarter pixel, so an
+  unchanged icon is one instance a frame; unused entries are dropped after
+  120 frames. A path larger than a cell is covered where it is visible, in
+  tiles of a transient texture.
 - **`Bibui.App.WaylandGl`**: the Wayland window on OpenGL ES 3.0, drawn by
   the GL renderer. `Bibui.App.Wayland` is unchanged. Samples
   build on it with `-p:App=WaylandGl`.

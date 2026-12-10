@@ -80,6 +80,23 @@ internal sealed unsafe class GlHarness : IDisposable
         return rgba;
     }
 
+    /// <summary>An R8 texture's texels in a rect, its rows as GL stores them (row y of the texture first).</summary>
+    public byte[] ReadR8(uint texture, int x, int y, int width, int height)
+    {
+        uint framebuffer;
+        Gl.glGenFramebuffers(1, &framebuffer);
+        Gl.glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+        Gl.glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+        var rgba = new byte[width * height * 4];
+        Gl.glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        fixed (byte* p = rgba) Gl.glReadPixels(x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, p);
+        Gl.glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        Gl.glDeleteFramebuffers(1, &framebuffer);
+        var r = new byte[width * height];
+        for (int i = 0; i < r.Length; i++) r[i] = rgba[i * 4];
+        return r;
+    }
+
     /// <summary>A new texture name, deleted again: what GL hands out next.</summary>
     public uint NextTextureName()
     {

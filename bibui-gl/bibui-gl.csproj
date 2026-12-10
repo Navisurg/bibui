@@ -24,7 +24,7 @@
     <!-- GL's functions are function pointers, spans are pinned with `fixed` for them, and instances are written into mapped GL memory. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <PackageId>Bibui.Gl</PackageId>
-    <Description>Bibui's GL layer: GL bindings of its own, loaded through the platform's loader; the GL framebuffer a platform presents (GlTarget); GL textures, and CPU frames shown on GL (GlCpuFramebuffer); and GlRenderer, which draws Bibui's DrawList with OpenGL ES 3.0 itself through one broad instanced shader: rects, borders, shadows, lines, gradients, textures, glyphs from its own atlas, clips, transforms and opacity layers. No Skia.</Description>
+    <Description>Bibui's GL layer: GL bindings of its own, loaded through the platform's loader; the GL framebuffer a platform presents (GlTarget); GL textures, and CPU frames shown on GL (GlCpuFramebuffer); and GlRenderer, which draws Bibui's DrawList with OpenGL ES 3.0 itself through one broad instanced shader: rects, borders, shadows, lines, gradients, textures, glyphs from its own atlas, paths by stencil-then-cover into coverage cells, clips, transforms and opacity layers. No Skia.</Description>
     <PackageTags>$(PackageTags);opengl;gl;gles;gpu;rendering;aot</PackageTags>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <IsPackable>true</IsPackable>

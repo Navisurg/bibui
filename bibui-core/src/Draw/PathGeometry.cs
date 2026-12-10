@@ -519,6 +519,17 @@ public static class PathGeometry
     private static float StepAngle(float r, float tolerance) =>
         r <= tolerance ? MathF.PI / 2 : MathF.Min(MathF.PI / 2, 2f * MathF.Acos(1f - tolerance / r));
 
+    // How much an arc's flattened points are pushed out from its centre so that
+    // its chords, each spanning `step` radians, enclose the arc's area rather
+    // than fall inside it: the polygon's area n·r²·sin(step)/2 made the
+    // sector's n·r²·step/2. The curve is then crossed, not undercut, and a
+    // filled circle keeps its area.
+    private static float AreaScale(float step)
+    {
+        step = MathF.Abs(step);
+        return step < 1e-3f ? 1f : MathF.Sqrt(step / MathF.Sin(step));
+    }
+
     // An SVG arc from the pen to (x, y), as SVG's implementation notes (F.6.5)
     // and Skia's arcTo take it: no radius is a line; radii too small for the
     // ends are scaled up; it ends exactly on (x, y). Flattened in the path's
@@ -562,10 +573,11 @@ public static class PathGeometry
             return;
         }
         int n = Math.Clamp((int)MathF.Ceiling(MathF.Abs(delta) / StepAngle(MathF.Max(rx, ry), tolerance)), 1, 4096);
+        float grow = AreaScale(delta / n);
         for (int i = 1; i < n; i++)
         {
             float t = theta1 + delta * i / n;
-            float ex = rx * MathF.Cos(t), ey = ry * MathF.Sin(t);
+            float ex = grow * rx * MathF.Cos(t), ey = grow * ry * MathF.Sin(t);
             var q = new Vector2(cos * ex - sin * ey, sin * ex + cos * ey) + centre;
             LineTo(into, ref pen, Vector2.Transform(q, m), smooth: true);
         }
@@ -585,12 +597,14 @@ public static class PathGeometry
         float t0 = startDegrees * (MathF.PI / 180f);
         float delta = whole ? MathF.CopySign(2 * MathF.PI, sweepDegrees) : sweepDegrees * (MathF.PI / 180f);
         int n = Math.Clamp((int)MathF.Ceiling(MathF.Abs(delta) / StepAngle(MathF.Max(rx, ry), tolerance)), 1, 4096);
-        MoveTo(into, ref pen, Vector2.Transform(centre + new Vector2(rx * MathF.Cos(t0), ry * MathF.Sin(t0)), m));
+        // A whole oval's points are all on the grown ellipse; an arc's ends stay on its own.
+        float grow = AreaScale(delta / n), g0 = whole ? grow : 1f;
+        MoveTo(into, ref pen, Vector2.Transform(centre + new Vector2(g0 * rx * MathF.Cos(t0), g0 * ry * MathF.Sin(t0)), m));
         int last = whole ? n - 1 : n;
         for (int i = 1; i <= last; i++)
         {
-            float t = t0 + delta * i / n;
-            LineTo(into, ref pen, Vector2.Transform(centre + new Vector2(rx * MathF.Cos(t), ry * MathF.Sin(t)), m), smooth: i < n);
+            float t = t0 + delta * i / n, g = i < n ? grow : 1f;
+            LineTo(into, ref pen, Vector2.Transform(centre + new Vector2(g * rx * MathF.Cos(t), g * ry * MathF.Sin(t)), m), smooth: i < n);
         }
         pen.HasSegment = true;
         if (whole)
@@ -855,8 +869,15 @@ public static class PathGeometry
         }
         if (cross > 0f || (MathF.Abs(cross) < 1e-6f && dot < 0f))
         {
-            // The outer side of the turn (a turn back is outer too).
+            // The outer side of the turn (a turn back is outer too). Inside a
+            // flattened curve a turn the tolerance takes in one step is the
+            // offset lines' crossing: as near the round join as its chord.
             var kind = smooth ? StrokeJoin.Round : o.Join;
+            if (smooth && cross > 0f && MathF.Atan2(cross, dot) <= StepAngle(h, o.Tolerance))
+            {
+                Emit(ref o, v + h * (n0 + n1) / (1f + dot));
+                return;
+            }
             if (kind == StrokeJoin.Miter && (1f + dot) * 0.5f >= 1f / (MiterLimit * MiterLimit))
             {
                 Emit(ref o, v + h * (n0 + n1) / (1f + dot));
