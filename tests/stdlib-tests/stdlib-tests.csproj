@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- bibui-stdlib: the arena, the scratch arena, the intrusive lists and the node hash table. -->
+  <!-- bibui-stdlib: the arena, the scratch arena, the intrusive lists and the hash chains. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
