@@ -51,8 +51,13 @@ public sealed class PerPartAttribute : Attribute;
 /// <summary>When a lens's argument past its value is evaluated: once, for the value (a pick's choices), or once per part, with `it` bound to the part (a table's columns).</summary>
 public enum ArgWhen : byte { Once, PerPart }
 
-/// <summary>One argument a lens takes past its value: its name and what it is (for whoever reads the lens: a palette, an agent), when it is evaluated, and whether it repeats (a table's columns: any number).</summary>
-public sealed record LensParam(string Name, ArgWhen When, string Description, bool Repeats = false);
+/// <summary>One argument a lens takes past its value: its name and what it is (for whoever reads the lens: a palette, an agent), when it is evaluated, whether it repeats (a table's columns: any number), and what it is when its value alone does not say (Type).</summary>
+public sealed record LensParam(string Name, ArgWhen When, string Description, bool Repeats = false, EvalType? Type = null)
+{
+    // Type: what the argument is, when its value alone does not say (a number that is a byte's level): what an editor
+    // shows it as, so its type's rules draw it (a level, on a slider), as a debugger's schema gives a field @range. The
+    // lens still reads the value as it is. Null: its value's own type.
+}
 
 /// <summary>
 /// A lens, as it is called: made once, by whoever owns it, put into the app's lens table and named for
