@@ -44,7 +44,6 @@ public unsafe struct GlFunctions
     public const uint GL_R8 = 0x8229;
     public const uint GL_RG8 = 0x822B;
     public const uint GL_RGBA8 = 0x8058;
-    public const uint GL_RGBA32F = 0x8814;
     public const uint GL_RED = 0x1903;
     public const uint GL_RG = 0x8227;
     public const uint GL_RGBA = 0x1908;
@@ -57,8 +56,6 @@ public unsafe struct GlFunctions
     public const uint GL_HALF_FLOAT = 0x140B;
     public const uint GL_UNPACK_ALIGNMENT = 0x0CF5;
     public const uint GL_UNPACK_ROW_LENGTH = 0x0CF2;
-    public const uint GL_UNPACK_SKIP_ROWS = 0x0CF3;
-    public const uint GL_UNPACK_SKIP_PIXELS = 0x0CF4;
     public const uint GL_PACK_ALIGNMENT = 0x0D05;
     public const uint GL_FRAMEBUFFER = 0x8D40;
     public const uint GL_READ_FRAMEBUFFER = 0x8CA8;
@@ -83,13 +80,8 @@ public unsafe struct GlFunctions
     public const uint GL_LINK_STATUS = 0x8B82;
     public const uint GL_ARRAY_BUFFER = 0x8892;
     public const uint GL_STREAM_DRAW = 0x88E0;
-    public const uint GL_MAP_WRITE_BIT = 0x0002;
-    public const uint GL_MAP_INVALIDATE_RANGE_BIT = 0x0004;
-    public const uint GL_MAP_INVALIDATE_BUFFER_BIT = 0x0008;
-    public const uint GL_MAP_UNSYNCHRONIZED_BIT = 0x0020;
     public const uint GL_TRIANGLE_STRIP = 0x0005;
     public const uint GL_MAX_TEXTURE_SIZE = 0x0D33;
-    public const uint GL_TEXTURE_SWIZZLE_R = 0x8E42;
     public const uint GL_NO_ERROR = 0;
     public const uint GL_UNIFORM_BUFFER = 0x8A11;
     public const uint GL_PIXEL_UNPACK_BUFFER = 0x88EC;
@@ -162,8 +154,6 @@ public unsafe struct GlFunctions
     internal delegate* unmanaged<int, uint*, void> glDeleteBuffers;                                      // (GLsizei n, const GLuint *buffers)
     internal delegate* unmanaged<uint, uint, void> glBindBuffer;                                         // (GLenum target, GLuint buffer)
     internal delegate* unmanaged<uint, nint, void*, uint, void> glBufferData;                            // (GLenum target, GLsizeiptr size, const void *data, GLenum usage)
-    internal delegate* unmanaged<uint, nint, nint, uint, void*> glMapBufferRange;                        // (GLenum target, GLintptr offset, GLsizeiptr length, GLbitfield access)
-    internal delegate* unmanaged<uint, byte> glUnmapBuffer;                                              // (GLenum target)
     internal delegate* unmanaged<int, uint*, void> glGenVertexArrays;                                    // (GLsizei n, GLuint *arrays)
     internal delegate* unmanaged<int, uint*, void> glDeleteVertexArrays;                                 // (GLsizei n, const GLuint *arrays)
     internal delegate* unmanaged<uint, void> glBindVertexArray;                                          // (GLuint array)
@@ -252,8 +242,6 @@ public unsafe struct GlFunctions
         f.glDeleteBuffers = (delegate* unmanaged<int, uint*, void>)Need(load, "glDeleteBuffers\0"u8, ref missing);
         f.glBindBuffer = (delegate* unmanaged<uint, uint, void>)Need(load, "glBindBuffer\0"u8, ref missing);
         f.glBufferData = (delegate* unmanaged<uint, nint, void*, uint, void>)Need(load, "glBufferData\0"u8, ref missing);
-        f.glMapBufferRange = (delegate* unmanaged<uint, nint, nint, uint, void*>)Need(load, "glMapBufferRange\0"u8, ref missing);
-        f.glUnmapBuffer = (delegate* unmanaged<uint, byte>)Need(load, "glUnmapBuffer\0"u8, ref missing);
         f.glGenVertexArrays = (delegate* unmanaged<int, uint*, void>)Need(load, "glGenVertexArrays\0"u8, ref missing);
         f.glDeleteVertexArrays = (delegate* unmanaged<int, uint*, void>)Need(load, "glDeleteVertexArrays\0"u8, ref missing);
         f.glBindVertexArray = (delegate* unmanaged<uint, void>)Need(load, "glBindVertexArray\0"u8, ref missing);

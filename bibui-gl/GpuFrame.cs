@@ -581,25 +581,38 @@ internal sealed unsafe partial class GpuFrame
             soft *= _state.Scale;
         }
 
+        ref var s = ref PaintedShape(kind, flags, x0, y0, x1, y1, bx0, by0, bx1, by1, color, op, 0, device: false, out _);
+        (s.Rx, s.Ry, s.Stroke, s.Soft) = ((Half)rx, (Half)ry, (Half)stroke, (Half)soft);
+        s.Transform = transform;
+    }
+
+    // What every shape instance has, written once: the paint's gradient (a
+    // ramp row, and its geometry a table row, in local px or, for a path's
+    // cell, device px), the clip's row, and a batch that holds the instance
+    // over its device bounds and binds texture (0: none) in the slot that
+    // comes back. The caller has made room for the rows (TableFull), and
+    // writes the fields that are its kind's own.
+    private ref ShapeInstance PaintedShape(int kind, int flags, float x0, float y0, float x1, float y1,
+        float bx0, float by0, float bx1, float by1, Rgba color, in DrawOp op, uint texture, bool device, out int slot)
+    {
         ushort paint = 0;
         uint extra = 0;
         if (op.Shading is { Present: true, ColorCount: > 0 } shading)
         {
             flags |= shading.Type == GradientType.Radial ? GlShaders.FlagRadial : GlShaders.FlagLinear;
             paint = RampRow(shading);
-            extra = GradientRow(shading);
+            extra = GradientRow(shading, device);
         }
         ushort clip = ClipRow();
-        ref var batch = ref ShapeBatch(bx0, by0, bx1, by1, 0, 0, out _, out _);
+        ref var batch = ref ShapeBatch(bx0, by0, bx1, by1, texture, 0, out slot, out _);
         ref var s = ref NewShape(ref batch);
         (s.X0, s.Y0, s.X1, s.Y1) = (x0, y0, x1, y1);
-        (s.Rx, s.Ry, s.Stroke, s.Soft) = ((Half)rx, (Half)ry, (Half)stroke, (Half)soft);
         s.Color = Bytes4(color);
         s.Kind = (ushort)(kind | flags << 8);
         s.Clip = clip;
         s.Paint = paint;
-        s.Transform = transform;
         s.Extra = extra;
+        return ref s;
     }
 
     // An Rgba (0xAARRGGBB) as the bytes R, G, B, A.
@@ -1148,24 +1161,9 @@ internal sealed unsafe partial class GpuFrame
         if (TableFull(4)) TableReset();   // the gradient's row and the clip's, in one run
         var paint = op.Paint;
         int flags = result != 0 ? GlShaders.FlagFiltered : paint.IsAntialias ? 0 : GlShaders.FlagAliased;
-        ushort ramp = 0;
-        uint extra = 0;
-        if (op.Shading is { Present: true, ColorCount: > 0 } shading)
-        {
-            flags |= shading.Type == GradientType.Radial ? GlShaders.FlagRadial : GlShaders.FlagLinear;
-            ramp = RampRow(shading);
-            extra = GradientRow(shading, device: true);
-        }
-        ushort clip = ClipRow();
-        ref var batch = ref ShapeBatch(x0, y0, x1, y1, texture, 0, out int slot, out _);
-        ref var s = ref NewShape(ref batch);
-        (s.X0, s.Y0, s.X1, s.Y1) = (x0, y0, x1, y1);
-        s.Color = Bytes4(paint.Color);
-        s.Kind = (ushort)(GlShaders.KindPath | flags << 8);
-        s.Clip = clip;
-        s.Paint = ramp;
+        ref var s = ref PaintedShape(GlShaders.KindPath, flags, x0, y0, x1, y1, x0, y0, x1, y1, paint.Color, op, texture, device: true, out int slot);
         (s.U0, s.V0, s.U1, s.V1) = ((ushort)u0, (ushort)v0, (ushort)u1, (ushort)v1);
-        s.Extra = extra | (uint)slot << 16;
+        s.Extra |= (uint)slot << 16;
         if (result != 0) GiveBack(result);
         else if (cell.Transient) Flush();
     }

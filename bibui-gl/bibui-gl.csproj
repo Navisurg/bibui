@@ -9,9 +9,8 @@
        (GlTextures) and the CPU frame shown on GL (GlCpuFramebuffer); and the
        GL renderer (GlRenderer: shaders, textures, buffers, drawing), which
        draws bibui's DrawList with OpenGL ES 3.0 itself, its text from the
-       text layer's glyph nodes, rasterised into its own atlas. Until EGL moves
-       into the Wayland platform, also an EGL context (EglContext, Egl.cs from
-       EGL/egl.h). No window, no Skia, no third-party package. A platform makes
+       text layer's glyph nodes, rasterised into its own atlas. No window, no
+       EGL (the platform's), no Skia, no third-party package. A platform makes
        a GlTarget; a renderer uses it. -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -21,7 +20,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <IsAotCompatible>true</IsAotCompatible>
-    <!-- GL's functions are function pointers, spans are pinned with `fixed` for them, and instances are written into mapped GL memory. -->
+    <!-- GL's functions are function pointers, and spans are pinned with `fixed` for them. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <PackageId>Bibui.Gl</PackageId>
     <Description>Bibui's GL layer: GL bindings of its own, loaded through the platform's loader; the GL framebuffer a platform presents (GlTarget); GL textures, and CPU frames shown on GL (GlCpuFramebuffer); and GlRenderer, which draws Bibui's DrawList with OpenGL ES 3.0 itself through one broad instanced shader: rects, borders, shadows, lines, gradients, textures, glyphs from its own atlas, paths by stencil-then-cover into coverage cells, clips, transforms and opacity layers. No Skia.</Description>
