@@ -424,7 +424,7 @@ internal static unsafe partial class GpuFrameTests
             finally { GpuFrame.Release(f); }
         });
 
-        run("GPU frame: paths that draw nothing make no command and no instance; a dashed line and border are paths", () =>
+        run("GPU frame: paths that draw nothing (empty, a lone move, a non-finite number kept or payload, no area, off the target) make no command and no instance; a dashed line and border are paths", () =>
         {
             var f = new GpuFrame();
             try
@@ -435,6 +435,12 @@ internal static unsafe partial class GpuFrameTests
                 PathOp(list, KeptPath(p => { p.MoveTo(5, 5); p.LineTo(float.NaN, 9); p.LineTo(20, 20); }), PaintSpec.Fill(Rgba.White));
                 PathOp(list, KeptPath(p => { p.MoveTo(5, 5); p.LineTo(30, 5); }), PaintSpec.Fill(Rgba.White));
                 PathOp(list, KeptPath(p => { p.MoveTo(100, 100); p.LineTo(140, 100); p.LineTo(140, 140); }), PaintSpec.Fill(Rgba.White));
+                // A payload path (verbs and args in the list) with a non-finite number.
+                var payload = new VectorPath();
+                payload.MoveTo(5, 5); payload.LineTo(30, 5); payload.LineTo(30, float.PositiveInfinity);
+                int verbs = list.AddVerbs(payload.Verbs), args = list.AddFloats(payload.Args);
+                ref var op = ref list.Push(DrawOpKind.Path);
+                (op.Resource, op.Paint, op.Start, op.Count, op.Start2, op.Count2) = (-1, PaintSpec.Fill(Rgba.White), verbs, payload.Verbs.Length, args, payload.Args.Length);
                 Build(f, list);
                 Check(GpuFrame.CountOf<GpuCover>(f.Covers) == 0 && f.Shapes.Pos == 0 && Count(f, GpuCommandKind.Draw) == 0, "nothing covered or drawn");
 
@@ -479,32 +485,6 @@ internal static unsafe partial class GpuFrameTests
                 var empty = Cleared(Rgba.Black);
                 for (int i = 0; i < 122; i++) GpuFrame.Build(f, empty, 256, 256, NoTextures);
                 Check(paths.FanFirst is null, "unused for 120 frames: every fan dropped");
-            }
-            finally { GpuFrame.Release(f); }
-        });
-
-        run("GPU frame: steady paths build nothing and allocate nothing", () =>
-        {
-            var f = new GpuFrame();
-            try
-            {
-                var list = Cleared(Rgba.Black);
-                var icon = KeptPath(p => { p.MoveTo(4, 4); p.LineTo(20, 20); p.MoveTo(20, 4); p.LineTo(4, 20); p.AddArc(new RectF(2, 2, 22, 22), 0, 360); });
-                for (int i = 0; i < 8; i++)
-                {
-                    list.Push(DrawOpKind.PushTransform).Matrix = Matrix3x2.CreateTranslation(4 + i * 26, 8);
-                    PathOp(list, icon, new PaintSpec { Color = Rgba.White, Style = PaintStyle.Stroke, StrokeWidth = 2, StrokeCap = StrokeCap.Round, IsAntialias = true });
-                    list.Push(DrawOpKind.Pop);
-                }
-                ref var dashed = ref list.Push(DrawOpKind.Line);
-                (dashed.A, dashed.B, dashed.C, dashed.D, dashed.Paint, dashed.Dashed, dashed.Dash) = (4, 50, 200, 50, PaintSpec.Stroke(Rgba.White, 1), true, new DashPattern(3, 3));
-                for (int i = 0; i < 5; i++) GpuFrame.Build(f, list, 256, 64, NoTextures);
-                long covers = f.Paths.Covers;
-                long before = GC.GetAllocatedBytesForCurrentThread();
-                for (int i = 0; i < 200; i++) GpuFrame.Build(f, list, 256, 64, NoTextures);
-                long drawn = GC.GetAllocatedBytesForCurrentThread() - before;
-                Check(f.Paths.Covers == covers, "no cover");
-                Check(drawn == 0, $"building allocated {drawn} bytes over 200 frames");
             }
             finally { GpuFrame.Release(f); }
         });

@@ -10,11 +10,12 @@ using Size = Bibui.Core.Size;
 /// surfaceless GLES 3.0 context (<see cref="GlHarness"/>): stencil-then-cover
 /// into coverage cells, the covers carried out by the submit from the GPU
 /// frame's commands. Each case is checked by what it should show, white on
-/// black read back as coverage: the fill rules, strokes' joins and caps,
-/// curves at several scales, dashes, gradients and paths larger than a cell.
-/// Then the cache: reused, dropped and full, with pixels identical each way,
-/// and steady frames that allocate nothing. What is data (which commands, how
-/// many covers) is <see cref="GpuFrameTests"/>'s, with no context.
+/// black read back as coverage: the fill rules, hairlines, curves at several
+/// scales, dashes, gradients and paths larger than a cell. Then the cache:
+/// dropped and full, with pixels identical each way, and steady draws that
+/// allocate nothing. What is data (which commands, how many covers, reuse and
+/// eviction) is <see cref="GpuFrameTests"/>'s, with no context; a stroke's
+/// joins and caps are core's geometry (<see cref="PathGeometryTests"/>).
 /// </summary>
 static class GlPathTests
 {
@@ -81,50 +82,13 @@ static class GlPathTests
             }
         });
 
-        // ── Strokes: joins and caps ──────────────────────────────────────────
+        // ── Strokes: joins and caps are core's geometry (PathGeometryTests) ──
 
-        run("GL paths: a stroke's joins (miter, round, bevel) and caps (butt, round, square) reach as far as they should", () =>
+        run("GL paths: a hairline path is a device pixel wide: each column sums to one pixel", () =>
         {
             using var h = Open(120, 80);
             if (h is null) return;
             using var r = new GlRenderer(h.Target);
-            // A right angle at (60, 20), 10 px wide: a miter reaches the corner's outer square, a bevel cuts it, a round join rounds it.
-            var corner = Kept(p => { p.MoveTo(20, 20); p.LineTo(60, 20); p.LineTo(60, 60); });
-            double Tip(StrokeJoin join)
-            {
-                var list = Cleared(Rgba.Black);
-                PathOp(list, corner, Stroke(Rgba.White, 10, StrokeCap.Butt, join));
-                r.Draw(list);
-                var px = h.Read();
-                Check(Coverage(px, 120, 40, 20) > 0.99 && Coverage(px, 120, 60, 40) > 0.99, $"{join}: the legs are covered");
-                Check(Coverage(px, 120, 40, 26) < 0.01 && Coverage(px, 120, 66, 40) < 0.01, $"{join}: nothing past the legs' sides");
-                return Coverage(px, 120, 64, 15);   // in the corner's outer square, beyond the bevel's cut
-            }
-            double miter = Tip(StrokeJoin.Miter), round = Tip(StrokeJoin.Round), bevel = Tip(StrokeJoin.Bevel);
-            Check(miter > 0.99, $"a miter fills the outer corner ({miter:0.00})");
-            Check(bevel < 0.01, $"a bevel leaves it empty ({bevel:0.00})");
-            Check(round < 0.01, $"a round join leaves the square's far corner empty ({round:0.00})");
-            var list2 = Cleared(Rgba.Black);
-            PathOp(list2, corner, Stroke(Rgba.White, 10, StrokeCap.Butt, StrokeJoin.Round));
-            r.Draw(list2);
-            Check(Coverage(h.Read(), 120, 62, 17) > 0.99, "a round join covers the arc's inside");
-
-            // A line from x 30 to 90 at y 40, 12 px wide: a butt cap ends at 90, a square cap at 96, a round cap rounds to 96.
-            var line = Kept(p => { p.MoveTo(30, 40); p.LineTo(90, 40); });
-            foreach (var (cap, covered, end, square) in ((StrokeCap, int, int, bool)[])[(StrokeCap.Butt, 89, 90, false), (StrokeCap.Square, 95, 96, true), (StrokeCap.Round, 94, 96, false)])
-            {
-                var list = Cleared(Rgba.Black);
-                PathOp(list, line, Stroke(Rgba.White, 12, cap, StrokeJoin.Miter));
-                r.Draw(list);
-                var px = h.Read();
-                Check(Coverage(px, 120, covered, 40) > 0.99, $"{cap}: covered at x {covered}");
-                Check(Coverage(px, 120, end, 40) < 0.01, $"{cap}: nothing at x {end}");
-                Check(square == Coverage(px, 120, 94, 45) > 0.99, $"{cap}: the cap's corner {(square ? "covered" : "not covered")}");
-                Check(square != Coverage(px, 120, 94, 45) < 0.01, $"{cap}: the cap's corner {(square ? "covered" : "empty")}");
-                Check(Coverage(px, 120, 29, 40) < 0.01 == (cap == StrokeCap.Butt), $"{cap}: the start's cap likewise");
-            }
-
-            // A hairline (width 0) is a device pixel wide: each column sums to one pixel.
             var hair = Kept(p => { p.MoveTo(10, 10.5f); p.LineTo(110, 70.5f); });
             var hl = Cleared(Rgba.Black);
             PathOp(hl, hair, Stroke(Rgba.White, 0, StrokeCap.Butt, StrokeJoin.Miter));
@@ -307,23 +271,6 @@ static class GlPathTests
             Check(h.Error() == 0 && r.GlError() == 0, "no GL error");
         });
 
-        run("GL paths: an empty path, a lone move, a non-finite number, a zero-area outline and a path outside the clip draw nothing", () =>
-        {
-            using var h = Open(48, 32);
-            if (h is null) return;
-            using var r = new GlRenderer(h.Target);
-            var list = Cleared(new Rgba(10, 20, 30));
-            PathOp(list, Kept(_ => { }), PaintSpec.Fill(Rgba.White));
-            PathOp(list, Kept(p => p.MoveTo(5, 5)), PaintSpec.Fill(Rgba.White));
-            PathOp(list, Kept(p => { p.MoveTo(5, 5); p.LineTo(float.NaN, 9); p.LineTo(20, 20); }), PaintSpec.Fill(Rgba.White));
-            PathOp(list, Kept(p => { p.MoveTo(5, 5); p.LineTo(30, 5); }), PaintSpec.Fill(Rgba.White));            // a fill of no area
-            PathOp(list, Kept(p => { p.MoveTo(100, 100); p.LineTo(140, 100); p.LineTo(140, 140); }), PaintSpec.Fill(Rgba.White));   // off the target
-            PathOp(list, Payload(p => { p.MoveTo(5, 5); p.LineTo(30, 5); p.LineTo(30, float.PositiveInfinity); }), PaintSpec.Fill(Rgba.White));
-            r.Draw(list);
-            Check(AllAre(h.Read(), 10, 20, 30) && r.LastFrameDraws == 0, "nothing drawn, no draw call");
-            Check(h.Error() == 0 && r.GlError() == 0, "no GL error");
-        });
-
         run("GL paths: a cell's neighbours on the page never show: its quad's margin samples nothing outside the cell", () =>
         {
             // Two 32 × 32 squares: cells of one class, side by side on the page's first shelf.
@@ -381,25 +328,9 @@ static class GlPathTests
                 Check(h.Read().AsSpan().SequenceEqual(first), $"dropped before frame {i + 3}: byte-identical");
             }
             Check(paths.FanMisses == 4 * fans, "each drop built every fan again");
-
-            // A whole-pixel move draws from the same cell; a quarter-pixel move makes the next phase's.
-            long before = paths.CellMisses;
-            r.Draw(Moved(3, 2));
-            Check(paths.CellMisses == before, "moved by whole pixels: the cell is reused");
-            r.Draw(Moved(3.25f, 2));
-            Check(paths.CellMisses == before + 1, "moved by a quarter pixel: a cell of its own");
-
-            static DrawList Moved(float x, float y)
-            {
-                var moved = Cleared(Rgba.Black);
-                moved.Push(DrawOpKind.PushTransform).Matrix = Matrix3x2.CreateTranslation(x, y);
-                PathOp(moved, Icon, Stroke(Rgba.White, 2, StrokeCap.Round, StrokeJoin.Round));
-                moved.Push(DrawOpKind.Pop);
-                return moved;
-            }
         });
 
-        run("GL paths: fans unused for 120 frames are dropped; the page and the vertex buffer, when full, give up old entries and draw as a fresh cache does", () =>
+        run("GL paths: the page and the vertex buffer, when full, give up old entries and draw as a fresh cache does", () =>
         {
             using var h = Open(256, 256);
             if (h is null) return;
@@ -429,16 +360,10 @@ static class GlPathTests
             }
             Check(paths.CellDrops > 100, $"cells were taken back ({paths.CellDrops})");
             Check(paths.FanDrops > 100, $"fans were dropped ({paths.FanDrops})");
-            // Past its budget the buffer grows only to what one frame's fans need, not with every frame's new paths.
-            Check(paths.VertexCapacity <= 4 * 4096 && paths.BufferGrows <= 3, $"the buffer was made and grew {paths.BufferGrows} times, to {paths.VertexCapacity} vertices");
-            // Unused for 121 frames, every fan goes.
-            var empty = Cleared(Rgba.Black);
-            for (int i = 0; i < 122; i++) r.Draw(empty);
-            Check(paths.FanFirst is null, "unused for 120 frames: every fan dropped");
             Check(h.Error() == 0 && r.GlError() == 0, "no GL error");
         });
 
-        run("GL paths: steady frames of icons, a spinner and a chart allocate nothing; nor do frames whose payload path changes each frame", () =>
+        run("GL paths: steady frames of icons, a spinner and a chart allocate nothing; nor do frames whose payload path changes each frame, beside a dashed line", () =>
         {
             var rt = BibuiRuntime.Create();
             rt.SetBuild(() =>
@@ -494,6 +419,8 @@ static class GlPathTests
                 chart.MoveTo(10, 40);
                 for (int i = 1; i < 12; i++) chart.LineTo(10 + i * 18, 40 + 25 * MathF.Sin(frame * 0.1f + i));
                 PathOp(list, chart, Stroke(Rgba.White, 2, StrokeCap.Round, StrokeJoin.Round), kept: false);
+                ref var dashed = ref list.Push(DrawOpKind.Line);
+                (dashed.A, dashed.B, dashed.C, dashed.D, dashed.Paint, dashed.Dashed, dashed.Dash) = (4, 70, 200, 70, PaintSpec.Stroke(Rgba.White, 1), true, new DashPattern(3, 3));
                 r.Draw(list);
             }
             drawn = GC.GetAllocatedBytesForCurrentThread() - before;
@@ -617,13 +544,6 @@ static class GlPathTests
                     break;
             }
         }
-    }
-
-    static bool AllAre(byte[] rgba, byte r, byte g, byte b)
-    {
-        for (int i = 0; i < rgba.Length; i += 4)
-            if (rgba[i] != r || rgba[i + 1] != g || rgba[i + 2] != b) return false;
-        return true;
     }
 
     static void Check(bool value, string message)
