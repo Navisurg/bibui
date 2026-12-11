@@ -1,128 +1,81 @@
+using Bibui.Stdlib;
+
 namespace Bibui.Platform.Wayland;
 
-/// <summary>Makes and frees the buffers a <see cref="BufferPool{TBuffer}"/> hands out.</summary>
-internal interface IBufferAllocator<TBuffer> where TBuffer : class
-{
-    TBuffer Allocate(int width, int height);
-    void Destroy(TBuffer buffer);
-}
-
 /// <summary>
-/// The buffers a surface is presented from, and which of them the compositor
-/// still holds.
+/// The buffers a surface is presented from: <see cref="WaylandUserData"/>
+/// nodes of kind <see cref="UserDataKind.Buffer"/> on the window's node
+/// arena, on one list, the least recently submitted first. Temporary: the
+/// pool goes with EGL rendering (#141), where the driver owns the buffers.
 ///
-/// <para>A buffer is busy from the commit that attaches it until the
-/// compositor's <c>wl_buffer.release</c>; only a free one may be drawn into.
-/// Up to <see cref="Depth"/> buffers of the current size exist (double or
-/// triple buffering). A resize retires the old ones: a free one is destroyed
-/// at once, a busy one when the compositor releases it, since destroying a
-/// buffer it may still be reading is undefined.</para>
-///
-/// <para>Pure bookkeeping over an allocator, so it is tested without a
-/// compositor. Not thread-safe: everything happens on the loop thread.</para>
+/// <para>A buffer's state is derived, not stored: it is <b>busy</b> (the
+/// compositor's) while its submitted and released generations differ, and
+/// <b>retired</b> when its size is not the window's. A retired buffer that is
+/// not busy is destroyed; destroying one the compositor may still be reading
+/// is undefined. The pool makes and destroys nothing itself: the window does,
+/// as it says. Loop thread only.</para>
 /// </summary>
-internal sealed class BufferPool<TBuffer>(IBufferAllocator<TBuffer> allocator, int depth, int maxExtra = 2)
-    where TBuffer : class
+internal struct BufferPool
 {
-    private sealed class Slot(TBuffer buffer, int width, int height)
-    {
-        public readonly TBuffer Buffer = buffer;
-        public readonly int Width = width, Height = height;
-        public bool Busy, Retired;
-    }
-
-    private readonly List<Slot> _slots = [];
-    private int _width, _height;
-
     /// <summary>Buffers of the current size kept in rotation: 2 is double buffering, 3 triple.</summary>
-    public int Depth { get; } = depth >= 1 ? depth : throw new ArgumentOutOfRangeException(nameof(depth));
+    public int Depth;
 
     /// <summary>How many more than <see cref="Depth"/> may exist when the compositor holds them all for too long.</summary>
-    public int MaxExtra { get; } = maxExtra;
+    public int MaxExtra;
 
-    /// <summary>Every buffer alive, including retired ones the compositor has yet to release.</summary>
-    public int Count => _slots.Count;
+    /// <summary>The size buffers are drawn at now, as last asked for by <see cref="Acquire"/>.</summary>
+    public int Width, Height;
 
-    public int BusyCount => _slots.Count(s => s.Busy);
+    /// <summary>The made buffers, the least recently submitted first.</summary>
+    public int First, Last;
 
-    /// <summary>Retired buffers still waiting for their release.</summary>
-    public int RetiredCount => _slots.Count(s => s.Retired);
-
-    /// <summary>
-    /// A free buffer of <paramref name="width"/> × <paramref name="height"/>,
-    /// allocating one while fewer than <see cref="Depth"/> exist at that size
-    /// (or, with <paramref name="allowExtra"/>, fewer than Depth + MaxExtra), or
-    /// null when every one is busy.
-    /// </summary>
-    public TBuffer? TryAcquire(int width, int height, bool allowExtra = false)
-    {
-        if (width != _width || height != _height) Resize(width, height);
-
-        foreach (var s in _slots)
-            if (!s.Busy && !s.Retired) return s.Buffer;
-
-        int current = _slots.Count(s => !s.Retired);
-        if (current < Depth || (allowExtra && current < Depth + MaxExtra))
-        {
-            var slot = new Slot(allocator.Allocate(width, height), width, height);
-            _slots.Add(slot);
-            return slot.Buffer;
-        }
-        return null;
-    }
-
-    /// <summary>The buffer was attached and committed: the compositor holds it until it releases it.</summary>
-    public void Submitted(TBuffer buffer) => Find(buffer).Busy = true;
+    public static bool Busy(in WaylandUserData buffer) => buffer.SubmittedGen != buffer.ReleasedGen;
 
     /// <summary>
-    /// The compositor released <paramref name="buffer"/>. Returns false for a
-    /// buffer this pool does not hold (already destroyed), which is not an error:
-    /// a release can race the destroy.
+    /// A buffer of <paramref name="width"/> × <paramref name="height"/> that is
+    /// not busy, to draw into: the one submitted last, whose memory is still in
+    /// the CPU's cache (cycling through them costs the renderer about 300 µs a
+    /// frame); 0 when there is none. The window's size is now that.
     /// </summary>
-    public bool Released(TBuffer buffer)
+    public static int Acquire(ref BufferPool pool, Span<WaylandUserData> nodes, int width, int height)
     {
-        var i = _slots.FindIndex(s => ReferenceEquals(s.Buffer, buffer));
-        if (i < 0) return false;
-        var s = _slots[i];
-        s.Busy = false;
-        if (s.Retired)
-        {
-            _slots.RemoveAt(i);
-            allocator.Destroy(s.Buffer);
-        }
-        return true;
+        pool.Width = width;
+        pool.Height = height;
+        int free = 0;
+        foreach (int b in Sll.Each(nodes, pool.First))
+            if (!Busy(nodes[b]) && nodes[b].Width == width && nodes[b].Height == height) free = b;
+        return free;
     }
 
-    /// <summary>A buffer by predicate — how a release event, which names the protocol object, finds its buffer.</summary>
-    public TBuffer? Find(Func<TBuffer, bool> match)
+    /// <summary>Whether another buffer of the window's size may be made: fewer than <paramref name="most"/> of that size are busy.</summary>
+    public static bool MayMake(ref BufferPool pool, Span<WaylandUserData> nodes, int most)
     {
-        foreach (var s in _slots) if (match(s.Buffer)) return s.Buffer;
-        return null;
+        int busy = 0;
+        foreach (int b in Sll.Each(nodes, pool.First))
+            if (Busy(nodes[b]) && nodes[b].Width == pool.Width && nodes[b].Height == pool.Height) busy++;
+        return busy < most;
     }
 
-    /// <summary>Destroys every buffer, busy or not: the surface is going away.</summary>
-    public void Clear()
+    /// <summary>A retired buffer the compositor no longer reads, taken off the list for the window to destroy; 0 when there is none.</summary>
+    public static int TakeRetired(ref BufferPool pool, Span<WaylandUserData> nodes)
     {
-        foreach (var s in _slots) allocator.Destroy(s.Buffer);
-        _slots.Clear();
-        _width = _height = 0;
+        foreach (int b in Sll.Each(nodes, pool.First))
+            if (!Busy(nodes[b]) && (nodes[b].Width != pool.Width || nodes[b].Height != pool.Height))
+            {
+                Dll.Remove(nodes, ref pool.First, ref pool.Last, b);
+                return b;
+            }
+        return 0;
     }
 
-    private void Resize(int width, int height)
-    {
-        _width = width;
-        _height = height;
-        for (int i = _slots.Count - 1; i >= 0; i--)
-        {
-            var s = _slots[i];
-            if (s.Width == width && s.Height == height) { s.Retired = false; continue; }
-            if (s.Busy) { s.Retired = true; continue; }
-            _slots.RemoveAt(i);
-            allocator.Destroy(s.Buffer);
-        }
-    }
+    /// <summary>A buffer the window made: on the list, to draw into.</summary>
+    public static void Made(ref BufferPool pool, Span<WaylandUserData> nodes, int buffer) => Dll.PushBack(nodes, ref pool.First, ref pool.Last, buffer);
 
-    private Slot Find(TBuffer buffer) =>
-        _slots.Find(s => ReferenceEquals(s.Buffer, buffer))
-        ?? throw new InvalidOperationException("buffer is not in this pool");
+    /// <summary>The buffer was attached and committed: the compositor's until it releases it, and the one submitted last.</summary>
+    public static void Submit(ref BufferPool pool, Span<WaylandUserData> nodes, int buffer)
+    {
+        nodes[buffer].SubmittedGen++;
+        Dll.Remove(nodes, ref pool.First, ref pool.Last, buffer);
+        Dll.PushBack(nodes, ref pool.First, ref pool.Last, buffer);
+    }
 }

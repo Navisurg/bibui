@@ -8,6 +8,12 @@ All notable changes to bibui are recorded here. The format is based on
 
 ### Added
 
+- **`Bibui.Stdlib`**, a package of its own: the arena (`Arena`, `ArenaSlice<T>`,
+  and `Arena.BytesSince`, the bytes pushed since a position as one slice),
+  the thread's scratch arena (`Scratch`), and the functions intrusive lists
+  need (`Sll`, `Dll`, over struct nodes linked by index and sealed class nodes
+  linked by reference). It depends on nothing. `Bibui.Platform.Wayland` now
+  depends on it, so an app on the Wayland window gets it with that package.
 - **`runtime.StyleRunsFromRanges` and `StyleRunRoomFromRanges`:** the
   `StyleRun`s a `StyledTextField` breaks and measures its text with, from its
   `TextStyleRange`s, public. An app can lay out, count or measure the field's
@@ -67,6 +73,22 @@ All notable changes to bibui are recorded here. The format is based on
   `PasteData`); the caller that holds the clipboard reads it and calls
   `ev.Paste(text)`, as the runtime does with `OS.GetClipboardText`. A caller
   that passed a clipboard as the fourth argument now does that itself.
+- `Bibui.Platform.Wayland` inside, with no change to its public API or to what
+  a window does: its parts (input, clipboard, scale and cursor) are fields of
+  the window rather than features behind an interface, and it has no
+  interfaces left but the generated bindings' type constraint. The memory it
+  hands to native code comes from `Bibui.Stdlib`'s arenas instead of an
+  allocation per call, and a steady frame allocates no managed memory in the
+  platform (a closure per frame and one per buffer release are gone).
+  Another client pasting text we copied is served by one worker thread per
+  window, which writes to every reader without blocking, rather than by a
+  thread per paste; a reader that never reads still stalls only its own
+  paste, for up to 5 seconds. The buffers, outputs and offers native code
+  names are structs on an arena, so no `GCHandle` is made per object.
+- **Breaking:** the Wayland window needs a compositor that offers `wl_seat`
+  version 5 or later (`wl_pointer.frame`, from 2016). With an older one,
+  `WaylandWindow.Open` throws an exception that says so, rather than reporting
+  pointer events one at a time.
 
 ### Removed
 

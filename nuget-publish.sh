@@ -27,6 +27,8 @@ if [[ -z "$VERSION" ]]; then
 fi
 
 PROJECTS=(
+  # Arenas and intrusive lists: the bottom layer, under the Wayland platform.
+  "bibui-stdlib/bibui-stdlib.csproj"
   # The text layer the core lays text out with: fonts, runs, line breaking.
   "bibui-text/bibui-text.csproj"
   # Glyph masks rendered with FreeType: the managed raster backend's text.

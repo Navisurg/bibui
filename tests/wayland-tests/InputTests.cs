@@ -19,6 +19,14 @@ internal static unsafe class InputTests
 
     private const uint BTN_LEFT = 0x110, BTN_RIGHT = 0x111, BTN_MIDDLE = 0x112, BTN_SIDE = 0x113;
 
+    /// <summary>The text a press types, as a string; null for none.</summary>
+    private static string? Press(XkbKeyboard kb, uint code)
+    {
+        Span<byte> text = stackalloc byte[XkbKeyboard.MaxText];
+        int n = kb.Press(code, text);
+        return n == 0 ? null : System.Text.Encoding.UTF8.GetString(text[..n]);
+    }
+
     private static XkbKeyboard Layout(string layout, string? variant = null)
     {
         if (!XkbNative.IsAvailable) throw new SkipException("no libxkbcommon.so.0");
@@ -70,13 +78,13 @@ internal static unsafe class InputTests
         {
             using var kb = Layout("us");
             Assert.Eq(Key.A, kb.KeyFor(KEY_A));
-            Assert.Eq("a", kb.Press(KEY_A));
+            Assert.Eq("a", Press(kb, KEY_A));
             Assert.Eq(KeyModifiers.None, kb.HeldModifiers);
 
             kb.UpdateKey(KEY_LEFTSHIFT, down: true);
             Assert.Eq(KeyModifiers.Shift, kb.HeldModifiers, "shift held");
-            Assert.Eq("A", kb.Press(KEY_A));
-            Assert.Eq("!", kb.Press(KEY_1));
+            Assert.Eq("A", Press(kb, KEY_A));
+            Assert.Eq("!", Press(kb, KEY_1));
             Assert.Eq(Key.Number1, kb.KeyFor(KEY_1), "Shift+1 is still Number1");
             Assert.Eq(Key.A, kb.KeyFor(KEY_A), "Shift+a is still A");
             kb.UpdateKey(KEY_LEFTSHIFT, down: false);
@@ -84,7 +92,7 @@ internal static unsafe class InputTests
             // Locked, not held: Caps Lock types capitals but is not Shift.
             kb.UpdateKey(KEY_CAPSLOCK, true); kb.UpdateKey(KEY_CAPSLOCK, false);
             Assert.Eq(KeyModifiers.None, kb.HeldModifiers, "caps lock is not a held modifier");
-            Assert.Eq("A", kb.Press(KEY_A));
+            Assert.Eq("A", Press(kb, KEY_A));
         });
 
         t.Run("input: xkb — Ctrl, Alt and Super are held, Ctrl and Alt type nothing", () =>
@@ -92,13 +100,13 @@ internal static unsafe class InputTests
             using var kb = Layout("us");
             kb.UpdateKey(KEY_LEFTCTRL, true);
             Assert.Eq(KeyModifiers.Ctrl, kb.HeldModifiers);
-            Assert.Eq(null, kb.Press(KEY_C), "Ctrl+C types nothing");
+            Assert.Eq(null, Press(kb, KEY_C), "Ctrl+C types nothing");
             Assert.Eq(Key.C, kb.KeyFor(KEY_C));
             kb.UpdateKey(KEY_LEFTCTRL, false);
 
             kb.UpdateKey(KEY_LEFTALT, true);
             Assert.Eq(KeyModifiers.Alt, kb.HeldModifiers);
-            Assert.Eq(null, kb.Press(KEY_A), "Alt+a types nothing");
+            Assert.Eq(null, Press(kb, KEY_A), "Alt+a types nothing");
             kb.UpdateKey(KEY_LEFTALT, false);
 
             // Super is reported as Super; the runtime folds it into Ctrl, as for the Silk host.
@@ -111,11 +119,11 @@ internal static unsafe class InputTests
         t.Run("input: xkb — control characters are keys, not text", () =>
         {
             using var kb = Layout("us");
-            Assert.Eq(null, kb.Press(KEY_ENTER), "Enter");
-            Assert.Eq(null, kb.Press(KEY_BACKSPACE), "Backspace");
-            Assert.Eq(null, kb.Press(KEY_ESC), "Escape");
-            Assert.Eq(null, kb.Press(KEY_LEFT), "Left");
-            Assert.Eq(" ", kb.Press(57), "Space is text");
+            Assert.Eq(null, Press(kb, KEY_ENTER), "Enter");
+            Assert.Eq(null, Press(kb, KEY_BACKSPACE), "Backspace");
+            Assert.Eq(null, Press(kb, KEY_ESC), "Escape");
+            Assert.Eq(null, Press(kb, KEY_LEFT), "Left");
+            Assert.Eq(" ", Press(kb, 57), "Space is text");
         });
 
         t.Run("input: xkb — which keys repeat", () =>
@@ -131,40 +139,40 @@ internal static unsafe class InputTests
         {
             using var kb = Layout("fr");
             // AZERTY: the key where US has Q types a, and is A for shortcuts (Ctrl+A selects all).
-            Assert.Eq("a", kb.Press(KEY_Q));
+            Assert.Eq("a", Press(kb, KEY_Q));
             Assert.Eq(Key.A, kb.KeyFor(KEY_Q));
             Assert.Eq(Key.Z, kb.KeyFor(KEY_W));
             // The digit row is not letters: those keep their position, as GLFW reports them.
             Assert.Eq(Key.Number1, kb.KeyFor(KEY_1));
-            Assert.Eq("&", kb.Press(KEY_1));
+            Assert.Eq("&", Press(kb, KEY_1));
         });
 
         t.Run("input: xkb ru — a non-Latin layout keeps shortcuts on their US keys", () =>
         {
             using var kb = Layout("ru");
-            Assert.Eq("с", kb.Press(KEY_C), "Cyrillic es");
+            Assert.Eq("с", Press(kb, KEY_C), "Cyrillic es");
             Assert.Eq(Key.C, kb.KeyFor(KEY_C), "still Ctrl+C");
         });
 
         t.Run("input: xkb dk — æ, and AltGr is not Alt", () =>
         {
             using var kb = Layout("dk");
-            Assert.Eq("æ", kb.Press(KEY_SEMICOLON));
-            Assert.Eq("ø", kb.Press(KEY_APOSTROPHE));
+            Assert.Eq("æ", Press(kb, KEY_SEMICOLON));
+            Assert.Eq("ø", Press(kb, KEY_APOSTROPHE));
             kb.UpdateKey(KEY_RIGHTALT, true); // AltGr: ISO_Level3_Shift
             Assert.Eq(KeyModifiers.None, kb.HeldModifiers, "AltGr is not Alt");
-            Assert.Eq("@", kb.Press(3), "AltGr+2 types @");
+            Assert.Eq("@", Press(kb, 3), "AltGr+2 types @");
         });
 
         t.Run("input: xkb — a dead key composes with the next", () =>
         {
             using var kb = Layout("us", "intl");
-            Assert.Eq(null, kb.Press(KEY_APOSTROPHE), "dead acute types nothing yet");
-            Assert.Eq("é", kb.Press(KEY_E));
-            Assert.Eq("e", kb.Press(KEY_E), "and is used up");
-            Assert.Eq(null, kb.Press(KEY_APOSTROPHE));
+            Assert.Eq(null, Press(kb, KEY_APOSTROPHE), "dead acute types nothing yet");
+            Assert.Eq("é", Press(kb, KEY_E));
+            Assert.Eq("e", Press(kb, KEY_E), "and is used up");
+            Assert.Eq(null, Press(kb, KEY_APOSTROPHE));
             kb.ResetCompose();
-            Assert.Eq("e", kb.Press(KEY_E), "focus loss drops a pending sequence");
+            Assert.Eq("e", Press(kb, KEY_E), "focus loss drops a pending sequence");
         });
 
         // ── The feature: keys to WindowEvents ────────────────────────────────
@@ -172,7 +180,7 @@ internal static unsafe class InputTests
         t.Run("input: a press reports the key, then its text; a release the key", () =>
         {
             var events = new List<WindowEvent>();
-            var input = new WaylandInput(events.Add);
+            var input = new WaylandInput(events, new WaylandScaleAndCursor());
             try
             {
                 input.UseKeyboard(Layout("us"));
@@ -187,10 +195,10 @@ internal static unsafe class InputTests
         t.Run("input: typed text is one KeyChar per character; an emoji is one, not two halves", () =>
         {
             var events = new List<WindowEvent>();
-            var input = new WaylandInput(events.Add);
+            var input = new WaylandInput(events, new WaylandScaleAndCursor());
             try
             {
-                input.EmitText("a\U0001F600é");
+                input.EmitText("a\U0001F600é"u8);
                 Assert.Eq("KeyChar a; KeyChar \U0001F600; KeyChar é", Describe(events));
             }
             finally { input.Destroy(); }
@@ -199,7 +207,7 @@ internal static unsafe class InputTests
         t.Run("input: keyboard leave releases held keys and buttons, then FocusLost", () =>
         {
             var events = new List<WindowEvent>();
-            var input = new WaylandInput(events.Add);
+            var input = new WaylandInput(events, new WaylandScaleAndCursor());
             try
             {
                 var kb = Layout("us");
@@ -229,7 +237,7 @@ internal static unsafe class InputTests
         t.Run("input: a repeat sends the held key down again and types its text again, on the timerfd", () =>
         {
             var events = new List<WindowEvent>();
-            var input = new WaylandInput(events.Add);
+            var input = new WaylandInput(events, new WaylandScaleAndCursor());
             try
             {
                 input.UseKeyboard(Layout("us"));
@@ -258,7 +266,7 @@ internal static unsafe class InputTests
         t.Run("input: a held Backspace repeats as key downs, with no text", () =>
         {
             var events = new List<WindowEvent>();
-            var input = new WaylandInput(events.Add);
+            var input = new WaylandInput(events, new WaylandScaleAndCursor());
             try
             {
                 input.UseKeyboard(Layout("us"));
@@ -283,7 +291,7 @@ internal static unsafe class InputTests
         t.Run("input: a modifier pressed mid-repeat leaves the key repeating", () =>
         {
             var events = new List<WindowEvent>();
-            var input = new WaylandInput(events.Add);
+            var input = new WaylandInput(events, new WaylandScaleAndCursor());
             try
             {
                 input.UseKeyboard(Layout("us"));
@@ -301,12 +309,15 @@ internal static unsafe class InputTests
 
         t.Run("input: no seat — nothing held, no timer, Destroy is safe", () =>
         {
-            var input = new WaylandInput(_ => throw new Exception("no events without a seat"));
+            var events = new List<WindowEvent>();
+            var input = new WaylandInput(events, new WaylandScaleAndCursor());
             Assert.Eq(KeyModifiers.None, input.HeldModifiers);
             Assert.Eq(-1, input.RepeatFd);
             Assert.True(input.Pointer.IsNull, "no pointer");
+            Assert.Eq(0u, input.LastSerial, "no serial before any input");
             input.Destroy();
             input.Destroy();
+            Assert.Eq(0, events.Count, "no events without a seat");
         });
 
         // ── Repeat schedule ──────────────────────────────────────────────────
@@ -357,7 +368,7 @@ internal static unsafe class InputTests
         t.Run("pointer: motions in one frame are one move, to where it ended", () =>
         {
             var (f, ev) = Pointer();
-            f.Enter(10, 10); f.Frame();
+            f.Enter(1, 10, 10); f.Frame();
             f.Motion(11, 12); f.Motion(13.5f, 14.25f); f.Frame();
             Assert.Eq("MouseMove 10,10; MouseMove 13.5,14.25", Describe(ev));
         });
@@ -365,7 +376,7 @@ internal static unsafe class InputTests
         t.Run("pointer: a move and a press together report the move first", () =>
         {
             var (f, ev) = Pointer();
-            f.Enter(0, 0); f.Frame(); ev.Clear();
+            f.Enter(1, 0, 0); f.Frame(); ev.Clear();
             f.Button(BTN_LEFT, true); f.Motion(5, 6); f.Frame();
             f.Button(BTN_LEFT, false); f.Frame();
             Assert.Eq("MouseMove 5,6; MouseDown Left 5,6; MouseUp Left 5,6", Describe(ev));
@@ -374,7 +385,7 @@ internal static unsafe class InputTests
         t.Run("pointer: a press already held is not reported twice; an unheld release not at all", () =>
         {
             var (f, ev) = Pointer();
-            f.Enter(1, 1); f.Frame(); ev.Clear();
+            f.Enter(1, 1, 1); f.Frame(); ev.Clear();
             f.Button(BTN_RIGHT, true); f.Frame();
             f.Button(BTN_RIGHT, true); f.Frame();
             f.Button(BTN_MIDDLE, false); f.Frame();
@@ -384,7 +395,7 @@ internal static unsafe class InputTests
         t.Run("pointer: leave releases what is held, where it was last seen", () =>
         {
             var (f, ev) = Pointer();
-            f.Enter(4, 4); f.Frame();
+            f.Enter(1, 4, 4); f.Frame();
             f.Button(BTN_LEFT, true); f.Motion(8, 9); f.Frame(); ev.Clear();
             f.Leave();
             Assert.Eq("MouseUp Left 8,9", Describe(ev));
@@ -397,7 +408,7 @@ internal static unsafe class InputTests
         t.Run("pointer: a wheel notch is 1.0, wheel up is positive (value120)", () =>
         {
             var (f, ev) = Pointer();
-            f.Enter(3, 4); f.Frame(); ev.Clear();
+            f.Enter(1, 3, 4); f.Frame(); ev.Clear();
             // A notch down, as Hyprland sends it: axis value 15, value120 120.
             f.AxisValue(horizontal: false, 15f); f.AxisValue120(false, 120); f.Frame();
             // A notch up.
@@ -410,7 +421,7 @@ internal static unsafe class InputTests
         t.Run("pointer: axis_discrete before version 8, and the axis value without either", () =>
         {
             var (f, ev) = Pointer();
-            f.Enter(0, 0); f.Frame(); ev.Clear();
+            f.Enter(1, 0, 0); f.Frame(); ev.Clear();
             f.AxisValue(false, 30f); f.AxisDiscrete(false, 2); f.Frame();       // two clicks, v5–7
             f.AxisValue(false, 25f); f.Frame();                                  // a touchpad: px / 10, as GLFW
             Assert.Eq("Scroll 0,-2 @0,0; Scroll 0,-2.5 @0,0", Describe(ev));
@@ -419,7 +430,7 @@ internal static unsafe class InputTests
         t.Run("pointer: both axes of one frame are one scroll; right is negative X, as GLFW", () =>
         {
             var (f, ev) = Pointer();
-            f.Enter(0, 0); f.Frame(); ev.Clear();
+            f.Enter(1, 0, 0); f.Frame(); ev.Clear();
             f.AxisValue(true, 10f); f.AxisValue(false, -20f); f.Frame();
             Assert.Eq("Scroll -1,2 @0,0", Describe(ev));
             ev.Clear();
@@ -430,28 +441,26 @@ internal static unsafe class InputTests
         t.Run("pointer: values in one frame add up; an empty frame says nothing", () =>
         {
             var (f, ev) = Pointer();
-            f.Enter(0, 0); f.Frame(); ev.Clear();
+            f.Enter(1, 0, 0); f.Frame(); ev.Clear();
             f.AxisValue120(false, 60); f.AxisValue120(false, 60); f.AxisValue(false, 15f); f.Frame();
             f.Frame();
             Assert.Eq("Scroll 0,-1 @0,0", Describe(ev));
         });
 
-        t.Run("pointer: before version 5 every event is its own frame", () =>
+        t.Run("input: a seat older than version 5 (no wl_pointer.frame) is refused at bind", () =>
         {
-            var (f, ev) = Pointer();
-            f.Framed = false;
-            f.Enter(1, 2);
-            f.Motion(3, 4);
-            f.Button(BTN_LEFT, true);
-            f.AxisValue(false, 10f);
-            Assert.Eq("MouseMove 1,2; MouseMove 3,4; MouseDown Left 3,4; Scroll 0,-1 @3,4", Describe(ev));
+            Assert.Eq(5u, WaylandInput.MinSeatVersion, "wl_pointer.frame's version");
+            Assert.Eq(5u, WaylandInput.SeatVersionFor(5), "5 is taken");
+            Assert.Eq(WaylandInput.SeatVersion, WaylandInput.SeatVersionFor(10), "capped at the highest asked for");
+            var e = Assert.Throws<InvalidOperationException>(() => WaylandInput.SeatVersionFor(4));
+            Assert.Contains(e.Message, "wl_seat version 4");
         });
     }
 
     private static (PointerFrame, List<WindowEvent>) Pointer()
     {
         var events = new List<WindowEvent>();
-        return (new PointerFrame(events.Add, () => KeyModifiers.None), events);
+        return (new PointerFrame(events), events);
     }
 
     private static string Describe(List<WindowEvent> events)

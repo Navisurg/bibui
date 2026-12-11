@@ -1,5 +1,7 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using Bibui.Stdlib;
 
 namespace Bibui.Platform.Wayland.Protocol;
 
@@ -81,19 +83,13 @@ internal unsafe interface IWlProxy<TSelf> where TSelf : struct, IWlProxy<TSelf>
 /// <summary>UTF-8, NUL-terminated, in native memory: what a request's string argument is.</summary>
 internal static unsafe class WlUtf8
 {
-    public static byte* Alloc(string? s)
+    /// <summary>NUL-terminated; empty for null, which <c>fixed</c> and a <c>LibraryImport</c> span make a null pointer.</summary>
+    public static Span<byte> Push(Arena arena, string? s)
     {
-        if (s is null) return null;
-        int n = Encoding.UTF8.GetByteCount(s);
-        var p = (byte*)NativeMemory.Alloc((nuint)n + 1);
-        Encoding.UTF8.GetBytes(s, new Span<byte>(p, n));
-        p[n] = 0;
-        return p;
-    }
-
-    public static void Free(byte* p)
-    {
-        if (p != null) NativeMemory.Free(p);
+        if (s is null) return default;
+        var bytes = arena.Push<byte>(Encoding.UTF8.GetByteCount(s) + 1); // zeroed: the last byte is the NUL
+        Encoding.UTF8.GetBytes(s, bytes);
+        return bytes;
     }
 
     /// <summary>An event's string argument, or null.</summary>
@@ -104,10 +100,23 @@ internal static unsafe class WlUtf8
 /// Builds the interface tables for protocols libwayland does not export.
 /// Tables refer to each other in cycles (xdg_surface.get_popup takes an
 /// xdg_surface), so each is allocated first and filled afterwards.
+///
+/// <para>Every table, message and name lives as long as the process, so they
+/// are pushed on one arena that is never released (rule M4). They are made by
+/// the static initialisers of <see cref="WaylandInterfaces"/>, which run once.</para>
 /// </summary>
 internal static unsafe class WlTables
 {
-    public static WlInterface* New() => (WlInterface*)NativeMemory.AllocZeroed((nuint)sizeof(WlInterface));
+    // 1 MiB of address space; the tables take a few tens of KiB, and only
+    // those pages are committed.
+    private static readonly Arena s_arena = Arena.Create(1 << 20);
+
+    // The arena's memory never moves, so its address may be kept in a table.
+    private static T* Pointer<T>(Span<T> span) where T : unmanaged => (T*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(span));
+
+    private static byte* Utf8(string s) => Pointer(WlUtf8.Push(s_arena, s));
+
+    public static WlInterface* New() => Pointer(s_arena.Push<WlInterface>(1));
 
     /// <summary>
     /// An interface that is only ever an argument's type, from a protocol we do
@@ -116,14 +125,14 @@ internal static unsafe class WlTables
     public static WlInterface* Stub(string name)
     {
         var i = New();
-        i->Name = WlUtf8.Alloc(name);
+        i->Name = Utf8(name);
         return i;
     }
 
     public static void Define(WlInterface* i, string name, int version, WlMessage* methods, int methodCount,
                               WlMessage* events, int eventCount)
     {
-        i->Name = WlUtf8.Alloc(name);
+        i->Name = Utf8(name);
         i->Version = version;
         i->MethodCount = methodCount;
         i->Methods = methods;
@@ -131,16 +140,15 @@ internal static unsafe class WlTables
         i->Events = events;
     }
 
-    public static WlMessage* Messages(int count) =>
-        count == 0 ? null : (WlMessage*)NativeMemory.AllocZeroed((nuint)(sizeof(WlMessage) * count));
+    public static WlMessage* Messages(int count) => count == 0 ? null : Pointer(s_arena.Push<WlMessage>(count));
 
     public static void Message(WlMessage* m, string name, string signature, params ReadOnlySpan<nint> types)
     {
-        m->Name = WlUtf8.Alloc(name);
-        m->Signature = WlUtf8.Alloc(signature);
-        var t = (WlInterface**)NativeMemory.AllocZeroed((nuint)(sizeof(nint) * Math.Max(types.Length, 1)));
-        for (int k = 0; k < types.Length; k++) t[k] = (WlInterface*)types[k];
-        m->Types = t;
+        m->Name = Utf8(name);
+        m->Signature = Utf8(signature);
+        var t = s_arena.Push<nint>(Math.Max(types.Length, 1));
+        types.CopyTo(t);
+        m->Types = (WlInterface**)Pointer(t);
     }
 
     /// <summary>
