@@ -465,22 +465,17 @@ if (sets.Count > 0)
             }
 
             /// <summary>Its functions, for library code that knows a field only by its wire name: the model's, a test port's.</summary>
-            public static readonly global::Bibui.Commands.ContextOps<Context> Ops = new() { Missing = MissingOf, Read = ReadFrom, Write = WriteTo };
+            public static readonly global::Bibui.Commands.ContextOps<Context> Ops = new() { Lacks = LacksOf, Read = ReadFrom, Write = WriteTo };
 
-            static global::Bibui.Commands.ArgInfo? MissingOf(in Context c, global::Bibui.Commands.OpInfo op)
+            static bool LacksOf(in Context c, string field) => field switch
             {
-                foreach (var f in op.Context)
-                    if (f.Name switch
-                    {
         """);
     foreach (var f in contextFields)
-        code.AppendLine(f.Node ? $"                \"{f.Wire}\" => c.{f.Field}.IsNone,"
-                               : $"                \"{f.Wire}\" => global::System.Collections.Generic.EqualityComparer<{f.Type}>.Default.Equals(c.{f.Field}, default!),");
+        code.AppendLine(f.Node ? $"        \"{f.Wire}\" => c.{f.Field}.IsNone,"
+                               : $"        \"{f.Wire}\" => global::System.Collections.Generic.EqualityComparer<{f.Type}>.Default.Equals(c.{f.Field}, default!),");
     code.AppendLine("""
-                        _ => false,
-                    }) return f;
-                return null;
-            }
+                _ => false,
+            };
 
             static string? ReadFrom(global::Bibui.Commands.OpInfo op, global::System.Text.Json.JsonElement request, global::Bibui.Commands.ModelStore tree, ref Context c)
             {

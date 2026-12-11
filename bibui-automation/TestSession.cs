@@ -124,7 +124,8 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
 
     // A command's context, from beside its arguments: the fields its entry declares (OpInfo.Context), read
     // against the model's tree, and the request without them, for its JSON, which takes only arguments.
-    // Why not, or null: a field that does not read, or one it declares that the client left out.
+    // Why not, or null: a field that does not read, or a node it reads that the client left out (no one can be
+    // asked for one); a value left out is the model's to ask for (Model.Held), as for a command a person pressed.
     private string? ReadContext(ReadOnlySpan<byte> request, out ReadOnlySpan<byte> json, out TCtx ctx)
     {
         json = request;
@@ -139,7 +140,9 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
         if (_model?.Context is { } context)
         {
             if (context.Read(op, root, _model.Tree, ref ctx) is { } why) return $"{op.Wire}: {why}";
-            if (context.Missing(ctx, op) is { } missing) return $"{op.Wire} reads {missing.Name} from the context: send it beside its arguments (\"{missing.Name}\": \"#4\").";
+            foreach (var field in op.Context)
+                if (Model<TCtx>.IsNode(field) && context.Lacks(ctx, field.Name))
+                    return $"{op.Wire} reads {field.Name} from the context: send it beside its arguments (\"{field.Name}\": \"#4\").";
         }
         _stripped.ResetWrittenCount();
         using (var w = new Utf8JsonWriter(_stripped))

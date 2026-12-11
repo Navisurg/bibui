@@ -168,6 +168,12 @@ public readonly record struct LogEntry<TCtx>(long Gen, long CauseGen, Cmd Cmd, T
 /// ui.Run();                                // applied in that context, and published if it changed the tree
 /// </code>
 /// </summary>
+/// <summary>
+/// A command pushed in a context that lacks a value it reads (Model.Push): what is queued in its place, for the app to
+/// ask for what it lacks (a query). Answered, the app pushes <paramref name="Held"/> again in its context filled in.
+/// </summary>
+public sealed record Query<TCtx>(Cmd Held, TCtx Ctx) : Cmd where TCtx : struct;
+
 public sealed class Model<TCtx> where TCtx : struct
 {
     /// <summary>The tree, and through it the tables: read by anyone on the owner thread; written only by the apply, inside <see cref="Run"/>.</summary>
@@ -188,10 +194,13 @@ public sealed class Model<TCtx> where TCtx : struct
     public readonly ContextOps<TCtx>? Context;
 
     /// <summary>
-    /// Whether a command is offered where code is now: none of the context it declares is missing from
-    /// the top (<see cref="ContextOps{TCtx}.Missing"/>). Made once, so a row asking every frame makes no garbage.
+    /// Whether a command is offered where code is now: the top holds every node it reads, so what it lacks, if
+    /// anything, can be asked for (a value: <see cref="Query{TCtx}"/>). Made once, so a row asking every frame makes no garbage.
     /// </summary>
     public readonly Func<OpInfo, bool> Offers;
+
+    /// <summary>A command's entry (cmdgen's ops' Of): what it reads from the context; null for one the app has none for.</summary>
+    public readonly Func<Cmd, OpInfo?>? OpOf;
 
     private readonly Apply<TCtx> _apply;
     private EvalContext? _writing;    // node.set's: the model alone, over Tree (ModelEval.WriteContext); made the first time one runs
@@ -205,15 +214,26 @@ public sealed class Model<TCtx> where TCtx : struct
     /// A model whose log keeps the last <paramref name="logLength"/> generations. <paramref name="wake"/>
     /// is called on every push. It starts from <paramref name="tree"/> (cmdgen's NodeKinds.NewTree: the
     /// root and the view rules the schema declares), or an empty one. <paramref name="context"/> is the
-    /// app's context functions (cmdgen's Context.Ops).
+    /// app's context functions (cmdgen's Context.Ops); <paramref name="opOf"/>, a command's entry (cmdgen's ops'
+    /// Of): with both, a command pushed lacking a value of its context is queued as a <see cref="Query{TCtx}"/>.
     /// </summary>
-    public Model(Apply<TCtx> apply, Action? wake = null, int logLength = 256, ModelStore? tree = null, ContextOps<TCtx>? context = null)
+    public Model(Apply<TCtx> apply, Action? wake = null, int logLength = 256, ModelStore? tree = null, ContextOps<TCtx>? context = null,
+        Func<Cmd, OpInfo?>? opOf = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(logLength, 1);
-        (_apply, _wake, _log, Context) = (apply, wake, new LogEntry<TCtx>[logLength], context);
+        (_apply, _wake, _log, Context, OpOf) = (apply, wake, new LogEntry<TCtx>[logLength], context, opOf);
         Tree = tree ?? Nodes.NewTree(gen: 1);
-        Offers = op => Context?.Missing(_stack[_top], op) is null;
+        Offers = op =>
+        {
+            if (Context is not { } ops) return true;
+            foreach (var field in op.Context)
+                if (IsNode(field) && ops.Lacks(_stack[_top], field.Name)) return false;
+            return true;
+        };
     }
+
+    /// <summary>Whether a context field is a node: given where code is (a press, the wire), never asked for.</summary>
+    public static bool IsNode(ArgInfo field) => field.Kind is not null || field.Type == "NodeId";
 
     /// <summary>Commands are pushed and not yet run: what a test port waits for before it answers.</summary>
     public bool HasPending => _pending.Count > 0;
@@ -251,11 +271,31 @@ public sealed class Model<TCtx> where TCtx : struct
     /// <summary>Queues <paramref name="cmd"/> for the next <see cref="Run"/> in the context on top, and wakes the loop for it.</summary>
     public void Push(Cmd cmd) => Push(cmd, _stack[_top]);
 
-    /// <summary>Queues <paramref name="cmd"/> for the next <see cref="Run"/> in <paramref name="ctx"/> (a client's, read from the wire; a follow-up's, changed), and wakes the loop for it.</summary>
+    /// <summary>
+    /// Queues <paramref name="cmd"/> for the next <see cref="Run"/> in <paramref name="ctx"/> (a client's, read from the
+    /// wire; a follow-up's, changed), and wakes the loop for it. One that lacks a value it reads from the context, and
+    /// no node, is queued as a <see cref="Query{TCtx}"/> holding it: the one way every command, a person's, an agent's
+    /// or a follow-up's, comes to be asked for what it lacks. One lacking a node is queued as it is (nothing can ask
+    /// for a node; its apply finds none).
+    /// </summary>
     public void Push(Cmd cmd, in TCtx ctx)
     {
+        if (Context is { } ops && OpOf?.Invoke(cmd) is { } op && LacksOnlyValues(ops, ctx, op)) cmd = new Query<TCtx>(cmd, ctx);
         _pending.Add((cmd, ctx, 0));
         _wake?.Invoke();
+    }
+
+    // Whether ctx lacks a value op reads, and no node.
+    static bool LacksOnlyValues(ContextOps<TCtx> ops, in TCtx ctx, OpInfo op)
+    {
+        bool lacks = false;
+        foreach (var field in op.Context)
+        {
+            if (!ops.Lacks(ctx, field.Name)) continue;
+            if (IsNode(field)) return false;
+            lacks = true;
+        }
+        return lacks;
     }
 
     /// <summary>Queues the built-in node.set: <paramref name="node"/>'s field <paramref name="key"/> set to <paramref name="value"/> (a literal, Exprs.Lit, from a drawer; any expression over the model).</summary>

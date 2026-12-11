@@ -25,8 +25,8 @@ public enum Role : byte
     To,
 }
 
-/// <summary>The first field <paramref name="op"/> declares that <paramref name="ctx"/> holds none of (<see cref="OpInfo.Context"/>), or null when it holds them all.</summary>
-public delegate ArgInfo? MissingContext<TCtx>(in TCtx ctx, OpInfo op) where TCtx : struct;
+/// <summary>Whether <paramref name="ctx"/> lacks the field named <paramref name="field"/> (its wire name): nothing set there.</summary>
+public delegate bool LacksContext<TCtx>(in TCtx ctx, string field) where TCtx : struct;
 
 /// <summary>
 /// The fields <paramref name="op"/> declares, read from a request into <paramref name="ctx"/> by their names,
@@ -45,7 +45,15 @@ public delegate void WriteContext<TCtx>(Utf8JsonWriter json, OpInfo op, in TCtx 
 /// </summary>
 public sealed class ContextOps<TCtx> where TCtx : struct
 {
-    public required MissingContext<TCtx> Missing;
+    public required LacksContext<TCtx> Lacks;
     public required ReadContext<TCtx> Read;
     public required WriteContext<TCtx> Write;
+
+    /// <summary>The first field <paramref name="op"/> declares that <paramref name="ctx"/> lacks (<see cref="OpInfo.Context"/>, <see cref="Lacks"/>), or null when it holds them all.</summary>
+    public ArgInfo? Missing(in TCtx ctx, OpInfo op)
+    {
+        foreach (var field in op.Context)
+            if (Lacks(ctx, field.Name)) return field;
+        return null;
+    }
 }

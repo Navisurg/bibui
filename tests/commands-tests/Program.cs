@@ -424,10 +424,23 @@ Run("Context: a field holds any type, not only a node: a key, named by its type 
 {
     var t = ShelfKinds.NewTree();
     var seen = new List<int>();
-    var model = new Model<Context>((_, _, in ctx, _) => seen.Add(ctx.Shelf.Id), tree: t, context: Context.Ops);
+    var queried = new List<Query<Context>>();
+    var model = new Model<Context>((_, cmd, in ctx, _) =>
+        {
+            if (cmd is Query<Context> q) queried.Add(q);
+            else seen.Add(ctx.Shelf.Id);
+        }, tree: t, context: Context.Ops, opOf: c => c is TestCmd tc ? TestCmdOps.Of(tc) : null);
     var pick = TestCmdOps.Of(new TestCmd.Shelf_Pick());
     Eq("shelf:ShelfKey", string.Join(",", pick.Context.Select(f => $"{f.Name}:{f.Type}")), "what it declares, by wire name and type");
-    Eq(false, model.Offers(pick), "no shelf (the zero key): not offered");
+    Eq(true, model.Offers(pick), "no shelf (the zero key): offered all the same, as a value can be asked for");
+    model.Push(new TestCmd.Shelf_Pick());
+    model.Run();
+    Eq("0,1", $"{seen.Count},{queried.Count}", "pushed without one: not run; its apply given a query instead");
+    Eq(true, queried[0].Held is TestCmd.Shelf_Pick && queried[0].Ctx.Shelf.Id == 0, "the query holds the command, and the context it was pushed in");
+    model.Push(queried[0].Held, queried[0].Ctx with { Shelf = new ShelfKey(5) });
+    model.Run();
+    Eq("5", string.Join(",", seen), "pushed again filled in: run, as any command");
+    seen.Clear();
     using (model.ContextScope(model.GetCtx() with { Shelf = new ShelfKey(3) }))
     {
         Eq(true, model.Offers(pick), "a shelf: offered");
