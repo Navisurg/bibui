@@ -3,10 +3,9 @@ using Bibui.Core.Draw;
 using Bibui.Gl;
 
 /// <summary>
-/// The GL renderer's layers and blur (#144), drawn with no
-/// window on the Wayland platform's surfaceless EGL (llvmpipe), as the rest of
-/// its pixel tests are; run by <c>gl-pixel-tests --checks</c> (moved here from
-/// the runtime tests, #161, #165): blur against the Gaussian at
+/// The GL renderer's layers and blur (#144), drawn with no window on the
+/// Wayland platform's surfaceless EGL (llvmpipe), as the rest of its pixel
+/// tests are: blur against the Gaussian at
 /// edges and at fractional sigmas, each blend mode against its formula, colour
 /// matrices, nested layers, all in sRGB values (#164: linear light for text
 /// only); a scrim through every kind of layer as Skia draws it; and the pooled

@@ -6,8 +6,7 @@ using Bibui.Gl;
 /// What the GL renderer's pixel tests share (#164): the context and framebuffer
 /// with no window (<see cref="GlHarness"/>, opened or reported missing), a
 /// cleared list and a rect, reading coverage back, the Gaussian's CDF, and
-/// <see cref="Check"/>. Compiled into the runtime tests and into
-/// tests/gl-pixel-tests, as GlHarness.cs is: shared, not copied.
+/// <see cref="Check"/>.
 /// </summary>
 static partial class GlRendererTests
 {
