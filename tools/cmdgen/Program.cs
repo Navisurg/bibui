@@ -465,7 +465,7 @@ if (sets.Count > 0)
             }
 
             /// <summary>Its functions, for library code that knows a field only by its wire name: the model's, a test port's.</summary>
-            public static readonly global::Bibui.Commands.ContextOps<Context> Ops = new() { Lacks = LacksOf, Read = ReadFrom, Write = WriteTo };
+            public static readonly global::Bibui.Commands.ContextOps<Context> Ops = new() { Lacks = LacksOf, Read = ReadFrom, Write = WriteTo, Fill = FillOf };
 
             static bool LacksOf(in Context c, string field) => field switch
             {
@@ -533,6 +533,42 @@ if (sets.Count > 0)
             {
                 id = default;
                 return v.ValueKind == global::System.Text.Json.JsonValueKind.String && global::Bibui.Commands.NodeId.TryParse(v.GetString(), out id);
+            }
+        }
+        """);
+    // Fill: a value field set from a value of its type, read as a person or an agent gives one (a query); a node, or a
+    // type cmdgen does not know (a layer's key), has no case: never filled here.
+    code.AppendLine("""
+        public readonly partial record struct Context
+        {
+            static bool FillOf(ref Context c, string field, in global::Bibui.Commands.Value v)
+            {
+                switch (field)
+                {
+        """);
+    const string Ek = "global::Bibui.Commands.EvalKind";
+    foreach (var f in contextFields)
+    {
+        if (f.Node) continue;
+        var t = f.Type.TrimEnd('?');
+        string? enumFull = Enums.ByName.TryGetValue(LastName(t), out var ef) ? ef : Enums.Plain.TryGetValue(LastName(t), out var pf) ? pf : null;
+        string? set = t switch
+        {
+            "string" => $"if (v.Kind != {Ek}.Text) return false; c = c with {{ {f.Field} = v.AsText }}; return true;",
+            "int" or "long" or "short" or "byte" or "uint" or "ulong" or "ushort" or "sbyte"
+                => $"if (v.Kind != {Ek}.Int) return false; c = c with {{ {f.Field} = ({t})v.AsInt }}; return true;",
+            "double" or "float"
+                => $"if (v.Kind is not ({Ek}.Real or {Ek}.Int)) return false; c = c with {{ {f.Field} = ({t})(v.Kind == {Ek}.Int ? v.AsInt : v.AsReal) }}; return true;",
+            "bool" => $"if (v.Kind != {Ek}.Bool) return false; c = c with {{ {f.Field} = v.AsBool }}; return true;",
+            _ when enumFull is not null
+                => $"{{ if (v.Kind == {Ek}.Int) {{ c = c with {{ {f.Field} = ({enumFull})v.AsInt }}; return true; }} if (v.Kind == {Ek}.Text && global::System.Enum.TryParse<{enumFull}>(v.AsText, out var named)) {{ c = c with {{ {f.Field} = named }}; return true; }} return false; }}",
+            _ => null,
+        };
+        if (set is not null) code.AppendLine($"                case \"{f.Wire}\": {set}");
+    }
+    code.AppendLine("""
+                    default: return false;
+                }
             }
         }
         """);

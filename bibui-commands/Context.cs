@@ -29,6 +29,13 @@ public enum Role : byte
 public delegate bool LacksContext<TCtx>(in TCtx ctx, string field) where TCtx : struct;
 
 /// <summary>
+/// Sets <paramref name="ctx"/>'s field named <paramref name="field"/> (its wire name) to <paramref name="value"/>, when
+/// it is a value of the field's type (a text for a string, a number for a number, an enum's name or number): false,
+/// and ctx as it was, else, and for a node (nothing asks for one) or a type it does not know.
+/// </summary>
+public delegate bool FillContext<TCtx>(ref TCtx ctx, string field, in Value value) where TCtx : struct;
+
+/// <summary>
 /// The fields <paramref name="op"/> declares, read from a request into <paramref name="ctx"/> by their names,
 /// beside the command's arguments: a node as its handle (<c>"panel": "#7"</c>), any other value as its JSON
 /// (<c>"case": {"Id": "case-123"}</c>); one left out stays as it was. Null, or why one does not read: not
@@ -48,6 +55,7 @@ public sealed class ContextOps<TCtx> where TCtx : struct
     public required LacksContext<TCtx> Lacks;
     public required ReadContext<TCtx> Read;
     public required WriteContext<TCtx> Write;
+    public required FillContext<TCtx> Fill;
 
     /// <summary>The first field <paramref name="op"/> declares that <paramref name="ctx"/> lacks (<see cref="OpInfo.Context"/>, <see cref="Lacks"/>), or null when it holds them all.</summary>
     public ArgInfo? Missing(in TCtx ctx, OpInfo op)

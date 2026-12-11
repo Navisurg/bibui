@@ -109,7 +109,7 @@ static void Count(ModelStore t, Cmd cmd, in Context ctx, Pushes<Context> m)
         case TestCmd.Counter_IncrementBy(var amount): Counts(t).SetRow(root, new(n + amount)); break;
         case TestCmd.Counter_Set(var value): Counts(t).SetRow(root, new(value)); break;
         case TestCmd.Counter_Reset: m.Cmds.CounterSet(0); break;
-        case TestCmd.Counter_Peek or TestCmd.Counter_Point or TestCmd.Item_Mark or TestCmd.Item_Swap or TestCmd.Shelf_Pick: break;
+        case TestCmd.Counter_Peek or TestCmd.Counter_Point or TestCmd.Item_Mark or TestCmd.Item_Swap or TestCmd.Shelf_Pick or TestCmd.Shelf_Label: break;
     }
 }
 
@@ -420,6 +420,21 @@ Run("Context: a command is offered only where the context holds what it declares
     Eq(true, model.Offers(TestCmdOps.Of(new TestCmd.Counter_Reset())), "one that reads nothing: offered anywhere");
 });
 
+Run("Context: a field of the app's own is filled from a value of its type; a node, or another type, never", () =>
+{
+    var c = new Context();
+    Eq(true, Context.Ops.Fill(ref c, "label", Value.Of("top")) && c.Label == "top", "a text: set");
+    Eq(true, Context.Ops.Fill(ref c, "height", Value.Of(3)) && c.Height == 3, "a number: set");
+    Eq(false, Context.Ops.Fill(ref c, "label", Value.Of(4)), "a number for a text: not set");
+    Eq("top", c.Label, "and the field as it was");
+    Eq(false, Context.Ops.Fill(ref c, "shelf", Value.Of(1)), "a layer's key: a type it does not fill");
+    Eq(false, Context.Ops.Fill(ref c, "item", Value.Of(1)), "a node: never");
+    Eq(false, Context.Ops.Fill(ref c, "nothing", Value.Of("x")), "no such field: nothing");
+    var label = TestCmdOps.Of(new TestCmd.Shelf_Label());
+    Eq("label,height", string.Join(",", label.Context.Select(f => f.Name)), "read by a command: on the wire by its name");
+    Eq(null, Context.Ops.Missing(c, label)?.Name, "filled: nothing missing");
+});
+
 Run("Context: a field holds any type, not only a node: a key, named by its type (ShelfKey: Shelf), its JSON on the wire", () =>
 {
     var t = ShelfKinds.NewTree();
@@ -725,7 +740,7 @@ Run("cmdgen: the table holds each command's wire name, label, description, contr
     Eq(reset, TestCmdOps.ByLabel("Reset"), "by label");
     Eq(reset, TestCmdOps.ByType(typeof(TestCmd.Counter_Reset)), "by type");
     Eq(null, TestCmdOps.ByWire("counter.nope"), "an unknown wire name");
-    Eq(9, TestCmdOps.All.Length, "every command");
+    Eq(10, TestCmdOps.All.Length, "every command");
 });
 
 Run("CmdJson: one JSON for Cmd, the app's commands and the library's by their $cmd names; an app's with a built-in's name refused at startup", () =>
@@ -1292,6 +1307,11 @@ public abstract partial record TestCmd
     [Description("Picks the shelf the context is about: a key of a layer's, not a node.")]
     [Context.DependsOn<ShelfKey>]
     public sealed record Shelf_Pick : TestCmd;
+
+    [Description("Labels a shelf: the context's label, a text of the app's own context.")]
+    [Context.DependsOn(nameof(Context.Label))]
+    [Context.DependsOn(nameof(Context.Height))]
+    public sealed record Shelf_Label : TestCmd;
 }
 
 [JsonSerializable(typeof(TestCmd))]
@@ -1348,6 +1368,15 @@ public readonly record struct CountRow(long N);
 
 // A layer's own key, as the context test picks one: a shelf's.
 public readonly record struct ShelfKey(int Id);
+
+// The context's fields of the tests' own, named by the commands that read them.
+#pragma warning disable CS0282   // its fields in two parts, in no set order: nothing depends on its layout
+public readonly partial record struct Context
+{
+    public string Label { get; init; }
+    public long Height { get; init; }
+}
+#pragma warning restore CS0282
 
 // Kinds for the tests of a plain tree: a tree needs no schema, so any index will do; each named for Kids.
 static class K
