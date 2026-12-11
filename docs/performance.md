@@ -33,8 +33,7 @@ compositor; Silk is not paced, which makes the same work measure faster there.
 
 - **GL**: `Bibui.App.Wayland`, the GL renderer on OpenGL ES 3.0, sRGB.
 - **managed**: the managed rasterizer on the same window, its frame uploaded
-  and blitted through EGL: what `Bibui.App.Wayland` was before
-  (`bibui-bench run --host wayland-managed`).
+  and blitted through EGL: what `Bibui.App.Wayland` was before.
 - **Skia**: `Bibui.App.SilkSkiaGl`, Skia on Silk's GL context.
 
 | Scene | CPU p50: GL | managed | Skia | renderer: GL | managed | Skia | GPU p50: GL | managed | Skia |
@@ -71,8 +70,8 @@ compositor; Silk is not paced, which makes the same work measure faster there.
 - **Spread**: the GL stack's CPU medians spread up to 51% between runs on the
   paced host (Styled; LongLine 48%), the managed stack's and Skia's 0–5%.
 
-The gallery (`bibui-bench gallery`, 78 pages at 2560×1600) on the GL renderer
-against Skia GL: SSIM mean 0.9994, median 0.9998, minimum 0.9913, no page
+The gallery's 78 pages at 2560×1600, read back from the window, on the GL
+renderer against Skia GL: SSIM mean 0.9994, median 0.9998, minimum 0.9913, no page
 under 0.98. The lowest were the open dialog and drawer, whose translucent
 scrims darkened the page less in linear light; scrims are composited in sRGB
 values now (#164), as Skia does.
@@ -150,9 +149,8 @@ dotnet run -c Release --project tests/bibui-bench -- run --unpaced --host waylan
   the GPU's and is kept apart (`wait`), not counted as CPU.
 - **The same scenes for every renderer, at the same size:** `--host wayland`
   is the GL renderer, `--host silk` is Skia on GL (`SkiaGlRenderer`, on the
-  same surfaceless context: Skia runs on OpenGL ES 3.0 there), and
-  `--host wayland-managed` the managed rasterizer, its frame uploaded as a
-  window's would be. Skia and the GL renderer are measured on one context, one
+  same surfaceless context: Skia runs on OpenGL ES 3.0 there). Skia and the
+  GL renderer are measured on one context, one
   GPU and one framebuffer, with no window system in either.
 - **What it reports**, a line a scene, then every measure as `run` prints
   them, and `OUT/<host>-unpaced.csv` for `bibui-bench compare`:
@@ -169,8 +167,7 @@ dotnet run -c Release --project tests/bibui-bench -- run --unpaced --host waylan
   windowed run takes between frames are not taken, as they would idle the
   GPU between frames.
 
-**In a window** (`bibui-bench run --host …` without `--unpaced`, and
-`gallery` and `quality`), the window floats on Hyprland workspace 11, kept for
+**In a window** (`bibui-bench run --host …` without `--unpaced`), the window floats on Hyprland workspace 11, kept for
 test windows, never on a workspace a monitor shows for the user, workspace 1
 or the special workspace. A paced Wayland window draws only while its
 workspace is shown, so show workspace 11 to look at one. Its timing depends on

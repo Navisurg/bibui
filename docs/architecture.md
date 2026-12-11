@@ -383,9 +383,8 @@ Together with the platform, this can render either on the CPU or OpenGL
   **Obsolete** (#164): `ManagedRenderer` is marked `[Obsolete]`, and the GL
   renderer (`Bibui.Gl`'s `GlRenderer`) replaces it. It draws each frame
   whole, with no damage tracking, until it is removed; code in this repository
-  that still names it (the managed app packages, the benchmark's
-  `wayland-managed` host, tests, samples) suppresses the warning where it does,
-  with a comment why.
+  that still names it (the managed app packages, tests, samples) suppresses
+  the warning where it does, with a comment why.
 - [bibui-gl](../bibui-gl), the GL layer, draws with OpenGL ES 3.0 itself
 (`GlRenderer`), through one broad instanced shader, its text from its own
 atlas of the text layer's glyph nodes, its paths by stencil-then-cover into

@@ -6,7 +6,7 @@ namespace BibuiBench;
 /// The GL calls the runner makes itself, on the window's context (or the
 /// unpaced mode's surfaceless one), through its loader
 /// (<see cref="GlTarget.GetProcAddress"/>): timer queries for the GPU's time
-/// per frame, reading the framebuffer back, and the unpaced mode's offscreen
+/// per frame, and the unpaced mode's offscreen
 /// framebuffer and the name of the GPU it runs on. Written from
 /// <c>GL/glcorearb.h</c>; the queries are GL 3.3 core (ARB_timer_query) on the
 /// desktop contexts, and <c>EXT_disjoint_timer_query</c> on OpenGL ES 3.0
@@ -23,7 +23,6 @@ namespace BibuiBench;
 internal unsafe struct BenchGl : IDisposable
 {
     private const uint GL_TIME_ELAPSED = 0x88BF, GL_QUERY_RESULT = 0x8866;
-    private const uint GL_READ_FRAMEBUFFER = 0x8CA8, GL_RGBA = 0x1908, GL_UNSIGNED_BYTE = 0x1401, GL_PACK_ALIGNMENT = 0x0D05;
     private const uint GL_FRAMEBUFFER = 0x8D40, GL_RENDERBUFFER = 0x8D41, GL_COLOR_ATTACHMENT0 = 0x8CE0, GL_FRAMEBUFFER_COMPLETE = 0x8CD5, GL_RENDERER = 0x1F01;
     public const int Ring = 4;
 
@@ -32,9 +31,7 @@ internal unsafe struct BenchGl : IDisposable
     private delegate* unmanaged<uint, uint, void> _beginQuery;        // glBeginQuery(GLenum target, GLuint id)
     private delegate* unmanaged<uint, void> _endQuery;                // glEndQuery(GLenum target)
     private delegate* unmanaged<uint, uint, ulong*, void> _queryU64;  // glGetQueryObjectui64v(GLuint id, GLenum pname, GLuint64 *params)
-    private delegate* unmanaged<int, int, int, int, uint, uint, void*, void> _readPixels; // glReadPixels(x, y, w, h, format, type, pixels)
     private delegate* unmanaged<uint, uint, void> _bindFramebuffer;   // glBindFramebuffer(GLenum target, GLuint framebuffer)
-    private delegate* unmanaged<uint, int, void> _pixelStorei;        // glPixelStorei(GLenum pname, GLint param)
     private delegate* unmanaged<uint, byte*> _getString;              // glGetString(GLenum name)
     private delegate* unmanaged<int, uint*, void> _genFramebuffers;   // glGenFramebuffers(GLsizei n, GLuint *framebuffers)
     private delegate* unmanaged<int, uint*, void> _deleteFramebuffers; // glDeleteFramebuffers(GLsizei n, const GLuint *framebuffers)
@@ -66,9 +63,7 @@ internal unsafe struct BenchGl : IDisposable
             fixed (byte* n = "glGetQueryObjectui64vEXT\0"u8) gl._queryU64 = (delegate* unmanaged<uint, uint, ulong*, void>)load(n);
         else
             fixed (byte* n = "glGetQueryObjectui64v\0"u8) gl._queryU64 = (delegate* unmanaged<uint, uint, ulong*, void>)load(n);
-        fixed (byte* n = "glReadPixels\0"u8) gl._readPixels = (delegate* unmanaged<int, int, int, int, uint, uint, void*, void>)load(n);
         fixed (byte* n = "glBindFramebuffer\0"u8) gl._bindFramebuffer = (delegate* unmanaged<uint, uint, void>)load(n);
-        fixed (byte* n = "glPixelStorei\0"u8) gl._pixelStorei = (delegate* unmanaged<uint, int, void>)load(n);
         fixed (byte* n = "glGenFramebuffers\0"u8) gl._genFramebuffers = (delegate* unmanaged<int, uint*, void>)load(n);
         fixed (byte* n = "glDeleteFramebuffers\0"u8) gl._deleteFramebuffers = (delegate* unmanaged<int, uint*, void>)load(n);
         fixed (byte* n = "glGenRenderbuffers\0"u8) gl._genRenderbuffers = (delegate* unmanaged<int, uint*, void>)load(n);
@@ -115,30 +110,6 @@ internal unsafe struct BenchGl : IDisposable
         _queryU64(_queries[slot], GL_QUERY_RESULT, &result);
         _frameOf[slot] = -1;
         return (long)result;
-    }
-
-    /// <summary>
-    /// The default framebuffer's pixels, RGBA8, top row first, into
-    /// <paramref name="rgba"/> (width × height × 4): what the window shows once
-    /// swapped. Called after the frame is drawn and before the swap.
-    /// </summary>
-    public void ReadBack(GlTarget target, Span<byte> rgba)
-    {
-        if (_readPixels == null) return;
-        int w = target.Width, h = target.Height, row = w * 4;
-        _bindFramebuffer(GL_READ_FRAMEBUFFER, target.Framebuffer);
-        _pixelStorei(GL_PACK_ALIGNMENT, 4);
-        fixed (byte* p = rgba) _readPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, p);
-        // GL's rows go bottom up.
-        var tmp = new byte[row];
-        for (int y = 0; y < h / 2; y++)
-        {
-            var a = rgba.Slice(y * row, row);
-            var b = rgba.Slice((h - 1 - y) * row, row);
-            a.CopyTo(tmp);
-            b.CopyTo(a);
-            tmp.CopyTo(b);
-        }
     }
 
     /// <summary>

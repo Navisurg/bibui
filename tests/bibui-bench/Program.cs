@@ -1,28 +1,21 @@
 // bibui-bench: bibui's own benchmark runner (#144). Text scenes timed frame
-// by frame, unpaced and offscreen for numbers, or in a real window to look at;
-// the component gallery's pages read back from the window; #112's quality
-// measures. No benchmark library.
+// by frame, unpaced and offscreen for numbers, or in a real window to look at.
+// No benchmark library.
 //
-//   bibui-bench run --unpaced --host wayland|silk|wayland-managed [--scene a,b] [--seconds S] [--warmup N] [--mb N] [--out DIR]
+//   bibui-bench run --unpaced --host wayland|silk [--scene a,b] [--seconds S] [--warmup N] [--mb N] [--out DIR]
 //       The numbers (#164): no window, no swap, no compositor. Each scene is drawn
 //       into an offscreen 2560x1600 framebuffer (1280x800 logical at scale 2) on a
 //       surfaceless EGL context on the machine's GPU, frame after frame for S
 //       seconds (default 10), so the GPU stays clocked up. Reports frames drawn,
 //       CPU and GPU time per frame (p50, p95), allocation per frame and, for
 //       Throughput, the text drawn in MB/s; writes OUT/<host>-unpaced.csv.
-//       Hosts name the renderer here: wayland is the GL renderer, silk is Skia
-//       on GL, wayland-managed the managed rasterizer (its frame uploaded).
-//   bibui-bench run --host wayland|silk|wayland-managed|silkgl [--scene a,b] [--frames N] [--warmup N] [--mb N] [--out DIR]
+//       Hosts name the renderer here: wayland is the GL renderer, silk is Skia on GL.
+//   bibui-bench run --host wayland|silk|silkgl [--scene a,b] [--frames N] [--warmup N] [--mb N] [--out DIR]
 //       In a window, paced by the compositor: for looking at, not for numbers.
 //   bibui-bench compare BASE.csv NEW.csv
-//   bibui-bench gallery --host wayland|silk|wayland-managed --out DIR   every gallery page, read back from the window
-//   bibui-bench diff DIR_A DIR_B [--threshold 0.98]          SSIM per page between two gallery runs
-//   bibui-bench quality --host wayland|silk|wayland-managed --out DIR  #112's pairs and stems, dark and light
 //
 // Hosts: wayland is Bibui.App.Wayland (the GL renderer); silk is Bibui.App.SilkSkiaGl;
-// wayland-managed is the managed rasterizer on the Wayland window, what Bibui.App.Wayland
-// was before the GL renderer; silkgl is the GL renderer on Silk's GL 3.3 context.
-//   bibui-bench policy --out DIR                             the same, for text policies drawn on the CPU
+// silkgl is the GL renderer on Silk's GL 3.3 context.
 //
 // A window floats at --width x --height logical px (default 1280x800) on
 // Hyprland workspace 11, kept for test windows; a Wayland window draws only
@@ -38,11 +31,7 @@ switch (opt.Command)
 {
     case "run": return opt.Unpaced ? RunUnpaced(opt) : Run(opt);
     case "compare": return Report.Compare(opt.Positional[0], opt.Positional[1]);
-    case "gallery": return Tools.Gallery(opt);
-    case "diff": return Tools.Diff(opt.Positional[0], opt.Positional[1], opt.Threshold);
-    case "quality": return Tools.Quality(opt);
-    case "policy": return Policy.Write(opt.Out);
-    default: Console.Error.WriteLine("usage: bibui-bench run|compare|gallery|diff|quality|policy (see Program.cs)"); return 2;
+    default: Console.Error.WriteLine("usage: bibui-bench run|compare (see Program.cs)"); return 2;
 }
 
 static int Run(Options opt)
@@ -71,7 +60,7 @@ static int Run(Options opt)
 
 // One scene: warm-up frames, then the measured ones. The measured loop reads
 // timestamps and counters into the arrays Measures made, and allocates nothing
-// itself; what it measures (build, draw, present) may.
+// itself; what it measures (build, draw, swap) may.
 static bool Measure(Host host, SceneKind scene, BenchData data, int warmup, Measures m)
 {
     var r = host.Runtime;
@@ -99,7 +88,6 @@ static bool Measure(Host host, SceneKind scene, BenchData data, int warmup, Meas
         long done = host.GlCalls.Begin(i + warmup, out long gpuNs);
         host.Draw();
         long t3 = Stopwatch.GetTimestamp();
-        host.Present();
         host.GlCalls.End();
         long t4 = Stopwatch.GetTimestamp();
         host.Swap();
@@ -219,7 +207,6 @@ static long MeasureUnpaced(Host host, SceneKind scene, BenchData data, int warmu
         host.BeginDraw();
         host.Draw();
         long t3 = Stopwatch.GetTimestamp();
-        host.Present();
         host.GlCalls.End();
         long t4 = Stopwatch.GetTimestamp(), a4 = GC.GetAllocatedBytesForCurrentThread();
         if (done - warmup >= 0) m.Gpu[done - warmup] = gpuNs;
@@ -251,7 +238,6 @@ internal sealed class Options
     public bool Unpaced;            // run --unpaced: offscreen, no window, for a fixed time a scene
     public double Seconds = 10;     // --seconds: how long --unpaced measures each scene
     public string Out = "bench-out";
-    public double Threshold = 0.98;
 
     public static Options Parse(string[] args)
     {
@@ -264,7 +250,7 @@ internal sealed class Options
             string v = i + 1 < args.Length ? args[++i] : "";
             switch (a)
             {
-                case "--host": o.Host = v switch { "silk" => HostKind.SilkSkiaGl, "wayland-managed" => HostKind.WaylandManaged, "silkgl" => HostKind.SilkGl, _ => HostKind.Wayland }; break;
+                case "--host": o.Host = v switch { "silk" => HostKind.SilkSkiaGl, "silkgl" => HostKind.SilkGl, _ => HostKind.Wayland }; break;
                 case "--scene": o.Scenes = Array.ConvertAll(v.Split(','), s => Enum.Parse<SceneKind>(s, ignoreCase: true)); break;
                 case "--frames": o.Frames = int.Parse(v); break;
                 case "--warmup": o.Warmup = int.Parse(v); break;
@@ -273,7 +259,6 @@ internal sealed class Options
                 case "--height": o.Height = int.Parse(v); break;
                 case "--out": o.Out = v; break;
                 case "--seconds": o.Seconds = double.Parse(v, System.Globalization.CultureInfo.InvariantCulture); break;
-                case "--threshold": o.Threshold = double.Parse(v, System.Globalization.CultureInfo.InvariantCulture); break;
             }
         }
         return o;
