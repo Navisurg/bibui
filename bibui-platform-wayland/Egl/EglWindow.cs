@@ -4,11 +4,7 @@ using Bibui.Platform.Wayland.Protocol;
 
 namespace Bibui.Platform.Wayland;
 
-/// <summary>
-/// libwayland-egl: the <c>wl_egl_window</c> an EGL window surface is made on,
-/// at the size the next buffer is drawn at. Written here, beside
-/// libwayland-client's entry points: it is the Wayland-only part of EGL.
-/// </summary>
+/// <summary>libwayland-egl: the <c>wl_egl_window</c> an EGL window surface is made on.</summary>
 internal static partial class WaylandEglNative
 {
     public const string Library = "libwayland-egl.so.1";
@@ -19,31 +15,22 @@ internal static partial class WaylandEglNative
 }
 
 /// <summary>
-/// The window's EGL: an <see cref="EglContext"/> on the compositor's
-/// connection (this platform's EGL layer: the display, config and an OpenGL
-/// ES 3.0 context, the only kind it makes), and a window surface on a
-/// <c>wl_egl_window</c> on the window's <c>wl_surface</c>. What
-/// the window presents with: the driver owns the buffers and attaches and
-/// commits one at each swap.
+/// The window's EGL: an OpenGL ES 3.0 <see cref="EglContext"/> and a window
+/// surface on the window's <c>wl_surface</c>. The driver owns the buffers and
+/// attaches and commits one at each swap.
 ///
-/// <para><b>Who owns it.</b> The window's loop, on its thread, as one field:
-/// made by <see cref="Open"/> once the first configure has given the window a
-/// size, resized by <see cref="Resize"/> when the window's size or scale
-/// changes (the window's <c>ApplySize</c>, the one place it is sized), swapped
-/// by the window's present, and destroyed by <see cref="Destroy"/> before the
-/// surface it is on. The context is made current on the loop's thread by
-/// <see cref="Open"/>, and nothing unbinds it until <see cref="Destroy"/>.
-/// Nothing here has a listener or a callback. It keeps no size: the window
-/// derives it. The zero value is no EGL: every handle 0.</para>
+/// <para><b>Who owns it.</b> The window's loop, on its thread: opened after the
+/// first configure, resized only from <c>ApplySize</c>, destroyed before the
+/// surface. The context stays current until <see cref="Destroy"/>. It keeps no
+/// size. The zero value is no EGL.</para>
 ///
-/// <para><b>Pacing.</b> The swap interval is 0, so a swap never waits for the
-/// compositor: with 1, Mesa's swap blocks while the window is hidden, the
-/// compositor's pings go unanswered, and the window is marked not responding.
-/// The window paces itself on <c>wl_surface.frame</c>, as it always has.</para>
+/// <para><b>Pacing.</b> The swap interval is 0: with 1, Mesa's swap blocks
+/// while the window is hidden and the compositor marks it not responding. The
+/// window paces itself on <c>wl_surface.frame</c>.</para>
 /// </summary>
 internal struct EglWindow
 {
-    public EglContext Egl;  // the display on the window's wl_display, its config and its context
+    public EglContext Egl;  // on the window's wl_display
     public nint Surface;    // EGLSurface on Native
     public nint Native;     // wl_egl_window on the window's wl_surface
 
@@ -53,11 +40,8 @@ internal struct EglWindow
     // ── Opening ──────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// The window's EGL on <paramref name="surface"/>, an OpenGL ES 3.0
-    /// context, at <paramref name="width"/> × <paramref name="height"/>
-    /// physical px, current on this thread with a swap interval of 0. Throws at
-    /// this entry, saying what failed; what it made before the failure is
-    /// destroyed.
+    /// The window's EGL on <paramref name="surface"/>, current on this thread.
+    /// Throws saying what failed, having destroyed what it made.
     /// </summary>
     public static EglWindow Open(nint wlDisplay, WlSurface surface, int width, int height)
     {
@@ -80,23 +64,16 @@ internal struct EglWindow
 
     // ── Size and frames ──────────────────────────────────────────────────────
 
-    /// <summary>
-    /// The size of the driver's next buffer, in physical px: told when the
-    /// window's size or scale changes, before that frame is drawn. The driver
-    /// takes it with the next buffer it draws into; the same size again costs
-    /// nothing. Nothing without EGL.
-    /// </summary>
+    /// <summary>The size of the driver's next buffer, physical px, told before that frame is drawn.</summary>
     public static void Resize(in EglWindow egl, int width, int height)
     {
         if (egl.Native != 0) WaylandEglNative.wl_egl_window_resize(egl.Native, Math.Max(1, width), Math.Max(1, height), 0, 0);
     }
 
     /// <summary>
-    /// Shows what was drawn: the driver attaches its buffer, damages it whole and
-    /// commits the surface, with whatever else the window set on it this frame.
-    /// Returns <see cref="EglContext.Success"/>, or the EGL error of a failed
-    /// swap, which committed nothing: the window keeps it and its loop throws it
-    /// once (rule C6). Nothing, and success, without EGL.
+    /// Commits what was drawn, with whatever else the window set this frame.
+    /// Returns <see cref="EglContext.Success"/> or the failed swap's EGL error,
+    /// which the window's loop throws once (rule C6).
     /// </summary>
     public static int Swap(in EglWindow egl) => EglContext.Swap(egl.Egl, egl.Surface);
 
