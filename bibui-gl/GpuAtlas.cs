@@ -6,7 +6,7 @@ using Bibui.Text;
 namespace Bibui.Gl;
 
 /// <summary>
-/// The GPU renderer's glyph atlas (#144, section 7), on the CPU: one page of
+/// The GPU renderer's glyph atlas (#144), on the CPU: one page of
 /// <see cref="PageSide"/>² coverage texels cut into cells by
 /// <see cref="ShelfPacker"/>, the page's texels (its mirror: an arena of
 /// exactly the page, which uploads copy from), and an entry per glyph node
@@ -36,7 +36,7 @@ namespace Bibui.Gl;
 /// cell that could make room was drawn since the last
 /// <see cref="ShelfPacker.Advance"/>, <see cref="CellFor"/> returns false and
 /// the frame flushes, keeps the texels its uploads so far read, advances and
-/// asks again (design step 5). A glyph larger than a cell is not kept: the
+/// asks again. A glyph larger than a cell is not kept: the
 /// frame draws it from a texture of its own each time.</para>
 ///
 /// <para><b>Subpixel nodes</b> (a frame whose text asks for subpixel edges)
@@ -52,7 +52,7 @@ namespace Bibui.Gl;
 /// </summary>
 internal sealed class GpuAtlas
 {
-    /// <summary>The page's side, as the design sizes it: 2048 px holds every steady scene's glyphs many times over.</summary>
+    /// <summary>The page's side: 2048 px holds every steady scene's glyphs many times over.</summary>
     public const int PageSide = 2048;
 
     // The staging area's rows: the largest cell's, at three bytes a pixel.

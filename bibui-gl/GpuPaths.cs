@@ -8,7 +8,7 @@ using Bibui.Stdlib;
 namespace Bibui.Gl;
 
 /// <summary>
-/// One path, as the path pass takes it (#144, section 9): the path as the
+/// One path, as the path pass takes it (#144): the path as the
 /// draw list carries it, its fill rule, its stroke, the transform in force,
 /// and the device pixels drawn into. Nothing of the renderer.
 /// </summary>
@@ -58,7 +58,7 @@ internal struct GpuCover
 }
 
 /// <summary>
-/// The GPU renderer's path pass on the CPU (#144, section 9; #164): the cache
+/// The GPU renderer's path pass on the CPU (#144; #164): the cache
 /// of flattened paths and their coverage cells, and the build step that turns
 /// a path into GPU-frame data. All of path drawing in the build is
 /// <see cref="CellFrom"/>: a path in, a coverage cell out, and the uploads and

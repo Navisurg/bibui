@@ -3,7 +3,7 @@ using Bibui.Text;
 using Bibui.Text.FreeType;
 
 /// <summary>
-/// The text layer's strikes as nodes (#144, section 7): made when first asked
+/// The text layer's strikes as nodes (#144): made when first asked
 /// for, kept while used, freed after TextEngine.KeepStrikeFrames frames unused
 /// and made again with a new generation, on the same node; and the intrusive
 /// hash chains (stdlib's Hash) cluster shapes, wraps and strikes are found by.

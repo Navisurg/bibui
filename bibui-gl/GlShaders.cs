@@ -1,7 +1,7 @@
 namespace Bibui.Gl;
 
 /// <summary>
-/// The rect program's source (#144, section 5): one vertex shader and one
+/// The rect program's source (#144): one vertex shader and one
 /// fragment shader, a kind per instance. Compiled twice, the vertex stage
 /// reading the shape stream's 48-byte instances or, with
 /// <c>GLYPH_STREAM</c> defined, the glyph stream's 16-byte ones. The fragment
@@ -19,8 +19,8 @@ namespace Bibui.Gl;
 /// time from the context's limit), whose row 0 is "no clip" (a rect far past
 /// any target); a transform row of 0 is the identity, read by no fetch.</para>
 ///
-/// <para><b>Colour: linear light for text only</b> (#144's text policy, item
-/// 3; #164). Every colour enters as sRGB values, straight alpha, and is
+/// <para><b>Colour: linear light for text only</b> (#144's text policy;
+/// #164). Every colour enters as sRGB values, straight alpha, and is
 /// premultiplied here in sRGB values (instance colours in the vertex stage,
 /// texels after filtering); the output is premultiplied sRGB colour times
 /// coverage, blended ONE, ONE_MINUS_SRC_ALPHA into a framebuffer that stores
@@ -58,7 +58,7 @@ internal static class GlShaders
     public static string VersionFor(bool es) => es ? "#version 300 es\n" : "#version 330 core\n";
 
     /// <summary>
-    /// The blur program (#144, section 10): one pass of a separable Gaussian,
+    /// The blur program (#144): one pass of a separable Gaussian,
     /// drawn as one quad over a layer's extent, from another layer. Each texel
     /// drawn is the centre tap times its weight, plus pairs of taps either
     /// side along the pass's direction, each pair one linear fetch between two

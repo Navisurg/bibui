@@ -3,7 +3,7 @@ using static Bibui.Gl.GlFunctions;
 
 namespace Bibui.Gl;
 
-// The submit's part of layers and blur (#144, section 10): the blur program,
+// The submit's part of layers and blur (#144): the blur program,
 // made and deleted beside each other, and the commands that are not draws of
 // batches: a pass of the blur, a copy between targets, the blend state. What
 // they do is decided by the build (GpuFrameLayers.cs); this carries it out.

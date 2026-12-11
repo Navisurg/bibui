@@ -4,7 +4,7 @@ using Bibui.Text;
 namespace Bibui.Raster.Managed.Backend;
 
 /// <summary>
-/// The managed renderer's CPU atlas (#144, section 7): a page for each kind of
+/// The managed renderer's CPU atlas (#144): a page for each kind of
 /// glyph raster, cut into cells by <see cref="ShelfPacker"/>, and an entry per
 /// glyph node saying which cell holds its raster, made for which generation.
 ///
@@ -40,7 +40,7 @@ namespace Bibui.Raster.Managed.Backend;
 internal struct GlyphAtlas
 {
     // A page's side, as the design sizes it: 2048 px holds every steady
-    // scene's glyphs many times over (#144, section 7, "The atlas").
+    // scene's glyphs many times over (#144).
     internal const int PageSide = 2048;
 
     // The staging area's rows: the largest cell's, at three bytes a pixel.

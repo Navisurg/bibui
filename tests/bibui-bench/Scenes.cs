@@ -22,7 +22,7 @@ internal enum SceneKind
     /// <summary>A page of text at a size no frame before it used: every glyph is new.</summary>
     ColdAtlas,
     /// <summary>
-    /// Paths (#144, section 9): a grid of icons, as a toolbar or a list shows
+    /// Paths (#144): a grid of icons, as a toolbar or a list shows
     /// them, unchanged from frame to frame, and three spinners, whose arcs
     /// are new paths every frame.
     /// </summary>

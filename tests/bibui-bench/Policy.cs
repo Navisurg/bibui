@@ -16,7 +16,7 @@ namespace BibuiBench;
 /// and rendered by FreeType with the policy's flags, at its quarter-pixel phase,
 /// on a whole-pixel baseline, and blended as the policy blends. Measured as the
 /// window's pictures are (<see cref="Quality"/>). Variant D is the policy
-/// decided (#144, section 8); A is the text before it, blended through Skia's
+/// decided (#144); A is the text before it, blended through Skia's
 /// mask gamma (<see cref="MaskGamma"/>). I and J are the same lists drawn by
 /// the managed renderer, from the text layer's rasters: what bibui draws now,
 /// at scale 1 (light hinting), which should measure as D and G do.

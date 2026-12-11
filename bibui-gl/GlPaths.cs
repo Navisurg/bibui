@@ -6,7 +6,7 @@ namespace Bibui.Gl;
 
 /// <summary>
 /// The path pass's GL objects and the three commands it carries out for the
-/// submit (#144, section 9; #164): a path's vertices uploaded, the vertex
+/// submit (#144; #164): a path's vertices uploaded, the vertex
 /// buffer grown, and covers. What is covered where, and every cache, is the
 /// build's (<see cref="GpuPaths"/>); this file is only its GL.
 ///

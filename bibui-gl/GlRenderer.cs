@@ -9,7 +9,7 @@ namespace Bibui.Gl;
 /// <summary>
 /// Draws a <see cref="DrawList"/> with OpenGL ES 3.0 itself, into a window's
 /// GL framebuffer (<see cref="GlTarget"/>): one broad rect program for shapes,
-/// textures and glyphs, a few instanced draws a frame (#144, sections 3 to 7).
+/// textures and glyphs, a few instanced draws a frame (#144).
 ///
 /// <para><b>Two steps</b> (#164). The draw list becomes the frame's GPU work
 /// as data, a <see cref="GpuFrame"/>: instances, batches, the frame table,
@@ -19,8 +19,8 @@ namespace Bibui.Gl;
 /// and text from the text layer's glyph nodes through the atlas, is
 /// <see cref="GpuFrame"/>'s.</para>
 ///
-/// <para><b>Colour: linear light for text only</b> (#144, "Text policy",
-/// item 3; #164). The framebuffer stores sRGB values, and everything blends
+/// <para><b>Colour: linear light for text only</b> (#144;
+/// #164). The framebuffer stores sRGB values, and everything blends
 /// in them, as browsers and Skia blend: alpha, fades, gradients (interpolated
 /// in sRGB values) and opacity layers. Text alone gets linear-light
 /// blending, through a coverage correction from its colour in the text
@@ -31,7 +31,7 @@ namespace Bibui.Gl;
 /// loader: OpenGL ES 3.0 or desktop GL 3.3 core. GL is asked once which it is
 /// (<see cref="GlFunctions.Es"/>), and the shaders' version line follows.</para>
 ///
-/// <para><b>Who owns what</b> (section 12). Every GL object is the submit's,
+/// <para><b>Who owns what</b>. Every GL object is the submit's,
 /// made in one place and deleted in <see cref="Dispose"/>: the two rect
 /// programs and the blur program, three vertex arrays, two instance buffers
 /// (given the frame's instances whole each frame), two samplers, the frame

@@ -3,7 +3,7 @@ using Bibui.Core.Draw;
 using Bibui.Gl;
 
 /// <summary>
-/// The GL renderer's layers and blur (#144, sections 10 and 13), drawn with no
+/// The GL renderer's layers and blur (#144), drawn with no
 /// window on the Wayland platform's surfaceless EGL (llvmpipe), as the rest of
 /// its pixel tests are; run by <c>gl-pixel-tests --checks</c> (moved here from
 /// the runtime tests, #161, #165): blur against the Gaussian at
@@ -386,7 +386,7 @@ static partial class GlRendererTests
 
     static double[] SrcOver(double[] s, double[] d) => [s[0] + d[0] * (1 - s[3]), s[1] + d[1] * (1 - s[3]), s[2] + d[2] * (1 - s[3]), s[3] + d[3] * (1 - s[3])];
 
-    // A mode's formula on premultiplied colour, as section 10 and the draw list define it.
+    // A mode's formula on premultiplied colour, as the draw list defines it.
     static double[] Blended(BlendMode mode, double[] s, double[] d)
     {
         double sa = s[3], da = d[3];

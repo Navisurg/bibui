@@ -12,7 +12,7 @@ using Bibui.Text.FreeType.Native;
 using Surface = Bibui.Raster.Managed.Surface;
 
 /// <summary>
-/// The text policy (#144, section 8), as the text layer rasterises glyph nodes
+/// The text policy (#144), as the text layer rasterises glyph nodes
 /// and the managed renderer blends them: no horizontal hinting, light hinting
 /// below a device scale of 2 and none from 2, stems darkened by ⅛ px at 14 px
 /// and below tapering to none at 24 px, and blending in linear light. Checked
@@ -123,7 +123,7 @@ static class TextPolicyTests
 
         run("Text policy: the managed renderer draws a stem as heavy in linear light on a dark ground as on a light one", () =>
         {
-            // #144, section 13's case: the l's stem within 0.05 px between the two themes.
+            // #144's case: the l's stem within 0.05 px between the two themes.
             using var fonts = new Fonts();
             using var renderer = new ManagedRenderer();
             var face = TextLayer.FaceBuiltIn(fonts, 400);

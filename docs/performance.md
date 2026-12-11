@@ -29,8 +29,7 @@ each stack on its own host: a 2560×1600 framebuffer (1280×800 logical px at
 scale 2, floating on workspace 1), Mesa 26.2.5, load 1.1–1.6. Each cell is the
 median of the three runs' medians, in ms; "renderer" is draw + present, the
 renderer's own CPU. The two Wayland stacks are paced at 120 Hz by the
-compositor; Silk is not paced, which makes the same work measure faster there
-(see [the baselines](proposals/gl-renderer.md#2-the-baselines-and-the-targets)).
+compositor; Silk is not paced, which makes the same work measure faster there.
 
 - **GL**: `Bibui.App.Wayland`, the GL renderer on OpenGL ES 3.0, sRGB.
 - **managed**: the managed rasterizer on the same window, its frame uploaded
@@ -180,8 +179,7 @@ why it is not used for numbers.
 
 The figures of [Before the GL renderer](#before-the-gl-renderer-wayland--managed)
 come from the maintainers' benchmark harness, which is not part of this
-repository. The baselines of the GL renderer's design are in
-[proposals/gl-renderer.md](proposals/gl-renderer.md#2-the-baselines-and-the-targets).
+repository.
 `BIBUI_PROFILE=1` prints, for every frame, the time `EndBuild` spent
 building, laying out and recording. Drawing and presenting happen in the app's
 own loop, so an app times them itself: wrap a `Stopwatch.GetTimestamp()`

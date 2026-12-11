@@ -9,7 +9,7 @@ using Bibui.Text.FreeType;
 using Size = Bibui.Core.Size;
 
 /// <summary>
-/// The GL renderer (#144, section 13), drawn with no window: a surfaceless EGL
+/// The GL renderer (#144), drawn with no window: a surfaceless EGL
 /// display, an OpenGL ES 3.0 context and a framebuffer of the test's own
 /// (<see cref="GlHarness"/>), read back. Each hard case is checked by what it
 /// should show, never against another renderer: coverage is read back in sRGB

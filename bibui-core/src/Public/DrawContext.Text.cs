@@ -59,7 +59,7 @@ public readonly ref partial struct DrawContext
     // device px, the glyph node of its strike at the device size, of the
     // pen's quarter pixel and hinted for the canvas's scale, and the colour.
     // Under a rotation or a skew nothing is recorded: text is drawn only
-    // upright, as the managed renderer always drew it (#144, section 7).
+    // upright, as the managed renderer always drew it (#144).
     // Every glyph is recorded, a space too: what a node's raster holds is the text layer's
     // rasteriser's, and a renderer that renders glyphs itself (Skia, a colour
     // emoji) may draw what that one has nothing for.

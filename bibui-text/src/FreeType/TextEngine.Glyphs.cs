@@ -5,7 +5,7 @@ using Bibui.Text.FreeType.Native;
 
 namespace Bibui.Text.FreeType;
 
-// Glyph nodes (#144, section 7): a node per glyph drawn, (strike, glyph id,
+// Glyph nodes (#144): a node per glyph drawn, (strike, glyph id,
 // quarter-pixel phase, edges, hinting), with a generation, and its raster's box once
 // asked for (GlyphSize), and no pixels. A node is a sealed class (GlyphNode),
 // found by its key on GlyphHeads' hash chains (Hash in bibui-stdlib). It lives
@@ -205,7 +205,7 @@ public sealed partial class TextEngine
 
     // ── Loading and rasterising ──────────────────────────────────────────────
     //
-    // The text policy (#144, section 8), the same for every renderer that
+    // The text policy (#144), the same for every renderer that
     // draws from these rasters:
     // - x: no horizontal hinting. The outline is moved right by the node's
     //   phase, a quarter pixel at a time, and the advances layout measures

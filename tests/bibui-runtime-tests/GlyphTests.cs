@@ -11,7 +11,7 @@ using Bibui.Text.FreeType;
 using Surface = Bibui.Raster.Managed.Surface;
 
 /// <summary>
-/// Glyphs, not runs (#144, sections 7 and 13): the text layer's glyph nodes
+/// Glyphs, not runs (#144): the text layer's glyph nodes
 /// (made when first recorded, with their box and no pixels, freed after
 /// TextEngine.KeepGlyphFrames frames unrecorded or with their strike, their
 /// generation counted up), GlyphRasterInto and its refusals, and the managed

@@ -7,7 +7,7 @@ namespace Bibui.Text;
 /// one quarter-pixel x phase, with one kind of edges, hinted as the device
 /// scale it is drawn at says, and the box its raster covers. What a renderer
 /// draws from: the draw list names a node per glyph (<see cref="GlyphRef"/>),
-/// and a renderer's atlas cell for it is derived from it (#144, section 7).
+/// and a renderer's atlas cell for it is derived from it (#144).
 ///
 /// <para>A node of the text engine's, referred to by every draw list entry and
 /// atlas cell made from it, and reused, so a <c>sealed</c> class (rules C4,

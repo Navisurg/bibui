@@ -54,7 +54,7 @@ namespace Bibui.Gl;
 /// read. Everything else of the build
 /// is its cursor, valid while <see cref="Build"/> runs.</para>
 ///
-/// <para><b>What it draws</b> (#144 section 14, items 7 to 10): rects,
+/// <para><b>What it draws</b>: rects,
 /// rounded rects, borders and shadows, lines, points, gradients, glyphs,
 /// textures and texture lookups, clips, transforms; layers composited at an
 /// opacity, through a colour matrix or by any blend mode; backdrop blur and
@@ -1055,7 +1055,7 @@ internal sealed unsafe partial class GpuFrame
 
     // ── Paths ────────────────────────────────────────────────────────────────
 
-    // A path, as the path pass covers it (#144, section 9): the draw list's
+    // A path, as the path pass covers it (#144): the draw list's
     // path, its fill rule (non-zero: the list carries no other), the paint's
     // stroke and the transform go in; a coverage cell comes out, drawn with
     // the paint, blurred by the op's mask blur if it has one (Covered).
@@ -1071,7 +1071,7 @@ internal sealed unsafe partial class GpuFrame
         Covered(ref input, op);
     }
 
-    // A dashed line (section 4: the path pass's), as a path from its start,
+    // A dashed line (the path pass's), as a path from its start,
     // moved there by the transform: every dashed line of one length and angle
     // is one fan, wherever it is.
     private void DashedLine(in DrawOp op)
@@ -1084,7 +1084,7 @@ internal sealed unsafe partial class GpuFrame
         Covered(ref input, op);
     }
 
-    // A dashed border (section 4: the path pass's): the rect's outline from
+    // A dashed border (the path pass's): the rect's outline from
     // core's geometry, as a path from its top-left corner moved there by the
     // transform.
     private void DashedRect(float x0, float y0, float x1, float y1, float rx, float ry, in DrawOp op)
@@ -1106,7 +1106,7 @@ internal sealed unsafe partial class GpuFrame
     // a path larger than a cell is covered only there. A transient cell is
     // drawn at once, as the next transient cover overwrites it.
     //
-    // With a mask blur (section 10), the cell is drawn as coverage into a
+    // With a mask blur, the cell is drawn as coverage into a
     // layer, pad texels in, and blurred there (BlurredTexture), since path
     // cells have no padding: the blur's margin is its layer's. The result is
     // drawn with the paint as the cell would be, over the cell grown by the
@@ -1282,7 +1282,7 @@ internal unsafe struct GpuBatch
 
 /// <summary>
 /// A layer of the frame: something drawn into, copied into or blurred off
-/// the window (#144, section 10). A group of the draw list composited at its
+/// the window (#144). A group of the draw list composited at its
 /// pop (at an alpha, through a colour matrix, by a blend mode), a copy of what
 /// is under such a group, or a blur's source and its passes. It is held by one
 /// of the frame's targets, which it shares with layers whose lifetimes in the

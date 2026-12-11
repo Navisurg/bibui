@@ -5,7 +5,7 @@ namespace Bibui.Gl;
 
 /// <summary>
 /// One shape instance, 48 bytes, as the rect program's shape stream reads it
-/// (#144, section 5): a rect (or a segment's ends) in local px, its radii,
+/// (#144): a rect (or a segment's ends) in local px, its radii,
 /// stroke and soft edge as halves, its colour in sRGB with straight alpha, its
 /// kind and flags, and rows of the frame's tables. Pushed on the GPU frame's
 /// shape stream, which is uploaded whole; never kept.
@@ -26,8 +26,8 @@ internal struct ShapeInstance
 }
 
 /// <summary>
-/// One glyph instance, 16 bytes, as the glyph stream reads it (#144, section
-/// 5): the cell's top-left in whole device px, its place and size in the
+/// One glyph instance, 16 bytes, as the glyph stream reads it (#144): the
+/// cell's top-left in whole device px, its place and size in the
 /// page, the palette row of its colour and the clip row.
 /// </summary>
 [StructLayout(LayoutKind.Sequential, Pack = 2)]
@@ -42,7 +42,7 @@ internal struct GlyphInstance
 }
 
 /// <summary>
-/// A pooled render target (#144, section 10), the GL submit's: a texture of
+/// A pooled render target (#144), the GL submit's: a texture of
 /// RGBA8 (sRGB values, premultiplied) at a power-of-two size and its
 /// framebuffer, on the renderer's target list. In use from the frame that
 /// takes it for one of its layers to that frame's end; then pooled, and its GL

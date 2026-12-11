@@ -4,7 +4,7 @@ using Bibui.Core.Draw;
 using Bibui.Gl;
 
 /// <summary>
-/// Layers and blur in the GPU frame (#144, section 10; #164), checked as data
+/// Layers and blur in the GPU frame (#144; #164), checked as data
 /// with no GL context: which layers, targets, copies, blends and blur passes
 /// a draw list makes, in which order, and what the composites sample. The
 /// pixels they make are the pixel tests' (GlLayerTests.cs).

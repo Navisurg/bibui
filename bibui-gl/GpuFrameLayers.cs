@@ -3,7 +3,7 @@ using Bibui.Core.Draw;
 
 namespace Bibui.Gl;
 
-// Layers and blur in the GPU frame (#144, section 10; #164): a group
+// Layers and blur in the GPU frame (#144; #164): a group
 // composited at an alpha, through a colour matrix or by a blend mode; a
 // backdrop blur and an image blur as passes of the blur program. All of it is
 // data: layers, the targets that hold them, commands (Target, Clear, Copy,
@@ -350,7 +350,7 @@ internal sealed unsafe partial class GpuFrame
     }
 
     /// <summary>
-    /// A backdrop blur (#144, section 10): what the window's framebuffer
+    /// A backdrop blur (#144): what the window's framebuffer
     /// holds in the op's region (device px), blurred by sigma (A, scaled by
     /// the transform), drawn back moved by the transform's translation, inside
     /// the op's rect (snapped to whole pixels, an aliased clip) and the clip,
@@ -402,7 +402,7 @@ internal sealed unsafe partial class GpuFrame
     }
 
     /// <summary>
-    /// A blur's source drawn from a texture (#144, section 10): its width ×
+    /// A blur's source drawn from a texture (#144): its width ×
     /// height texels from (u0, v0), with the format's look (or through its
     /// table), into a layer, pad texels in from its top left, at one texel a
     /// texel and full alpha, then blurred. An image blur draws a whole
@@ -434,7 +434,7 @@ internal sealed unsafe partial class GpuFrame
 }
 
 /// <summary>
-/// How a blur of sigma is drawn (#144, section 10): halved
+/// How a blur of sigma is drawn (#144): halved
 /// <see cref="Halvings"/> times by a box, so the Gaussian left is at most 4
 /// texels, then blurred across and down. The source sits <see cref="Pad"/>
 /// texels inside an extent of <see cref="Width"/> × <see cref="Height"/>

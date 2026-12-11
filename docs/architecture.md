@@ -389,16 +389,63 @@ Together with the platform, this can render either on the CPU or OpenGL
 - [bibui-gl](../bibui-gl), the GL layer, draws with OpenGL ES 3.0 itself
 (`GlRenderer`), through one broad instanced shader, its text from its own
 atlas of the text layer's glyph nodes, its paths by stencil-then-cover into
-cells of coverage, from the polygons of core's path geometry
-([the design](proposals/gl-renderer.md)). `Bibui.App.Wayland` draws with it.
-The GL bindings and the GL renderer are one layer (#164): it needs only the
-loader of a context the platform made current.
-  The renderer is two steps (#164): a transformation from the draw list to
-  the frame's GPU work as data (`GpuFrame`: instances, batches, the frame
-  table, uploads, layers), which knows no graphics API and is tested with no
-  context, and a thin submit that carries it out with GL. Another graphics
-  API (Metal, Direct3D) writes the submit and the shaders again, and nothing
-  else. The CPU renderer does not use the GPU frame.
+cells of coverage, from the polygons of core's path geometry (#144).
+`Bibui.App.Wayland` draws with it. The GL bindings and the GL renderer are
+one layer (#164): it needs only the loader of a context the platform made
+current.
+
+#### The GL renderer
+
+- **The GPU frame and the submit** (#164). The renderer is two steps: a
+  transformation from the draw list to the frame's GPU work as data
+  (`GpuFrame`: the instances of two streams, batches, commands, the frame
+  table's rows, uploads and layers), which knows no graphics API and is
+  tested with no context, and a thin submit (`GlRenderer`) that carries it
+  out with GL. Another graphics API (Metal, Direct3D) writes the submit and
+  the shaders again, and nothing else. The frame's lists are structs on
+  arenas, popped as the next frame's build starts, so a steady frame
+  allocates nothing. The CPU renderer does not use the GPU frame.
+- **One rect program.** Shapes (48-byte instances) and glyphs (16-byte
+  instances) are drawn by one vertex and fragment shader, a kind per
+  instance: rounded rects, borders, shadows in closed form, segments,
+  images, lookups, glyph cells and path cells. Clips, transforms, the
+  palette and gradient geometry are rows of a per-frame table that instances
+  name by index, so a clip or colour change does not break a batch. Paint
+  order is kept: an instance joins an earlier batch only if nothing drawn
+  since overlaps it.
+- **Glyph nodes and the atlas.** The text layer gives a node per glyph drawn
+  (`GlyphNode`: strike, glyph id, quarter-pixel phase, edges, hinting), with
+  a generation and no pixels; the draw list carries one entry per glyph
+  (node, generation, device position, colour), not runs. A renderer's atlas
+  cell is derived from the node: the GL renderer's atlas (`GpuAtlas`) is one
+  R8 page of 2048² cut by `ShelfPacker`, with an entry per node id checked
+  against the node's generation on every glyph, and a miss rasterised by
+  `TextLayer.GlyphRasterInto`. Full means evict, never fail; a glyph larger
+  than a cell is drawn from a texture of its own. Subpixel nodes are drawn
+  as grey coverage, the mean of their three samples.
+- **The text policy**, the same for every renderer that draws the text
+  layer's rasters: x unhinted, at quarter-pixel phases, with linear advances,
+  so what is measured is what is drawn; light (vertical-only) hinting below
+  a device scale of 2 and none from 2; stems widened by ⅛ px at 14 device
+  px and below, tapering to none at 24 px; no embedded bitmaps.
+- **Colour: sRGB values, linear light for text only.** Every colour is
+  sRGB values, straight alpha, premultiplied in the shader. The framebuffer
+  stores sRGB values and everything blends in them, as browsers and Skia
+  blend: alpha, fades, gradients and layers. Text alone blends in linear
+  light, through a coverage correction from its colour's luminance. No sRGB
+  framebuffer, surface or texture is used.
+- **Paths** (`GpuPaths`) are drawn by stencil-then-cover into a cell of
+  coverage, then drawn like a glyph with the op's paint. Polygons come from
+  core's path geometry, flattened to a quarter of a device pixel; each is a
+  fan, counted into a 4× multisampled stencil. Fans and cells are cached,
+  keyed by the path, its flattening scale, stroke and fill rule (rule S4);
+  a path larger than a cell, or one the page cannot hold this frame, goes
+  through a transient texture.
+- **Layers** (`GpuFrameLayers`): a group composited at an alpha, through a
+  colour matrix or by a blend mode is drawn into a pooled target and
+  composited at its pop; layers whose lifetimes do not overlap share a
+  target. Backdrop and image blur are passes of a separable Gaussian on a
+  halved copy.
 
 The pattern for a rasterizer is again that it translates the `DrawOp`s from the
 `Draw` layer of `bibui-core` to draw calls that makes sense in that layer.

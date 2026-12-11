@@ -297,7 +297,7 @@ public static class TextLayer
 
     /// <summary>
     /// The hinting of glyphs drawn at <paramref name="scale"/> device px per
-    /// logical px (#144's text policy, section 8): light (vertical only) below
+    /// logical px (#144's text policy): light (vertical only) below
     /// 2; none from 2, where hinting no longer changes what is drawn and the
     /// designer's shapes are kept.
     /// </summary>

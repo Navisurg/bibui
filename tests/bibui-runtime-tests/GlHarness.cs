@@ -4,7 +4,7 @@ using Bibui.Platform.Wayland;
 using static Bibui.Gl.GlFunctions;
 
 /// <summary>
-/// A GL renderer's target with no window (#144, section 13): a surfaceless EGL
+/// A GL renderer's target with no window (#144): a surfaceless EGL
 /// display, an OpenGL ES 3.0 context current on this thread, and a
 /// framebuffer of the test's own whose colour is an RGBA8 texture, storing
 /// sRGB values as written, as a window's surface does. What it holds is read back with glReadPixels,

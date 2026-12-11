@@ -6,7 +6,7 @@ using Bibui.Gl;
 using Size = Bibui.Core.Size;
 
 /// <summary>
-/// The GL renderer's paths (#144, section 9), drawn with no window on a
+/// The GL renderer's paths (#144), drawn with no window on a
 /// surfaceless GLES 3.0 context (<see cref="GlHarness"/>): stencil-then-cover
 /// into coverage cells, the covers carried out by the submit from the GPU
 /// frame's commands. Each case is checked by what it should show, white on
