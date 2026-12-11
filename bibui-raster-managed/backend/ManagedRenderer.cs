@@ -19,7 +19,7 @@ namespace Bibui.Raster.Managed.Backend;
 /// Draws a <see cref="DrawList"/> with the managed rasterizer and the
 /// FreeType/HarfBuzz text engine: no Skia anywhere on the drawing path, and
 /// Native AOT clean. Into a managed <see cref="Surface"/>, or into CPU memory
-/// the caller owns (a <c>wl_shm</c> buffer, a test's array).
+/// the caller owns (a GL window's frame memory, a test's array).
 ///
 /// <para>Holds what the rasterizer draws with: a native path per kept
 /// <see cref="VectorPath"/>, gradient shaders by content, the mask blur and its
@@ -77,8 +77,8 @@ public sealed class ManagedRenderer : IDisposable
     /// drawing the whole frame. The layers above are unchanged: every frame is
     /// still built, laid out and recorded in full.
     ///
-    /// <para>For a surface whose pixels nobody else writes between frames — the
-    /// Wayland host's shared-memory buffers. It may hold any frame up to seven
+    /// <para>For a surface whose pixels nobody else writes between frames, such
+    /// as a <c>GlCpuFramebuffer</c>'s memory. It may hold any frame up to seven
     /// frames old: that is counted here, per surface. Off by default; the
     /// environment variable <c>BIBUI_DAMAGE=1</c> turns it on.</para>
     /// </summary>

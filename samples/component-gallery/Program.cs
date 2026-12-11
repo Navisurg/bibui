@@ -19,7 +19,7 @@ using Bibui.Text;
 //
 // Usage (GalleryOptions.Usage has the whole list):
 //   dotnet run             → opens interactive window (Silk + Skia on the GPU)
-//   dotnet run -p:App=WaylandManaged
+//   dotnet run -p:App=Wayland
 //                          → on another Bibui.App package: here raw Wayland and the
 //                            managed rasterizer (samples/BibuiApp.props lists them)
 //   dotnet run -- reference → renders every page, and its open state, to reference/

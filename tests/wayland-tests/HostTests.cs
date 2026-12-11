@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using Bibui.Stdlib;
 using Bibui.Core;
 using Bibui.Platform.Wayland;
@@ -10,133 +9,110 @@ using Bibui.Raster.Skia;
 namespace Bibui.WaylandTests;
 
 /// <summary>
-/// The host's logic without a compositor: the buffer pool's lists, with
-/// the window's thin steps played by the test, the configure handshake as state, and the host's contract before
-/// it is opened. One live probe connects to the session's compositor when there
-/// is one, binds globals and draws into a real shm buffer — and creates no
-/// surface, so nothing appears on screen.
+/// The host's logic without a compositor: the node arena, the configure
+/// handshake as state, and the host's contract before it is opened. What the
+/// window presents with, EGL and GL, is tested in <see cref="EglTests"/>.
 /// </summary>
 internal static unsafe class HostTests
 {
     public static void Register(Harness t)
     {
-        // ── Buffer pool ──────────────────────────────────────────────────────
+        // ── When a frame is drawn ────────────────────────────────────────────
 
-        t.Run("pool: a free buffer is reused rather than allocating", () =>
+        t.Run("frames: ready and a reason draws; ready and no reason is idle; not ready draws nothing", () =>
         {
-            var a = new FakeBuffers(depth: 3);
-            int b0 = a.Take(100, 50);
-            Assert.Eq(b0, a.Take(100, 50), "same buffer while it is free");
-            Assert.Eq(1, a.Live.Count, "allocated");
+            Assert.Eq(FrameStep.Draw, WaylandWindow.FrameStepFor(reason: true, swapGen: 4, frameDoneGen: 4, configureToAck: false), "every swap answered");
+            Assert.Eq(FrameStep.Idle, WaylandWindow.FrameStepFor(reason: false, swapGen: 4, frameDoneGen: 4, configureToAck: false), "nothing to draw: idle");
+            Assert.Eq(FrameStep.Wait, WaylandWindow.FrameStepFor(reason: true, swapGen: 5, frameDoneGen: 4, configureToAck: false), "a swap unanswered: wait");
+            Assert.Eq(FrameStep.Idle, WaylandWindow.FrameStepFor(reason: false, swapGen: 5, frameDoneGen: 4, configureToAck: false), "unanswered and no reason: idle");
+            Assert.Eq(FrameStep.Draw, WaylandWindow.FrameStepFor(reason: true, swapGen: 0, frameDoneGen: 0, configureToAck: true), "the first frame, after the first configure");
+            Assert.Eq(FrameStep.Draw, WaylandWindow.FrameStepFor(reason: true, swapGen: 9, frameDoneGen: 8, configureToAck: true), "a new size is drawn at once, answered or not");
+            Assert.Eq(FrameStep.Draw, WaylandWindow.FrameStepFor(reason: true, uint.MaxValue, uint.MaxValue, configureToAck: false), "generations compare equal across wrap-around");
         });
 
-        t.Run("pool: triple buffering holds three busy buffers, then has none", () =>
+        t.Run("frames: many requests while not ready (hidden) are one frame once ready", () =>
         {
-            var a = new FakeBuffers(depth: 3);
-            for (int i = 0; i < 3; i++) a.Show(100, 50);
-            Assert.Eq(3, a.Busy(), "busy");
-            Assert.Eq(0, a.Take(100, 50), "none free at depth 3");
-            Assert.Eq(3, a.Live.Count, "never more than depth");
+            // The loop as BibuiApp runs it, over the two generations: 50 rounds
+            // of requests while the compositor answers nothing, then one answer.
+            uint swapGen = 1, frameDoneGen = 0;
+            int drawn = 0;
+            for (int round = 0; round < 50; round++)
+                if (WaylandWindow.FrameStepFor(reason: true, swapGen, frameDoneGen, configureToAck: false) == FrameStep.Draw) { drawn++; swapGen++; }
+            Assert.Eq(0, drawn, "nothing drawn while the swap is unanswered");
+            frameDoneGen++; // the callback's only write: it is shown again
+            for (int round = 0; round < 50; round++)
+                if (WaylandWindow.FrameStepFor(reason: true, swapGen, frameDoneGen, configureToAck: false) == FrameStep.Draw) { drawn++; swapGen++; }
+            Assert.Eq(1, drawn, "one frame, then it waits for that frame's callback");
+            Assert.Eq(FrameStep.Idle, WaylandWindow.FrameStepFor(reason: false, swapGen, ++frameDoneGen, configureToAck: false), "answered, and nothing more asked: idle, no callback asked");
         });
 
-        t.Run("pool: double buffering alternates as the compositor releases", () =>
+        t.Run("frames: a swap counts only when it succeeded and asked for its callback", () =>
         {
-            var a = new FakeBuffers(depth: 2);
-            int first = a.Show(10, 10);
-            int second = a.Show(10, 10);
-            Assert.True(first != second, "two buffers");
-            Assert.Eq(0, a.Take(10, 10), "both held");
-            a.Released(first);
-            Assert.Eq(first, a.Take(10, 10), "the released one comes back");
+            var p = default(FramePacing);
+            FramePacing.AfterSwap(ref p, succeeded: false);
+            Assert.Eq((0u, 0u), (p.SwapGen, p.FrameDoneGen), "a failed swap counts nothing");
+            Assert.Eq(FrameStep.Draw, WaylandWindow.FrameStepFor(true, p.SwapGen, p.FrameDoneGen, false), "so the window is still ready, and throws the error instead of waiting");
+            FramePacing.AfterSwap(ref p, succeeded: true);
+            Assert.Eq((1u, 0u), (p.SwapGen, p.FrameDoneGen), "a swap that showed a frame: one callback pending");
+            Assert.Eq(FrameStep.Wait, WaylandWindow.FrameStepFor(true, p.SwapGen, p.FrameDoneGen, false), "not ready until it is answered");
+            FramePacing.Answered(ref p);
+            Assert.Eq(FrameStep.Draw, WaylandWindow.FrameStepFor(true, p.SwapGen, p.FrameDoneGen, false), "answered: ready");
         });
 
-        t.Run("pool: busy is derived from the generations: submitted and released", () =>
+        t.Run("frames: a pending callback the window drops counts as answered; done never passes swap", () =>
         {
-            var a = new FakeBuffers(depth: 2);
-            int b = a.Show(10, 10);
-            Assert.True(BufferPool.Busy(a[b]), "submitted, not released: busy");
-            a[b].ReleasedGen++; // the release callback's only write
-            Assert.True(!BufferPool.Busy(a[b]), "released: free, with no list moved by the callback");
-            BufferPool.Submit(ref a.Pool, a.Nodes.Nodes, b);
-            Assert.True(BufferPool.Busy(a[b]), "submitted again: busy again");
-        });
-
-        t.Run("pool: extra buffers only when asked, up to the cap", () =>
-        {
-            var a = new FakeBuffers(depth: 2, maxExtra: 1);
-            a.Show(10, 10);
-            a.Show(10, 10);
-            int extra = a.Take(10, 10, most: a.Pool.Depth + a.Pool.MaxExtra);
-            Assert.True(extra != 0, "one extra");
-            BufferPool.Submit(ref a.Pool, a.Nodes.Nodes, extra);
-            Assert.Eq(0, a.Take(10, 10, most: a.Pool.Depth + a.Pool.MaxExtra), "cap reached");
-        });
-
-        t.Run("pool: a resize destroys free buffers now and busy ones once released", () =>
-        {
-            var a = new FakeBuffers(depth: 2);
-            int busy = a.Show(100, 50);
-            int free = a.Take(100, 50);
-            Assert.True(busy != free, "two buffers");
-
-            int resized = a.Take(200, 80);
-            Assert.Eq(200, a[resized].Width, "new size");
-            Assert.True(a.WasDestroyed(free), "the free old buffer went at once");
-            Assert.True(!a.WasDestroyed(busy), "the busy one waits for its release");
-            Assert.Eq(1, a.Retired(), "retired");
-
-            a.Released(busy);
-            Assert.True(a.WasDestroyed(busy), "destroyed once released");
-            Assert.Eq(0, a.Retired(), "nothing retired");
-            Assert.Eq(1, a.Live.Count, "only the new-size buffer is left");
-        });
-
-        t.Run("pool: retired buffers do not count against the new size's depth", () =>
-        {
-            var a = new FakeBuffers(depth: 2);
-            a.Show(10, 10);
-            a.Show(10, 10);
-            a.Show(20, 20);
-            Assert.True(a.Take(20, 20) != 0, "a second buffer at the new size although two old ones are held");
-        });
-
-        t.Run("pool: resizing back un-retires a held buffer of that size", () =>
-        {
-            var a = new FakeBuffers(depth: 2);
-            int held = a.Show(10, 10);
-            a.Take(20, 20);
-            Assert.Eq(1, a.Retired(), "retired by the resize");
-            a.Take(10, 10);
-            Assert.Eq(0, a.Retired(), "back in rotation: its size matches again");
-            a.Released(held);
-            Assert.True(!a.WasDestroyed(held) && !BufferPool.Busy(a[held]), "kept, not destroyed, and free to draw into");
-        });
-
-        t.Run("pool: it makes nothing and destroys nothing itself", () =>
-        {
-            var a = new FakeBuffers(depth: 2);
-            Assert.Eq(0, BufferPool.Acquire(ref a.Pool, a.Nodes.Nodes, 10, 10), "no buffer yet");
-            Assert.True(BufferPool.MayMake(ref a.Pool, a.Nodes.Nodes, a.Pool.Depth), "one may be made, by the caller");
-            Assert.True(a.Pool.First == 0 && a.Nodes.Count == 1, "nothing made, no node taken");
+            // Present's steps over the generations, through every sequence of
+            // swaps (ok or failed), answers and configures, as the window runs
+            // them: drop what is pending before a swap, count the swap if it
+            // succeeded; answer only what is pending.
+            var rng = new Random(141);
+            var p = default(FramePacing);
+            int drops = 0;
+            for (int step = 0; step < 10_000; step++)
+            {
+                switch (rng.Next(4))
+                {
+                    case 0: // Present, ready or for a configure
+                    case 1:
+                        if (FramePacing.Pending(p)) { FramePacing.Answered(ref p); drops++; }
+                        FramePacing.AfterSwap(ref p, succeeded: rng.Next(10) != 0);
+                        break;
+                    case 2: // the compositor answers, if anything is pending
+                        if (FramePacing.Pending(p)) FramePacing.Answered(ref p);
+                        break;
+                    case 3: // Dispose's drop, without disposing
+                        if (FramePacing.Pending(p)) { FramePacing.Answered(ref p); drops++; }
+                        break;
+                }
+                uint behind = p.SwapGen - p.FrameDoneGen;
+                Assert.True(behind <= 1, $"at most one callback pending, and done never passes swap (step {step}: swap {p.SwapGen}, done {p.FrameDoneGen})");
+            }
+            Assert.True(drops > 0, "drops happened");
+            // A dropped callback leaves the window ready at once.
+            var q = default(FramePacing);
+            FramePacing.AfterSwap(ref q, succeeded: true);
+            FramePacing.Answered(ref q); // dropped
+            Assert.Eq(FrameStep.Draw, WaylandWindow.FrameStepFor(true, q.SwapGen, q.FrameDoneGen, false), "nothing waits for a dropped callback");
         });
 
         // ── The node arena ───────────────────────────────────────────────────
 
-        t.Run("node arena: nodes are pushed one after another, and a freed node is reused, zeroed", () =>
+        t.Run("node arena: nodes are pushed one after another after the nil node, and a freed node is reused, zeroed", () =>
         {
-            var nodes = new NodeArena<WaylandUserData>(16 << 20);
+            var nodes = Arena.Create(16 << 20);
             try
             {
-                int one = nodes.New(), two = nodes.New();
-                Assert.True(one == 1 && two == 2 && nodes.Count == 3, "contiguous after the nil node");
-                Assert.Eq(two, nodes.IndexOf(nodes.At(two)), "a node's address names it");
-                Assert.Eq(0, nodes.IndexOf(null), "null names none");
-                nodes.Nodes[one].Scale = 2;
-                nodes.Delete(one);
-                int again = nodes.New();
-                Assert.True(again == one && nodes.Nodes[again].Scale == 0 && nodes.Count == 3, "reused from the free list, zeroed; the arena did not grow");
-                for (int i = 0; i < 10_000; i++) nodes.New();
-                Assert.Eq(10_003, nodes.Count, "grows past any size given up front");
+                nodes.Push<WaylandUserData>(1); // slot 0: the nil node, as the window pushes it
+                var s = new ScaleState();
+                int one = ScaleState.AddOutput(ref s, nodes, 0, 1), two = ScaleState.AddOutput(ref s, nodes, 0, 2);
+                Assert.True(one == 1 && two == 2 && WaylandUserData.Nodes(nodes).Length == 3, "contiguous after the nil node");
+                WaylandUserData.Nodes(nodes)[one].Scale = 2;
+                ScaleState.OnOutputGone(ref s, WaylandUserData.Nodes(nodes), one);
+                int again = ScaleState.AddOutput(ref s, nodes, 0, 3);
+                Assert.True(again == one && WaylandUserData.Nodes(nodes)[again].Scale == 0 && WaylandUserData.Nodes(nodes).Length == 3,
+                    "reused from the free list, zeroed; the arena did not grow");
+                for (int i = 0; i < 10_000; i++) ScaleState.AddOutput(ref s, nodes, 0, (uint)(10 + i));
+                Assert.Eq(10_003, WaylandUserData.Nodes(nodes).Length, "grows past any size given up front");
             }
             finally { nodes.Release(); }
         });
@@ -219,92 +195,12 @@ internal static unsafe class HostTests
             host.OS.Wake!();
             var events = host.GetEvents(wait: true);
             Assert.Eq(0, events.Count, "GetEvents on a closed window returns nothing at once");
+            Assert.Eq(0, host.GetEvents(wait: false).Count, "and without waiting: no wait for a frame callback that cannot come");
+            // No EGL until it opens: drawing brackets do nothing, and the target has no loader.
+            WaylandWindow.BeginDraw(host);
+            WaylandWindow.EndDraw(host);
+            Assert.True(host.Gl.GetProcAddress == 0 && host.Gl.Width == 0, "no GL target before open");
             host.Dispose(); // copes with never having opened
-            Assert.Throws<ArgumentOutOfRangeException>(() => new WaylandWindow(new WaylandHostOptions { Buffers = 1 }));
         });
-
-        // ── Live, with no surface ────────────────────────────────────────────
-
-        t.Run("live probe: bind globals, draw a frame into a real wl_shm buffer (no surface)", () =>
-        {
-            if (!WaylandWindow.IsSupported) throw new SkipException("no Wayland session");
-            Probe();
-        });
-    }
-
-    // ── The probe ───────────────────────────────────────────────────────────
-
-    private static WlShm _shm;
-    private static int _formats;
-
-    [UnmanagedCallersOnly]
-    private static void OnGlobal(void* data, WlRegistry registry, uint name, byte* iface, uint version)
-    {
-        if (WlUtf8.Read(iface) == WlShm.InterfaceName) _shm = registry.Bind<WlShm>(name, 1);
-    }
-
-    [UnmanagedCallersOnly]
-    private static void OnFormat(void* data, WlShm shm, WlShm.Format format)
-    {
-        if (format == WlShm.Format.Argb8888) _formats++;
-    }
-
-    private static void Probe()
-    {
-        var display = WaylandNative.wl_display_connect(null);
-        Assert.True(display != 0, "connect");
-        var registryListener = WlRegistry.Listener.Create(new() { Global = &OnGlobal });
-        var shmListener = WlShm.Listener.Create(new() { Format = &OnFormat });
-        var nodes = new NodeArena<WaylandUserData>(1 << 20);
-        int made = 0;
-        try
-        {
-            _shm = default;
-            _formats = 0;
-            var registry = new WlDisplay(display).GetRegistry();
-            registry.AddListener(registryListener);
-            Assert.True(WaylandNative.wl_display_roundtrip(display) >= 0, "roundtrip");
-            Assert.True(!_shm.IsNull, "wl_shm bound through the generated generic Bind");
-            _shm.AddListener(shmListener);
-            Assert.True(WaylandNative.wl_display_roundtrip(display) >= 0, "roundtrip");
-            Assert.Eq(1, _formats, "ARGB8888 advertised (enum-typed event)");
-
-            // A real buffer — memfd, mmap, fd passed in create_pool — drawn
-            // into by a renderer, and compared with the same frame drawn packed.
-            var runtime = BibuiRuntime.Create();
-            using var skia = new SkiaCpuRenderer();
-            runtime.SetBuild(() =>
-                {
-                    var box = runtime.Box().Sized(Bibui.Core.Size.Fill, Bibui.Core.Size.Fill);
-                    box.Style = new Bibui.Core.Style { BackgroundColor = Bibui.Core.UiColor.Accent, CornerRadius = 8f };
-                    return box;
-                },
-                new WindowFrame(64, 48, 1f, 60f));
-            // A node of an arena of its own: its release is written into it.
-            made = nodes.New();
-            (nodes.Nodes[made].Width, nodes.Nodes[made].Height) = (64, 48);
-            ShmBuffer.Make(nodes, made, _shm);
-            ref var buffer = ref nodes.Nodes[made];
-            runtime.Step();
-            skia.Draw(runtime.DrawList, ShmBuffer.Pixels(buffer));
-            var shmPixels = new ReadOnlySpan<byte>((void*)buffer.Map, 64 * 48 * 4).ToArray();
-            var reference = new byte[64 * 48 * 4];
-            fixed (byte* p = reference) skia.Draw(runtime.DrawList, new Bibui.Core.Draw.RasterPixels((nint)p, 64, 48, 64 * 4));
-            Assert.True(shmPixels.AsSpan().SequenceEqual(reference), "shm pixels equal the frame drawn packed");
-            Assert.True(WaylandNative.wl_display_roundtrip(display) >= 0, "the compositor accepted pool and buffer");
-            ShmBuffer.Destroy(ref buffer);
-            made = 0;
-            _shm.DestroyProxy();
-            registry.DestroyProxy();
-            Assert.True(WaylandNative.wl_display_roundtrip(display) >= 0, "clean teardown");
-        }
-        finally
-        {
-            if (made != 0) ShmBuffer.Destroy(ref nodes.Nodes[made]);
-            nodes.Release();
-            WaylandNative.wl_display_disconnect(display);
-            WlRegistry.Listener.Free(registryListener);
-            WlShm.Listener.Free(shmListener);
-        }
     }
 }

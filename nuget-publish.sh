@@ -54,8 +54,7 @@ PROJECTS=(
   "bibui-apps/silk-skia-gl/bibui-app-silk-skia-gl.csproj"
   "bibui-apps/silk-skia-cpu/bibui-app-silk-skia-cpu.csproj"
   "bibui-apps/silk-managed/bibui-app-silk-managed.csproj"
-  "bibui-apps/wayland-managed/bibui-app-wayland-managed.csproj"
-  "bibui-apps/wayland-skia-cpu/bibui-app-wayland-skia-cpu.csproj"
+  "bibui-apps/wayland/bibui-app-wayland.csproj"
   # Bibui: all of the above in one reference, the default app among them.
   "bibui-all/bibui-all.csproj"
 )

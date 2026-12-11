@@ -66,7 +66,7 @@ the compile target for the platform+renderer, and you won't have compiled in
 dependencies for other platforms.
 
 **Goal:** an app's code names no platform and no renderer. Changing its compile
-target (for example `-p:App=WaylandManaged`) moves the same app, unchanged, to
+target (for example `-p:App=Wayland`) moves the same app, unchanged, to
 another platform or renderer. Every platform+renderer package provides the same
 `partial` members of `BibuiApp`, so the choice is made at compile time, not
 through an interface at run time.
@@ -201,6 +201,32 @@ layer that can transform the platform dependent events into bibui-events.
 Similarly, you will have to hook an existing bibui renderer into your new
 platform or build a new one that fits the platform.
 
+#### When a frame is drawn
+
+The contract every platform keeps, and what it means today:
+
+1. **A platform answers the OS itself whenever it reads events** (`GetEvents`):
+   a ping, a configure, a release, input. That never needs an app frame.
+2. **An app frame is one function** (`BibuiApp.Frame`, the loop's body),
+   drawn when there is a reason (a requested frame or input) and the platform
+   says it is ready. On Wayland "ready" is `wl_surface.frame`: every swap has
+   had its callback, or a configure waits to be acked. A swap chain's
+   waitable object on Windows and a display link on macOS are the same
+   signal, for later platforms. *Only Wayland has a ready signal today*; the
+   Silk platform is always ready and sleeps to the display's rate
+   (`PacesFrames` is false).
+3. **Normally the loop calls the frame.** Only while the OS holds the loop
+   (live resize on Windows and macOS) does the platform call it itself,
+   through `OnRefresh`. The Wayland platform never does: a configure asks the
+   loop for a frame.
+4. **Vsync comes from the ready signal, not from blocking in a swap.** The
+   Wayland window swaps with interval 0, and draws at most one frame per
+   compositor refresh. *Silk still sleeps to the refresh rate.*
+5. **Hidden, nothing is drawn.** A compositor sends no frame callbacks to a
+   window it does not show, so the Wayland window draws nothing and keeps
+   answering pings. Requests made meanwhile become one frame, with the input
+   gathered meanwhile, when it is shown again. *Wayland only today.*
+
 #### Layers
 
 A platform translates the OS's events into `WindowEvent`s and the window's
@@ -213,21 +239,26 @@ itself, so it has two:
   XML (`tools/wayland-scanner`), over libwayland-client. A request's string
   argument is UTF-8 on the thread's scratch arena for the length of the call,
   and the interface tables are pushed once on an arena that lives as long as
-  the process (both from `bibui-stdlib`).
+  the process (both from `bibui-stdlib`). Beside it, the EGL functions the
+  window presents with, written by hand from Khronos' `EGL/egl.h` at a named
+  commit, one line each, and libwayland-egl's three.
 - **The window** (`WaylandWindow`): one class that holds the connection, the
   surface and the queue of `WindowEvent`s, with its parts as fields, each
   binding its own globals: input (`WaylandInput`), the clipboard
   (`WaylandClipboard`), and scale and the cursor (`WaylandScaleAndCursor`).
-  Every Wayland object it tracks (a buffer, an output, an offer, our data
-  source) is one fat node, `WaylandUserData`, with a kind and the fields
-  each kind uses, on the window's node arena (`NodeArena`): a free list,
-  else a push at its end, so the nodes are one span with index links; it
-  never shrinks and reuses what is freed. An object's listener data is its
-  node's address. Its callbacks write only into its node, and only what
-  happened: an event with no payload bumps a generation (a buffer is busy
-  while its submitted and released generations differ; the surface is on
-  an output while its enter and leave generations differ), and one with a
-  payload waits in the node (our source's sends). The loop, which owns the
+  Every Wayland object it tracks (an output, an offer, our data source) is
+  one fat node, `WaylandUserData`, with a kind and the fields
+  each kind uses. They are struct nodes linked by index, since an object's
+  listener data is its node's address (rules C4 and M5). They live on the
+  window's node arena, a plain `Arena` that holds only them, the nil node
+  first, so they are one span and an index is a slot. A part takes a node
+  where it needs one, from the primitives: the first of its own free list,
+  or else a push at the arena's end (rule E1). The arena never shrinks, and
+  the window releases it when it disconnects. Its callbacks write only into its node, and only what
+  happened: an event with no payload bumps a generation (the surface is on
+  an output while its enter and leave generations differ; our source is
+  cancelled once its cancel generation is not 0), and one with a payload
+  waits in the node (our source's sends). The loop, which owns the
   lists, reads the nodes and moves them; no node points back to a store or
   to the window. The window and its parts are each named by one handle,
   made once when the window opens and freed by `Dispose` (`PartHandles`).
@@ -243,12 +274,23 @@ itself, so it has two:
     (`ScaleState`) become the window's logical size and scale; the buffer
     size is derived from the two. The outputs are on one list, and the scale
     and refresh rate are derived from those the surface is on.
-  - Buffers (`ShmBuffer`, temporary until EGL rendering) are on the
-    `BufferPool`'s one list, the most recently submitted last. Busy and
-    retired (another size than the window's) are derived, not stored. The
-    window draws into the free buffer submitted last, makes one while fewer
-    than its depth are busy, and destroys the retired ones the compositor
-    has let go of.
+  - The window presents through EGL (`EglWindow`): one struct of the
+    window's, holding the EGL display on its connection, a desktop GL 3.3
+    core context, and a window surface on a `wl_egl_window` at the
+    framebuffer's size. It is made once the first configure has sized the
+    window, after checking once that EGL is 1.5 with `EGL_KHR_platform_wayland`
+    and desktop OpenGL (functions from the strings EGL answers to what it
+    lacks, tested on data); it is told the derived size where the window is
+    sized (`ApplySize`), and keeps no size of its own; it is swapped as a
+    frame ends, a failed swap being thrown once by the next `GetEvents`; and
+    it is destroyed before the surface. The driver owns the buffers and
+    attaches and commits one at each swap, so nothing of theirs is tracked
+    here. The swap interval is 0: the window paces itself on
+    `wl_surface.frame`, so a hidden window's swap never blocks and its pings
+    are answered. The window's GL framebuffer is a `GlTarget`
+    (`bibui-gl`), whose loader is `eglGetProcAddress`; a renderer that draws
+    on the CPU draws into a `GlCpuFramebuffer`, whose memory (one arena per
+    size) is uploaded into one texture and blitted onto the framebuffer.
   - The wanted cursor (`CursorState`) becomes what to show (`CursorShow`),
     sent by cursor-shape-v1 or an XCursor theme, chosen by an enum derived
     from what is bound. Whether the pointer is inside, and its enter's
@@ -275,15 +317,17 @@ itself, so it has two:
     worker owns (the copied text when it changes, and each `send`'s fd). The
     worker waits on every send in flight with one `poll` and writes to each
     reader, without blocking, when it has room; a reader that never reads
-    stalls only its own send. A send is a struct node on the worker's own
-    node arena,
-    in flight from its `send` to its last byte or its failure. The copied
+    stalls only its own send. The queue and the lists are fields of the
+    worker. A send is a struct node on an arena of the worker's that holds
+    only sends, taken from the worker's free list or else pushed, and in
+    flight from its `send` to its last byte or its failure. The copied
     text is the worker's once handed over: it is released when a newer one
     has replaced it and no send in flight writes it, so it outlives a newer
     copy exactly as long as its sends do.
 
   Each of those transformations is tested on data, without a compositor, in
-  `tests/wayland-tests`.
+  `tests/wayland-tests`. The EGL and GL bindings are exercised there on a
+  surfaceless EGL display, with no window.
 
 #### What crosses its boundaries
 

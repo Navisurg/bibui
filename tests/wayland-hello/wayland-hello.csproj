@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- A bibui app on the raw Wayland host and the managed rasterizer, as the
-       Bibui.App.WaylandManaged package puts them together. Publishes with Native AOT:
+  <!-- A bibui app on the raw Wayland host, presented through EGL, and the managed
+       rasterizer, as the Bibui.App.Wayland package puts them together. Publishes with Native AOT:
        dotnet publish tests/wayland-hello -c Release -r linux-x64 -p:PublishAot=true -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -13,6 +13,6 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../bibui-apps/wayland-managed/bibui-app-wayland-managed.csproj" />
+    <ProjectReference Include="../../bibui-apps/wayland/bibui-app-wayland.csproj" />
   </ItemGroup>
 </Project>
