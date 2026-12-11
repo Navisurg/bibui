@@ -56,8 +56,8 @@ void Frame()
 `BibuiApp` comes from one `Bibui.App` package, and an app references only one
 of them (each defines `BibuiApp`). For an app on another window or renderer,
 or one that ships only what it uses, reference that `Bibui.App` package
-instead of `Bibui`: `Bibui.App.Wayland` (raw Wayland presented through EGL,
-and the managed rasterizer: no third-party NuGet dependencies, and Native
+instead of `Bibui`: `Bibui.App.Wayland` (raw Wayland, drawn on the GPU by
+bibui's GL renderer through EGL: no third-party NuGet dependencies, and Native
 AOT), for example.
 The `Bibui.App` packages are described at
 <https://github.com/Navisurg/bibui/blob/main/docs/app-packages.md>.

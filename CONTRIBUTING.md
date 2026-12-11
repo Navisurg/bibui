@@ -49,7 +49,7 @@ To see components running, start the gallery, a page per component:
 
 ```bash
 dotnet run --project samples/component-gallery                       # GLFW + OpenGL window, Skia
-dotnet run --project samples/component-gallery -p:App=Wayland         # raw Wayland through EGL, managed raster
+dotnet run --project samples/component-gallery -p:App=Wayland         # raw Wayland through EGL, the GL renderer
 ```
 
 ## Tests
@@ -58,7 +58,7 @@ Behaviour and layout are tested in ordinary C# test programs. Each is a
 console app; it prints what failed and exits non-zero:
 
 ```bash
-dotnet run --project tests/stdlib-tests -c Release              # the arena, scratch scopes, intrusive lists
+dotnet run --project tests/stdlib-tests -c Release              # the arena, scratch scopes, intrusive lists, the shelf packer
 dotnet run --project tests/bibui-runtime-tests -c Release       # runtime, components, layout, themes
 dotnet run --project tests/text-tests -c Release
 dotnet run --project tests/png-tests -c Release
@@ -67,7 +67,6 @@ dotnet run --project tests/wayland-tests -c Release             # headless; skip
 dotnet run --project tests/portal-tests -c Release              # the file chooser against a fake bus; opens no dialog
 dotnet run --project tests/browser-tests -c Release             # the browser host's logic, no browser
 dotnet run --project bibui-raster-managed/tests -c Release
-dotnet run --project bibui-raster-managed/damage-tests -c Release  # damage tracking, byte for byte
 ```
 
 The browser route (`bibui-platform-browser`, `samples/counter-browser`)

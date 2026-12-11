@@ -19,8 +19,8 @@ dotnet add package Bibui.App.SilkSkiaGl
 library; `Bibui.Platform.Silk`, a platform that opens the window (GLFW) and puts
 frames on screen with OpenGL; and `Bibui.Raster.Skia`, the renderer that draws
 them, with Skia on the GPU. This route runs on the JIT; for a single native
-binary, section 7 moves the same app to Wayland with the managed rasterizer by
-changing the package.
+binary, section 7 moves the same app to Wayland, drawn by bibui's GL renderer,
+by changing the package.
 
 ### Building against a clone instead
 
@@ -349,12 +349,12 @@ dotnet publish -c Release -r linux-x64 -p:PublishAot=true -o out
 ```
 
 Native AOT needs `clang` and the zlib development headers (`zlib1g-dev` on
-Debian and Ubuntu). The result is a single executable of about 5 MB that runs
+Debian and Ubuntu). The result is a single executable of about 7 MB that runs
 under a Wayland compositor. `WaylandWindow.IsSupported` tells you whether
 the current session can open a window.
 
 The Silk + Skia route is JIT-only for now: Silk.NET itself is not trim-safe,
-so Native AOT is supported on the Wayland + managed route only. [Publishing
+so Native AOT is supported on the Wayland route only. [Publishing
 with Native AOT](aot.md) covers the trimming rules your own code has to keep,
 and what to expect of size and start-up time.
 

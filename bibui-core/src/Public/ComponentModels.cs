@@ -17,12 +17,11 @@ public sealed class Text : UiComponent
     // to frame, so it is allocated again only for a longer text.
     internal readonly BibuiStr ContentStr = new(0);
 
-    // Its runs in Fonts.Runs, as layout's walk (TextLayer.RunsFromChars) last
-    // returned them. The first is always in the text's own style (with no
-    // glyphs, when the text starts in another face), so it says what the text
-    // was walked in: the painter copies the runs when the handle is this
-    // frame's and the style matches, and walks the chars itself when not.
-    internal RunHandle Runs;
+    // Its glyphs in Fonts.FrameGlyphs, as layout's walk (TextLayer.GlyphsFromChars)
+    // last returned them, with the style they were walked in: the painter
+    // records from them when the span is this frame's and the style matches,
+    // and walks the chars itself when not.
+    internal GlyphSpan Glyphs;
 
     /// <summary>
     /// What it shows: a copy of the text it was built with, so what the

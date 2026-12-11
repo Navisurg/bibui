@@ -26,3 +26,4 @@ public sealed class GlTarget
     /// <summary>Stencil bits the framebuffer was made with: a renderer that clips with the stencil needs them.</summary>
     public int StencilBits;
 }
+

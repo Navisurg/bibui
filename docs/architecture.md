@@ -25,10 +25,12 @@ descriptions below are instances of them.
    [What state bibui keeps, and why](#what-state-bibui-keeps-and-why).
 
 Both projects and layers must only point downwards for their dependencies.
-At the bottom, we have leaf level projects/layers such as `bibui-gl`
-which sets up OpenGL for rendering, but know nothing about bibui apps.
+At the bottom, we have leaf level projects/layers such as `bibui-gl`, the
+GL layer: GL's bindings and the GL renderer on them, which knows nothing
+about bibui apps.
 Similarly, bibui-text exists to answer questions about text such as sizing,
-fonts, grapheme clusters and more. It also depends on nothing.
+fonts, grapheme clusters and more. It depends only on `bibui-stdlib`, the
+bottom layer, for its arenas, lists and hash table.
 Both contain just one layer - the project itself.
 
 On the other hand, bibui-core is a project with multiple layers to define
@@ -92,8 +94,8 @@ app code                 builds the UI every frame, from state it holds
    v
 bibui-core               the UI: boxes and text, layout, interaction, the DrawList
    |
-   +--> bibui-text       called with its own state (Fonts): widths, runs, lines
-   +--> renderer         Skia (CPU or GL) or managed: interprets the DrawList
+   +--> bibui-text       called with its own state (Fonts): widths, glyphs, lines
+   +--> renderer         GL, Skia (CPU or GL) or managed: interprets the DrawList
    +--> window layer     a platform (Silk, Wayland, browser): the OS's window
 
 bibui-apps               the loop that joins one platform and one renderer,
@@ -137,6 +139,14 @@ At the bottom sits the `Draw` layer which emits drawing operations which a
 renderer then converts to dedicated draw calls that makes sense for that
 renderer.
 Draw uses no other layers.
+It also holds the geometry every renderer draws paths from (`PathGeometry`,
+#164): a path and a stroke become polygons, with no pixels. Curves are
+flattened to a tolerance, a stroke is dashed and outlined (its joins, caps
+and hairlines), and the polygons are filled non-zero. The GL renderer covers
+them, the managed renderer fills them, and neither depends on the other.
+A hairline (a stroke a device pixel wide or thinner) is the one-pixel band
+centred on its line, each pixel its exact share: the GL renderer's
+placement, the rule for both (#164; why, in `PathGeometry.PolygonsFromPath`).
 
 **Public**
 This defines the core data structures of Bibui. This includes the bibui
@@ -171,7 +181,7 @@ working on the builtin bibui components.
   when the app asks.
 - **Out, to the renderer:** the frame as a `DrawList`.
 - **Down, into bibui-text:** calls with the text layer's state (`Fonts`),
-  returning widths, runs and lines.
+  returning widths, glyphs and lines, and the glyph nodes the draw list names.
 
 What crosses the boundary into `bibui-core` is facts from another layer,
 and not a instructions on what to do. 
@@ -275,12 +285,14 @@ itself, so it has two:
     size is derived from the two. The outputs are on one list, and the scale
     and refresh rate are derived from those the surface is on.
   - The window presents through EGL (`EglWindow`): one struct of the
-    window's, holding the EGL display on its connection, a desktop GL 3.3
-    core context, and a window surface on a `wl_egl_window` at the
-    framebuffer's size. It is made once the first configure has sized the
-    window, after checking once that EGL is 1.5 with `EGL_KHR_platform_wayland`
-    and desktop OpenGL (functions from the strings EGL answers to what it
-    lacks, tested on data); it is told the derived size where the window is
+    window's, holding an `EglContext` (the platform's EGL layer: the EGL display on its
+    connection, a config and an OpenGL ES 3.0 context, the one kind it
+    makes; the GL layer asks GL what it is, #164) and a window surface on a
+    `wl_egl_window` at the framebuffer's size, storing sRGB values as written.
+    It is made once the first configure has sized the window, after checking
+    once that EGL is 1.5 with `EGL_KHR_platform_wayland` and OpenGL ES (functions from
+    the strings EGL answers to what it lacks, tested on data); it is told the
+    derived size where the window is
     sized (`ApplySize`), and keeps no size of its own; it is swapped as a
     frame ends, a failed swap being thrown once by the next `GetEvents`; and
     it is destroyed before the surface. The driver owns the buffers and
@@ -288,8 +300,9 @@ itself, so it has two:
     here. The swap interval is 0: the window paces itself on
     `wl_surface.frame`, so a hidden window's swap never blocks and its pings
     are answered. The window's GL framebuffer is a `GlTarget`
-    (`bibui-gl`), whose loader is `eglGetProcAddress`; a renderer that draws
-    on the CPU draws into a `GlCpuFramebuffer`, whose memory (one arena per
+    (`bibui-gl`), whose loader is `eglGetProcAddress`. `Bibui.App.Wayland`
+    draws it with the GL renderer (`bibui-gl`). A renderer that draws on the
+    CPU draws into a `GlCpuFramebuffer` instead, whose memory (one arena per
     size) is uploaded into one texture and blitted onto the framebuffer.
   - The wanted cursor (`CursorState`) becomes what to show (`CursorShow`),
     sent by cursor-shape-v1 or an XCursor theme, chosen by an enum derived
@@ -327,7 +340,11 @@ itself, so it has two:
 
   Each of those transformations is tested on data, without a compositor, in
   `tests/wayland-tests`. The EGL and GL bindings are exercised there on a
-  surfaceless EGL display, with no window.
+  surfaceless EGL display, with no window. EGL is this platform's own layer
+  (`Egl/`: the bindings, `EglContext` and `EglWindow`), since nothing else
+  uses it (#164); the GL layer is handed only its loader, through the
+  `GlTarget`. The GL renderer's pixel tests draw on a surfaceless
+  `EglContext` too.
 
 #### What crosses its boundaries
 
@@ -349,16 +366,85 @@ us issues.
 
 - **In, from core:** calls that take the text layer's state (`Fonts`) and
   plain data (characters, a style, a width).
-- **Out, to core:** plain data in return: widths, runs (`RunHandle`), lines
-  (`TextLine`). The text layer never calls core.   
+- **Out, to core:** plain data in return: widths, a text's glyphs
+  (`GlyphSpan`), lines (`TextLine`), and the glyph node each glyph is drawn
+  from (`GlyphRef`). The text layer never calls core.
+- **Out, to a renderer:** a draw list's glyph nodes (`TextLayer.GlyphNodeOf`),
+  read only, and a node's raster written into memory the renderer gives
+  (`TextLayer.GlyphRasterInto`). The renderer's atlas is its own.   
 
 ### Render layer
 
-Builtin to bibui are three different renderers in their own project:
+Builtin to bibui are three renderers, each in its own project:
 
 - [bibui-raster-skia](../bibui-raster-skia/) renders using Skia.
 Together with the platform, this can render either on the CPU or OpenGL
-- [bibui-raster-managed](../bibui-raster-managed) uses a simple c# rasterizer
+- [bibui-raster-managed](../bibui-raster-managed) uses a simple c# rasterizer.
+  **Obsolete** (#164): `ManagedRenderer` is marked `[Obsolete]`, and the GL
+  renderer (`Bibui.Gl`'s `GlRenderer`) replaces it. It draws each frame
+  whole, with no damage tracking, until it is removed; code in this repository
+  that still names it (the managed app packages, tests, samples) suppresses
+  the warning where it does, with a comment why.
+- [bibui-gl](../bibui-gl), the GL layer, draws with OpenGL ES 3.0 itself
+(`GlRenderer`), through one broad instanced shader, its text from its own
+atlas of the text layer's glyph nodes, its paths by stencil-then-cover into
+cells of coverage, from the polygons of core's path geometry (#144).
+`Bibui.App.Wayland` draws with it. The GL bindings and the GL renderer are
+one layer (#164): it needs only the loader of a context the platform made
+current.
+
+#### The GL renderer
+
+- **The GPU frame and the submit** (#164). The renderer is two steps: a
+  transformation from the draw list to the frame's GPU work as data
+  (`GpuFrame`: the instances of two streams, batches, commands, the frame
+  table's rows, uploads and layers), which knows no graphics API and is
+  tested with no context, and a thin submit (`GlRenderer`) that carries it
+  out with GL. Another graphics API (Metal, Direct3D) writes the submit and
+  the shaders again, and nothing else. The frame's lists are structs on
+  arenas, popped as the next frame's build starts, so a steady frame
+  allocates nothing. The CPU renderer does not use the GPU frame.
+- **One rect program.** Shapes (48-byte instances) and glyphs (16-byte
+  instances) are drawn by one vertex and fragment shader, a kind per
+  instance: rounded rects, borders, shadows in closed form, segments,
+  images, lookups, glyph cells and path cells. Clips, transforms, the
+  palette and gradient geometry are rows of a per-frame table that instances
+  name by index, so a clip or colour change does not break a batch. Paint
+  order is kept: an instance joins an earlier batch only if nothing drawn
+  since overlaps it.
+- **Glyph nodes and the atlas.** The text layer gives a node per glyph drawn
+  (`GlyphNode`: strike, glyph id, quarter-pixel phase, edges, hinting), with
+  a generation and no pixels; the draw list carries one entry per glyph
+  (node, generation, device position, colour), not runs. A renderer's atlas
+  cell is derived from the node: the GL renderer's atlas (`GpuAtlas`) is one
+  R8 page of 2048² cut by `ShelfPacker`, with an entry per node id checked
+  against the node's generation on every glyph, and a miss rasterised by
+  `TextLayer.GlyphRasterInto`. Full means evict, never fail; a glyph larger
+  than a cell is drawn from a texture of its own. Subpixel nodes are drawn
+  as grey coverage, the mean of their three samples.
+- **The text policy**, the same for every renderer that draws the text
+  layer's rasters: x unhinted, at quarter-pixel phases, with linear advances,
+  so what is measured is what is drawn; light (vertical-only) hinting below
+  a device scale of 2 and none from 2; stems widened by ⅛ px at 14 device
+  px and below, tapering to none at 24 px; no embedded bitmaps.
+- **Colour: sRGB values, linear light for text only.** Every colour is
+  sRGB values, straight alpha, premultiplied in the shader. The framebuffer
+  stores sRGB values and everything blends in them, as browsers and Skia
+  blend: alpha, fades, gradients and layers. Text alone blends in linear
+  light, through a coverage correction from its colour's luminance. No sRGB
+  framebuffer, surface or texture is used.
+- **Paths** (`GpuPaths`) are drawn by stencil-then-cover into a cell of
+  coverage, then drawn like a glyph with the op's paint. Polygons come from
+  core's path geometry, flattened to a quarter of a device pixel; each is a
+  fan, counted into a 4× multisampled stencil. Fans and cells are cached,
+  keyed by the path, its flattening scale, stroke and fill rule (rule S4);
+  a path larger than a cell, or one the page cannot hold this frame, goes
+  through a transient texture.
+- **Layers** (`GpuFrameLayers`): a group composited at an alpha, through a
+  colour matrix or by a blend mode is drawn into a pooled target and
+  composited at its pop; layers whose lifetimes do not overlap share a
+  target. Backdrop and image blur are passes of a separable Gaussian on a
+  halved copy.
 
 The pattern for a rasterizer is again that it translates the `DrawOp`s from the
 `Draw` layer of `bibui-core` to draw calls that makes sense in that layer.
@@ -373,6 +459,9 @@ into something the rasterizer has.
 #### What crosses its boundaries
 
 - **In, from core:** the frame's `DrawList`, through the loop.
+- **In, from the text layer:** the glyph table, read only, and each glyph
+  node's raster, written into the renderer's own atlas
+  (`TextLayer.GlyphRasterInto`).
 - **Out, to the app:** a `TextureHandle` for each texture the app creates on
   the renderer; core carries the handle inside `DrawOp`s without knowing what
   it refers to.
@@ -499,9 +588,9 @@ layers below it, and nothing about the layers above. Some places where bibui
 already works this way:
 
 - **`bibui-core` → `bibui-text`.** Core measures, shapes and wraps text by
-  calling the text layer. `bibui-text` references no bibui project: it knows
-  nothing of boxes, themes or the runtime, so `bibui-glyphs` and any other
-  project can use it as well.
+  calling the text layer. `bibui-text` references no bibui project but
+  `bibui-stdlib`: it knows nothing of boxes, themes or the runtime, so the
+  renderers and any other project can use it as well.
 - **Inside core, Imaging is a leaf.** It decodes and encodes pictures
   (`Png`, `RgbaImage`) and uses no other layer in core. The Runtime uses it,
   for example to save a frame as a picture.
@@ -652,8 +741,8 @@ not a collection wrapped around the nodes. That makes three things easy to see:
 which arena a node lives on, which list it is in, and what happens when it is
 freed: it goes on a free list and the next node of its kind reuses it.
 
-The arena, the scratch arena and the few functions intrusive lists need live in
-`bibui-stdlib`, at the bottom of the layers:
+The arena, the scratch arena and the few functions intrusive lists and hash
+chains need live in `bibui-stdlib`, at the bottom of the layers:
 
 - `Arena` hands out native memory as spans: `Push<T>(count)` returns a
   `Span<T>` to write into, and `PushSlice<T>(count)` an `ArenaSlice<T>` to keep
@@ -675,6 +764,14 @@ The arena, the scratch arena and the few functions intrusive lists need live in
   through `ISllClassNode<T>` / `IDllClassNode<T>`, so `node.Next.Next` reads
   directly; the same `Sll` and `Dll` functions take them, and
   `Sll.NodeFromFreeList` allocates only when the free list is empty.
+- Hash chains find a class node by a 64-bit key that is not where it lives (a
+  hash of content, numbers packed into one). The node carries its chain link
+  and its key, named through `IHashClassNode<T>` (`HashNext`, `Key`); the
+  owner keeps an array of chain heads, a power of two of them, and
+  `Hash.Find`, `Hash.Insert` and `Hash.Remove` work over it. There is no table
+  type, no tombstone and no second copy of the key, and the chain link is a
+  link of its own, so a node can be on its chain, an LRU list and a free list
+  at once.
 
 None of it needs `unsafe` from the caller (rule M6).
 
@@ -1171,7 +1268,7 @@ State in a bibui app falls into three kinds, and only one of them is the app's.
 
 The line wrap cache is the third kind. `TextLayer.LinesFromText`
 ([TextLayer.cs](../bibui-text/src/TextLayer.cs)) answers "what are this text's
-lines at this width?", and keeps the answer in `Fonts.Wraps`
+lines at this width?", and keeps the answer in a wrap node (`WrapNode`)
 ([Fonts.cs](../bibui-text/src/Fonts.cs)). The key is a hash of everything that
 can move a line break: the characters, the width, the style, the scale and the
 wrap mode. A changed input is therefore a different key, never a stale entry,
@@ -1207,26 +1304,50 @@ Thiese should move to their own `bibui-widgets` project.
 
 ### Purpose
 
-Answer questions about text: which face sets a character, the glyphs and
-advances of a run, how wide a text is, where its grapheme clusters are, and
-where its lines break at a given width.
+Answer questions about text: which face sets a character, a text's glyphs
+and their pens, how wide a text is, where its grapheme clusters are, where its
+lines break at a given width, and what each glyph drawn is: its box, and its
+raster when a renderer asks for it.
 
 ### Owns
 
 - Fonts and faces (`Fonts`, `FontFace`), and finding them on the system.
-- Glyph tables and advances for each face and size.
-- Shaping: each frame's runs, in a buffer emptied every frame.
-- The line wrap cache (`Fonts.Wraps`), a memo with nothing to invalidate.
+- Strikes: a face at a size, with its glyph tables and advances. Each is a
+  node (a `sealed` class, `StrikeNode`) found by its font and size on the
+  engine's intrusive hash chains (`Hash` in `bibui-stdlib`), freed after 600
+  frames unused onto a free list, and reused by the next strike made. A handle
+  to one (`FontStrike`, a struct) refers to the node and carries a generation,
+  so one kept past that is known to be stale and the strike is made again.
+- Shaping: each frame's glyphs, in a buffer emptied every frame, and the shapes
+  of grapheme clusters (`ClusterShape` nodes, at most 1,024, the least
+  recently used reused), found on hash chains by a hash of their chars and style.
+- Glyph nodes: a glyph as it is drawn (strike, glyph id, quarter-pixel phase,
+  edges, hinting), with its raster's box and a generation and no pixels. Each
+  is a node (a `sealed` class, `GlyphNode`) found by its key on the engine's
+  hash chains, freed after 600 frames unrecorded or with its strike onto a
+  free list, and reused by the next glyph made. A draw list names one by a
+  `GlyphRef` (a struct: the node's id and generation), since its entries are
+  native memory. Once a glyph is recorded in a frame, the rest of that frame
+  finds its ref in its strike's glyph slots (a direct table by glyph id and
+  phase, on the strike's arena), with no hash and no node touched; a slot is
+  good only in the frame it was filled in, so nothing invalidates it.
+- The text policy its rasters are made with (#144): no horizontal hinting,
+  light hinting below a device scale of 2 and none from 2, stems darkened at
+  small sizes for renderers that blend in linear light.
+- The line wrap cache (`WrapNode`s on an LRU and a free list, found on
+  `Fonts.WrapHeads`' hash chains), a memo with nothing to invalidate.
 
 ### Never
 
-- Draws or rasterises text. Glyph masks live in `bibui-glyphs`, drawing in the renderers.
+- Draws text, or keeps pixels. `GlyphRasterInto` writes one glyph node's
+  coverage into memory the caller gives, a transformation of the node's data
+  as measuring is of chars; the atlases, and drawing, are the renderers'.
 - Knows about `UiNode`, themes or anything else in `bibui-core`.
 - Keeps state that needs invalidating.
 
 ### Depends on
 
-No bibui project. Natively, FreeType and HarfBuzz.
+`bibui-stdlib` only. Natively, FreeType and HarfBuzz.
 
 ### Text Layer and Text Rendering
 

@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- The counter as one Native AOT binary: Bibui.App.Wayland, a Wayland window presented through EGL and the managed rasterizer. -->
+  <!-- The counter as one Native AOT binary: Bibui.App.Wayland, a Wayland window on EGL, drawn by the GL renderer. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>

@@ -206,7 +206,7 @@ but time.** Caches are for performance, never for correctness.
 
 **S5. What a layer hands out from its per-frame buffers is valid until the
 frame ends.**
-- *Breaks it:* holding lines from `LinesFromText`, runs or a hook's buffer past
+- *Breaks it:* holding lines from `LinesFromText`, a text's glyphs or a hook's buffer past
   the end of the frame.
 - *Blocking.* → [What state bibui keeps, and why](architecture.md#what-state-bibui-keeps-and-why)
 
@@ -548,6 +548,6 @@ platform or a renderer.** It reaches the OS only through `OSWindow`.
 
 ## T. bibui-text
 
-**T1. The text layer depends on no bibui project, never calls core, and draws
-nothing.**
+**T1. The text layer depends on no bibui project but `bibui-stdlib`, never
+calls core, and draws nothing.**
 - *Blocking.* → [bibui-text, Never](architecture.md#never-1)
