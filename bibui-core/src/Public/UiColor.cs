@@ -117,9 +117,28 @@ public readonly struct UiColor : IEquatable<UiColor>
             ? (r, g, b, a)
             : ((byte)0, (byte)0, (byte)0, (byte)255);
 
-        static bool Channel(ReadOnlySpan<char> pair, out byte value) =>
-            byte.TryParse(pair, System.Globalization.NumberStyles.HexNumber,
-                          System.Globalization.CultureInfo.InvariantCulture, out value);
+        // Two hex digits, read as they are: every theme colour of every box and
+        // text passes here each frame. Anything else is byte.TryParse's to
+        // answer, as it always was (it allows a space around the digits).
+        static bool Channel(ReadOnlySpan<char> pair, out byte value)
+        {
+            int hi = HexDigit(pair[0]), lo = HexDigit(pair[1]);
+            if ((hi | lo) >= 0)
+            {
+                value = (byte)(hi << 4 | lo);
+                return true;
+            }
+            return byte.TryParse(pair, System.Globalization.NumberStyles.HexNumber,
+                                 System.Globalization.CultureInfo.InvariantCulture, out value);
+        }
+
+        static int HexDigit(char c) => c switch
+        {
+            >= '0' and <= '9' => c - '0',
+            >= 'a' and <= 'f' => c - 'a' + 10,
+            >= 'A' and <= 'F' => c - 'A' + 10,
+            _ => -1,
+        };
     }
 
     private static string ApplyAlpha(string hex, float alpha)

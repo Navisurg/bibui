@@ -1,4 +1,6 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
+using Bibui.Stdlib;
 
 namespace Bibui.Core.Draw;
 
@@ -46,7 +48,12 @@ public enum DrawOpKind : byte
     Texture,
     /// <summary>Blurs what is painted in <see cref="DrawOp.Region"/> by A and draws it back clipped to <see cref="DrawOp.Rect"/>.</summary>
     BackdropBlur,
-    /// <summary>Glyphs of <see cref="DrawList.FaceAt"/>(Resource) at size C, at their positions from origin (A, B), in <see cref="DrawOp.Color"/>.</summary>
+    /// <summary>
+    /// <see cref="DrawOp.Count"/> glyphs from <see cref="DrawList.GlyphEntries"/>
+    /// at Start, each its own glyph node at its own device position in its own
+    /// colour: a place in paint order, not a run. Texts recorded one after
+    /// another with nothing between them are one op.
+    /// </summary>
     Glyphs,
 }
 
@@ -126,13 +133,13 @@ public struct DrawOp
     public DrawOpKind Kind;
     public PointMode Mode;          // Points
     public BlendMode Blend;         // PushBlendMode
-    public Rgba Color;              // Clear, Glyphs
+    public Rgba Color;              // Clear
     public RectF Rect;              // Rect, PushClip, Texture, BackdropBlur's clip
     public float A, B, C, D;        // see DrawOpKind
     public Matrix3x2 Matrix;        // PushTransform
-    public int Start, Count;        // payload: points, glyphs, path verbs
-    public int Start2, Count2;      // payload: glyph positions, path args
-    public int Resource;            // DrawList.PathAt, FaceAt or LookupAt (Texture); -1 for none
+    public int Start, Count;        // payload: points, glyph entries, path verbs, a colour matrix's floats
+    public int Start2, Count2;      // payload: path args
+    public int Resource;            // DrawList.PathAt or LookupAt (Texture); -1 for none
     public TextureHandle Texture;   // Texture
     public PixelRect Region;        // BackdropBlur's read region
 
@@ -145,112 +152,144 @@ public struct DrawOp
 }
 
 /// <summary>
+/// One glyph to draw: its glyph node (the text layer's, <see cref="TextLayer.GlyphNodeOf"/>)
+/// at the generation it was recorded at, where its pen is in device px (every
+/// transform already applied), and its colour. A renderer places the node's
+/// raster at the pen's whole pixel plus the node's box; the node's phase is the
+/// pen's quarter pixel. 20 bytes; the draw list carries one per glyph drawn.
+/// </summary>
+public struct GlyphEntry
+{
+    public GlyphRef Glyph;
+    public Vector2 Position;
+    public Rgba Color;
+}
+
+/// <summary>
 /// A frame's draws, in paint order: what the core records after layout and a
 /// renderer executes. Reset when a frame starts recording and valid until the
 /// next one does. Renderers read it through spans; only the core writes it.
-/// Every array only grows, so a frame recorded after the first allocates nothing.
+///
+/// <para>Its arrays live on arenas only the draw list pushes onto, one an
+/// array, so each is one contiguous run of pushes (<see cref="FrameArray{T}"/>):
+/// written in order, read in order and popped to its start whole as the next
+/// frame starts recording (rule M4). An array grows by moving to an arena twice
+/// the size, only when a frame needs more than any before it, so a frame
+/// recorded after the largest allocates nothing. The arenas are the list's for
+/// its life, which is its runtime's: as the runtime's fonts, they are released
+/// with the process.</para>
 /// </summary>
 public sealed class DrawList
 {
-    private DrawOp[] _ops = new DrawOp[256];
-    private int _opCount;
-    private Vector2[] _points = new Vector2[256];
-    private int _pointCount;
-    private PathVerb[] _verbs = new PathVerb[64];
-    private int _verbCount;
-    private float[] _floats = new float[256];
-    private int _floatCount;
-    private Rgba[] _colors = new Rgba[16];
-    private int _colorCount;
-    private ushort[] _glyphs = new ushort[256];
-    private int _glyphCount;
-
-    // Shared things an op names by index; cleared per frame, storage kept.
-    private readonly List<VectorPath> _paths = [];
-    private readonly List<FontFace> _faces = [];
-    private readonly Dictionary<int, int> _faceIndex = [];
+    private FrameArray<DrawOp> _ops;
+    private FrameArray<Vector2> _points;
+    private FrameArray<PathVerb> _verbs;
+    private FrameArray<float> _floats;
+    private FrameArray<Rgba> _colors;
+    private FrameArray<GlyphEntry> _glyphEntries;
     // Empty until a frame draws through a table: most frames never do.
-    private TextureLookup[] _lookups = [];
-    private int _lookupCount;
+    private FrameArray<TextureLookup> _lookups;
 
-    public ReadOnlySpan<DrawOp> Ops => _ops.AsSpan(0, _opCount);
-    public ReadOnlySpan<Vector2> Points => _points.AsSpan(0, _pointCount);
-    public ReadOnlySpan<PathVerb> Verbs => _verbs.AsSpan(0, _verbCount);
-    public ReadOnlySpan<float> Floats => _floats.AsSpan(0, _floatCount);
-    public ReadOnlySpan<Rgba> Colors => _colors.AsSpan(0, _colorCount);
-    public ReadOnlySpan<ushort> Glyphs => _glyphs.AsSpan(0, _glyphCount);
+    // Kept paths an op names by index: references to managed objects, so not
+    // on an arena. Cleared per frame, storage kept.
+    private readonly List<VectorPath> _paths = [];
+
+    public ReadOnlySpan<DrawOp> Ops => FrameArray<DrawOp>.Span(_ops);
+    public ReadOnlySpan<Vector2> Points => FrameArray<Vector2>.Span(_points);
+    public ReadOnlySpan<PathVerb> Verbs => FrameArray<PathVerb>.Span(_verbs);
+    public ReadOnlySpan<float> Floats => FrameArray<float>.Span(_floats);
+    public ReadOnlySpan<Rgba> Colors => FrameArray<Rgba>.Span(_colors);
+    public ReadOnlySpan<GlyphEntry> GlyphEntries => FrameArray<GlyphEntry>.Span(_glyphEntries);
 
     /// <summary>The edges this frame's text asks for: the text layer's (<see cref="Fonts.UseTextAntialias"/>).</summary>
     public TextAntialias TextAntialias { get; internal set; }
 
+    /// <summary>
+    /// The fonts this frame's text was measured and recorded with: whose glyph
+    /// nodes (<see cref="TextLayer.GlyphNodeOf"/>) the glyph entries name, and
+    /// what <see cref="TextLayer.GlyphRasterInto"/> rasterises them with. Null for a list no runtime recorded, which has no glyphs.
+    /// </summary>
+    public Fonts? Fonts { get; internal set; }
+
     /// <summary>A kept path an op names: its <see cref="VectorPath.Id"/> is the renderer's cache key.</summary>
     public VectorPath PathAt(int index) => _paths[index];
-
-    /// <summary>The face a glyph op draws.</summary>
-    public FontFace FaceAt(int index) => _faces[index];
 
     /// <summary>
     /// The table a texture op draws through: <see cref="TextureLookup.None"/> for
     /// any index that names none (-1 included), so a renderer asks with the op's
     /// <see cref="DrawOp.Resource"/> as it is.
     /// </summary>
-    public TextureLookup LookupAt(int index) =>
-        index >= 0 && index < _lookupCount ? _lookups[index] : TextureLookup.None;
+    public TextureLookup LookupAt(int index)
+    {
+        var lookups = FrameArray<TextureLookup>.Span(_lookups);
+        return index >= 0 && index < lookups.Length ? lookups[index] : TextureLookup.None;
+    }
 
     // ── Recording, the core's side ───────────────────────────────────────────
 
     internal void Reset()
     {
-        _opCount = _pointCount = _verbCount = _floatCount = _colorCount = _glyphCount = _lookupCount = 0;
+        FrameArray<DrawOp>.Reset(ref _ops);
+        FrameArray<Vector2>.Reset(ref _points);
+        FrameArray<PathVerb>.Reset(ref _verbs);
+        FrameArray<float>.Reset(ref _floats);
+        FrameArray<Rgba>.Reset(ref _colors);
+        FrameArray<GlyphEntry>.Reset(ref _glyphEntries);
+        FrameArray<TextureLookup>.Reset(ref _lookups);
         _paths.Clear();
-        _faces.Clear();
-        _faceIndex.Clear();
     }
 
+    // NOTE(k): the op is the array's until the next Push: a push that grows
+    // the array moves it. Fill it, and push other arrays' payload, before then.
     internal ref DrawOp Push(DrawOpKind kind)
     {
-        if (_opCount == _ops.Length) Array.Resize(ref _ops, _opCount * 2);
-        ref var op = ref _ops[_opCount++];
-        op = default;
+        ref var op = ref FrameArray<DrawOp>.Push(ref _ops, 1)[0];
         op.Kind = kind;
         op.Resource = -1;
         return ref op;
     }
 
-    // Room for n glyphs or points at the end of the payload, for a writer that
-    // fills them in place; Return gives back what it did not use.
-    internal Span<ushort> ReserveGlyphs(int n, out int start) => Reserve(ref _glyphs, ref _glyphCount, n, out start);
-    internal Span<Vector2> ReservePoints(int n, out int start) => Reserve(ref _points, ref _pointCount, n, out start);
-    internal void ReturnGlyphs(int n) => _glyphCount -= n;
-    internal void ReturnPoints(int n) => _pointCount -= n;
-
-    private static Span<T> Reserve<T>(ref T[] array, ref int count, int n, out int start)
+    /// <summary>
+    /// Room for <paramref name="n"/> glyph entries at the end of the list's, for
+    /// the painter to fill in place; <see cref="GlyphsCommit"/> then keeps the
+    /// first ones it used, in a glyph op of their own or the one before them.
+    /// </summary>
+    internal Span<GlyphEntry> GlyphsReserve(int n, out int start)
     {
-        if (count + n > array.Length) Array.Resize(ref array, Math.Max(array.Length * 2, count + n));
-        start = count;
-        count += n;
-        return array.AsSpan(start, n);
+        start = _glyphEntries.Count;
+        return FrameArray<GlyphEntry>.Push(ref _glyphEntries, n);
     }
 
-    internal int AddPoints(ReadOnlySpan<Vector2> points) => Append(ref _points, ref _pointCount, points);
-    internal int AddGlyphs(ReadOnlySpan<ushort> glyphs) => Append(ref _glyphs, ref _glyphCount, glyphs);
-    internal int AddVerbs(ReadOnlySpan<PathVerb> verbs) => Append(ref _verbs, ref _verbCount, verbs);
-    internal int AddFloats(ReadOnlySpan<float> floats) => Append(ref _floats, ref _floatCount, floats);
-    internal int AddColors(ReadOnlySpan<Rgba> colors) => Append(ref _colors, ref _colorCount, colors);
+    /// <summary>
+    /// Keeps the first <paramref name="used"/> entries reserved from
+    /// <paramref name="start"/> and gives back the rest. They extend the glyph
+    /// op recorded last when nothing was recorded after it, and are an op of
+    /// their own otherwise; none record nothing.
+    /// </summary>
+    internal void GlyphsCommit(int start, int used)
+    {
+        FrameArray<GlyphEntry>.PopTo(ref _glyphEntries, start + used);
+        if (used == 0) return;
+        var ops = FrameArray<DrawOp>.Span(_ops);
+        if (ops.Length > 0 && ops[^1].Kind == DrawOpKind.Glyphs)
+        {
+            ops[^1].Count += used;
+            return;
+        }
+        ref var op = ref Push(DrawOpKind.Glyphs);
+        (op.Start, op.Count) = (start, used);
+    }
 
-    internal int AddLookup(TextureLookup lookup) => Append(ref _lookups, ref _lookupCount, [lookup]);
+    internal int AddPoints(ReadOnlySpan<Vector2> points) => FrameArray<Vector2>.Append(ref _points, points);
+    internal int AddVerbs(ReadOnlySpan<PathVerb> verbs) => FrameArray<PathVerb>.Append(ref _verbs, verbs);
+    internal int AddFloats(ReadOnlySpan<float> floats) => FrameArray<float>.Append(ref _floats, floats);
+    internal int AddColors(ReadOnlySpan<Rgba> colors) => FrameArray<Rgba>.Append(ref _colors, colors);
+    internal int AddLookup(TextureLookup lookup) => FrameArray<TextureLookup>.Append(ref _lookups, [lookup]);
 
     internal int AddPath(VectorPath path)
     {
         _paths.Add(path);
         return _paths.Count - 1;
-    }
-
-    internal int AddFace(FontFace face)
-    {
-        if (_faceIndex.TryGetValue(face.Id, out int index)) return index;
-        _faces.Add(face);
-        return _faceIndex[face.Id] = _faces.Count - 1;
     }
 
     /// <summary>Puts <paramref name="paint"/> on <paramref name="op"/>, its gradient's colours and stops into the payload.</summary>
@@ -276,15 +315,60 @@ public sealed class DrawList
             };
         }
     }
+}
 
-    private static int Append<T>(ref T[] array, ref int count, ReadOnlySpan<T> items)
+/// <summary>
+/// One of the draw list's arrays: its elements pushed one after another on an
+/// arena only it pushes onto, so they are one span from the arena's start.
+/// The zero array is empty and has no arena; its first push makes one.
+/// </summary>
+internal struct FrameArray<T> where T : unmanaged
+{
+    public Arena Arena;   // the elements, from its start, and nothing else
+    public int Count;
+
+    // The smallest arena an array is given: a frame's handful of ops or points
+    // does not grow it again.
+    private const int SmallestBytes = 4096;
+
+    public static Span<T> Span(in FrameArray<T> array)
+        => MemoryMarshal.Cast<byte, T>(array.Arena.Span(array.Arena.BytesSince(0)));
+
+    /// <summary>
+    /// <paramref name="n"/> zeroed elements pushed at the end, to fill: moved,
+    /// with the rest, to an arena twice the size first when they do not fit.
+    /// Spans of the array taken before are not good after a push that moves it.
+    /// </summary>
+    public static unsafe Span<T> Push(ref FrameArray<T> array, int n)
     {
-        if (count + items.Length > array.Length) Array.Resize(ref array, Math.Max(array.Length * 2, count + items.Length));
-        items.CopyTo(array.AsSpan(count));
-        int at = count;
-        count += items.Length;
+        nuint need = checked((nuint)(array.Count + n) * (nuint)sizeof(T));
+        if (need > array.Arena.Capacity)
+        {
+            var grown = Arena.Create(Math.Max(Math.Max(array.Arena.Capacity * 2, need), SmallestBytes));
+            Span(array).CopyTo(grown.Push<T>(array.Count));
+            array.Arena.Release();
+            array.Arena = grown;
+        }
+        array.Count += n;
+        return array.Arena.Push<T>(n);
+    }
+
+    /// <summary>Pushes <paramref name="items"/> at the end; returns where they start.</summary>
+    public static int Append(ref FrameArray<T> array, ReadOnlySpan<T> items)
+    {
+        int at = array.Count;
+        items.CopyTo(Push(ref array, items.Length));
         return at;
     }
+
+    /// <summary>Keeps the first <paramref name="count"/> elements and pops the rest.</summary>
+    public static unsafe void PopTo(ref FrameArray<T> array, int count)
+    {
+        array.Arena.PopTo((nuint)count * (nuint)sizeof(T));
+        array.Count = count;
+    }
+
+    public static void Reset(ref FrameArray<T> array) => PopTo(ref array, 0);
 }
 
 /// <summary>

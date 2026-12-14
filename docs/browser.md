@@ -140,9 +140,8 @@ size it had when the window opened.
 
 The renderer draws BGRA with premultiplied alpha into `window.Cpu`, the
 canvas takes RGBA with straight alpha, and `EndDraw` converts one to the
-other and puts the frame on the canvas with `putImageData`. The memory is kept
-from frame to frame, so the managed rasterizer's damage tracking
-(`new ManagedRenderer { DamageTracking = true }`) repaints only what changed.
+other and puts the frame on the canvas with `putImageData`. The managed
+renderer draws each frame whole.
 `SkiaCpuRenderer` draws into `window.Cpu` as well, with SkiaSharp's own
 WebAssembly assets (`SkiaSharp.NativeAssets.WebAssembly`).
 

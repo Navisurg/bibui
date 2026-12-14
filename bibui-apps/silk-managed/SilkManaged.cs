@@ -1,3 +1,5 @@
+// The managed renderer is named here on purpose: Bibui.App.SilkManaged is the managed renderer on a Silk window, kept while the renderer is (#164).
+#pragma warning disable CS0618
 using Bibui.Core.Draw;
 using Bibui.Gl;
 using Bibui.Raster.Managed.Backend;

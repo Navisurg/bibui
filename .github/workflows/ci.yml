@@ -46,7 +46,8 @@ jobs:
       # libjpeg-turbo and libwebp: JPEG and WebP decode (tests/image-tests).
       # clang and zlib: Native AOT links with them.
       # libEGL and Mesa's EGL and drivers: tests/wayland-tests makes a
-      # surfaceless EGL display (software GL) to exercise the EGL and GL bindings.
+      # surfaceless EGL display (software GL) to exercise the EGL and GL bindings,
+      # and tests/bibui-runtime-tests draws the GL renderer on one (OpenGL ES 3.0).
       - name: Install system packages
         shell: bash
         run: |
@@ -65,7 +66,6 @@ jobs:
           for proj in \
             bibui-stdlib/bibui-stdlib.csproj \
             bibui-text/bibui-text.csproj \
-            bibui-glyphs/bibui-glyphs.csproj \
             bibui-core/bibui-core.csproj \
             bibui-imaging/bibui-imaging.csproj \
             bibui-gl/bibui-gl.csproj \
@@ -84,7 +84,6 @@ jobs:
             bibui-all/bibui-all.csproj \
             tools/wayland-scanner/wayland-scanner.csproj \
             bibui-raster-managed/tests/Bibui.Raster.Managed.Tests.csproj \
-            bibui-raster-managed/damage-tests/Bibui.Raster.Managed.DamageTests.csproj \
             tests/stdlib-tests/stdlib-tests.csproj \
             tests/bibui-runtime-tests/bibui-runtime-tests.csproj \
             tests/text-tests/text-tests.csproj \
@@ -95,6 +94,7 @@ jobs:
             tests/portal-tests/portal-tests.csproj \
             tests/app-packages-tests/app-packages-tests.csproj \
             tests/browser-tests/browser-tests.csproj \
+            tests/bibui-bench/bibui-bench.csproj \
             samples/component-gallery/component-gallery.csproj \
             samples/bibui-app/bibui-app.csproj \
             samples/counter-gl/counter-gl.csproj \
@@ -121,7 +121,6 @@ jobs:
             tests/wayland-tests/wayland-tests.csproj \
             tests/portal-tests/portal-tests.csproj \
             bibui-raster-managed/tests/Bibui.Raster.Managed.Tests.csproj \
-            bibui-raster-managed/damage-tests/Bibui.Raster.Managed.DamageTests.csproj \
             tests/app-packages-tests/app-packages-tests.csproj \
             tests/browser-tests/browser-tests.csproj
           do
@@ -147,10 +146,10 @@ jobs:
             -p:App=Wayland -- --first-frame
           first_frame tests/wayland-hello/wayland-hello.csproj
 
-      # An app on the raw Wayland host and the managed rasterizer publishes with
-      # Native AOT. Trim and AOT analysis (IL2xxx, IL3xxx) runs only on a
-      # publish, so the build above cannot catch a regression; this does, with
-      # every warning an error. Then the binary renders its first frame.
+      # An app on the raw Wayland host publishes with Native AOT. Trim and AOT
+      # analysis (IL2xxx, IL3xxx) runs only on a publish, so the build above
+      # cannot catch a regression; this does, with every warning an error. Then
+      # the binary renders its first frame.
       - name: Native AOT publish of wayland-hello
         shell: bash
         run: |

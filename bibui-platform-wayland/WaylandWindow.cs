@@ -139,14 +139,11 @@ internal struct FramePacing
 ///
 /// <list type="bullet">
 /// <item><b>Drawing</b>: <see cref="Gl"/> is the window's GL framebuffer, on
-/// an EGL context made with the window (<see cref="EglWindow"/>). A renderer
+/// an OpenGL ES 3.0 context made with the window (<see cref="EglWindow"/>). A renderer
 /// bound to it draws there between <see cref="BeginDraw"/> and
 /// <see cref="EndDraw"/> (the swap, which attaches the driver's buffer and
 /// commits). The context is current on the loop's thread from <c>Open</c> on,
-/// and <see cref="Gl"/> is sized when the window's size or scale changes. A
-/// renderer that draws on the CPU draws into <c>Bibui.Gl</c>'s
-/// <c>GlCpuFramebuffer</c>, which shows its memory on <see cref="Gl"/> as one
-/// texture.</item>
+/// and <see cref="Gl"/> is sized when the window's size or scale changes.</item>
 /// <item><b>Pacing</b>: a frame is drawn when there is a reason and the window
 /// is ready (<see cref="FrameStepFor"/>): every swap has had its
 /// <c>wl_surface.frame</c> callback, or a configure waits to be acked.
@@ -178,8 +175,7 @@ internal struct FramePacing
 /// using var window = WaylandWindow.Open(new("My app", 960, 640));
 /// runtime.OS = window.OS;
 /// window.OnRefresh = runtime.RequestFrame;
-/// using var shown = new GlCpuFramebuffer(window.Gl);
-/// using var managed = new ManagedRenderer(shown.Cpu);
+/// using var renderer = new GlRenderer(window.Gl);
 /// while (!window.IsClosing)
 /// {
 ///     bool idle = runtime.FramesRequested == 0 &amp;&amp; window.Events.Count == 0;
@@ -191,9 +187,7 @@ internal struct FramePacing
 ///     // ... build ...
 ///     runtime.EndBuild();
 ///     WaylandWindow.BeginDraw(window);
-///     shown.BeginDraw();
-///     managed.Draw(runtime.DrawList);
-///     shown.EndDraw();
+///     renderer.Draw(runtime.DrawList);
 ///     WaylandWindow.EndDraw(window);
 /// }
 /// </code>
@@ -465,9 +459,9 @@ public sealed unsafe class WaylandWindow : IDisposable
         // attached until the first swap. Checked here, once: a machine whose
         // EGL lacks what the window needs fails at this entry, saying what.
         _egl = EglWindow.Open(_display, _surface, FramebufferWidth, FramebufferHeight);
-        Gl.GetProcAddress = EglWindow.Loader();
+        Gl.GetProcAddress = EglContext.Loader();
         Gl.Framebuffer = 0;
-        Gl.StencilBits = 0;
+        Gl.StencilBits = EglContext.StencilBits;
         (Gl.Width, Gl.Height) = (FramebufferWidth, FramebufferHeight);
     }
 
@@ -641,7 +635,7 @@ public sealed unsafe class WaylandWindow : IDisposable
         var callback = _surface.Frame();
         callback.AddListener(FrameListener, PartHandles.Data(_handles.Window));
         int error = EglWindow.Swap(_egl);
-        bool swapped = error == Egl.EGL_SUCCESS;
+        bool swapped = error == EglContext.Success;
         if (swapped) _frameCallback = callback;
         else
         {

@@ -2,8 +2,8 @@
   <!-- nuget.org metadata of a public package: URLs, icon, README, base tags. -->
   <Import Project="../../packaging/PublicPackage.props" />
 
-  <!-- A bibui app in one package: bibui, a native Wayland window presented through EGL, its frames drawn by bibui's
-       managed rasterizer on the CPU and shown as one GL texture: no Silk.NET, no Skia, no native drawing library.
+  <!-- A bibui app in one package: bibui, a native Wayland window on OpenGL ES 3.0, its frames
+       drawn on the GPU by bibui's GL renderer: no Silk.NET, no Skia, no native drawing library.
        BibuiApp is the same type in every Bibui.App package (../BibuiApp.cs);
        this package names its window and renderer, and says how they open and
        draw (Wayland.cs). -->
@@ -16,24 +16,24 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <IsAotCompatible>true</IsAotCompatible>
     <PackageId>Bibui.App.Wayland</PackageId>
-    <Description>A bibui app in one package: bibui, a native Wayland window presented through EGL, its frames drawn by bibui's managed rasterizer and shown as one GL texture: no Silk.NET, no Skia. BibuiApp opens the window and renderer and runs the frame in two calls; the same type in every Bibui.App package.</Description>
-    <PackageTags>$(PackageTags);wayland;egl;opengl;managed</PackageTags>
+    <Description>A bibui app in one package: bibui, a native Wayland window on OpenGL ES 3.0, its frames drawn on the GPU by bibui's GL renderer, blending text in linear light and the rest in sRGB values: no Silk.NET, no Skia. BibuiApp opens the window and renderer and runs the frame in two calls; the same type in every Bibui.App package.</Description>
+    <PackageTags>$(PackageTags);wayland;egl;opengl;gles;gpu</PackageTags>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <IsPackable>true</IsPackable>
-    <!-- One README for the four Bibui.App packages, with what differs between them. -->
+    <!-- One README for the Bibui.App packages, with what differs between them. -->
     <PackageReadmeSource>$(MSBuildThisFileDirectory)../../docs/app-packages.md</PackageReadmeSource>
   </PropertyGroup>
   <ItemGroup>
     <!-- The window and renderer this package is, under the names BibuiApp.cs uses. -->
     <Using Include="Bibui.Platform.Wayland.WaylandWindow" Alias="AppWindow" />
-    <Using Include="Bibui.Raster.Managed.Backend.ManagedRenderer" Alias="AppRenderer" />
+    <Using Include="Bibui.Gl.GlRenderer" Alias="AppRenderer" />
     <Compile Include="../BibuiApp.cs" Link="BibuiApp.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../bibui-core/bibui-core.csproj" />
     <ProjectReference Include="../../bibui-platform-wayland/bibui-platform-wayland.csproj" />
-    <!-- GlCpuFramebuffer: the CPU frame shown on the window's GL framebuffer. -->
     <ProjectReference Include="../../bibui-gl/bibui-gl.csproj" />
+    <!-- Test-server screenshots: GL draws into the window, not into memory, so the managed rasterizer draws them. -->
     <ProjectReference Include="../../bibui-raster-managed/backend/Bibui.Raster.Managed.Backend.csproj" />
   </ItemGroup>
 

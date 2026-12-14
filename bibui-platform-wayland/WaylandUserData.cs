@@ -29,37 +29,24 @@ internal struct PendingFds
 
 /// <summary>
 /// A Wayland object the platform tracks: an output, an offer or our data
-/// source. One fat node with a <see cref="Kind"/> and the fields each
-/// kind uses (rule C3). A struct linked by index (rules C4 and M5): an
-/// object's listener data is its node's address, so the nodes are native
-/// memory that never moves.
+/// source, one fat node with a <see cref="Kind"/> (rule C3). An object's
+/// listener data is its node's address, so nodes are native memory that never
+/// moves, linked by index.
 ///
-/// <para><b>Where they live.</b> On the window's node arena, a plain
-/// <see cref="Arena"/> that holds nothing but these nodes, from connecting to
-/// <c>Dispose</c>: slot 0 is the nil node, pushed first, and the rest follow
-/// one after another, so an index is a slot (<see cref="Nodes"/>). A part
-/// takes a node where it needs one: the first of its own free list, or else
-/// one pushed at the end of the arena. A freed node goes on that part's free
-/// list (the scale's outputs, the clipboard's offers and source), and the
-/// arena stays at its high-water mark until the window releases it.</para>
+/// <para><b>Where they live.</b> On the window's node arena, which holds only
+/// them, slot 0 the nil node. A part takes a node from its own free list or
+/// pushes one; the arena stays at its high-water mark until the window
+/// releases it.</para>
 ///
-/// <para><b>Who writes what.</b> A node's own callbacks write only into it,
-/// and only what happened (marked <i>callback</i> below). The loop, and the
-/// registry's and data device's callbacks, which run inside its dispatch and
-/// are the window's and the clipboard's own, make and free nodes, move them
-/// between lists and write the rest (<i>loop</i>). Nothing in a node points
-/// back to a store or to the window. Everything runs on the loop's thread,
-/// so no field needs an atomic.</para>
-///
-/// <para><b>Events with no payload are generations</b>, each written by one
-/// side: a pair differs while the thing is so. An event that happens twice
-/// before the loop looks loses nothing, and nothing is ever cleared.
-/// <b>Events with a payload</b> wait in the node until the loop takes
-/// them.</para>
+/// <para><b>Who writes what.</b> A node's own callbacks write only what
+/// happened into it (<i>callback</i>); the loop and its dispatch's registry and
+/// data device callbacks do the rest (<i>loop</i>). All on the loop's thread.
+/// Payload-free events are generation pairs, never cleared; events with a
+/// payload wait in the node until the loop takes them.</para>
 /// </summary>
 internal struct WaylandUserData : IDllNode<WaylandUserData>
 {
-    /// <summary>How many sends wait in a source's node for the loop; the loop takes them after each dispatch.</summary>
+    /// <summary>How many sends wait in a source's node; the loop takes them after each dispatch.</summary>
     public const int PendingSends = 8;
 
     // ── Every kind (loop) ──
@@ -84,11 +71,7 @@ internal struct WaylandUserData : IDllNode<WaylandUserData>
     public uint SendsTaken;    // loop: takes SendFds[SendsTaken % PendingSends] until it catches up
     public PendingFds SendFds;
 
-    /// <summary>
-    /// The nodes on <paramref name="arena"/>, which holds only them, the nil
-    /// node first; empty for the zero arena (no connection). Pushing a node
-    /// grows the arena, not a span taken before it: take it again after.
-    /// </summary>
+    /// <summary>The nodes on <paramref name="arena"/>, nil first. A push does not grow a span taken before it.</summary>
     public static Span<WaylandUserData> Nodes(Arena arena) => MemoryMarshal.Cast<byte, WaylandUserData>(arena.Span(arena.BytesSince(0)));
 
     public static ref int NextOf(ref WaylandUserData node) => ref node.Next;

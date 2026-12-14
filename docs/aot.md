@@ -1,8 +1,8 @@
 # Publishing with Native AOT
 
-A bibui app on the Wayland host and the managed rasterizer publishes as one
+A bibui app on the Wayland host and bibui's GL renderer publishes as one
 native executable: no .NET runtime to install, no JIT at start-up, and no Skia
-or GLFW inside it. It presents through the system's EGL and OpenGL. This page covers how to set that up, the rules your
+or GLFW inside it. It draws through the system's EGL and OpenGL ES 3.0. This page covers how to set that up, the rules your
 own code has to keep for the publish to stay clean, and what to expect of the
 result.
 
@@ -10,7 +10,7 @@ result.
 
 | Route | Package | Native AOT |
 |---|---|---|
-| Wayland + managed raster | `Bibui.App.Wayland` (or `Bibui.Platform.Wayland` + `Bibui.Gl` + `Bibui.Raster.Managed.Backend`) | **Yes.** Tested in CI with warnings as errors |
+| Wayland + GL renderer | `Bibui.App.Wayland` (or `Bibui.Platform.Wayland` + `Bibui.Gl`) | **Yes.** Tested in CI with warnings as errors |
 | Silk + Skia, Silk + managed | `Bibui.App.SilkSkiaGl`, `SilkSkiaCpu`, `SilkManaged` | **No, JIT only for now** |
 | Browser + managed raster | `Bibui.Platform.Browser` + `Bibui.Raster.Managed.Backend` | Not Native AOT: WebAssembly, interpreted or ahead-of-time compiled ([bibui in the browser](browser.md)) |
 
@@ -20,8 +20,8 @@ platform by reflection and resolves native library paths through
 `Assembly.Location`, so an AOT publish reports Silk.NET's own warnings (IL2072,
 IL3000, IL3002). Those cannot be suppressed for one assembly, and bibui does not
 ask you to accept them. Run the Silk + Skia route on the JIT, and use the
-Wayland + managed route when you need a native binary. This may change if
-Silk.NET becomes trim-safe or GPU rendering comes to the Wayland host.
+Wayland route, which draws on the GPU with bibui's own GL renderer, when you
+need a native binary. This may change if Silk.NET becomes trim-safe.
 
 The browser route is not a native binary: it is a .NET WebAssembly app, run by
 the .NET runtime's interpreter in the page, or compiled to WebAssembly ahead
@@ -35,7 +35,8 @@ references differs.
 
 You need the .NET 10 SDK and, for the native link step, `clang` and the zlib
 development headers (`zlib1g-dev` on Debian and Ubuntu). The app needs these
-libraries at run time: `libwayland-client`, `libxkbcommon`, FreeType and
+libraries at run time: `libwayland-client`, `libxkbcommon`, libEGL with
+OpenGL ES 3.0, FreeType and
 HarfBuzz (`libfreetype6` and `libharfbuzz0b` on Debian and Ubuntu). An app that
 decodes JPEG or WebP pictures (`Bibui.Imaging`) also needs libjpeg-turbo and libwebp
 (`libturbojpeg` and `libwebp7`); without them it still starts, and those
@@ -125,13 +126,14 @@ libwayland-client, libwayland-egl or libEGL), so the app can say so instead of f
 most of bibui (charts, Markdown, dialogs, theme files, a seeded theme), is the
 reference:
 
-| | Showcase, Wayland + managed, Native AOT |
+| | Showcase, Wayland, Native AOT |
 |---|---|
-| Executable | about **5.2 MB**, one file (measured before the embedded italic faces, which add about 0.84 MB) |
-| First rendered frame (1440 × 900), from spawn | about **29 ms** |
+| Executable | about **7.0 MB**, one file |
+| First rendered frame (1440 × 900, headless: `--first-frame`), from `Main` | about **26 ms** |
 
 The app above and the [getting-started](getting-started.md) app publish
-to about 5 MB as well. Most of that is bibui and the managed rasterizer, so it
+to about 7 MB as well. Most of that is bibui, the GL renderer and the managed
+rasterizer (which draws headless frames and test-server screenshots), so it
 grows slowly with your own code; `System.Text.Json`, for example, adds about
 half a megabyte.
 

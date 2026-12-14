@@ -1,14 +1,16 @@
+// The managed renderer is named here on purpose: the showcase still offers the managed renderer, obsolete (#164), while it exists.
+#pragma warning disable CS0618
 // Zenith: an observatory console, and the showcase of what bibui can do.
 //
 //   dotnet run --project samples/showcase -c Release                                   # Silk + Skia on the GPU
-//   dotnet run --project samples/showcase -c Release -p:App=Wayland                     # raw Wayland (EGL) + managed raster
+//   dotnet run --project samples/showcase -c Release -p:App=Wayland                     # raw Wayland (EGL) + the GL renderer
 //   dotnet run --project samples/showcase -c Release -- --shots samples/showcase/screenshots
 //                                                     # headless: the README's pictures, no window
 //   dotnet run --project samples/showcase -c Release -- --png out.png --size 1280x800 --light
 //   dotnet run --project samples/showcase -c Release -- --first-frame                   # time to the first frame
 //
 // The window and renderer are a Bibui.App package, chosen at build time (-p:App=...,
-// samples/BibuiApp.props). Native AOT on Wayland + managed (no Silk, no Skia in the binary):
+// samples/BibuiApp.props). Native AOT on Wayland (no Silk, no Skia in the binary):
 //   dotnet publish samples/showcase -c Release -r linux-x64 -p:PublishAot=true -p:App=Wayland
 
 using System.Diagnostics;

@@ -4,7 +4,8 @@
 
   <!-- A window host on raw Wayland through libwayland-client, presenting
        through EGL (libEGL, libwayland-egl) and OpenGL: no GLFW, no Silk.NET,
-       no Skia. Linux only. -->
+       no Skia. Linux only. Its EGL layer (Egl/: EglContext, the EGL bindings,
+       EglWindow) is its own, since nothing else uses EGL (#164). -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <AssemblyName>Bibui.Platform.Wayland</AssemblyName>
@@ -23,7 +24,7 @@
   <ItemGroup>
     <!-- The window's vocabulary (WindowEvent, WindowFrame, OSWindow). -->
     <ProjectReference Include="../bibui-core/bibui-core.csproj" />
-    <!-- GlTarget: the window's GL framebuffer, for a renderer on it. -->
+    <!-- GlTarget: the window's GL framebuffer, for a renderer on it; the window hands it EGL's loader. -->
     <ProjectReference Include="../bibui-gl/bibui-gl.csproj" />
     <!-- The arena and scratch arena: memory for native calls (rules M4, M6). -->
     <ProjectReference Include="../bibui-stdlib/bibui-stdlib.csproj" />

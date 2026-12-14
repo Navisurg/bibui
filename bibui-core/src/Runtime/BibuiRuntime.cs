@@ -278,7 +278,7 @@ public sealed partial class BibuiRuntime
         // Every rect is solved before anything is recorded. A text measures
         // itself in this runtime's fonts.
         (_measureTheme, _measureScale) = (theme, window.Scale);
-        TextLayer.RunsBegin(_fonts);
+        TextLayer.GlyphsBegin(_fonts);
         LayoutSolver.Layout(tree, System.Numerics.Vector2.Zero,
             new System.Numerics.Vector2(window.LogicalWidth, window.LogicalHeight), _measure);
         var pointerTransforms = transformed ? PointerTransforms(tree) : null;
@@ -341,16 +341,16 @@ public sealed partial class BibuiRuntime
                 // As wide as its chars on one line, and one line tall: a text is
                 // one line whatever room it is given; what breaks into lines is
                 // composed from texts, as a multi-line field is. One style for
-                // both: its runs give the width, its metrics the height. Walked
+                // both: its glyphs give the width, its metrics the height. Walked
                 // already this frame, in this style (layout asks once per axis),
-                // the handle the text has is the answer; otherwise walk, and keep
+                // the span the text has is the answer; otherwise walk, and keep
                 // the new one.
                 var font = FontResolution.FontFromText(_fonts, _slotFaces, text, _measureTheme!, _measureScale);
                 var style = TextLayer.StyleFromFont(_fonts, font, font.Scale);
-                if (!TextLayer.RunsAreCurrent(_fonts, text.Runs, style))
-                    text.Runs = TextLayer.RunsFromChars(_fonts, text.Content, style);
+                if (!TextLayer.GlyphsAreCurrent(_fonts, text.Glyphs, style))
+                    text.Glyphs = TextLayer.GlyphsFromChars(_fonts, text.Content, style);
                 return new System.Numerics.Vector2(
-                    TextLayer.WidthOfRuns(_fonts, text.Runs, font.Scale),
+                    TextLayer.WidthOfGlyphs(text.Glyphs, font.Scale),
                     TextLayer.LineHeightOfStyle(style, font.Scale));
             case Icon icon:
                 float side = icon.Size.In(_measureTheme!);

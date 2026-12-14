@@ -1,3 +1,5 @@
+// The managed renderer is named here on purpose: the smoke test draws through the managed renderer, obsolete (#164), while it exists.
+#pragma warning disable CS0618
 // wayland-hello: a bibui app on the raw Wayland host.
 //
 //   dotnet run --project tests/wayland-hello -c Release            # animates: a frame per compositor callback
@@ -6,8 +8,8 @@
 //                                                                    # headless: one frame, then exits (CI's start-up check)
 //
 // No GLFW, no Silk.NET, no Skia: libwayland-client, an xdg-shell toplevel, and
-// frames drawn on the CPU by the managed rasterizer and shown through EGL as one
-// GL texture, put together by Bibui.App.Wayland. Input
+// frames drawn on the GPU by bibui's GL renderer through EGL, put together by
+// Bibui.App.Wayland (the headless first frame, by the managed rasterizer). Input
 // is live: the switch, the button and the text field take the pointer and
 // keyboard, and the pad at the bottom shows what the host delivered — pointer
 // position, buttons, wheel travel, and the modifiers the last event carried. HiDPI and cursors are

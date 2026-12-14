@@ -1,3 +1,5 @@
+// The managed renderer is named here on purpose: the app packages on the managed renderer are tested while they exist; the renderer is obsolete (#164).
+#pragma warning disable CS0618
 extern alias SilkSkiaGl;
 extern alias SilkSkiaCpu;
 extern alias SilkManaged;
@@ -89,7 +91,7 @@ foreach (var (name, app, options) in packages.Skip(1))
 }
 
 // The renderer and window really are the package's: what the name promises.
-string[] expected = ["SkiaGlRenderer/SilkWindow", "SkiaCpuRenderer/SilkWindow", "ManagedRenderer/SilkWindow", "ManagedRenderer/WaylandWindow", "SkiaCpuRenderer/WaylandWindow"];
+string[] expected = ["SkiaGlRenderer/SilkWindow", "SkiaCpuRenderer/SilkWindow", "ManagedRenderer/SilkWindow", "GlRenderer/WaylandWindow"];
 for (int i = 0; i < packages.Length; i++)
 {
     var got = $"{packages[i].App.GetField("Renderer")!.FieldType.Name}/{packages[i].App.GetField("Window")!.FieldType.Name}";

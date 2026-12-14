@@ -1,49 +1,24 @@
 using System.Numerics;
 using Bibui.Core.Draw;
+using StrikeNode = Bibui.Text.FreeType.StrikeNode;
 
 namespace Bibui.Core;
 
 /// <summary>
 /// Text, icons and the backdrop blur. Split out because they are the draws that
-/// need more than geometry and a paint: text resolves typefaces per run through
-/// <see cref="Fonts"/>, icons parse SVG from the registry, and the blur
+/// need more than geometry and a paint: text is recorded glyph by glyph as the
+/// text layer's glyph nodes, icons parse SVG from the registry, and the blur
 /// snapshots the surface. The paint machinery for those stays on DrawingContext
 /// — this file owns the drawing.
 /// </summary>
 public readonly ref partial struct DrawContext
 {
-
-    // The op for a run whose glyphs and positions are in the list already.
-    //
-    // NOTE(positions): a run's positions are where each glyph sits from the
-    // run's start, and here they follow from its face, size and glyphs alone.
-    // The walk (TextLayer.RunsFromChars) puts the first glyph at 0 and moves the pen by
-    // each glyph's advance, which is the strike's for that glyph: one number per
-    // glyph of a font at a pixel size. "Hi!" at 16 px:
-    //
-    //     glyphs:     H         i          !
-    //     positions:  (0, 0)    (11.6, 0)  (16.0, 0)
-    //                 └─ +11.6 ─┘└─ +4.4 ──┘   each step the previous glyph's advance
-    //
-    // So the same face, size and glyphs always have the same positions, and the
-    // Skia renderers rely on that: they key the text blob they keep for a run by
-    // face, size and glyphs, without the positions (SkiaOps.RunKey), which reads
-    // a fifth of the bytes a key with them would. Shaping breaks it: kerning
-    // pulls "AV" together, and HarfBuzz places marks and the parts of an emoji
-    // sequence, so the positions depend on more than the advances. A run made
-    // that way (fallback runs shaped by HarfBuzz would be) must not reach this op with only
-    // its glyphs to tell it apart: its positions go back into the renderers' key.
-    private void PushGlyphs(FontStyle style, float x, float baselineY, Rgba color, int glyphStart, int count, int pointStart)
-    {
-        ref var op = ref List.Push(DrawOpKind.Glyphs);
-        op.Resource = List.AddFace(style.Face);
-        (op.A, op.B, op.C, op.Color) = (x, baselineY, style.Strike.Size, color);
-        (op.Start, op.Count, op.Start2) = (glyphStart, count, pointStart);
-    }
+    // Half a quarter pixel: a pen lands on the quarter pixel x + 1/8 floors to.
+    private const float SubpixelBias = 1f / 8f;
 
     /// <summary>
     /// Ascent and descent of <paramref name="font"/> at this canvas's scale, in
-    /// physical px: one baseline for every run of a text.
+    /// physical px: one baseline for every glyph of a text.
     /// </summary>
     public TextMetrics FontMetrics(in Font font) => TextLayer.StyleFromFont(Fonts, font, Scale).Metrics;
 
@@ -55,50 +30,76 @@ public readonly ref partial struct DrawContext
 
     /// <summary>
     /// One line of <paramref name="text"/> in <paramref name="font"/>, drawn as a
-    /// <see cref="Text"/> is: walked as layout walks a text (TextLayer.RunsFromChars)
-    /// and drawn from its runs, at (<paramref name="x"/>, <paramref name="top"/>) in
+    /// <see cref="Text"/> is: walked as layout walks a text (TextLayer.GlyphsFromChars)
+    /// and recorded from its glyphs, at (<paramref name="x"/>, <paramref name="top"/>) in
     /// physical px, its ascent at the top. For a draw callback's own text.
     /// </summary>
     public void DrawText(ReadOnlySpan<char> text, float x, float top, in Font font, Rgba color)
     {
         if (text.IsEmpty) return;
         var style = TextLayer.StyleFromFont(Fonts, font, Scale);
-        DrawRuns(TextLayer.RunsFromChars(Fonts, text, style), x, top - style.Metrics.Ascent, color);
+        DrawGlyphs(TextLayer.GlyphsFromChars(Fonts, text, style), x, top - style.Metrics.Ascent, color);
     }
 
     /// <summary>
     /// <paramref name="text"/> in <paramref name="font"/>, its ascent at
-    /// <paramref name="top"/>: drawn from the runs layout walked it into this
-    /// frame, or walked again when it has none, or ones walked in another style.
+    /// <paramref name="top"/>: recorded from the glyphs layout walked it into
+    /// this frame, or walked again when it has none, or ones walked in another style.
     /// </summary>
-    internal void DrawTextTop(Text text, float x, float top, in Font font, ReadOnlySpan<char> color)
+    internal void DrawTextTop(Text text, float x, float top, in Font font, Rgba color)
     {
         if (text.Content.IsEmpty) return;
         var style = TextLayer.StyleFromFont(Fonts, font, Scale);
-        var runs = TextLayer.RunsAreCurrent(Fonts, text.Runs, style) ? text.Runs : TextLayer.RunsFromChars(Fonts, text.Content, style);
-        DrawRuns(runs, x * Scale, top * Scale - style.Metrics.Ascent, Color(color));
+        var glyphs = TextLayer.GlyphsAreCurrent(Fonts, text.Glyphs, style) ? text.Glyphs : TextLayer.GlyphsFromChars(Fonts, text.Content, style);
+        DrawGlyphs(glyphs, x * Scale, top * Scale - style.Metrics.Ascent, color);
     }
 
-    // The runs a text was walked into, its baseline at (x, baselineY) in physical
-    // px. A text's glyphs are one slice across its runs: they go into the list in
-    // one copy, and each run is an op over its part of them, in its own style,
-    // from its own pen. A run with no glyphs (the text's own style, when it starts
-    // in another face) draws nothing.
-    private void DrawRuns(RunHandle handle, float x, float baselineY, Rgba color)
+    // The glyphs a text was walked into, its pen at (x, baselineY) in physical
+    // px, recorded one entry each: the pen through the transform in force, in
+    // device px, the glyph node of its strike at the device size, of the
+    // pen's quarter pixel and hinted for the canvas's scale, and the colour.
+    // Under a rotation or a skew nothing is recorded: text is drawn only
+    // upright, as the managed renderer always drew it (#144).
+    // Every glyph is recorded, a space too: what a node's raster holds is the text layer's
+    // rasteriser's, and a renderer that renders glyphs itself (Skia, a colour
+    // emoji) may draw what that one has nothing for.
+    //
+    // The pen is mapped in two steps, the text's origin through the transform
+    // and then each glyph's pen times its scale, as renderers placed text
+    // before glyphs were recorded in device px: a glyph lands on the device
+    // pixel, and the quarter pixel, it always did.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private void DrawGlyphs(GlyphSpan span, float x, float baselineY, Rgba color)
     {
         var fonts = Fonts;
-        var runs = TextLayer.RunsOf(fonts, handle);
-        if (runs.IsEmpty) return;
-        int first = runs[0].GlyphStart;
-        ref readonly var last = ref runs[^1];
-        int total = last.GlyphStart + last.GlyphCount - first;
-        int glyphShift = List.AddGlyphs(fonts.RunGlyphs.AsSpan(first, total)) - first;
-        int pointShift = List.AddPoints(fonts.RunPoints.AsSpan(first, total)) - first;
-        foreach (ref readonly var run in runs)
+        var glyphs = TextLayer.GlyphsOf(fonts, span);
+        if (glyphs.IsEmpty) return;
+        ref readonly var m = ref _ctx.Transform();
+        if (!(m.M12 == 0f && m.M21 == 0f && m.M11 == m.M22 && m.M11 > 0f)) return;
+        float s = m.M11;
+        var origin = Vector2.Transform(new Vector2(x, baselineY), m);
+        var entries = List.GlyphsReserve(glyphs.Length, out int start);
+        var antialias = List.TextAntialias;
+        var hinting = TextLayer.HintingFromScale(Scale);
+        int used = 0;
+        int from = 0;                  // the Id of the text's strike the glyph is set in; 0 is none
+        StrikeNode? strike = null;     // and the strike drawn at the device size
+        foreach (ref readonly var g in glyphs)
         {
-            if (run.GlyphCount == 0) continue;
-            PushGlyphs(run.Style, x + run.X, baselineY, color, run.GlyphStart + glyphShift, run.GlyphCount, run.GlyphStart + pointShift);
+            if (g.Strike != from)
+            {
+                from = g.Strike;
+                var node = TextLayer.StrikeFromId(fonts, from);
+                strike = s == 1f ? node : TextLayer.StrikeScaled(fonts, node, s);
+            }
+            float px = s == 1f ? origin.X + g.PenX : origin.X + g.PenX * s;
+            float py = s == 1f ? origin.Y + g.PenY : origin.Y + g.PenY * s;
+            float biased = px + SubpixelBias;
+            var glyph = TextLayer.GlyphFromStrike(fonts, strike!, g.Glyph, (int)((biased - MathF.Floor(biased)) * 4f) & 3, antialias, hinting);
+            if (glyph.Id == 0) continue;   // a glyph id past its font's: nothing to name
+            entries[used++] = new GlyphEntry { Glyph = glyph, Position = new Vector2(px, py), Color = color };
         }
+        List.GlyphsCommit(start, used);
     }
 
     // An icon with no path: one glyph in the built-in Inter's SemiBold, centred
@@ -113,7 +114,7 @@ public readonly ref partial struct DrawContext
         float textX = (rectX * Scale) + ((rectW * Scale) - textWidth) / 2f;
         float baselineY = (rectY * Scale) + ((rectH * Scale) - textHeight) / 2f - metrics.Ascent;
 
-        DrawRuns(TextLayer.RunsFromChars(Fonts, text, style), textX, baselineY, color);
+        DrawGlyphs(TextLayer.GlyphsFromChars(Fonts, text, style), textX, baselineY, color);
     }
 
     /// <summary>

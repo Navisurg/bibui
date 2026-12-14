@@ -93,7 +93,6 @@ jobs:
           projects=(
             bibui-stdlib/bibui-stdlib.csproj
             bibui-text/bibui-text.csproj
-            bibui-glyphs/bibui-glyphs.csproj
             bibui-core/bibui-core.csproj
             bibui-gl/bibui-gl.csproj
             bibui-testing/bibui-testing.csproj

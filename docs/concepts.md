@@ -823,7 +823,7 @@ building. `ctx.Theme` is the theme the frame is painted in, the same one the
 painter resolves every built-in node against, so a callback follows a theme
 that changed between build and paint, and `WithAlpha` applies as it does to a
 `Style` colour. Everything a callback draws is recorded into the same
-`DrawList` as the built-in nodes, so damage tracking sees it like any other
+`DrawList` as the built-in nodes, so a renderer draws it like any other
 paint.
 
 The draw context knows textures, not renderers. A callback that draws an image
@@ -938,15 +938,10 @@ global using Renderer = Bibui.Raster.Skia.SkiaGlRenderer;   // or Bibui.Raster.M
 Textures belong to the renderer that made them: a renderer swapped while the
 app runs makes its textures again.
 
-**Damage tracking.** The managed rasterizer can rasterise only what changed.
-With `new ManagedRenderer { DamageTracking = true }` (or `BIBUI_DAMAGE=1`),
-the renderer compares each `DrawList` draw by draw with the one before, and rasterises only the
-rectangles that differ onto a surface that still holds an earlier frame, such
-as a `GlCpuFramebuffer`'s memory. Nothing above the rasterizer
-changes: every frame is still built, laid out and recorded whole. The result is
-byte-identical to a full repaint, and past half the surface the whole frame is
-drawn. Skia always draws whole frames. See [Performance](performance.md) for
-measurements.
+**Whole frames.** Every renderer draws each frame whole. The managed
+rasterizer's damage tracking, which rasterised only what changed, was removed
+with the managed renderer marked obsolete (#164); damage tracking is to be
+redone for the GL renderer.
 
 A headless program (tests, a command-line tool that writes PNGs) needs no window
 at all. It builds between `runtime.BeginBuild(window)`, on a `WindowFrame` of its

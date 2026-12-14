@@ -46,6 +46,7 @@ internal sealed class Painter
     {
         list.Reset();
         list.TextAntialias = _fonts.TextAntialias;
+        list.Fonts = _fonts;
         list.Push(DrawOpKind.Clear).Color = DrawingContext.ParseColor(theme.Colors.Background);
         _drawing.Begin(list, window.Scale, input, theme, window.LogicalWidth, window.LogicalHeight);
         Node(root, theme, _drawing.Root);
@@ -156,7 +157,7 @@ internal sealed class Painter
     private static void DrawText(Text text, Frame frame, ThemeTokens theme, DrawContext ctx, Fonts fonts, FontFace?[] slotFaces)
     {
         var font = FontResolution.FontFromText(fonts, slotFaces, text, theme, ctx.Scale);
-        ctx.DrawTextTop(text, frame.X, frame.Y, font, (text.Color ?? UiColor.TextPrimary).Resolve(theme.Colors));
+        ctx.DrawTextTop(text, frame.X, frame.Y, font, ResolveRgba(text.Color ?? UiColor.TextPrimary, theme));
     }
 
     private static void DrawIcon(Icon icon, Frame frame, ThemeTokens theme, DrawContext ctx)
