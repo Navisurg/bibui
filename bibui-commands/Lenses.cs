@@ -28,9 +28,11 @@ namespace Bibui.Commands;
 // A lens's arguments past its value are kept as written, for whoever uses them, each said by the lens
 // to be evaluated once (a pick's choices) or once per part with `it` bound to it (a table's columns,
 // a bar's length): Lens.Once, read by the lens's drawer (a pick's choices), and Lenses.Columns, which
-// a table's drawer evaluates per row. A lens's arguments live in its call, nowhere else: to change one
-// is to set another call (a view's expression). How a view is being looked at (a board's pan and
-// zoom, a tree's layout) is view state, by the node it is drawn for (ViewStates), never a fact.
+// a table's drawer evaluates per row. The layer sees a lens only as it is called: where the call comes
+// from is the app's (written in a view's expression, or built from where its arguments are kept), and a
+// call built again is the same call (its type found again by what it says). How a view is being looked
+// at (a board's pan and zoom, a tree's layout) is view state, by the node it is drawn for (ViewStates),
+// never a fact.
 
 /// <summary>
 /// A set of lenses, a record each (cmdgen): the lens is named after the record (<c>Mesh</c>: mesh), its
@@ -40,6 +42,7 @@ namespace Bibui.Commands;
 /// else: a view is its call, so there is no settings store to keep in step with it. cmdgen writes, in
 /// a part of <c>MeshLens</c> beside its hand-written drawers: its <see cref="LensFunc"/> (<c>Func</c>), a
 /// typed call (<c>Call(of, …)</c>), and a reader per argument, from the call the value is seen through.
+/// (An app may keep the arguments elsewhere, a node each, and build the call from them: the layer sees the call.)
 /// </summary>
 [AttributeUsage(AttributeTargets.Class)]
 public sealed class LensSetAttribute : Attribute;
@@ -87,11 +90,14 @@ public sealed class LensTable
 {
     public readonly Dictionary<string, LensFunc> ByName = new();   // lens name → the lens
 
-    // Lens, type seen and call → the type of a value of that type seen through that lens so called. Looked
-    // up on every application, made on a miss: a lens applied each frame (a view's, a
-    // table's cells) gives the same type each time, made the first, not a new one each. Filled by the
-    // thread that evaluates (the app's owner thread), as the EvalContext is read by it: not locked.
-    public readonly Dictionary<(LensFunc Lens, EvalType Inner, Expr.Call Call), EvalType> LensedTypes = new();
+    // Lens, type seen and call → the type of a value of that type seen through that lens so called, and the tick of
+    // the evaluation that last asked (EvalContext.Ticks). Only time: made again on a miss, the same type. Keyed by
+    // what the call says (Expr.Call compares by content), so a lens applied each frame (a view's, a table's cells,
+    // a call built again) gives the same type each time; let go unused for KeepTicks, as the context's children
+    // are (a slider's every value is not kept). Filled by the thread that evaluates (the app's owner thread), as
+    // the EvalContext is read by it: not locked.
+    public readonly Dictionary<(LensFunc Lens, EvalType Inner, Expr.Call Call), (EvalType Type, long UsedAt)> LensedTypes = new();
+    internal long PrunedAt;   // the tick LensedTypes was last let go of its unused
 
     /// <summary>
     /// The type of this table's lenses as values to call (what a lens's name holds for expressions): the LensFunc in
@@ -174,9 +180,17 @@ public static class Lenses
     public static Value Apply(LensTable table, LensFunc func, in Value v, Expr.Call call)
     {
         if (v.Type is not { } inner) return v;   // nothing to see through it: the none as it came, its status kept
-        if (!table.LensedTypes.TryGetValue((func, inner, call), out var lensed))
-            table.LensedTypes[(func, inner, call)] = lensed = TypeOf(table, func, inner, call);
-        return v with { Type = lensed };
+        long now = Eval.Current?.Ticks ?? 0;
+        if (now - table.PrunedAt > EvalContext.KeepTicks)
+        {
+            foreach (var (key, kept) in table.LensedTypes)
+                if (now - kept.UsedAt > EvalContext.KeepTicks) table.LensedTypes.Remove(key);
+            table.PrunedAt = now;
+        }
+        ref var lensed = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(table.LensedTypes, (func, inner, call), out bool there);
+        if (!there) lensed.Type = TypeOf(table, func, inner, call);
+        lensed.UsedAt = now;
+        return v with { Type = lensed.Type };
     }
 
     // The type of a value of type inner seen through func, called as call: its kind and its steps

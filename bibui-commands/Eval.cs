@@ -51,7 +51,20 @@ public abstract record Expr
     /// <summary><c>of[at]</c>: a part of a value, by a value (a number, a handle), as its type's <see cref="EvalType.Index"/> says.</summary>
     public sealed record Index(Expr Of, Expr At) : Expr;
     /// <summary><c>callee(args)</c>: a function's result, or a lens over its argument.</summary>
-    public sealed record Call(Expr Callee, Expr[] Args) : Expr;
+    public sealed record Call(Expr Callee, Expr[] Args) : Expr
+    {
+        // Equal by what it says, its arguments compared each (an array compares by reference): a call built again
+        // is the same call, so what is cached by a call (a lens's type) is found again.
+        public bool Equals(Call? other) => other is not null && Callee.Equals(other.Callee) && Args.AsSpan().SequenceEqual(other.Args);
+
+        public override int GetHashCode()
+        {
+            var hash = new HashCode();
+            hash.Add(Callee);
+            foreach (var arg in Args) hash.Add(arg);
+            return hash.ToHashCode();
+        }
+    }
     /// <summary>A value as it is: a number, a text; a node literal ($15), found in the tree being evaluated by whoever owns its space (<see cref="EvalContext.AddressLiterals"/>).</summary>
     public sealed record Lit(Value Value) : Expr;
     public sealed record Not(Expr Of) : Expr;
@@ -296,6 +309,12 @@ public sealed class EvalContext
     /// </summary>
     public SpaceRead? ReadSpace;
 
+    /// <summary>
+    /// How a member is written (Eval.Write): the app's, installed once beside ReadSpace, for what it lets be written
+    /// (the model's nodes' fields).
+    /// </summary>
+    public SpaceWrite? WriteSpace;
+
     /// <summary>The model this context reads, when it reads one: its types, its published tree, and its Place (ModelEval.AddSymbols).</summary>
     public ModelRoot? Model;
 
@@ -459,6 +478,20 @@ public static partial class Eval
 
     //- `it`: the parents
 
+    /// <summary>
+    /// <paramref name="to"/> written where <paramref name="at"/> is (a lens's value is where what it shows is: its
+    /// place is kept through it); a place a field of a model node (ValueId.InModel), written through the selected
+    /// context's WriteSpace as the node's member. What edits a value calls (a slider pulled, a choice picked,
+    /// a line typed), knowing only the value it was given. False, nothing written, for a value with no such place (a
+    /// number worked out), or a context that writes none.
+    /// </summary>
+    public static bool Write(in Value at, in Value to)
+    {
+        if (Current is not { WriteSpace: { } write, Model: { } model }) return false;
+        var (node, key) = ModelEval.AddressOf(model.Types, at);
+        return key is not null && write(Value.Of(node), key, to);
+    }
+
     /// <summary>Evaluates under <paramref name="expr"/> until disposed: `it` is its value, evaluated when first read.</summary>
     public static ParentScope Under(Expr expr) => Push(new Parent { Expr = expr });
 
@@ -531,7 +564,7 @@ public static partial class Eval
     static Expr? DataExpr(in Value of)
     {
         var e = of.Expr;
-        for (var t = of.Type; t?.Lens is { } lens && ReferenceEquals(e, lens.Call); t = lens.Inner) e = lens.Call.Args[0];
+        for (var t = of.Type; t?.Lens is { } lens && lens.Call.Equals(e); t = lens.Inner) e = lens.Call.Args[0];   // by what it says: its type's call may be another as written
         return e;
     }
 

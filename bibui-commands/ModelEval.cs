@@ -166,12 +166,19 @@ public static class ModelEval
     public static NodeId IdOf(in Value v) => Eval.Load(v) is var n && IsNode(n) ? n.AsNodeId : default;
 
     /// <summary>
-    /// The node and key of a field found by an evaluation, to pass to a command that writes there: its node, its key
-    /// its type's (a field of a row: its place in the model space, ValueId.InModel); (default, null) for anything else.
+    /// The node and key of a field found by an evaluation, to pass to a command that writes there: by its place in the
+    /// model space (ValueId.InModel: the node, its row's field), whatever type it is read as (a number a slider shows,
+    /// a level), so a value given a field's place is written there; (default, null) for anything else, or a node gone.
     /// </summary>
-    public static (NodeId Node, string? Key) AddressOf(ModelTypes types, in Value v) =>
-        EvalTypes.Bare(v.Type) is { } t && types.Fields.TryGetValue(t, out var key) && v.Id[0] == SpaceKinds.Model && v.Id[2] != 0 && v.Id[3] == 0
-            ? (v.AsNodeId, key) : (default, null);
+    public static (NodeId Node, string? Key) AddressOf(ModelTypes types, in Value v)
+    {
+        if (v.Id[0] != SpaceKinds.Model || v.Id[2] == 0 || v.Id[3] != 0 || TreeNow() is not { } t) return (default, null);
+        var node = v.AsNodeId;
+        int slot = Nodes.SlotOf(t, node);
+        if (slot == 0 || Schemas.Of(types.Schema, Nodes.At(t, slot).Kind)?.Shape?.Members is not { } members) return (default, null);
+        long field = v.Id[2];
+        return field <= members.Length ? (node, members[field - 1].Name) : (default, null);
+    }
 
     // The node a value names in its tree, or 0 when it is gone (its slot released, maybe reused).
     static int Slot(in Value of) => TreeNow() is { } t && Nodes.At(t, (int)of.At).Id.Value == of.Id[1] ? (int)of.At : 0;

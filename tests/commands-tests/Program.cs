@@ -875,7 +875,10 @@ Run("Lenses: called, the value seen through the lens; lenses stack; arguments sp
     int made = lenses.LensedTypes.Count;
     var once = Eval.Run(call);
     Eq(true, ReferenceEquals(once.Type, Eval.Run(call).Type), "the same call again: the same type, from the lens table's cache");
-    Eq(made + 1, lenses.LensedTypes.Count, "made once, on the first miss");
+    Eq(made, lenses.LensedTypes.Count, "a call built again, saying what one before said: its type found, none made");
+    Eq(true, ReferenceEquals(once.Type, Eval.Run(Exprs.Call("table", items, Exprs.It.Get("name"))).Type), "built again: the same type");
+    Eval.Run(Exprs.Call("table", items, Exprs.It.Get("title")));
+    Eq(made + 1, lenses.LensedTypes.Count, "another call: made once, on its first miss");
 
     // Stacked: both kept, each with its own arguments.
     var both = Eval.Run(Exprs.Call("crop", Exprs.Call("table", items, Exprs.It.Get("name")), Exprs.Lit(1)));

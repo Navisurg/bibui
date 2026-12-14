@@ -33,6 +33,13 @@ public readonly record struct SpaceRange(EvalSpace Space, long Offset, long Leng
 /// <summary>Fills <paramref name="into"/> with the bytes of <paramref name="space"/> from <paramref name="offset"/>: false when they are not there (yet, or at all).</summary>
 public delegate bool SpaceRead(in EvalSpace space, long offset, Span<byte> into);
 
+/// <summary>
+/// Sets <paramref name="of"/>'s <paramref name="key"/> to <paramref name="to"/>: what of.key reads, written. Of says
+/// where by its Id (a model node: ValueId.InModel); to is a value as any (a number, a text, a node). False, nothing
+/// written, for what it writes none of.
+/// </summary>
+public delegate bool SpaceWrite(in Value of, string key, in Value to);
+
 /// <summary>A value's Id, as a place in the model space.</summary>
 public partial struct ValueId
 {
