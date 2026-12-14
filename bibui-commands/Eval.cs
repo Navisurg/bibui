@@ -96,7 +96,7 @@ public enum EvalKind : byte { None, Int, Real, Bool, Text, Parts, Function, Lens
 
 /// <summary>
 /// Where a value is, past <see cref="Value.At"/>: four numbers, each type's to encode as it likes: a model node's id
-/// in [0]; a value in a space, its space and its byte offset (Spaces.cs: Eval.InSpace). Compared as its numbers,
+/// in [0]; a value in a space, its space and its byte offset (Spaces.cs: Eval.ValueFromSpace). Compared as its numbers,
 /// without boxing.
 /// </summary>
 [System.Runtime.CompilerServices.InlineArray(4)]
@@ -115,7 +115,7 @@ public partial struct ValueId : IEquatable<ValueId>
 /// A result: what it is (<see cref="Type"/>), and where it is or what it holds, read only by its
 /// type's hooks: a value is a location plus the type that knows how to read it, never the data itself. Read as "in <see cref="Holder"/>, at
 /// <see cref="At"/>, while it is still <see cref="Id"/>": a model node is its slot (At) and its place in the
-/// model space (Id: ValueId.InModel); a struct record, the list holding it and its index there; a class record, the object itself; a
+/// model space (Id: ValueId.FromModelField); a struct record, the list holding it and its index there; a class record, the object itself; a
 /// layer's value, what its type encodes in Id (four numbers, its own). A number is in <see cref="At"/> (an int, a
 /// bool) or <see cref="Real"/>, a text in <see cref="Holder"/>. <c>default</c> is None: nothing there (a node gone,
 /// a key never written, a step its type has no hook for).
@@ -143,7 +143,7 @@ public readonly record struct Value(EvalType? Type, long At, ValueId Id, double 
     public static Value Of(double x) => new(EvalTypes.Real, 0, 0, x, null);
     public static Value Of(bool b) => new(EvalTypes.Bool, b ? 1 : 0, 0, 0, null);
     public static Value Of(string s) => new(EvalTypes.Text, 0, 0, 0, null) { Text = s };
-    public static Value Of(NodeId id) => new(EvalTypes.Node, 0, ValueId.InModel(id.Value), 0, null);
+    public static Value Of(NodeId id) => new(EvalTypes.Node, 0, ValueId.FromModelField(id.Value), 0, null);
     public static Value Of(Expr? e) => new(EvalTypes.Expression, 0, 0, 0, e);
     public static Value OfObject(object? o) => new(EvalTypes.Object, 0, 0, 0, o);
 
@@ -358,7 +358,7 @@ public static partial class Eval
     /// <paramref name="v"/> without the lenses it is seen through: its own type's value (an artifact type, not
     /// dot(...) over it), as it prints by its type's Text.
     /// </summary>
-    public static Value Bare(in Value v) => v with { Type = EvalTypes.Bare(v.Type) };
+    public static Value ValueWithoutLenses(in Value v) => v with { Type = EvalTypes.Bare(v.Type) };
 
     /// <summary>
     /// The context evaluations on this thread are in: what a
@@ -412,14 +412,14 @@ public static partial class Eval
             case Expr.Name name: return ctx.Symbols.TryGetValue(name.Id, out var named) ? named() : Value.None with { Status = Status.UnknownName };
             case Expr.Member m:
             {
-                var of = Load(Run(m.Of, ctx));   // a none, as it came; else its type's hook, which says NoMember for a key it has not
+                var of = ValueFromAddress(Run(m.Of, ctx));   // a none, as it came; else its type's hook, which says NoMember for a key it has not
                 return of.IsNone ? of : MemberOf(of, m.Key);
             }
             case Expr.Index ix:
             {
                 var of = Run(ix.Of, ctx);
                 if (of.IsNone) return of;
-                var part = IndexStep(of, Load(Run(ix.At, ctx)));
+                var part = IndexStep(of, ValueFromAddress(Run(ix.At, ctx)));
                 return part is { IsNone: true, Status: Status.Produced } ? Value.None with { Status = Status.NoPart } : part;
             }
             case Expr.Call call:
@@ -436,15 +436,15 @@ public static partial class Eval
             // decides, so the right may be a step that only the left makes safe to take.
             case Expr.Not not:
             {
-                var of = Load(Run(not.Of, ctx));
+                var of = ValueFromAddress(Run(not.Of, ctx));
                 return of.Status != Status.Produced ? of : Value.Of(!of.AsBool);
             }
             case Expr.Binary b:
             {
-                var left = Load(Run(b.Left, ctx));
+                var left = ValueFromAddress(Run(b.Left, ctx));
                 if (left.Status != Status.Produced) return left;
                 if (b.Op is BinaryOp.And or BinaryOp.Or && left.AsBool == (b.Op == BinaryOp.Or)) return Value.Of(left.AsBool);
-                var right = Load(Run(b.Right, ctx));
+                var right = ValueFromAddress(Run(b.Right, ctx));
                 return right.Status != Status.Produced ? right : b.Op is BinaryOp.And or BinaryOp.Or ? Value.Of(right.AsBool) : Compare(b.Op, left, right);
             }
         }
@@ -452,13 +452,13 @@ public static partial class Eval
     }
 
     /// <summary>The value an address holds now; any other value as it is. For a function's hook that needs the value of an argument.</summary>
-    public static Value Load(in Value v) => v.Type is { Kind: EvalKind.Address, Read: { } read } ? read(v) with { Expr = v.Expr } : v;
+    public static Value ValueFromAddress(in Value v) => v.Type is { Kind: EvalKind.Address, Read: { } read } ? read(v) with { Expr = v.Expr } : v;
 
     //- a value as a number of the type the caller wants: a real as itself, an int or a bool as a whole number (a real
     //  cut to an int, rounded to a float); 0 for anything else
 
     public static T NumberFromValue<T>(in Value v) where T : System.Numerics.INumberBase<T> =>
-        Load(v) is var x && x.Kind == EvalKind.Real ? T.CreateTruncating(x.Real) : T.CreateTruncating(x.AsInt);
+        ValueFromAddress(v) is var x && x.Kind == EvalKind.Real ? T.CreateTruncating(x.Real) : T.CreateTruncating(x.AsInt);
 
     public static long IntFromValue(in Value v) => NumberFromValue<long>(v);
     public static float FloatFromValue(in Value v) => NumberFromValue<float>(v);
@@ -480,7 +480,7 @@ public static partial class Eval
 
     /// <summary>
     /// <paramref name="to"/> written where <paramref name="at"/> is (a lens's value is where what it shows is: its
-    /// place is kept through it); a place a field of a model node (ValueId.InModel), written through the selected
+    /// place is kept through it); a place a field of a model node (ValueId.FromModelField), written through the selected
     /// context's WriteSpace as the node's member. What edits a value calls (a slider pulled, a choice picked,
     /// a line typed), knowing only the value it was given. False, nothing written, for a value with no such place (a
     /// number worked out), or a context that writes none.
@@ -493,13 +493,20 @@ public static partial class Eval
     }
 
     /// <summary>Evaluates under <paramref name="expr"/> until disposed: `it` is its value, evaluated when first read.</summary>
-    public static ParentScope Under(Expr expr) => Push(new Parent { Expr = expr });
+    public static ParentScope PushIt(Expr expr) => Push(new Parent { Expr = expr });
 
     /// <summary>Evaluates under <paramref name="value"/> until disposed: `it` is it.</summary>
-    public static ParentScope Under(in Value value) => Push(new Parent { Expr = value.Expr, Value = value, Evaluated = true });
+    public static ParentScope PushIt(in Value value) => Push(new Parent { Expr = value.Expr, Value = value, Evaluated = true });
 
     /// <summary>Evaluates with no `it` until disposed: the top of an evaluation.</summary>
-    public static ParentScope AtTop() => Push(new Parent { Evaluated = true });
+    public static ParentScope PushNoIt() => Push(new Parent { Evaluated = true });
+
+    /// <summary><paramref name="expr"/>'s value with `it` <paramref name="it"/>, read through (a field as its value).</summary>
+    public static Value ValueFromExprWithIt(in Value it, Expr expr)
+    {
+        using var scope = PushIt(it);
+        return ValueFromAddress(Run(expr));
+    }
 
     static ParentScope Push(in Parent parent)
     {
@@ -543,7 +550,7 @@ public static partial class Eval
     /// <summary>How many parts <paramref name="of"/> has (count(x)), as its type's Count hook says: 0 for anything that has none.</summary>
     public static long Count(in Value of)
     {
-        var v = Load(of);
+        var v = ValueFromAddress(of);
         return v.Type?.Count is { } count ? count(v) : 0;
     }
 
@@ -556,7 +563,7 @@ public static partial class Eval
 
     static Value MemberOf(in Value of, string name)
     {
-        var v = Load(of);
+        var v = ValueFromAddress(of);
         return v.Type?.Member is { } member ? member(v, name) : Value.None with { Status = Status.NoMember };
     }
 
@@ -587,7 +594,7 @@ public static partial class Eval
     // else what it shows'), not yet seen through its view: Run and At each apply that once.
     internal static Value IndexStep(in Value of, in Value at)
     {
-        var v = Load(of);
+        var v = ValueFromAddress(of);
         return v.Type?.Index is { } index ? index(v, at) : Value.None;
     }
 
@@ -609,8 +616,8 @@ public static partial class Eval
     // slot and id, whichever tree it was read from), so a lens over a value is the value.
     static bool Same(in Value a, in Value b)
     {
-        var l = Load(a);
-        var r = Load(b);
+        var l = ValueFromAddress(a);
+        var r = ValueFromAddress(b);
         if (l.Kind is EvalKind.Int or EvalKind.Real or EvalKind.Bool && r.Kind is EvalKind.Int or EvalKind.Real or EvalKind.Bool)
             return l.Kind == EvalKind.Real || r.Kind == EvalKind.Real ? l.AsReal == r.AsReal : l.AsInt == r.AsInt;
         if (l.Kind == EvalKind.Text && r.Kind == EvalKind.Text) return l.AsText == r.AsText;

@@ -236,7 +236,7 @@ Run("Arrays: a value in a space, its type nested arrays over a number; indexing 
     ctx.Add(text.Name, new Value(lenses.Callable, 0, 0, 0, text));
     var type = Arrays.Array(2, Arrays.Array(3, EvalTypes.U16));
     Eq(true, ReferenceEquals(type, Arrays.Array(2, Arrays.Array(3, EvalTypes.U16))), "interned: the same type");
-    ctx.Add("a", Eval.InSpace(type, space, 0));
+    ctx.Add("a", Eval.ValueFromSpace(type, space, 0));
     Value Run(string text) => Eval.Run(ExpParser.Parse(text, out _)!);
 
     Eq(2L, Eval.Count(Run("a")), "its count");
@@ -809,7 +809,7 @@ Run("Parts: a node, a list and a record are parts; a node is told from them by M
     var list = Eval.Run(Exprs.Name("root").Get("lists").Get("item"));
     var item = Eval.Run(Exprs.Name("root").Get("lists").Get("item").At(0));
     var name = Eval.Run(Exprs.Name("root").Get("lists").Get("item").At(0).Get("name"));
-    var rule = Eval.Load(Eval.Run(Exprs.Name("root").Get("rule")));
+    var rule = Eval.ValueFromAddress(Eval.Run(Exprs.Name("root").Get("rule")));
     Eq(EvalKind.Parts, list.Kind, "a list: parts");
     Eq(EvalKind.Parts, item.Kind, "a node: parts");
     Eq(EvalKind.Opaque, rule.Kind, "an expression: opaque");
@@ -972,18 +972,18 @@ Run("it: a stack of parents; each evaluated once, under the ones below it; none 
     Value Run(string text) => Eval.Run(ExpParser.Parse(text, out _)!);
 
     Eq(true, Run("it").IsNone, "no parent: none");
-    using (Eval.Under(ExpParser.Parse("counted(7)", out _)!))
+    using (Eval.PushIt(ExpParser.Parse("counted(7)", out _)!))
     {
         Eq(0, evaluated, "pushed: not evaluated yet");
         Eq(7L, Run("it").AsInt, "it: the parent's value");
         Eq(7L, Run("it").AsInt, "read again");
         Eq(1, evaluated, "evaluated once, the first time it was read");
-        using (Eval.Under(ExpParser.Parse("counted(it)", out _)!))   // a parent over the one below it
+        using (Eval.PushIt(ExpParser.Parse("counted(it)", out _)!))   // a parent over the one below it
             Eq(7L, Run("it").AsInt, "a parent's own it: the one under it");
         Eq("counted(7)", Exprs.Text(Eval.ItExpr()!), "its expression: as pushed");
-        using (Eval.Under(Value.Of(3)))
+        using (Eval.PushIt(Value.Of(3)))
             Eq(3L, Run("it").AsInt, "a value pushed as it is");
-        using (Eval.AtTop())
+        using (Eval.PushNoIt())
             Eq(true, Run("it").IsNone, "at the top of an evaluation: none");
         Eq(7L, Run("it").AsInt, "after each scope: the parent as it was");
     }
@@ -1034,7 +1034,7 @@ Run("Fields: a frame's, each sort an editable field may be: a number, an enum, a
     var rangeLens = new LensFunc { Name = "range", Params = [new("min", ArgWhen.Once, "Its least value."), new("max", ArgWhen.Once, "Its greatest value.")] };
     ctx.Add(rangeLens.Name, new Value(lenses.Callable, 0, 0, 0, rangeLens));
     var slid = Eval.Run(Exprs.Call("range", setting, Exprs.Lit(0), Exprs.Call(ModelEval.OwnerName, Exprs.It).Get("zoom")));
-    using (Eval.Under(Value.Of("unrelated")))   // what `it` was before: not what the argument sees
+    using (Eval.PushIt(Value.Of("unrelated")))   // what `it` was before: not what the argument sees
     {
         Eq("2", Exprs.ValueText(Lenses.Arg(Lenses.Of(slid, rangeLens)!, 1, slid)), "its max: owner(it).zoom, read through, `it` the field");
         Eq("\"unrelated\"", Exprs.ValueText(Eval.Run(Exprs.It)), "`it` put back after");

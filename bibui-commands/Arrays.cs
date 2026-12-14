@@ -69,8 +69,8 @@ public static class Arrays
                 : Value.None,
             Count = (in Value _) => count,
             Index = (in Value v, in Value at) =>
-                Eval.Load(at) is { Kind: EvalKind.Int } i && i.At >= 0 && i.At < count
-                    ? Eval.InSpace(element, Eval.SpaceOf(v), Eval.OffsetOf(v) + i.At * elementSize)
+                Eval.ValueFromAddress(at) is { Kind: EvalKind.Int } i && i.At >= 0 && i.At < count
+                    ? Eval.ValueFromSpace(element, Eval.SpaceOf(v), Eval.OffsetOf(v) + i.At * elementSize)
                     : Value.None,
             Text = (in Value _) => $"{NumberOf(t)?.Name ?? "none"} {ShapeText(t)}",
         };
@@ -124,7 +124,7 @@ public static class Arrays
         {
             Span<long> dims = stackalloc long[16];
             int rank = DimsOf(v.Holder as EvalType, dims);
-            return Eval.Load(at) is { Kind: EvalKind.Int } i && i.At >= 0 && i.At < Math.Min(rank, dims.Length) ? Value.Of(dims[(int)i.At]) : Value.None;
+            return Eval.ValueFromAddress(at) is { Kind: EvalKind.Int } i && i.At >= 0 && i.At < Math.Min(rank, dims.Length) ? Value.Of(dims[(int)i.At]) : Value.None;
         },
         Text = (in Value v) => ShapeText(v.Holder as EvalType),
     };

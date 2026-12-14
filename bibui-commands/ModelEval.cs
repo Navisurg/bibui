@@ -2,7 +2,7 @@ namespace Bibui.Commands;
 
 // The model, to the evaluator: a type per kind of node, made from the schema, so every read of a node
 // goes through what its kind declares. The model is a space (SpaceKinds.Model), entered by its own symbols (root,
-// $15): a node's value is its place in it, its id (ValueId.InModel), so a node reached two ways (as a child, and
+// $15): a node's value is its place in it, its id (ValueId.FromModelField), so a node reached two ways (as a child, and
 // through a handle field) is one value, and a view state or cache keyed on it finds the same entry; its slot is in
 // At, checked against its id. No value holds the tree: a hook reads the tree of the context it is evaluated in
 // (Eval.Current's Model: the published generation). A node's parts, in order (node[i] is its i-th):
@@ -93,7 +93,7 @@ public static class ModelEval
                     field.Count ??= (in Value of) => ReadInRow(of, [new Step(StepKind.Count, 0)]).AsInt;
                     field.Index ??= (in Value of, in Value at) =>
                         at is { Kind: EvalKind.Int, At: >= 0 } && at.At < ReadInRow(of, [new Step(StepKind.Count, 0)]).AsInt
-                            ? Inside(element, ValueId.InModel(of.Id[1], of.Id[2], at.At + 1), [new Step(StepKind.Element, at.At)], of) : Value.None;
+                            ? Inside(element, ValueId.FromModelField(of.Id[1], of.Id[2], at.At + 1), [new Step(StepKind.Element, at.At)], of) : Value.None;
                     if (element.Members is not null) element.Member ??= RecordMember;
                 }
                 if (field.Members is not null) field.Member ??= RecordMember;
@@ -146,7 +146,7 @@ public static class ModelEval
         if (slot == 0) return Value.None;
         var n = Nodes.At(t, slot);
         if (n.Kind >= types.Kinds.Length || types.Kinds[n.Kind] is not { } type) return Value.None;
-        return new Value(type, slot, ValueId.InModel(n.Id.Value), 0, null);
+        return new Value(type, slot, ValueId.FromModelField(n.Id.Value), 0, null);
     }
 
     /// <summary>The address literal <c>$15</c>: evaluated, the node with that id in the tree being evaluated.</summary>
@@ -163,11 +163,11 @@ public static class ModelEval
         && Nodes.At(t, (int)v.At) is var n && n.Id.Value == v.Id[1] && n.Kind < model.Types.Kinds.Length && model.Types.Kinds[n.Kind] == type;
 
     /// <summary>The id of a node found by an evaluation: what its row and its view state are kept by; none for anything else.</summary>
-    public static NodeId IdOf(in Value v) => Eval.Load(v) is var n && IsNode(n) ? n.AsNodeId : default;
+    public static NodeId IdOf(in Value v) => Eval.ValueFromAddress(v) is var n && IsNode(n) ? n.AsNodeId : default;
 
     /// <summary>
     /// The node and key of a field found by an evaluation, to pass to a command that writes there: by its place in the
-    /// model space (ValueId.InModel: the node, its row's field), whatever type it is read as (a number a slider shows,
+    /// model space (ValueId.FromModelField: the node, its row's field), whatever type it is read as (a number a slider shows,
     /// a level), so a value given a field's place is written there; (default, null) for anything else, or a node gone.
     /// </summary>
     public static (NodeId Node, string? Key) AddressOf(ModelTypes types, in Value v)
@@ -186,7 +186,7 @@ public static class ModelEval
     /// <summary>The tree and slot of the node <paramref name="v"/> is, in the tree its context reads: for code that works on the tree (a node's row, its context for a command); (an empty tree, 0) for anything else.</summary>
     public static (ModelStore Tree, int Slot) NodeOf(in Value v)
     {
-        var n = Eval.Load(v);
+        var n = Eval.ValueFromAddress(v);
         return IsNode(n) && TreeNow() is { } t ? (t, (int)n.At) : (NoTree, 0);
     }
 
@@ -314,8 +314,8 @@ public static class ModelEval
             var outer = Eval.Current;
             Eval.Select(ctx);
             Value got;
-            using (Eval.Under(Node(model.Types, t, slot) with { Expr = new Expr.Lit(Value.Of(node)) }))   // it: the node
-                got = Eval.Load(Eval.Run(value));
+            using (Eval.PushIt(Node(model.Types, t, slot) with { Expr = new Expr.Lit(Value.Of(node)) }))   // it: the node
+                got = Eval.ValueFromAddress(Eval.Run(value));
             v = IsNode(got) ? Value.Of(got.AsNodeId) : got;   // a node, as a handle field holds it: its id
             Eval.Current = outer;
             if (v.IsNone) return false;
@@ -393,7 +393,7 @@ public static class ModelEval
     {
         if (Slot(of) == 0) return Value.None with { Status = Status.NodeGone };
         var type = k.Shape!.Members![m].Type;
-        var place = ValueId.InModel(of.Id[1], m + 1);
+        var place = ValueId.FromModelField(of.Id[1], m + 1);
         if (type.Kind == EvalKind.Address || type.Members is not null || type.PartType is not null) return new Value(type, 0, place, 0, null);
         var leaf = ReadInRow(new Value(type, 0, place, 0, null), []);
         return leaf with { Type = type, Id = place };

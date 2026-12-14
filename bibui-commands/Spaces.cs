@@ -35,7 +35,7 @@ public delegate bool SpaceRead(in EvalSpace space, long offset, Span<byte> into)
 
 /// <summary>
 /// Sets <paramref name="of"/>'s <paramref name="key"/> to <paramref name="to"/>: what of.key reads, written. Of says
-/// where by its Id (a model node: ValueId.InModel); to is a value as any (a number, a text, a node). False, nothing
+/// where by its Id (a model node: ValueId.FromModelField); to is a value as any (a number, a text, a node). False, nothing
 /// written, for what it writes none of.
 /// </summary>
 public delegate bool SpaceWrite(in Value of, string key, in Value to);
@@ -48,7 +48,7 @@ public partial struct ValueId
     /// <paramref name="field"/> (1 up; 0, the node itself); of a list field, its element <paramref name="element"/> (1 up).
     /// The one place the model's layout is written.
     /// </summary>
-    public static ValueId InModel(long node, long field = 0, long element = 0)
+    public static ValueId FromModelField(long node, long field = 0, long element = 0)
     {
         var id = default(ValueId);
         (id[0], id[1], id[2], id[3]) = (SpaceKinds.Model, node, field, element);
@@ -63,7 +63,7 @@ public static partial class Eval
     /// type a layer gives its items), where its data is; a number type, its number, read now (pending while it is not
     /// there).
     /// </summary>
-    public static Value InSpace(EvalType type, in EvalSpace space, long offset)
+    public static Value ValueFromSpace(EvalType type, in EvalSpace space, long offset)
     {
         if (Arrays.IsNumber(type)) return Arrays.Read(type, space, offset);
         ValueId id = default;
@@ -71,10 +71,10 @@ public static partial class Eval
         return new Value(type, 0, id, 0, null);
     }
 
-    /// <summary>The space a value in one is in (InSpace); none for any other.</summary>
+    /// <summary>The space a value in one is in (ValueFromSpace); none for any other.</summary>
     public static EvalSpace SpaceOf(in Value v) => new(v.Id[0], new UInt128((ulong)v.Id[2], (ulong)v.Id[1]));
 
-    /// <summary>The byte offset into its space of a value in one (InSpace).</summary>
+    /// <summary>The byte offset into its space of a value in one (ValueFromSpace).</summary>
     public static long OffsetOf(in Value v) => v.Id[3];
 
     /// <summary>
