@@ -91,6 +91,7 @@ jobs:
         run: |
           set -euo pipefail
           projects=(
+            bibui-stdlib/bibui-stdlib.csproj
             bibui-text/bibui-text.csproj
             bibui-glyphs/bibui-glyphs.csproj
             bibui-core/bibui-core.csproj

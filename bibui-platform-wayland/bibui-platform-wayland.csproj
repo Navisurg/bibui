@@ -24,6 +24,8 @@
          and no SkiaSharp type: the app's renderer draws into its shm buffer
          through window.Cpu. -->
     <ProjectReference Include="../bibui-core/bibui-core.csproj" />
+    <!-- The arena and scratch arena: memory for native calls (rules M4, M6). -->
+    <ProjectReference Include="../bibui-stdlib/bibui-stdlib.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="bibui-wayland-tests" />

@@ -203,9 +203,88 @@ platform or build a new one that fits the platform.
 
 #### Layers
 
-Each platform simply has a single layer that translates platform events into bibui events.
-The implementation is different for each platform, and the details don't matter.
-    
+A platform translates the OS's events into `WindowEvent`s and the window's
+state into a `WindowFrame`; how it is built inside differs from platform to
+platform. The Silk platform is one layer over GLFW. The Wayland platform
+([bibui-platform-wayland](../bibui-platform-wayland)) talks to the compositor
+itself, so it has two:
+
+- **Protocol**: typed proxies and listener tables generated from the protocol
+  XML (`tools/wayland-scanner`), over libwayland-client. A request's string
+  argument is UTF-8 on the thread's scratch arena for the length of the call,
+  and the interface tables are pushed once on an arena that lives as long as
+  the process (both from `bibui-stdlib`).
+- **The window** (`WaylandWindow`): one class that holds the connection, the
+  surface and the queue of `WindowEvent`s, with its parts as fields, each
+  binding its own globals: input (`WaylandInput`), the clipboard
+  (`WaylandClipboard`), and scale and the cursor (`WaylandScaleAndCursor`).
+  Every Wayland object it tracks (a buffer, an output, an offer, our data
+  source) is one fat node, `WaylandUserData`, with a kind and the fields
+  each kind uses, on the window's node arena (`NodeArena`): a free list,
+  else a push at its end, so the nodes are one span with index links; it
+  never shrinks and reuses what is freed. An object's listener data is its
+  node's address. Its callbacks write only into its node, and only what
+  happened: an event with no payload bumps a generation (a buffer is busy
+  while its submitted and released generations differ; the surface is on
+  an output while its enter and leave generations differ), and one with a
+  payload waits in the node (our source's sends). The loop, which owns the
+  lists, reads the nodes and moves them; no node points back to a store or
+  to the window. The window and its parts are each named by one handle,
+  made once when the window opens and freed by `Dispose` (`PartHandles`).
+  Listeners record what the compositor said into plain state, and send only
+  what the protocol wants at once (a pong, the cursor on a pointer enter,
+  destroying a superseded offer). That state is
+  turned into what bibui and the compositor take, input as its events arrive
+  and the rest by the loop, never by a call into the runtime:
+  - wl_pointer events, gathered per `wl_pointer.frame` (`PointerFrame`), and
+    key events through libxkbcommon (`XkbKeyboard`), become `WindowEvent`s on
+    the queue; key repeat is a schedule (`KeyRepeat`) timed by a timerfd.
+  - The xdg configure handshake (`ToplevelConfigure`) and the preferred scale
+    (`ScaleState`) become the window's logical size and scale; the buffer
+    size is derived from the two. The outputs are on one list, and the scale
+    and refresh rate are derived from those the surface is on.
+  - Buffers (`ShmBuffer`, temporary until EGL rendering) are on the
+    `BufferPool`'s one list, the most recently submitted last. Busy and
+    retired (another size than the window's) are derived, not stored. The
+    window draws into the free buffer submitted last, makes one while fewer
+    than its depth are busy, and destroys the retired ones the compositor
+    has let go of.
+  - The wanted cursor (`CursorState`) becomes what to show (`CursorShow`),
+    sent by cursor-shape-v1 or an XCursor theme, chosen by an enum derived
+    from what is bound. Whether the pointer is inside, and its enter's
+    serial, are kept once, by the pointer's frame (`PointerFrame`), and the
+    cursor is given them; so is the pointer, which input holds.
+  - The clipboard's offers (`SelectionOffers`: alive, then dead until
+    destroyed) each hold the best text type they list, as the offer spelled
+    it; the selection's becomes what to paste; the data device is made on
+    input's seat. The text we copied is kept once, as UTF-8 on an arena of
+    its own, which serves each `send` (`OwnSelection`); our source's sends
+    and its cancel wait in its node, and the loop takes them after each
+    dispatch. What a paste, a copy, a
+    `send` and a selection change do is decided from that data by functions
+    (`PasteFromState`: our own text, receive this mime, or nothing), and a
+    thin step carries the decision out against the protocol directly. A paste
+    is read onto an arena of the clipboard's own, a push per `read`, and is
+    one run of bytes (`Arena.BytesSince`), which becomes text
+    (`TextFromUtf8`); the arena is made by a frame's first paste and released
+    as the next frame begins.
+  - **The worker** (`WaylandWorker`): one thread of the platform's, made when
+    the window connects and stopped by `Dispose`, for OS work that must not
+    block the loop: today, writing our copied text to each client that pastes
+    it. The loop hands work over as data through a single-producer queue the
+    worker owns (the copied text when it changes, and each `send`'s fd). The
+    worker waits on every send in flight with one `poll` and writes to each
+    reader, without blocking, when it has room; a reader that never reads
+    stalls only its own send. A send is a struct node on the worker's own
+    node arena,
+    in flight from its `send` to its last byte or its failure. The copied
+    text is the worker's once handed over: it is released when a newer one
+    has replaced it and no send in flight writes it, so it outlives a newer
+    copy exactly as long as its sends do.
+
+  Each of those transformations is tested on data, without a compositor, in
+  `tests/wayland-tests`.
+
 #### What crosses its boundaries
 
 - **Out, to core:** `WindowEvent`s for what happened, and the `WindowFrame`
@@ -534,7 +613,9 @@ The arena, the scratch arena and the few functions intrusive lists need live in
 
 - `Arena` hands out native memory as spans: `Push<T>(count)` returns a
   `Span<T>` to write into, and `PushSlice<T>(count)` an `ArenaSlice<T>` to keep
-  in a field and turn back into a span with `arena.Span(slice)`. A native call
+  in a field and turn back into a span with `arena.Span(slice)`.
+  `BytesSince(pos)` is everything pushed since a position, as one slice:
+  bytes pushed a piece at a time are contiguous. A native call
   takes the span, or a `ref T`, through `LibraryImport`, which pins nothing
   (the memory never moves) and makes the pointer itself.
 - `Scratch` is a `using` scope on the thread's scratch arena.
@@ -931,7 +1012,12 @@ was asked, so a test can check what bibui asked the OS to do. Together with
 `WindowEvent`s for input, a `WindowFrame` the test builds, and the managed
 renderer drawing into memory, a whole app runs headless, in tests and in CI.
 
-A platform's own OS code is tested separately, against a fake of its OS.
+A platform's own code is tested separately, on its transformations: tests give
+them the OS's data and check the bibui data that comes out (rule P14). The thin
+steps that carry a decision out against the OS are not covered where running
+them would act on the person's session (the Wayland clipboard's copy and
+receive); live probes cover what can run without that, such as binding globals
+and making and tearing down protocol objects.
 
 ### What a PR for an integration shows
 
@@ -940,9 +1026,9 @@ A platform's own OS code is tested separately, against a fake of its OS.
   properties, `InteractionKinds` flags, and the exact meaning of each,
   including its sentinel and what a null hook gives.
 - Tests on both sides, without a real OS: runtime tests that send the
-  `WindowEvent`s a host would and pass the hooks a host would, and platform
-  tests against a fake of the OS (as `tests/wayland-tests` does over its fake
-  wire).
+  `WindowEvent`s a host would through a test `OSWindow`, and platform tests
+  that give the platform's transformations the OS's data and check the bibui
+  data that comes out. A platform has no test seam of its own (rule P14).
 - Which hosts are covered, and what an app sees on the others.
 
 ## bibui-core

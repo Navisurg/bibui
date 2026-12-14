@@ -129,6 +129,18 @@ public readonly struct Arena
     }
 
     /// <summary>
+    /// The bytes pushed since <paramref name="pos"/>, a position read from
+    /// <see cref="Pos"/>, as one slice: consecutive pushes of bytes are
+    /// contiguous, so data pushed a piece at a time (as it arrives from a pipe,
+    /// say) is kept as one run.
+    /// </summary>
+    public ArenaSlice<byte> BytesSince(nuint pos)
+    {
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(pos, Pos);
+        return new ArenaSlice<byte>(pos, checked((int)(Pos - pos)));
+    }
+
+    /// <summary>
     /// Frees everything pushed after <paramref name="pos"/>, a position read
     /// from <see cref="Pos"/>. Spans and slices of what was freed must no longer
     /// be used: the next push hands the same memory out again.

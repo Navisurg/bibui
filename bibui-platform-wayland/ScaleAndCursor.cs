@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using Bibui.Core;
 using Bibui.Platform.Wayland.Protocol;
 using Bibui.Core.Runtime.Platform;
+using Bibui.Stdlib;
 
 namespace Bibui.Platform.Wayland;
 
@@ -10,7 +11,7 @@ namespace Bibui.Platform.Wayland;
 // Coordinates. Everything the window reports is logical — surface-local, the
 // same units xdg_toplevel.configure sizes the window in, and what the Silk host
 // reports. wl_pointer's surface_x/surface_y already are that: with a viewport
-// the surface is the logical size whatever the buffer is, so the input feature passes them
+// the surface is the logical size whatever the buffer is, so input passes them
 // through unscaled. Only the buffer is physical: round(logical × scale).
 
 /// <summary>
@@ -42,66 +43,87 @@ internal static class SurfaceScale
 /// </list>
 /// And the refresh rate of those outputs (<see cref="RefreshHz"/>), which the
 /// compositor's frame callbacks pace the window at.
-/// Pure state: the listeners feed it, the host reads <see cref="Wanted120"/>
-/// and <see cref="RefreshHz"/>.
+///
+/// <para>Each output is a <see cref="WaylandUserData"/> node of kind
+/// <see cref="UserDataKind.Output"/> on the window's node arena, on the list
+/// of bound outputs. Its callbacks write its scale and refresh rate into it,
+/// and the surface's enter and leave its generations: the surface is on it
+/// while they differ, derived, not a list. The wanted scale and the refresh
+/// rate are derived from the outputs each time they are asked.</para>
 /// </summary>
-internal sealed class ScaleState
+internal struct ScaleState
 {
-    private uint? _fractional;
-    private int? _preferredBuffer;
-    private readonly Dictionary<nint, int> _outputScale = [];
-    private readonly Dictionary<nint, int> _outputRefreshMilliHz = [];
-    private readonly HashSet<nint> _entered = [];
+    // What the compositor prefers; 0 while it has said nothing (or nonsense). The surface's callbacks write them.
+    public uint Fractional;
+    public int PreferredBuffer;
 
-    public void OnFractional(uint scale120) => _fractional = scale120 > 0 ? scale120 : null;
-    public void OnPreferredBufferScale(int factor) => _preferredBuffer = factor > 0 ? factor : null;
-    public void OnOutputScale(nint output, int factor) => _outputScale[output] = Math.Max(1, factor);
+    /// <summary>The bound outputs: the loop's (the registry's callbacks).</summary>
+    public int First, Last;
+
+    public static void OnFractional(ref ScaleState s, uint scale120) => s.Fractional = scale120;
+    public static void OnPreferredBufferScale(ref ScaleState s, int factor) => s.PreferredBuffer = Math.Max(0, factor);
+
+    /// <summary>A node for a new output, which the surface is not on.</summary>
+    public static int AddOutput(ref ScaleState s, NodeArena<WaylandUserData> nodes, nint wl, uint name)
+    {
+        int output = nodes.New();
+        Span<WaylandUserData> n = nodes.Nodes;
+        n[output].Kind = UserDataKind.Output;
+        n[output].Proxy = wl;
+        n[output].Name = name;
+        Dll.PushBack(n, ref s.First, ref s.Last, output);
+        return output;
+    }
+
+    // What the output's and the surface's callbacks write into the output's node.
+    public static void OnOutputScale(ref WaylandUserData output, int factor) => output.Scale = Math.Max(1, factor);
 
     /// <summary>wl_output.mode: only the current mode says what the output runs at.</summary>
-    public void OnOutputMode(nint output, bool current, int refreshMilliHz)
+    public static void OnOutputMode(ref WaylandUserData output, bool current, int refreshMilliHz)
     {
-        if (current && refreshMilliHz > 0) _outputRefreshMilliHz[output] = refreshMilliHz;
+        if (current && refreshMilliHz > 0) output.RefreshMilliHz = refreshMilliHz;
     }
 
-    public void OnEnter(nint output) => _entered.Add(output);
-    public void OnLeave(nint output) => _entered.Remove(output);
+    /// <summary>The surface entered the output. Again is nothing: the generations differ by one.</summary>
+    public static void OnEnter(ref WaylandUserData output) => output.EnterGen = output.LeaveGen + 1;
 
-    public void OnOutputGone(nint output)
+    /// <summary>The surface left the output. Leaving one it is not on is nothing.</summary>
+    public static void OnLeave(ref WaylandUserData output) => output.LeaveGen = output.EnterGen;
+
+    public static bool Entered(in WaylandUserData output) => output.EnterGen != output.LeaveGen;
+
+    /// <summary>The output was unplugged: off the list, its node freed for reuse.</summary>
+    public static void OnOutputGone(ref ScaleState s, NodeArena<WaylandUserData> nodes, int output)
     {
-        _outputScale.Remove(output);
-        _outputRefreshMilliHz.Remove(output);
-        _entered.Remove(output);
+        Dll.Remove(nodes.Nodes, ref s.First, ref s.Last, output);
+        nodes.Delete(output);
     }
 
-    /// <summary>True while the scale is fractional-capable (a fractional scale arrived).</summary>
-    public bool IsFractional => _fractional is not null;
-
-    public uint Wanted120
+    /// <summary>The output the registry calls <paramref name="name"/>; 0 when none is.</summary>
+    public static int OutputNamed(ref ScaleState s, Span<WaylandUserData> nodes, uint name)
     {
-        get
-        {
-            if (_fractional is uint f) return f;
-            if (_preferredBuffer is int p) return (uint)p * SurfaceScale.One;
-            int max = 0;
-            foreach (var o in _entered)
-                if (_outputScale.TryGetValue(o, out var s)) max = Math.Max(max, s);
-            return max > 0 ? (uint)max * SurfaceScale.One : SurfaceScale.One;
-        }
+        foreach (int o in Sll.Each(nodes, s.First)) if (nodes[o].Name == name) return o;
+        return 0;
+    }
+
+    public static uint Wanted120(ref ScaleState s, Span<WaylandUserData> nodes)
+    {
+        if (s.Fractional > 0) return s.Fractional;
+        if (s.PreferredBuffer > 0) return (uint)s.PreferredBuffer * SurfaceScale.One;
+        int max = 0;
+        foreach (int o in Sll.Each(nodes, s.First)) if (Entered(nodes[o])) max = Math.Max(max, nodes[o].Scale);
+        return max > 0 ? (uint)max * SurfaceScale.One : SurfaceScale.One;
     }
 
     /// <summary>
     /// The fastest refresh rate among the outputs the surface is on, in Hz; 0
     /// while none is known (not shown yet, or the compositor sent no mode).
     /// </summary>
-    public float RefreshHz
+    public static float RefreshHz(ref ScaleState s, Span<WaylandUserData> nodes)
     {
-        get
-        {
-            int max = 0;
-            foreach (var o in _entered)
-                if (_outputRefreshMilliHz.TryGetValue(o, out var r)) max = Math.Max(max, r);
-            return max / 1000f;
-        }
+        int max = 0;
+        foreach (int o in Sll.Each(nodes, s.First)) if (Entered(nodes[o])) max = Math.Max(max, nodes[o].RefreshMilliHz);
+        return max / 1000f;
     }
 }
 
@@ -136,11 +158,15 @@ internal static class CursorShapes
     };
 }
 
-/// <summary>Where a cursor is shown: cursor-shape-v1, a theme, or nowhere.</summary>
-internal interface ICursorSink
+/// <summary>
+/// A cursor to show: <see cref="Shape"/> under the serial of the pointer's
+/// latest enter. The zero value shows nothing.
+/// </summary>
+internal struct CursorShow
 {
-    /// <summary>Shows <paramref name="shape"/>, under the serial of the pointer's latest enter.</summary>
-    void Show(uint serial, CursorShape shape);
+    public bool Show;
+    public uint Serial;
+    public CursorShape Shape;
 }
 
 /// <summary>
@@ -148,138 +174,48 @@ internal interface ICursorSink
 /// with the serial of the enter that brought the pointer in, and the image
 /// is undefined after an enter until the client sets one — so every enter
 /// shows the wanted shape, and a change while inside shows it again with the
-/// same serial. Outside the window nothing is sent.
+/// same serial. Outside the window nothing is shown. Whether the pointer is
+/// inside, and its enter's serial, are the pointer's (<see cref="PointerFrame"/>):
+/// each call is given them. Each returns what to show, which the caller sends
+/// however the compositor lets it.
 /// </summary>
-internal sealed class CursorState(ICursorSink sink)
+internal sealed class CursorState
 {
-    private uint? _serial;
-    private CursorShape? _shown;
+    public CursorShape Wanted;
 
-    public ICursorSink Sink { get; set; } = sink;
+    // What was shown since the pointer's latest enter: read only while it is inside.
+    private CursorShape _shown;
 
-    public CursorShape Wanted { get; private set; }
-
-    public bool Inside => _serial is not null;
-
-    public void Enter(uint serial)
+    public CursorShow Enter(uint serial)
     {
-        _serial = serial;
-        Sink.Show(serial, Wanted);
         _shown = Wanted;
+        return new CursorShow { Show = true, Serial = serial, Shape = Wanted };
     }
 
-    public void Leave()
-    {
-        _serial = null;
-        _shown = null;
-    }
-
-    public void Set(CursorShape shape)
+    public CursorShow Set(CursorShape shape, bool inside, uint enterSerial)
     {
         Wanted = shape;
-        if (_serial is uint s && _shown != shape)
-        {
-            Sink.Show(s, shape);
-            _shown = shape;
-        }
+        if (!inside || _shown == shape) return default;
+        _shown = shape;
+        return new CursorShow { Show = true, Serial = enterSerial, Shape = shape };
     }
 
-    /// <summary>Shows the wanted shape again — the sink changed, or the scale the theme was loaded at.</summary>
-    public void Reshow()
+    /// <summary>The wanted shape again, while inside — the scale the theme was loaded at changed.</summary>
+    public CursorShow Reshow(bool inside, uint enterSerial)
     {
-        if (_serial is uint s)
-        {
-            Sink.Show(s, Wanted);
-            _shown = Wanted;
-        }
-    }
-}
-
-/// <summary>No way to set a cursor (no pointer yet): the compositor's stays.</summary>
-internal sealed class NoCursor : ICursorSink
-{
-    public static readonly NoCursor Instance = new();
-    public void Show(uint serial, CursorShape shape) { }
-}
-
-/// <summary>cursor-shape-v1: the compositor draws the shape from its own theme, at its own scale.</summary>
-internal sealed class ShapeDeviceCursor(WpCursorShapeDeviceV1 device) : ICursorSink
-{
-    public WpCursorShapeDeviceV1 Device { get; } = device;
-    public void Show(uint serial, CursorShape shape) => Device.SetShape(serial, CursorShapes.ToProtocol(shape));
-}
-
-/// <summary>
-/// The fallback when the compositor lacks cursor-shape-v1: the XCursor theme
-/// through libwayland-cursor, drawn on a cursor surface of our own. Loaded at
-/// XCURSOR_SIZE × the integer scale above the surface's, and shown with that
-/// buffer scale so it is sharp. First frame only — no animation.
-/// </summary>
-internal sealed unsafe class ThemeCursor(WlCompositor compositor, WlShm shm, WlPointer pointer, Func<uint> scale120) : ICursorSink
-{
-    private nint _theme;
-    private int _themeScale;
-    private WlSurface _surface;
-
-    public static bool IsAvailable => NativeLibrary.TryLoad(WaylandCursorNative.Library, out _);
-
-    public void Show(uint serial, CursorShape shape)
-    {
-        int scale = (int)Math.Ceiling(scale120() / (double)SurfaceScale.One);
-        if (_theme == 0 || scale != _themeScale) Load(scale);
-        if (_theme == 0) return;
-
-        var (css, legacy) = CursorShapes.ThemeNames(shape);
-        WaylandCursorNative.Cursor* cursor = null;
-        foreach (var name in (ReadOnlySpan<string>)[css, legacy, "default", "left_ptr"])
-            if ((cursor = Find(name)) != null) break;
-        if (cursor == null || cursor->ImageCount == 0) return;
-        var image = cursor->Images[0];
-        nint buffer = WaylandCursorNative.wl_cursor_image_get_buffer(image);
-        if (buffer == 0) return;
-
-        // A theme without this size hands back the nearest; drawn at a scale it
-        // does not divide, it would be a protocol error, so show it unscaled.
-        int bufferScale = image->Width % _themeScale == 0 && image->Height % _themeScale == 0 ? _themeScale : 1;
-        if (_surface.IsNull) _surface = compositor.CreateSurface();
-        if (_surface.Version >= WlSurface.SetBufferScaleSince) _surface.SetBufferScale(bufferScale);
-        else bufferScale = 1;
-        _surface.Attach(WlBuffer.FromHandle(buffer), 0, 0);
-        _surface.Damage(0, 0, int.MaxValue, int.MaxValue);
-        _surface.Commit();
-        pointer.SetCursor(serial, _surface, (int)image->HotspotX / bufferScale, (int)image->HotspotY / bufferScale);
-    }
-
-    private WaylandCursorNative.Cursor* Find(string name)
-    {
-        var p = WlUtf8.Alloc(name);
-        try { return WaylandCursorNative.wl_cursor_theme_get_cursor(_theme, p); }
-        finally { WlUtf8.Free(p); }
-    }
-
-    private void Load(int scale)
-    {
-        if (_theme != 0) WaylandCursorNative.wl_cursor_theme_destroy(_theme);
-        int size = int.TryParse(Environment.GetEnvironmentVariable("XCURSOR_SIZE"), out var s) && s > 0 ? s : 24;
-        var name = WlUtf8.Alloc(Environment.GetEnvironmentVariable("XCURSOR_THEME"));
-        try { _theme = WaylandCursorNative.wl_cursor_theme_load(name, size * scale, shm.Handle); }
-        finally { WlUtf8.Free(name); }
-        _themeScale = scale;
-    }
-
-    public void Destroy()
-    {
-        if (!_surface.IsNull) _surface.Destroy();
-        _surface = default;
-        if (_theme != 0) WaylandCursorNative.wl_cursor_theme_destroy(_theme);
-        _theme = 0;
+        if (!inside) return default;
+        _shown = Wanted;
+        return new CursorShow { Show = true, Serial = enterSerial, Shape = Wanted };
     }
 }
 
 /// <summary>libwayland-cursor: XCursor themes as wl_shm buffers. Only the fallback uses it.</summary>
-internal static unsafe class WaylandCursorNative
+internal static unsafe partial class WaylandCursorNative
 {
     public const string Library = "libwayland-cursor.so.0";
+
+    /// <summary>True when libwayland-cursor can be loaded on this machine: asked once.</summary>
+    public static readonly bool IsAvailable = NativeLibrary.TryLoad(Library, out _);
 
     [StructLayout(LayoutKind.Sequential)]
     public struct Image
@@ -295,31 +231,24 @@ internal static unsafe class WaylandCursorNative
         public byte* Name;
     }
 
-    [DllImport(Library, ExactSpelling = true)] public static extern nint wl_cursor_theme_load(byte* name, int size, nint shm);
+    /// <summary><paramref name="name"/>: NUL-terminated UTF-8, or empty for the default theme.</summary>
+    [LibraryImport(Library)] public static partial nint wl_cursor_theme_load(ReadOnlySpan<byte> name, int size, nint shm);
     [DllImport(Library, ExactSpelling = true)] public static extern void wl_cursor_theme_destroy(nint theme);
-    [DllImport(Library, ExactSpelling = true)] public static extern Cursor* wl_cursor_theme_get_cursor(nint theme, byte* name);
+    [LibraryImport(Library)] public static partial Cursor* wl_cursor_theme_get_cursor(nint theme, ReadOnlySpan<byte> name);
     [DllImport(Library, ExactSpelling = true)] public static extern nint wl_cursor_image_get_buffer(Image* image);
 }
 
-/// <summary>
-/// What the pointer's owner (<see cref="WaylandInput"/>) tells the cursor:
-/// which wl_pointer there is, and when it enters and leaves the window.
-/// <see cref="WaylandWindow"/> hands its <see cref="WaylandScaleAndCursor"/>
-/// over as this. All on the loop thread; calling from inside a listener is fine.
-/// </summary>
-internal interface IPointerCursorHooks
+/// <summary>How the window's cursor reaches the compositor.</summary>
+internal enum CursorRoute
 {
-    /// <summary>The seat has a pointer (after wl_seat.get_pointer), before its first enter.</summary>
-    void AttachPointer(WlPointer pointer);
+    /// <summary>No pointer yet, or no way to set one: the compositor's cursor stays.</summary>
+    None,
 
-    /// <summary>The pointer is going; call before wl_pointer.release.</summary>
-    void DetachPointer();
+    /// <summary>cursor-shape-v1: the compositor draws the shape from its own theme, at its own scale.</summary>
+    ShapeDevice,
 
-    /// <summary>wl_pointer.enter on the window's surface, with the event's serial.</summary>
-    void OnPointerEnter(uint serial);
-
-    /// <summary>wl_pointer.leave from the window's surface.</summary>
-    void OnPointerLeave();
+    /// <summary>The XCursor theme through libwayland-cursor, on a cursor surface of our own.</summary>
+    Theme,
 }
 
 /// <summary>
@@ -329,63 +258,75 @@ internal interface IPointerCursorHooks
 /// and wl_output for the integer fallback; listens on the window's surface
 /// (<see cref="Attach"/>) for preferred_scale, preferred_buffer_scale and
 /// enter/leave. The host reads <see cref="Wanted120"/>, sizes its buffers
-/// round(logical × scale), and calls <see cref="BeforeCommit"/> so the commit
-/// that shows them also says how: wp_viewport.set_destination(logical) with
-/// buffer scale 1, or — without a viewporter — wl_surface.set_buffer_scale(n).
+/// round(logical × scale), and calls <see cref="SurfaceSized"/> whenever the
+/// logical size or the scale changes, so the next commit also says how they
+/// map onto the surface: wp_viewport.set_destination(logical) with buffer
+/// scale 1, or — without a viewporter — wl_surface.set_buffer_scale(n).
 /// A fractional scale is only taken when it can be presented, i.e. with a
 /// viewporter.</para>
 ///
-/// <para><b>Cursor.</b> Binds wp_cursor_shape_manager_v1. The pointer is
-/// the input feature's: it hands it over with <see cref="AttachPointer"/> and reports
-/// <see cref="OnPointerEnter"/> / <see cref="OnPointerLeave"/>; the host's
-/// <see cref="SetCursor"/> sets the wanted shape. Without cursor-shape the
-/// XCursor theme is drawn instead (<see cref="ThemeCursor"/>); without
-/// libwayland-cursor either, nothing is set and the compositor's cursor stays.</para>
+/// <para><b>Cursor.</b> Binds wp_cursor_shape_manager_v1. The pointer, and
+/// whether it is inside, are input's: it is passed to each call that shows a
+/// cursor (<see cref="AttachPointer"/>, <see cref="OnPointerEnter"/>, the
+/// host's <see cref="SetCursor"/>). <see cref="CursorState"/> says what to
+/// show and <see cref="RouteFor"/> how: without cursor-shape the
+/// XCursor theme is drawn instead, loaded at XCURSOR_SIZE × the integer scale
+/// above the surface's and shown at that buffer scale so it is sharp (first
+/// frame only, no animation); without libwayland-cursor either, nothing is set
+/// and the compositor's cursor stays.</para>
 /// </summary>
-internal sealed unsafe class WaylandScaleAndCursor : IWaylandFeature, IPointerCursorHooks
+internal sealed unsafe class WaylandScaleAndCursor
 {
     private WpFractionalScaleManagerV1 _fractionalManager;
     private WpViewporter _viewporter;
     private WpCursorShapeManagerV1 _cursorShapeManager;
-    private readonly Dictionary<uint, WlOutput> _outputs = [];
 
     private WlCompositor _compositor;
     private WlShm _shm;
     private WlSurface _surface;
     private WpFractionalScaleV1 _fractional;
     private WpViewport _viewport;
-    private (int W, int H) _destination;
-    private int _bufferScale = 1;
 
-    private WlPointer _pointer;
-    private ShapeDeviceCursor? _shapeDevice;
-    private ThemeCursor? _themeCursor;
-    private readonly CursorState _cursor = new(NoCursor.Instance);
+    // The cursor: what each route holds.
+    private readonly CursorState _cursor = new();
+    private WpCursorShapeDeviceV1 _shapeDevice; // ShapeDevice
+    private nint _theme;                         // Theme: the loaded theme, its scale and our cursor surface
+    private int _themeScale;
+    private WlSurface _themeSurface;
 
-    private GCHandle _self;
+    /// <summary>Listener data naming this part: the window's handle to it (<see cref="PartHandles"/>), set before it binds.</summary>
+    public void* Data;
 
-    public ScaleState State { get; private set; } = new();
+    /// <summary>The preferred scales and the bound outputs.</summary>
+    public ScaleState State;
 
     /// <summary>
-    /// The scale the surface wants now, in 120ths. Fractional only when it can
-    /// be presented: the fractional-scale object is created only beside a viewport.
+    /// The window's node arena, where the outputs are: set by the window when
+    /// it connects, before the registry announces any output, and null again
+    /// when it disconnects. Null while there is no connection, when there is
+    /// nothing to know.
     /// </summary>
-    public uint Wanted120 => State.Wanted120;
+    public NodeArena<WaylandUserData>? Nodes;
+
+    /// <summary>
+    /// The scale the surface wants now, in 120ths; 1× with no connection.
+    /// Fractional only when it can be presented: the fractional-scale object is
+    /// created only beside a viewport.
+    /// </summary>
+    public uint Wanted120 => Nodes is null ? SurfaceScale.One : ScaleState.Wanted120(ref State, Nodes.Nodes);
 
     /// <summary>The refresh rate of the outputs the surface is on, in Hz; 0 while unknown.</summary>
-    public float RefreshHz => State.RefreshHz;
+    public float RefreshHz => Nodes is null ? 0f : ScaleState.RefreshHz(ref State, Nodes.Nodes);
 
     /// <summary>The cursor shape asked for last.</summary>
     public CursorShape Cursor => _cursor.Wanted;
 
-    private void* Data
-    {
-        get
-        {
-            if (!_self.IsAllocated) _self = GCHandle.Alloc(this);
-            return (void*)GCHandle.ToIntPtr(_self);
-        }
-    }
+    /// <summary>How a cursor is shown on <paramref name="pointer"/> (input's; null while there is none).</summary>
+    public CursorRoute RouteFor(WlPointer pointer) =>
+        pointer.IsNull ? CursorRoute.None
+        : !_shapeDevice.IsNull ? CursorRoute.ShapeDevice
+        : WaylandCursorNative.IsAvailable && !_compositor.IsNull && !_shm.IsNull ? CursorRoute.Theme
+        : CursorRoute.None;
 
     public bool TryBind(WlRegistry registry, uint name, string iface, uint version)
     {
@@ -401,9 +342,8 @@ internal sealed unsafe class WaylandScaleAndCursor : IWaylandFeature, IPointerCu
                 _cursorShapeManager = registry.Bind<WpCursorShapeManagerV1>(name, 1);
                 return true;
             case WlOutput.InterfaceName when version >= WlOutput.Listener.ScaleSince:
-                var output = registry.Bind<WlOutput>(name, Math.Min(version, 4u));
-                output.AddListener(OutputListener, Data);
-                _outputs[name] = output;
+                var wl = registry.Bind<WlOutput>(name, Math.Min(version, 4u));
+                wl.AddListener(OutputListener, Nodes!.At(ScaleState.AddOutput(ref State, Nodes, wl.Handle, name)));
                 return true;
         }
         return false;
@@ -411,10 +351,10 @@ internal sealed unsafe class WaylandScaleAndCursor : IWaylandFeature, IPointerCu
 
     public void OnGlobalRemove(uint name)
     {
-        if (!_outputs.Remove(name, out var output)) return;
-        State.OnOutputGone(output.Handle);
-        if (output.Version >= WlOutput.ReleaseSince) output.Release();
-        else output.DestroyProxy();
+        int output = ScaleState.OutputNamed(ref State, Nodes!.Nodes, name);
+        if (output == 0) return;
+        ReleaseOutput(new WlOutput(Nodes.Nodes[output].Proxy));
+        ScaleState.OnOutputGone(ref State, Nodes, output);
     }
 
     /// <summary>
@@ -436,74 +376,51 @@ internal sealed unsafe class WaylandScaleAndCursor : IWaylandFeature, IPointerCu
                 _fractional.AddListener(FractionalListener, Data);
             }
         }
-        _destination = default;
-        _bufferScale = 1;
     }
 
     /// <summary>
-    /// Called by the host just before the commit of a buffer drawn for
-    /// <paramref name="logicalW"/> × <paramref name="logicalH"/> at
-    /// <paramref name="scale120"/>: says how the buffer maps onto the surface.
-    /// Both are double-buffered, so they land with that buffer.
+    /// The window's logical size or scale changed (and once, before the first
+    /// configure): says how a buffer drawn for <paramref name="logicalW"/> ×
+    /// <paramref name="logicalH"/> at <paramref name="scale120"/> maps onto the
+    /// surface — the viewport's destination, or without a viewporter the
+    /// integer buffer scale. Both are double-buffered, so they land with the
+    /// next commit, which is the first buffer drawn at that size.
     /// </summary>
-    public void BeforeCommit(int logicalW, int logicalH, uint scale120)
+    public void SurfaceSized(int logicalW, int logicalH, uint scale120)
     {
-        if (!_viewport.IsNull)
-        {
-            if (_destination != (logicalW, logicalH))
-            {
-                _viewport.SetDestination(logicalW, logicalH);
-                _destination = (logicalW, logicalH);
-            }
-            return;
-        }
-        int n = (int)(scale120 / SurfaceScale.One);
-        if (n != _bufferScale && _surface.Version >= WlSurface.SetBufferScaleSince)
-        {
-            _surface.SetBufferScale(n);
-            _bufferScale = n;
-        }
+        if (!_viewport.IsNull) _viewport.SetDestination(logicalW, logicalH);
+        else if (_surface.Version >= WlSurface.SetBufferScaleSince) _surface.SetBufferScale((int)(scale120 / SurfaceScale.One));
     }
 
     /// <summary>The window's scale was applied: a theme-drawn cursor is redrawn for it.</summary>
-    public void OnScaleApplied()
+    public void OnScaleApplied(WlPointer pointer, PointerFrame frame)
     {
-        if (_themeCursor is not null) _cursor.Reshow();
+        if (RouteFor(pointer) == CursorRoute.Theme) Show(pointer, _cursor.Reshow(frame.Inside, frame.EnterSerial));
     }
 
-    // ── Cursor: the hooks the input feature calls ──────────────────────────────────
+    // ── Cursor: what the input calls ─────────────────────────────────────────
 
     /// <summary>
-    /// The seat has a pointer (wl_seat.get_pointer). Call once per
-    /// pointer, before its first enter. <see cref="DetachPointer"/> before
-    /// releasing it.
+    /// The seat has a pointer (wl_seat.get_pointer): its cursor-shape device
+    /// is made. Call once per pointer, before its first enter.
+    /// <see cref="DetachPointer"/> before releasing it.
     /// </summary>
     public void AttachPointer(WlPointer pointer)
     {
         DetachPointer();
-        _pointer = pointer;
-        if (!_cursorShapeManager.IsNull)
-        {
-            _shapeDevice = new ShapeDeviceCursor(_cursorShapeManager.GetPointer(pointer));
-            _cursor.Sink = _shapeDevice;
-        }
-        else if (ThemeCursor.IsAvailable && !_compositor.IsNull && !_shm.IsNull)
-        {
-            _themeCursor = new ThemeCursor(_compositor, _shm, pointer, () => Wanted120);
-            _cursor.Sink = _themeCursor;
-        }
+        if (!_cursorShapeManager.IsNull) _shapeDevice = _cursorShapeManager.GetPointer(pointer);
     }
 
     /// <summary>The pointer is going (seat capability lost, or shutdown). Call before wl_pointer.release.</summary>
     public void DetachPointer()
     {
-        _cursor.Leave();
-        _cursor.Sink = NoCursor.Instance;
-        _shapeDevice?.Device.Destroy();
-        _shapeDevice = null;
-        _themeCursor?.Destroy();
-        _themeCursor = null;
-        _pointer = default;
+        if (!_shapeDevice.IsNull) _shapeDevice.Destroy();
+        _shapeDevice = default;
+        if (!_themeSurface.IsNull) _themeSurface.Destroy();
+        _themeSurface = default;
+        if (_theme != 0) WaylandCursorNative.wl_cursor_theme_destroy(_theme);
+        _theme = 0;
+        _themeScale = 0;
     }
 
     /// <summary>
@@ -511,14 +428,65 @@ internal sealed unsafe class WaylandScaleAndCursor : IWaylandFeature, IPointerCu
     /// the wanted cursor, which Wayland requires after every enter. Call from
     /// the enter listener (inside dispatch is fine: it only sends a request).
     /// </summary>
-    public void OnPointerEnter(uint serial) => _cursor.Enter(serial);
-
-    /// <summary>wl_pointer.leave from the window's surface.</summary>
-    public void OnPointerLeave() => _cursor.Leave();
+    public void OnPointerEnter(WlPointer pointer, uint serial) => Show(pointer, _cursor.Enter(serial));
 
     /// <summary>The window's <see cref="WaylandWindow.SetCursor"/>: shown now if the pointer is inside, else on the next enter.</summary>
-    public void SetCursor(CursorShape shape) => _cursor.Set(shape);
+    public void SetCursor(CursorShape shape, WlPointer pointer, PointerFrame frame) =>
+        Show(pointer, _cursor.Set(shape, frame.Inside, frame.EnterSerial));
 
+    private void Show(WlPointer pointer, CursorShow show)
+    {
+        if (!show.Show) return;
+        switch (RouteFor(pointer))
+        {
+            case CursorRoute.ShapeDevice:
+                _shapeDevice.SetShape(show.Serial, CursorShapes.ToProtocol(show.Shape));
+                break;
+            case CursorRoute.Theme:
+                ShowFromTheme(pointer, show.Serial, show.Shape);
+                break;
+        }
+    }
+
+    private void ShowFromTheme(WlPointer pointer, uint serial, CursorShape shape)
+    {
+        int scale = (int)Math.Ceiling(Wanted120 / (double)SurfaceScale.One);
+        if (_theme == 0 || scale != _themeScale) LoadTheme(scale);
+        if (_theme == 0) return;
+
+        using var scratch = Scratch.Begin();
+        var (css, legacy) = CursorShapes.ThemeNames(shape);
+        WaylandCursorNative.Cursor* cursor = null;
+        foreach (var name in (ReadOnlySpan<string>)[css, legacy, "default", "left_ptr"])
+            if ((cursor = WaylandCursorNative.wl_cursor_theme_get_cursor(_theme, WlUtf8.Push(scratch.Arena, name))) != null) break;
+        if (cursor == null || cursor->ImageCount == 0) return;
+        var image = cursor->Images[0];
+        nint buffer = WaylandCursorNative.wl_cursor_image_get_buffer(image);
+        if (buffer == 0) return;
+
+        // A theme without this size hands back the nearest; drawn at a scale it
+        // does not divide, it would be a protocol error, so show it unscaled.
+        int bufferScale = image->Width % _themeScale == 0 && image->Height % _themeScale == 0 ? _themeScale : 1;
+        if (_themeSurface.IsNull) _themeSurface = _compositor.CreateSurface();
+        if (_themeSurface.Version >= WlSurface.SetBufferScaleSince) _themeSurface.SetBufferScale(bufferScale);
+        else bufferScale = 1;
+        _themeSurface.Attach(WlBuffer.FromHandle(buffer), 0, 0);
+        _themeSurface.Damage(0, 0, int.MaxValue, int.MaxValue);
+        _themeSurface.Commit();
+        pointer.SetCursor(serial, _themeSurface, (int)image->HotspotX / bufferScale, (int)image->HotspotY / bufferScale);
+    }
+
+    private void LoadTheme(int scale)
+    {
+        if (_theme != 0) WaylandCursorNative.wl_cursor_theme_destroy(_theme);
+        int size = int.TryParse(Environment.GetEnvironmentVariable("XCURSOR_SIZE"), out var s) && s > 0 ? s : 24;
+        using var scratch = Scratch.Begin();
+        var name = WlUtf8.Push(scratch.Arena, Environment.GetEnvironmentVariable("XCURSOR_THEME"));
+        _theme = WaylandCursorNative.wl_cursor_theme_load(name, size * scale, _shm.Handle);
+        _themeScale = scale;
+    }
+
+    /// <summary>Destroys whatever it bound; copes with having bound nothing.</summary>
     public void Destroy()
     {
         DetachPointer();
@@ -529,20 +497,26 @@ internal sealed unsafe class WaylandScaleAndCursor : IWaylandFeature, IPointerCu
         _surface = default;
         _compositor = default;
         _shm = default;
-        foreach (var o in _outputs.Values)
-        {
-            if (o.Version >= WlOutput.ReleaseSince) o.Release();
-            else o.DestroyProxy();
-        }
-        _outputs.Clear();
+        // Every output goes; the window releases their nodes with its arena.
+        if (Nodes is not null)
+            while (State.First != 0)
+            {
+                ReleaseOutput(new WlOutput(Nodes.Nodes[State.First].Proxy));
+                ScaleState.OnOutputGone(ref State, Nodes, State.First);
+            }
+        State = default;
         if (!_cursorShapeManager.IsNull) _cursorShapeManager.Destroy();
         if (!_viewporter.IsNull) _viewporter.Destroy();
         if (!_fractionalManager.IsNull) _fractionalManager.Destroy();
         _cursorShapeManager = default;
         _viewporter = default;
         _fractionalManager = default;
-        State = new ScaleState(); // the next connection's outputs are new objects
-        if (_self.IsAllocated) _self.Free();
+    }
+
+    private static void ReleaseOutput(WlOutput output)
+    {
+        if (output.Version >= WlOutput.ReleaseSince) output.Release();
+        else output.DestroyProxy();
     }
 
     // ── Listeners ────────────────────────────────────────────────────────────
@@ -557,21 +531,32 @@ internal sealed unsafe class WaylandScaleAndCursor : IWaylandFeature, IPointerCu
         WlOutput.Listener.Create(new() { Mode = &OnOutputMode, Scale = &OnOutputScale });
 
     [UnmanagedCallersOnly]
-    private static void OnPreferredScale(void* data, WpFractionalScaleV1 self, uint scale) => Self(data).State.OnFractional(scale);
+    private static void OnPreferredScale(void* data, WpFractionalScaleV1 self, uint scale) => ScaleState.OnFractional(ref Self(data).State, scale);
 
     [UnmanagedCallersOnly]
-    private static void OnPreferredBufferScale(void* data, WlSurface self, int factor) => Self(data).State.OnPreferredBufferScale(factor);
+    private static void OnPreferredBufferScale(void* data, WlSurface self, int factor) => ScaleState.OnPreferredBufferScale(ref Self(data).State, factor);
+
+    // The surface's enter and leave write into the output's node: the output's
+    // listener data is its node. Null for an output we did not bind (too old to listen on).
+    [UnmanagedCallersOnly]
+    private static void OnSurfaceEnter(void* data, WlSurface self, WlOutput output)
+    {
+        if (OutputOf(output) is var o && o != null) ScaleState.OnEnter(ref *o);
+    }
 
     [UnmanagedCallersOnly]
-    private static void OnSurfaceEnter(void* data, WlSurface self, WlOutput output) => Self(data).State.OnEnter(output.Handle);
+    private static void OnSurfaceLeave(void* data, WlSurface self, WlOutput output)
+    {
+        if (OutputOf(output) is var o && o != null) ScaleState.OnLeave(ref *o);
+    }
 
-    [UnmanagedCallersOnly]
-    private static void OnSurfaceLeave(void* data, WlSurface self, WlOutput output) => Self(data).State.OnLeave(output.Handle);
+    private static WaylandUserData* OutputOf(WlOutput output) =>
+        output.IsNull ? null : (WaylandUserData*)WaylandNative.wl_proxy_get_user_data(output.Handle);
 
     [UnmanagedCallersOnly]
     private static void OnOutputMode(void* data, WlOutput output, WlOutput.Mode flags, int width, int height, int refresh) =>
-        Self(data).State.OnOutputMode(output.Handle, (flags & WlOutput.Mode.Current) != 0, refresh);
+        ScaleState.OnOutputMode(ref *(WaylandUserData*)data, (flags & WlOutput.Mode.Current) != 0, refresh);
 
     [UnmanagedCallersOnly]
-    private static void OnOutputScale(void* data, WlOutput output, int factor) => Self(data).State.OnOutputScale(output.Handle, factor);
+    private static void OnOutputScale(void* data, WlOutput output, int factor) => ScaleState.OnOutputScale(ref *(WaylandUserData*)data, factor);
 }

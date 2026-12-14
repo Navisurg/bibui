@@ -78,7 +78,7 @@ internal static class ScannerTests
             Assert.Contains(code, "a[1].S = (nint)T.Interface->Name;");
             // typed new_id returns the new proxy; nullable string and object.
             Assert.Contains(code, "public TestThing MakeChild(TestThing parent, string? label)");
-            Assert.Contains(code, "WlUtf8.Free(labelUtf8);");
+            Assert.Contains(code, "fixed (byte* labelUtf8 = WlUtf8.Push(scratch.Arena, label))");
             // since 3: gated before anything is marshalled; enum-typed; stub interface is untyped; keyword escaped.
             Assert.Contains(code, "public const uint SetModeSince = 3;");
             Assert.Contains(code, "if (v < 3) throw WaylandNative.TooOld(\"test_thing.set_mode\", 3, v);");
