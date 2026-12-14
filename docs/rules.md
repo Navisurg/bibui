@@ -250,9 +250,11 @@ native code comes from an arena, not from an allocation per call.
 **M5. Prefer nodes that carry their own links over collections that wrap
 them.** A node type has its `Next` (and `Prev` where needed); a list is its
 first and last node. Then it is plain which arena a node lives on, which list
-it is in, and a freed node goes on a free list to be reused. Class nodes are
-fine when they are `sealed` and reused through a free list; struct nodes with
-index links are for memory on an arena and for native interop.
+it is in, and a freed node goes on a free list to be reused. Nodes are
+`sealed` classes, linked by reference and reused through a free list, by
+default (C4). Struct nodes linked by index are for memory that must be native
+or contiguous: on an arena handed to native code, or bulk data iterated in
+order.
 - *Breaks it:* a `List<T>` of nodes that already form a list; a node allocated
   again instead of reused from a free list; a class node that is not sealed;
   state kept as flags on a node when it could be which list the node is on; a
@@ -297,7 +299,18 @@ button is a box with flags.
   in a hot loop, where a switch on a kind or a table would do.
 - *Advice.* → [Style of Data Structures](architecture.md#style-of-data-structures)
 
-**C4. Prefer structs; a class only where reference identity is needed.**
+**C4. Structs for values, classes for things that are referred to.** A struct
+is for what is copied: positions, rectangles, colours, keys, handles, and bulk
+data written and read in order (a draw list's entries, GPU instances). A class
+is for a node or fat state that other code refers to and that is reused
+through a free list. A struct whose copies would be changed by mistake should
+be a class.
+- *Breaks it:* a node or long-lived state kept as a struct only to avoid a
+  class, so that code reaches it through `ref` and indices and a copy changed by
+  mistake goes unnoticed; a small value made a class.
+- *Allowed:* struct nodes where their memory must be native or contiguous: on
+  an arena handed to native code (its address as a callback's user data), or
+  bulk data iterated in order.
 - *Advice.* → [Style of Data Structures](architecture.md#style-of-data-structures)
 
 **C5. A function that produces a thing reads like a pure function and is
@@ -337,6 +350,12 @@ kind or a field), or a primitive that usage code composes with other
 primitives and builds on top of.
 - *Breaks it:* changing a primitive to handle another case with a branch of its
   own, rather than as data its existing path already handles.
+- *Breaks it:* a new type that only combines primitives for convenience, such
+  as a node pool made of an arena and a free list. It hides the primitives it
+  is made of, and so whose memory it is and how long it lives. The next caller
+  that needs something slightly different changes the shared type for its own
+  case, and the other callers pay for it. Use the primitives where they are
+  needed, and combine them there.
 - *Allowed:* flags that change behaviour inside a data transformation, such as
   the interaction flags in `bibui-core`; generalising a simple case so that one
   path, through data, handles the simple case and a broader set of inputs.
@@ -371,8 +390,11 @@ stage is a `ThingFromOtherThing` and can be tested on its own.
 **E6. A mechanism needed twice becomes one parameterised piece, but not before
 the second caller.** Write the usage code first; the shape to extract comes
 from the code that uses it.
-- *Breaks it:* a second copy of a cache, a pool or a loop; an abstraction
-  extracted with one caller.
+- *Breaks it:* a second copy of a mechanism with logic of its own, such as a
+  cache or a hash table; an abstraction extracted with one caller.
+- *Not this rule:* the same few lines of primitives in several places, such as
+  taking a node from a free list or else pushing one on an arena. That is not a
+  mechanism to extract; see E1.
 - *Advice.* → (to write)
 
 **E7. Continuous granularity: a higher-level function can be replaced by a few

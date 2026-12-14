@@ -49,7 +49,7 @@ To see components running, start the gallery, a page per component:
 
 ```bash
 dotnet run --project samples/component-gallery                       # GLFW + OpenGL window, Skia
-dotnet run --project samples/component-gallery -p:App=WaylandManaged  # raw Wayland, managed raster
+dotnet run --project samples/component-gallery -p:App=Wayland         # raw Wayland through EGL, managed raster
 ```
 
 ## Tests

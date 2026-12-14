@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- The counter as one Native AOT binary: Bibui.App.WaylandManaged, a Wayland window and the managed rasterizer. -->
+  <!-- The counter as one Native AOT binary: Bibui.App.Wayland, a Wayland window presented through EGL and the managed rasterizer. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
@@ -11,6 +11,6 @@
   <ItemGroup>
     <!-- The app is samples/counter; this project only picks its package. -->
     <Compile Include="../counter/*.cs" />
-    <ProjectReference Include="../../bibui-apps/wayland-managed/bibui-app-wayland-managed.csproj" />
+    <ProjectReference Include="../../bibui-apps/wayland/bibui-app-wayland.csproj" />
   </ItemGroup>
 </Project>

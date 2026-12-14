@@ -8,8 +8,14 @@ namespace Bibui.Gl;
 /// </summary>
 public sealed class GlTarget
 {
-    /// <summary>The GL context's entry points by name. Fixed for the window's life; the platform's.</summary>
-    public Func<string, nint> GetProcAddress = null!;
+    /// <summary>
+    /// The address of the context's native loader, <c>void* getProcAddress(const char* name)</c>
+    /// (<c>eglGetProcAddress</c> on Wayland, <c>glfwGetProcAddress</c> on Silk): every
+    /// GL function bibui calls is asked of it, once, by <see cref="GlFunctions.FromTarget"/>.
+    /// An address, not a delegate, so the loader is data the platform hands over. Fixed for
+    /// the window's life; the platform's. 0 is no loader.
+    /// </summary>
+    public nint GetProcAddress;
 
     /// <summary>The framebuffer drawn into: 0, the window's default. The platform's.</summary>
     public uint Framebuffer;

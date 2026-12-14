@@ -32,8 +32,14 @@ present.
 
 ## In a window
 
-- **Present.** The Wayland window is drawn into a shared-memory buffer, so presenting
-  costs 0.01–0.03 ms and needs no GL upload or readback. On the GPU path the CPU
+- **Present.** These figures were measured when the Wayland window was drawn
+  into a shared-memory buffer, where presenting cost 0.01–0.03 ms. It now
+  presents through EGL, and the CPU frame is copied into one GL texture each
+  frame: about 0.96 ms at 2832×1700 for the upload and blit, and 0.06 ms for
+  the swap (amdgpu, Mesa 26.2; #141's measurement, in its pull request). The
+  compositor no longer copies the frame, which cost it about 0.77 ms at that
+  size. The upload lasts until #144's GL renderer; the figures above were not
+  re-measured by their method. On the GPU path the CPU
   side of a 600-button frame is about 5.5 ms p50, which records the frame and
   flushes it.
 - **Pacing.** Wayland frame callbacks give an even 16.67 ms interval. The GLFW

@@ -321,12 +321,12 @@ you pass to a component.
 
 ## 7. Publishing with Native AOT
 
-The Wayland route has no native dependencies beyond libwayland-client and
-publishes as one self-contained binary. Swap the package:
+The Wayland route has no native dependencies beyond the system's Wayland,
+EGL and xkbcommon libraries, and publishes as one self-contained binary. Swap the package:
 
 ```bash
 dotnet remove package Bibui.App.SilkSkiaGl
-dotnet add package Bibui.App.WaylandManaged
+dotnet add package Bibui.App.Wayland
 ```
 
 Nothing in `Program.cs`, `App.cs` or `Stepper.cs` has to change: `BibuiApp` is
@@ -338,8 +338,8 @@ using var app = BibuiApp.Open(runtime, new("Stepper", 480, 320),
     new BibuiAppOptions { AppId = "dev.example.stepper" });
 ```
 
-The window draws on the CPU: the managed rasterizer draws each frame into the
-window's `wl_shm` buffer.
+The managed rasterizer draws each frame on the CPU, and the window shows it
+through EGL as one GL texture.
 
 Publish:
 

@@ -54,6 +54,47 @@ All notable changes to bibui are recorded here. The format is based on
 
 ### Changed
 
+- **Breaking: the Wayland window presents through EGL and OpenGL**, always;
+  its `wl_shm` buffers are gone. `WaylandWindow.Open` makes an EGL display on
+  the compositor's connection, a desktop GL 3.3 core context and a window
+  surface on a `wl_egl_window`, and checks once that EGL is 1.5 with
+  `EGL_KHR_platform_wayland` and desktop OpenGL, failing there with a message
+  that says what is missing. `window.Gl` (a `GlTarget`) is the window's GL
+  framebuffer, current on the loop's thread from `Open` on and sized when the
+  window's size or scale changes; `EndDraw` swaps, and a failed swap is
+  thrown by the next `GetEvents`. The swap interval is 0 and frames are still paced
+  on the compositor's frame callbacks, so a hidden window still answers the
+  compositor's pings.
+- **Breaking: the Wayland window draws only when there is a reason and it is
+  ready**: every swap has had its `wl_surface.frame` callback, or a configure
+  waits to be acked. `GetEvents(wait: false)` dispatches until then, with no
+  time limit, answering pings and gathering input. A hidden window draws
+  nothing (it used to draw 10 frames a second), and requests made while hidden
+  become one frame when it is shown. `WaylandHostOptions.FrameWait` is
+  removed. `BibuiApp` never hands its `Frame` to the Wayland window: a
+  configure asks the loop for a frame. Silk's loop is unchanged. `window.Cpu` and `WaylandHostOptions.Buffers` are
+  removed: a renderer that draws on the CPU draws into a `GlCpuFramebuffer`
+  on `window.Gl` (`new ManagedRenderer(shown.Cpu)`). The window needs
+  `libwayland-egl` and `libEGL` at run time, and `WaylandWindow.IsSupported`
+  is false without them. It no longer uses Skia anywhere.
+- **Breaking: one Wayland app package, `Bibui.App.Wayland`**
+  (`-p:App=Wayland`), replaces `Bibui.App.WaylandManaged` and
+  `Bibui.App.WaylandSkiaCpu`: the managed rasterizer draws the frame on the
+  CPU and the window shows it through EGL as one GL texture. No Wayland
+  package uses Skia. It publishes with Native AOT as before.
+- **Breaking: `Bibui.Gl` has its own GL bindings** and no longer depends on
+  `Silk.NET.OpenGL`. They are written by hand from Khronos'
+  `GL/glcorearb.h`, at a named commit, for only the functions bibui calls,
+  one line each, and loaded once through the platform's loader:
+  `GlTarget.GetProcAddress` is now the address of a native
+  `void* (const char*)` (`eglGetProcAddress` on Wayland, `glfwGetProcAddress`
+  on Silk) rather than a `Func<string, nint>`. `GlTextures` takes the loaded
+  table (`GlFunctions.FromTarget(target)`) instead of Silk's `GL`, and
+  `GlTextures.InternalFormat` returns the GL enum as a `uint`.
+  `GlFunctions.ProcAddress` asks the same loader for any other function, as
+  `SkiaGlRenderer` does for Skia's `GRGlInterface`. `GlCpuFramebuffer`'s
+  memory is one native arena per size instead of a pinned managed array.
+  `Bibui.Gl` now depends on `Bibui.Stdlib`.
 - **Breaking:** the window reaches the runtime through one struct of hooks,
   **`OSWindow`** (`Bibui.Core.Runtime.Platform`): `GetClipboardText`,
   `SetClipboardText`, `SetCursor` and `Wake`, each a named delegate type. Each

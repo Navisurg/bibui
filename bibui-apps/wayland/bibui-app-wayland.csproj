@@ -2,24 +2,25 @@
   <!-- nuget.org metadata of a public package: URLs, icon, README, base tags. -->
   <Import Project="../../packaging/PublicPackage.props" />
 
-  <!-- A bibui app in one package: bibui, a native Wayland window drawn by bibui's managed rasterizer: no GL, no native drawing library.
+  <!-- A bibui app in one package: bibui, a native Wayland window presented through EGL, its frames drawn by bibui's
+       managed rasterizer on the CPU and shown as one GL texture: no Silk.NET, no Skia, no native drawing library.
        BibuiApp is the same type in every Bibui.App package (../BibuiApp.cs);
        this package names its window and renderer, and says how they open and
-       draw (WaylandManaged.cs). -->
+       draw (Wayland.cs). -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
-    <AssemblyName>Bibui.App.WaylandManaged</AssemblyName>
+    <AssemblyName>Bibui.App.Wayland</AssemblyName>
     <RootNamespace>Bibui.App</RootNamespace>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <IsAotCompatible>true</IsAotCompatible>
-    <PackageId>Bibui.App.WaylandManaged</PackageId>
-    <Description>A bibui app in one package: bibui, a native Wayland window drawn by bibui's managed rasterizer: no GL, no native drawing library. BibuiApp opens the window and renderer and runs the frame in two calls; the same type in every Bibui.App package.</Description>
-    <PackageTags>$(PackageTags);wayland;managed;cpu</PackageTags>
+    <PackageId>Bibui.App.Wayland</PackageId>
+    <Description>A bibui app in one package: bibui, a native Wayland window presented through EGL, its frames drawn by bibui's managed rasterizer and shown as one GL texture: no Silk.NET, no Skia. BibuiApp opens the window and renderer and runs the frame in two calls; the same type in every Bibui.App package.</Description>
+    <PackageTags>$(PackageTags);wayland;egl;opengl;managed</PackageTags>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <IsPackable>true</IsPackable>
-    <!-- One README for the five Bibui.App packages, with what differs between them. -->
+    <!-- One README for the four Bibui.App packages, with what differs between them. -->
     <PackageReadmeSource>$(MSBuildThisFileDirectory)../../docs/app-packages.md</PackageReadmeSource>
   </PropertyGroup>
   <ItemGroup>
@@ -31,6 +32,8 @@
   <ItemGroup>
     <ProjectReference Include="../../bibui-core/bibui-core.csproj" />
     <ProjectReference Include="../../bibui-platform-wayland/bibui-platform-wayland.csproj" />
+    <!-- GlCpuFramebuffer: the CPU frame shown on the window's GL framebuffer. -->
+    <ProjectReference Include="../../bibui-gl/bibui-gl.csproj" />
     <ProjectReference Include="../../bibui-raster-managed/backend/Bibui.Raster.Managed.Backend.csproj" />
   </ItemGroup>
 

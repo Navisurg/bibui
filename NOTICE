@@ -186,6 +186,23 @@ Licence:  SIL Open Font License 1.1. The full licence is in
 Source:   https://github.com/googlefonts/noto-emoji
 
 -------------------------------------------------------------------------------
+13. Khronos EGL and OpenGL API headers
+-------------------------------------------------------------------------------
+What:     the declarations of the EGL and GL functions and constants bibui
+          calls, written by hand from Khronos' C headers: EGL/egl.h and
+          EGL/eglext.h (EGL-Registry, commit
+          aa39a34729e6d20b0b982e279c351976a5c91075), and GL/glcorearb.h
+          (OpenGL-Registry, commit 6af574a14089ccfee87efe230ebcdd8742859813).
+          The headers themselves are not redistributed.
+Where:    bibui-platform-wayland/Egl/Egl.cs (Bibui.Platform.Wayland) and
+          bibui-gl/GlFunctions.cs (Bibui.Gl).
+Licence:  EGL headers: Apache License 2.0 (the same text as LICENSE).
+          GL/glcorearb.h: MIT.
+          Copyright 2007-2026 The Khronos Group Inc.
+Source:   https://github.com/KhronosGroup/EGL-Registry
+          https://github.com/KhronosGroup/OpenGL-Registry
+
+-------------------------------------------------------------------------------
 Not redistributed by bibui
 -------------------------------------------------------------------------------
 These are used at run time but are not part of bibui's source or packages;
@@ -195,6 +212,8 @@ with their own licences:
 - SkiaSharp and its native Skia (MIT / BSD-3-Clause), referenced by
   Bibui.Raster.Skia as NuGet packages.
 - Silk.NET (MIT) and GLFW (zlib), referenced by Bibui.Platform.Silk.
+- libEGL, libwayland-egl and the system's OpenGL driver, loaded by
+  Bibui.Platform.Wayland and Bibui.Gl from the system.
 - TextCopy (MIT), referenced by Bibui.Platform.Silk.
 - System.IO.Hashing (MIT), referenced by Bibui.Core and Bibui.Text.
 - FreeType (FTL or GPLv2) and HarfBuzz (MIT-style "Old MIT"), loaded from

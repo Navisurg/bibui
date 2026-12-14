@@ -12,8 +12,8 @@ namespace Bibui.Raster.Managed.Backend.Damage;
 // differ. Everything above the rasterizer still builds, lays out and records
 // every draw of every frame.
 //
-// A surface may be any of a ring of buffers (Wayland's wl_shm pool), so it may
-// hold a frame several frames old. Each frame's damage is kept for a short
+// A surface may be any of a ring of buffers (a swap chain, or a pool of
+// shared buffers), so it may hold a frame several frames old. Each frame's damage is kept for a short
 // history and a surface is repainted with the union of the damage since the
 // frame it last held — buffer age, counted here rather than asked of the host.
 internal sealed class DamageTracker

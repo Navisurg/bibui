@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Bibui.Core;
 using Bibui.Platform.Wayland.Protocol;
@@ -60,17 +61,24 @@ internal struct ScaleState
     /// <summary>The bound outputs: the loop's (the registry's callbacks).</summary>
     public int First, Last;
 
+    /// <summary>Unplugged outputs' nodes, to reuse for the next: the loop's.</summary>
+    public int Free;
+
     public static void OnFractional(ref ScaleState s, uint scale120) => s.Fractional = scale120;
     public static void OnPreferredBufferScale(ref ScaleState s, int factor) => s.PreferredBuffer = Math.Max(0, factor);
 
-    /// <summary>A node for a new output, which the surface is not on.</summary>
-    public static int AddOutput(ref ScaleState s, NodeArena<WaylandUserData> nodes, nint wl, uint name)
+    /// <summary>A node for a new output, which the surface is not on: one freed before, or else one pushed on <paramref name="nodes"/>, the window's node arena.</summary>
+    public static int AddOutput(ref ScaleState s, Arena nodes, nint wl, uint name)
     {
-        int output = nodes.New();
-        Span<WaylandUserData> n = nodes.Nodes;
-        n[output].Kind = UserDataKind.Output;
-        n[output].Proxy = wl;
-        n[output].Name = name;
+        Span<WaylandUserData> n = WaylandUserData.Nodes(nodes);
+        int output = Sll.Pop(n, ref s.Free);
+        if (output == 0)
+        {
+            output = n.Length;
+            nodes.Push<WaylandUserData>(1);
+            n = WaylandUserData.Nodes(nodes);
+        }
+        n[output] = new WaylandUserData { Kind = UserDataKind.Output, Proxy = wl, Name = name };
         Dll.PushBack(n, ref s.First, ref s.Last, output);
         return output;
     }
@@ -93,10 +101,10 @@ internal struct ScaleState
     public static bool Entered(in WaylandUserData output) => output.EnterGen != output.LeaveGen;
 
     /// <summary>The output was unplugged: off the list, its node freed for reuse.</summary>
-    public static void OnOutputGone(ref ScaleState s, NodeArena<WaylandUserData> nodes, int output)
+    public static void OnOutputGone(ref ScaleState s, Span<WaylandUserData> nodes, int output)
     {
-        Dll.Remove(nodes.Nodes, ref s.First, ref s.Last, output);
-        nodes.Delete(output);
+        Dll.Remove(nodes, ref s.First, ref s.Last, output);
+        Sll.Push(nodes, ref s.Free, output);
     }
 
     /// <summary>The output the registry calls <paramref name="name"/>; 0 when none is.</summary>
@@ -301,22 +309,23 @@ internal sealed unsafe class WaylandScaleAndCursor
     public ScaleState State;
 
     /// <summary>
-    /// The window's node arena, where the outputs are: set by the window when
-    /// it connects, before the registry announces any output, and null again
-    /// when it disconnects. Null while there is no connection, when there is
+    /// The window's node arena, where the outputs are (the window's; this part
+    /// pushes its outputs on it): set by the window when it connects, before
+    /// the registry announces any output, and the zero arena again when it
+    /// disconnects. Without a connection it holds no node, and there is
     /// nothing to know.
     /// </summary>
-    public NodeArena<WaylandUserData>? Nodes;
+    public Arena Nodes;
 
     /// <summary>
     /// The scale the surface wants now, in 120ths; 1× with no connection.
     /// Fractional only when it can be presented: the fractional-scale object is
     /// created only beside a viewport.
     /// </summary>
-    public uint Wanted120 => Nodes is null ? SurfaceScale.One : ScaleState.Wanted120(ref State, Nodes.Nodes);
+    public uint Wanted120 => ScaleState.Wanted120(ref State, WaylandUserData.Nodes(Nodes));
 
     /// <summary>The refresh rate of the outputs the surface is on, in Hz; 0 while unknown.</summary>
-    public float RefreshHz => Nodes is null ? 0f : ScaleState.RefreshHz(ref State, Nodes.Nodes);
+    public float RefreshHz => ScaleState.RefreshHz(ref State, WaylandUserData.Nodes(Nodes));
 
     /// <summary>The cursor shape asked for last.</summary>
     public CursorShape Cursor => _cursor.Wanted;
@@ -341,9 +350,13 @@ internal sealed unsafe class WaylandScaleAndCursor
             case WpCursorShapeManagerV1.InterfaceName:
                 _cursorShapeManager = registry.Bind<WpCursorShapeManagerV1>(name, 1);
                 return true;
+            case WlShm.InterfaceName: // the XCursor theme's buffers, and nothing else of the window's
+                _shm = registry.Bind<WlShm>(name, 1);
+                return true;
             case WlOutput.InterfaceName when version >= WlOutput.Listener.ScaleSince:
                 var wl = registry.Bind<WlOutput>(name, Math.Min(version, 4u));
-                wl.AddListener(OutputListener, Nodes!.At(ScaleState.AddOutput(ref State, Nodes, wl.Handle, name)));
+                int output = ScaleState.AddOutput(ref State, Nodes, wl.Handle, name);
+                wl.AddListener(OutputListener, Unsafe.AsPointer(ref WaylandUserData.Nodes(Nodes)[output])); // the node's address: its listener data
                 return true;
         }
         return false;
@@ -351,20 +364,20 @@ internal sealed unsafe class WaylandScaleAndCursor
 
     public void OnGlobalRemove(uint name)
     {
-        int output = ScaleState.OutputNamed(ref State, Nodes!.Nodes, name);
+        Span<WaylandUserData> nodes = WaylandUserData.Nodes(Nodes);
+        int output = ScaleState.OutputNamed(ref State, nodes, name);
         if (output == 0) return;
-        ReleaseOutput(new WlOutput(Nodes.Nodes[output].Proxy));
-        ScaleState.OnOutputGone(ref State, Nodes, output);
+        ReleaseOutput(new WlOutput(nodes[output].Proxy));
+        ScaleState.OnOutputGone(ref State, nodes, output);
     }
 
     /// <summary>
     /// The window's surface exists: listen for its scale, and give it a
     /// viewport. Called once by the host, before the first commit.
     /// </summary>
-    public void Attach(WlCompositor compositor, WlShm shm, WlSurface surface)
+    public void Attach(WlCompositor compositor, WlSurface surface)
     {
         _compositor = compositor;
-        _shm = shm;
         _surface = surface;
         surface.AddListener(SurfaceListener, Data);
         if (!_viewporter.IsNull)
@@ -496,18 +509,19 @@ internal sealed unsafe class WaylandScaleAndCursor
         _viewport = default;
         _surface = default;
         _compositor = default;
-        _shm = default;
         // Every output goes; the window releases their nodes with its arena.
-        if (Nodes is not null)
-            while (State.First != 0)
-            {
-                ReleaseOutput(new WlOutput(Nodes.Nodes[State.First].Proxy));
-                ScaleState.OnOutputGone(ref State, Nodes, State.First);
-            }
+        Span<WaylandUserData> nodes = WaylandUserData.Nodes(Nodes);
+        while (State.First != 0)
+        {
+            ReleaseOutput(new WlOutput(nodes[State.First].Proxy));
+            ScaleState.OnOutputGone(ref State, nodes, State.First);
+        }
         State = default;
         if (!_cursorShapeManager.IsNull) _cursorShapeManager.Destroy();
         if (!_viewporter.IsNull) _viewporter.Destroy();
         if (!_fractionalManager.IsNull) _fractionalManager.Destroy();
+        if (!_shm.IsNull) _shm.DestroyProxy();
+        _shm = default;
         _cursorShapeManager = default;
         _viewporter = default;
         _fractionalManager = default;

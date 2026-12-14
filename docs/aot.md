@@ -1,8 +1,8 @@
 # Publishing with Native AOT
 
 A bibui app on the Wayland host and the managed rasterizer publishes as one
-native executable: no .NET runtime to install, no JIT at start-up, and no Skia,
-GLFW or OpenGL inside it. This page covers how to set that up, the rules your
+native executable: no .NET runtime to install, no JIT at start-up, and no Skia
+or GLFW inside it. It presents through the system's EGL and OpenGL. This page covers how to set that up, the rules your
 own code has to keep for the publish to stay clean, and what to expect of the
 result.
 
@@ -10,8 +10,7 @@ result.
 
 | Route | Package | Native AOT |
 |---|---|---|
-| Wayland + managed raster | `Bibui.App.WaylandManaged` (or `Bibui.Platform.Wayland` + `Bibui.Raster.Managed.Backend`) | **Yes.** Tested in CI with warnings as errors |
-| Wayland + Skia on the CPU | `Bibui.App.WaylandSkiaCpu` | Yes, beside `libSkiaSharp.so` |
+| Wayland + managed raster | `Bibui.App.Wayland` (or `Bibui.Platform.Wayland` + `Bibui.Gl` + `Bibui.Raster.Managed.Backend`) | **Yes.** Tested in CI with warnings as errors |
 | Silk + Skia, Silk + managed | `Bibui.App.SilkSkiaGl`, `SilkSkiaCpu`, `SilkManaged` | **No, JIT only for now** |
 | Browser + managed raster | `Bibui.Platform.Browser` + `Bibui.Raster.Managed.Backend` | Not Native AOT: WebAssembly, interpreted or ahead-of-time compiled ([bibui in the browser](browser.md)) |
 
@@ -44,7 +43,7 @@ pictures do not decode (see [Pictures](concepts.md#pictures)).
 
 ```bash
 dotnet new console -n Counter && cd Counter
-dotnet add package Bibui.App.WaylandManaged
+dotnet add package Bibui.App.Wayland
 ```
 
 In the `.csproj`, turn on AOT and make every trimming warning an error, so a
@@ -118,7 +117,7 @@ dotnet publish -c Release -r linux-x64 -o out
 `-p:PublishAot=true` on the command line does the same, if you would rather not
 set it in the project. The result is a single executable. `WaylandWindow.IsSupported`
 is false outside a Wayland session (no `WAYLAND_DISPLAY`, or no
-libwayland-client), so the app can say so instead of failing to connect.
+libwayland-client, libwayland-egl or libEGL), so the app can say so instead of failing to connect.
 
 ## What to expect
 
@@ -143,7 +142,7 @@ ships in it:
 
 ```bash
 dotnet run                                                          # JIT, Bibui.App.SilkSkiaGl
-dotnet publish -c Release -r linux-x64 -p:PublishAot=true -p:App=WaylandManaged -o out
+dotnet publish -c Release -r linux-x64 -p:PublishAot=true -p:App=Wayland -o out
 ```
 
 ## Trimming rules for your code

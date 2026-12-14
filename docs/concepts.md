@@ -896,12 +896,14 @@ owner of the loop chose draws that list. Two pieces connect it to the outside:
   nothing to draw. The runtime paces the loop to the window's refresh rate (on
   Wayland the compositor's frame callback does). A window offers a target to
   draw into: on Silk, `SilkGl.Target(window)`, the GL framebuffer of a window
-  opened with `SilkGl.Options`; on Wayland and in the browser, `window.Cpu`,
-  memory the window presents.
+  opened with `SilkGl.Options`; on Wayland, `window.Gl`, the window's GL
+  framebuffer on its EGL context; in the browser, `window.Cpu`, memory the
+  window presents. On a GL target, a renderer that draws on the CPU draws
+  into a `GlCpuFramebuffer`'s memory, shown on the framebuffer as one texture.
 - A **renderer** draws a `DrawList`: clipping, transforms, shapes, paths,
   textures and glyphs. Bound to a window's target, `renderer.Draw(runtime.DrawList)`
-  draws there: `new SkiaGlRenderer(gl)`, `new SkiaCpuRenderer(window.Cpu)`
-  or `new ManagedRenderer(window.Cpu)`. Unbound, `SkiaCpuRenderer` draws into an
+  draws there: `new SkiaGlRenderer(gl)`, `new SkiaCpuRenderer(shown.Cpu)`
+  or `new ManagedRenderer(shown.Cpu)`. Unbound, `SkiaCpuRenderer` draws into an
   `SKSurface` or into `RasterPixels` (BGRA8888 premultiplied memory the caller
   owns), and `ManagedRenderer` into `RasterPixels`. Each also makes the
   textures its lists draw. There is no default: you construct the one you
@@ -940,7 +942,7 @@ app runs makes its textures again.
 With `new ManagedRenderer { DamageTracking = true }` (or `BIBUI_DAMAGE=1`),
 the renderer compares each `DrawList` draw by draw with the one before, and rasterises only the
 rectangles that differ onto a surface that still holds an earlier frame, such
-as the Wayland window's shared-memory buffers. Nothing above the rasterizer
+as a `GlCpuFramebuffer`'s memory. Nothing above the rasterizer
 changes: every frame is still built, laid out and recorded whole. The result is
 byte-identical to a full repaint, and past half the surface the whole frame is
 drawn. Skia always draws whole frames. See [Performance](performance.md) for

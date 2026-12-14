@@ -14,8 +14,8 @@ namespace Bibui.Platform.Wayland;
 /// data its node, into which its callback writes the best text mime it lists,
 /// as it spelled it. An offer is on the <b>alive</b> list from
 /// <c>data_offer</c> until it is superseded, then on <b>dead</b> until the
-/// clipboard destroys it and frees its node. Pure bookkeeping: destroying is
-/// the caller's.
+/// clipboard destroys it and frees its node onto <b>free</b>. Pure
+/// bookkeeping: destroying is the caller's.
 ///
 /// <para>The protocol introduces an offer (<c>data_offer</c>), lists its mime
 /// types (<c>offer</c>), then names it the selection or a drag's
@@ -31,19 +31,27 @@ internal struct SelectionOffers
     public int AliveFirst, AliveLast;
     public int Dead;
 
+    /// <summary>The clipboard's freed nodes, offers' and our source's, to reuse: the loop's.</summary>
+    public int Free;
+
     /// <summary>The selection's offer; 0 when the selection is empty, which names the nil node: no mime, nothing to paste.</summary>
     public int Current;
 
     /// <summary>The drag-and-drop offer; 0 for none. Never pasted from.</summary>
     public int Drag;
 
-    /// <summary>A node for a new offer, alive.</summary>
-    public static int Introduced(ref SelectionOffers o, NodeArena<WaylandUserData> nodes, nint handle)
+    /// <summary>A node for a new offer, alive: one freed before, or else one pushed on <paramref name="nodes"/>, the window's node arena.</summary>
+    public static int Introduced(ref SelectionOffers o, Arena nodes, nint handle)
     {
-        int offer = nodes.New();
-        Span<WaylandUserData> n = nodes.Nodes;
-        n[offer].Kind = UserDataKind.Offer;
-        n[offer].Proxy = handle;
+        Span<WaylandUserData> n = WaylandUserData.Nodes(nodes);
+        int offer = Sll.Pop(n, ref o.Free);
+        if (offer == 0)
+        {
+            offer = n.Length;
+            nodes.Push<WaylandUserData>(1);
+            n = WaylandUserData.Nodes(nodes);
+        }
+        n[offer] = new WaylandUserData { Kind = UserDataKind.Offer, Proxy = handle };
         Dll.PushBack(n, ref o.AliveFirst, ref o.AliveLast, offer);
         return offer;
     }
@@ -194,8 +202,12 @@ internal sealed unsafe class WaylandClipboard
 
     public SelectionOffers Offers;
 
-    /// <summary>The window's node arena, where the offers and our source are: set by the window when it connects, null without a connection.</summary>
-    public NodeArena<WaylandUserData>? Nodes;
+    /// <summary>
+    /// The window's node arena, where the offers and our source are (the
+    /// window's; this part pushes its nodes on it): set by the window when it
+    /// connects, the zero arena without a connection.
+    /// </summary>
+    public Arena Nodes;
 
     /// <summary>The window's worker, which serves sends: set by the window when it connects, null without a connection.</summary>
     public WaylandWorker? Worker;
@@ -214,7 +226,7 @@ internal sealed unsafe class WaylandClipboard
     public bool HasDevice => !_device.IsNull;
 
     /// <summary>The selection's offer; the nil node's zero value when there is none, or no connection.</summary>
-    public WaylandUserData Selection => Nodes is null ? default : Nodes.Nodes[Offers.Current];
+    public WaylandUserData Selection => Nodes.Capacity == 0 ? default : WaylandUserData.Nodes(Nodes)[Offers.Current];
 
     /// <summary>A frame begins: the last frame's pastes are strings by now, and their arena goes.</summary>
     public void BeginFrame()
@@ -260,12 +272,18 @@ internal sealed unsafe class WaylandClipboard
             Encoding.UTF8.GetBytes(text, bytes.Push<byte>(length));
             Own = new OwnSelection { Text = bytes };
 
-            if (!HasDevice || serial == 0 || Worker is null || Nodes is null) return;
+            if (!HasDevice || serial == 0 || Worker is null) return;
             var source = _manager.CreateDataSource();
-            int node = Nodes.New();
-            Nodes.Nodes[node].Kind = UserDataKind.Source;
-            Nodes.Nodes[node].Proxy = source.Handle;
-            source.AddListener(SourceListener, Nodes.At(node));
+            Span<WaylandUserData> nodes = WaylandUserData.Nodes(Nodes);
+            int node = Sll.Pop(nodes, ref Offers.Free);
+            if (node == 0)
+            {
+                node = nodes.Length;
+                Nodes.Push<WaylandUserData>(1);
+                nodes = WaylandUserData.Nodes(Nodes);
+            }
+            nodes[node] = new WaylandUserData { Kind = UserDataKind.Source, Proxy = source.Handle };
+            source.AddListener(SourceListener, Unsafe.AsPointer(ref nodes[node])); // the node's address: its listener data
             foreach (var m in SelectionOffers.TextMimes) source.Offer(m);
             _device.SetSelection(source, serial);
             // From here the text is the worker's; a full queue keeps it in-process.
@@ -273,7 +291,7 @@ internal sealed unsafe class WaylandClipboard
             else
             {
                 source.Destroy();
-                Nodes.Delete(node);
+                Sll.Push(nodes, ref Offers.Free, node);
             }
         }
         catch (Exception e)
@@ -291,10 +309,11 @@ internal sealed unsafe class WaylandClipboard
     {
         if (Own.Source != 0)
         {
-            ref var source = ref Nodes!.Nodes[Own.Source];
+            Span<WaylandUserData> nodes = WaylandUserData.Nodes(Nodes);
+            ref var source = ref nodes[Own.Source];
             TakeSends(ref source, Worker!); // asked for before we let go: they get this text
             new WlDataSource(source.Proxy).Destroy();
-            Nodes.Delete(Own.Source);
+            Sll.Push(nodes, ref Offers.Free, Own.Source);
             // A full queue: the worker keeps the text until the next one replaces it.
             WaylandWorker.Push(Worker!, new Work { Kind = WorkKind.Text });
         }
@@ -327,30 +346,30 @@ internal sealed unsafe class WaylandClipboard
 
     internal void OnSelection(int offer)
     {
-        SelectionOffers.Selection(ref Offers, Nodes!.Nodes, offer);
+        SelectionOffers.Selection(ref Offers, WaylandUserData.Nodes(Nodes), offer);
         DestroyDeadOffers();
         if (!OwnSelection.Holds(OwnFromSelectionChange(Own))) Disown();
     }
 
     internal void OnEnter(int offer)
     {
-        SelectionOffers.Enter(ref Offers, Nodes!.Nodes, offer);
+        SelectionOffers.Enter(ref Offers, WaylandUserData.Nodes(Nodes), offer);
         DestroyDeadOffers();
     }
 
     internal void OnLeave()
     {
-        SelectionOffers.Leave(ref Offers, Nodes!.Nodes);
+        SelectionOffers.Leave(ref Offers, WaylandUserData.Nodes(Nodes));
         DestroyDeadOffers();
     }
 
     private void DestroyDeadOffers()
     {
-        Span<WaylandUserData> nodes = Nodes!.Nodes;
+        Span<WaylandUserData> nodes = WaylandUserData.Nodes(Nodes);
         for (int dead; (dead = Sll.Pop(nodes, ref Offers.Dead)) != 0;)
         {
             new WlDataOffer(nodes[dead].Proxy).Destroy();
-            Nodes.Delete(dead);
+            Sll.Push(nodes, ref Offers.Free, dead);
         }
     }
 
@@ -362,7 +381,7 @@ internal sealed unsafe class WaylandClipboard
     public void TakeSourceEvents()
     {
         if (Own.Source == 0) return;
-        ref var source = ref Nodes!.Nodes[Own.Source];
+        ref var source = ref WaylandUserData.Nodes(Nodes)[Own.Source];
         TakeSends(ref source, Worker!);
         if (!OwnSelection.Holds(OwnFromSource(Own, source))) Disown();
     }
@@ -420,11 +439,8 @@ internal sealed unsafe class WaylandClipboard
     /// <summary>The seat is going: every offer and source goes, and the device; the manager stays for the next seat.</summary>
     public void DropDevice()
     {
-        if (Nodes is not null)
-        {
-            SelectionOffers.Clear(ref Offers, Nodes.Nodes);
-            DestroyDeadOffers();
-        }
+        SelectionOffers.Clear(ref Offers, WaylandUserData.Nodes(Nodes));
+        DestroyDeadOffers();
         Disown();
         if (_device.IsNull) return;
         if (_device.Version >= WlDataDevice.ReleaseSince) _device.Release();
@@ -455,10 +471,14 @@ internal sealed unsafe class WaylandClipboard
     private static readonly WlDataSource.Listener* SourceListener =
         WlDataSource.Listener.Create(new() { Send = &OnSourceSend, Cancelled = &OnSourceCancelled });
 
-    // The node an offer's events name: its listener's data. 0 for a null
-    // offer (an empty selection), and for one never introduced, which is not ours to read.
-    private int OfferOf(WlDataOffer offer) =>
-        offer.IsNull ? 0 : Nodes!.IndexOf(WaylandNative.wl_proxy_get_user_data(offer.Handle));
+    // The node an offer's events name: its listener's data, an address on the
+    // node arena, counted from the nil node. 0 for a null offer (an empty
+    // selection), and for one never listened on, which has no node.
+    private int OfferOf(WlDataOffer offer)
+    {
+        var node = offer.IsNull ? null : (WaylandUserData*)WaylandNative.wl_proxy_get_user_data(offer.Handle);
+        return node == null ? 0 : (int)(node - (WaylandUserData*)Unsafe.AsPointer(ref WaylandUserData.Nodes(Nodes)[0]));
+    }
 
     // A failure here is the clipboard's alone: it is traced, not thrown into
     // libwayland. The bodies are static lambdas given their arguments, so
@@ -474,7 +494,10 @@ internal sealed unsafe class WaylandClipboard
     [UnmanagedCallersOnly]
     private static void OnDeviceDataOffer(void* data, WlDataDevice device, WlDataOffer offer) =>
         Guard(data, offer, static (c, offer) =>
-            offer.AddListener(OfferListener, c.Nodes!.At(SelectionOffers.Introduced(ref c.Offers, c.Nodes, offer.Handle))));
+        {
+            int node = SelectionOffers.Introduced(ref c.Offers, c.Nodes, offer.Handle);
+            offer.AddListener(OfferListener, Unsafe.AsPointer(ref WaylandUserData.Nodes(c.Nodes)[node]));
+        });
 
     // Its data is the offer's node, and it writes only there; nothing here throws.
     [UnmanagedCallersOnly]

@@ -1,8 +1,7 @@
 extern alias SilkSkiaGl;
 extern alias SilkSkiaCpu;
 extern alias SilkManaged;
-extern alias WaylandManaged;
-extern alias WaylandSkiaCpu;
+extern alias Wayland;
 
 using System.Reflection;
 
@@ -15,8 +14,7 @@ var packages = new (string Name, Type App, Type Options)[]
     ("SilkSkiaGl", typeof(SilkSkiaGl::Bibui.App.BibuiApp), typeof(SilkSkiaGl::Bibui.App.BibuiAppOptions)),
     ("SilkSkiaCpu", typeof(SilkSkiaCpu::Bibui.App.BibuiApp), typeof(SilkSkiaCpu::Bibui.App.BibuiAppOptions)),
     ("SilkManaged", typeof(SilkManaged::Bibui.App.BibuiApp), typeof(SilkManaged::Bibui.App.BibuiAppOptions)),
-    ("WaylandManaged", typeof(WaylandManaged::Bibui.App.BibuiApp), typeof(WaylandManaged::Bibui.App.BibuiAppOptions)),
-    ("WaylandSkiaCpu", typeof(WaylandSkiaCpu::Bibui.App.BibuiApp), typeof(WaylandSkiaCpu::Bibui.App.BibuiAppOptions)),
+    ("Wayland", typeof(Wayland::Bibui.App.BibuiApp), typeof(Wayland::Bibui.App.BibuiAppOptions)),
 };
 
 static string TypeName(Type t) =>

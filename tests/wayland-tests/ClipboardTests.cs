@@ -35,9 +35,11 @@ internal static unsafe class ClipboardTests
     /// <summary>The clipboard's offers and the node arena they are on, as the window gives them.</summary>
     private sealed class Book
     {
-        public readonly NodeArena<WaylandUserData> Nodes = new(1 << 20);
+        public readonly Arena Nodes = Arena.Create(1 << 20);
         public SelectionOffers O;
-        public Span<WaylandUserData> N => Nodes.Nodes;
+        public Span<WaylandUserData> N => WaylandUserData.Nodes(Nodes);
+
+        public Book() => Nodes.Push<WaylandUserData>(1); // slot 0: the nil node
     }
 
     private static Book Offers() => new();
@@ -79,7 +81,7 @@ internal static unsafe class ClipboardTests
         for (int dead; (dead = Sll.Pop(o.N, ref o.O.Dead)) != 0;)
         {
             handles.Add(o.N[dead].Proxy);
-            o.Nodes.Delete(dead);
+            Sll.Push(o.N, ref o.O.Free, dead);
         }
         return string.Join(",", handles.Order());
     }
@@ -120,11 +122,11 @@ internal static unsafe class ClipboardTests
     private static int InFlight(WaylandWorker w)
     {
         int n = 0;
-        foreach (int _ in Sll.Each(w.Sends.Nodes, w.State->InFlightFirst)) n++;
+        foreach (int _ in Sll.Each(Bibui.Platform.Wayland.Send.Nodes(w.Sends), w.InFlightFirst)) n++;
         return n;
     }
 
-    private static ref Send FirstInFlight(WaylandWorker w) => ref w.Sends.Nodes[w.State->InFlightFirst];
+    private static ref Send FirstInFlight(WaylandWorker w) => ref Bibui.Platform.Wayland.Send.Nodes(w.Sends)[w.InFlightFirst];
 
     private static void Hand(WaylandWorker w, Arena text) => Assert.True(WaylandWorker.Push(w, new Work { Kind = WorkKind.Text, Text = text }), "text handed over");
 
@@ -425,7 +427,7 @@ internal static unsafe class ClipboardTests
                 Drain(r); // ends: every fd is closed
                 ClipboardPipe.Close(r);
             }
-            Assert.True(w.State == null, "its memory is gone");
+            Assert.True(w.Sends.Capacity == 0, "its memory is gone");
         });
 
         t.Run("worker: a full queue refuses, for the loop to decide", () =>
