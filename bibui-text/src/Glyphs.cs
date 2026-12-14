@@ -4,7 +4,7 @@ namespace Bibui.Text;
 
 /// <summary>
 /// A glyph as it is drawn: a strike's glyph id at a quarter-pixel phase, with
-/// its edges and hinting; a renderer's atlas cell is derived from it. Made with
+/// its hinting; a renderer's atlas cell is derived from it. Made with
 /// no pixels; freed once unrecorded for 600 frames or with its strike, its
 /// <see cref="Gen"/> counted up. Only the text engine writes it, on its thread.
 /// </summary>
@@ -12,7 +12,7 @@ public sealed class GlyphNode : IHashClassNode<GlyphNode>, IDllClassNode<GlyphNo
 {
     // The engine's links (chain, LRU, free list): internal, so a renderer cannot relink the node.
     internal GlyphNode? HashNext, Next, Prev;
-    internal ulong Key;             // TextEngine.GlyphKey of its strike, glyph, phase, edges and hinting: what the chains find it by
+    internal ulong Key;             // TextEngine.GlyphKey of its strike, glyph, phase and hinting: what the chains find it by
 
     /// <summary>Its number from 1, kept through reuse: what a <see cref="GlyphRef"/> names it by, since draw-list entries are native memory.</summary>
     public readonly int Id;
@@ -28,9 +28,6 @@ public sealed class GlyphNode : IHashClassNode<GlyphNode>, IDllClassNode<GlyphNo
 
     /// <summary>0..3: the x offset, in quarter pixels, it is rasterised at.</summary>
     public byte Phase;
-
-    /// <summary>The edges it is rasterised with: one coverage a pixel, or three.</summary>
-    public TextAntialias Antialias;
 
     // Live while the node is: the engine frees a strike's glyph nodes with it.
     internal Bibui.Text.FreeType.StrikeNode StrikeNode = null!;
@@ -68,8 +65,6 @@ public enum GlyphFormat : byte
     Empty,
     /// <summary>One byte of coverage a pixel.</summary>
     Coverage,
-    /// <summary>Three bytes of coverage a pixel, left to right: an RGB-striped panel's red, green and blue (<see cref="TextAntialias.Subpixel"/>).</summary>
-    Subpixel,
 }
 
 /// <summary>A glyph node by id and generation, as native draw-list memory names it. A stale ref, or <c>default</c>, names nothing.</summary>
@@ -82,7 +77,6 @@ public readonly record struct GlyphBox(short Left, short Top, ushort Width, usho
     public static int BytesPerPixel(GlyphFormat format) => format switch
     {
         GlyphFormat.Coverage => 1,
-        GlyphFormat.Subpixel => 3,
         _ => 0,
     };
 }

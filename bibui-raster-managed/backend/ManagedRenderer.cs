@@ -408,9 +408,8 @@ public sealed class ManagedRenderer : IDisposable
     // Each entry's glyph node drawn from its cell, at the entry's pen: its whole
     // pixel (x + 1/8 floored, the node's phase being the quarter pixel past it;
     // y rounded) plus the node's box. The pen is in device px already, so the
-    // canvas's transform is not applied; its clip is. The node's format says
-    // how its cell is blended: subpixel coverage for an RGB-striped panel. An
-    // entry whose node has been freed since it was recorded is not drawn
+    // canvas's transform is not applied; its clip is. Its coverage is blended
+    // in linear light as it is, with no gamma table (#144's text policy). An entry whose node has been freed since it was recorded is not drawn
     // (counted as stale): it names a glyph that is gone, and its node may be
     // another's. Per glyph, on a hit: a generation compared in the node and in
     // the atlas, and the cell touched.
@@ -420,7 +419,6 @@ public sealed class ManagedRenderer : IDisposable
         if (entries.IsEmpty || list.Fonts is not { } fonts) return;
         var clip = c.DeviceClipBounds;
         var coverage = GlyphAtlas.Pixels(_atlas.Coverage);
-        var subpixel = GlyphAtlas.Pixels(_atlas.Subpixel);
         foreach (ref readonly var e in entries)
         {
             if (TextLayer.GlyphNodeOf(fonts, e.Glyph).Gen == 0) { _atlas.Stale++; continue; }
@@ -428,9 +426,8 @@ public sealed class ManagedRenderer : IDisposable
             if (!GlyphAtlas.Holds(entry, e.Glyph))
             {
                 GlyphAtlas.Derive(ref _atlas, fonts, e.Glyph, ref entry);
-                // A page made by the miss is past the spans taken before it.
+                // A page made by the miss is past the span taken before it.
                 coverage = GlyphAtlas.Pixels(_atlas.Coverage);
-                subpixel = GlyphAtlas.Pixels(_atlas.Subpixel);
             }
             var box = entry.Box;
             if (box.Format == GlyphFormat.Empty) continue;
@@ -439,32 +436,20 @@ public sealed class ManagedRenderer : IDisposable
             if (x >= clip.Right || y >= clip.Bottom || x + box.Width <= clip.Left || y + box.Height <= clip.Top) continue;
             if (entry.Cell is not null)
             {
-                bool lcd = box.Format == GlyphFormat.Subpixel;
-                ref var page = ref lcd ? ref _atlas.Subpixel : ref _atlas.Coverage;
-                page.Packer.Touch(entry.Cell);
-                Blend(c, box, (lcd ? subpixel : coverage)[entry.Offset..], page.Width * page.BytesPerPixel, x, y, e.Color.Argb);
+                _atlas.Coverage.Packer.Touch(entry.Cell);
+                c.DrawA8(coverage[entry.Offset..], box.Width, box.Height, _atlas.Coverage.Width, x, y, e.Color.Argb);
                 continue;
             }
             // Larger than a cell: rasterised into scratch memory each time it is drawn.
             using var scratch = Scratch.Begin();
-            int rowBytes = box.Width * GlyphBox.BytesPerPixel(box.Format);
-            var raster = scratch.Arena.Push<byte>(rowBytes * box.Height);
-            TextLayer.GlyphRasterInto(fonts, e.Glyph, raster, rowBytes);
-            Blend(c, box, raster, rowBytes, x, y, e.Color.Argb);
+            var raster = scratch.Arena.Push<byte>(box.Width * box.Height);
+            TextLayer.GlyphRasterInto(fonts, e.Glyph, raster, box.Width);
+            c.DrawA8(raster, box.Width, box.Height, box.Width, x, y, e.Color.Argb);
         }
     }
 
     // Half a quarter pixel: a pen lands on the quarter pixel x + 1/8 floors to.
     private const float SubpixelBias = 1f / 8f;
-
-    // A glyph's coverage, rows stride bytes apart, blended at (x, y) as its
-    // format says, in linear light (#144's text policy: the coverage is used
-    // as it is, with no gamma table).
-    private static void Blend(Canvas c, in GlyphBox box, ReadOnlySpan<byte> coverage, int stride, int x, int y, uint argb)
-    {
-        if (box.Format == GlyphFormat.Subpixel) c.DrawSubpixel(coverage, box.Width, box.Height, stride, x, y, argb);
-        else c.DrawA8(coverage, box.Width, box.Height, stride, x, y, argb);
-    }
 
     /// <summary>Drops the glyph atlas: every glyph is rasterised again. Changes nothing but speed.</summary>
     internal void DropGlyphAtlas() => GlyphAtlas.Drop(ref _atlas);

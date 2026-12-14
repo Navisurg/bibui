@@ -573,81 +573,13 @@ public sealed unsafe partial class Canvas // strokes and dashes in Stroke/Canvas
                 uint px = d[xx];
                 if (px >> 24 == 255)
                 {
-                    d[xx] = ink.Over(px, k, k, k);
+                    d[xx] = ink.Over(px, k);
                     continue;
                 }
                 uint left = PixelMath.MulQ(pm, k + 1);
                 d[xx] = left + PixelMath.MulQ(px, 256 - (left >> 24));
             }
         }
-    }
-
-    /// <summary>
-    /// As <see cref="DrawA8(ReadOnlySpan{byte}, int, int, int, int, uint)"/> for
-    /// a subpixel mask: three samples a pixel, left to right, the red, green
-    /// and blue stripes of an RGB-striped panel, each blended into its own
-    /// channel in linear light at its own coverage. Over a pixel that is not
-    /// opaque the samples' mean is drawn, in sRGB values as DrawA8 draws there:
-    /// it is composited again later, and colour there would fringe what lies
-    /// under it.
-    /// </summary>
-    public void DrawSubpixel(ReadOnlySpan<byte> coverage, int width, int height, int x, int y, uint argb)
-        => DrawSubpixel(coverage, width, height, 3 * width, x, y, argb);
-
-    /// <summary>
-    /// <see cref="DrawSubpixel(ReadOnlySpan{byte}, int, int, int, int, uint)"/>
-    /// for a mask whose rows are <paramref name="stride"/> bytes apart: a cell
-    /// of an atlas page, its rows the page's.
-    /// </summary>
-    public void DrawSubpixel(ReadOnlySpan<byte> coverage, int width, int height, int stride, int x, int y, uint argb)
-    {
-        if (width <= 0 || height <= 0) return;
-        if (stride < 3 * width || coverage.Length < (long)(height - 1) * stride + 3 * width) throw new ArgumentException("Too few coverage bytes.", nameof(coverage));
-        var b = new IRect(x, y, x + width, y + height).Intersect(_s.Clip);
-        if (b.IsEmpty) return;
-        _s.Layer?.Touch(b);
-        uint pm = PmFor(argb);
-        if (pm == 0) return;
-        uint sa = pm >> 24, shi = pm >> 16 & 0xFF, sg = pm >> 8 & 0xFF, slo = pm & 0xFF;
-        var ink = LinearInk.For(ColorFor(argb));
-        // The sample in the pixel's bits 16..23 and the one in 0..7: red and
-        // blue, in the surface's byte order.
-        int hiAt = _surface.Order == PixelOrder.Rgba8888 ? 2 : 0, loAt = 2 - hiAt;
-        var t = Target();
-        var mask = _s.Mask;
-        for (int yy = b.Top; yy < b.Bottom; yy++)
-        {
-            var src = coverage.Slice((yy - y) * stride, width * 3);
-            uint* d = t.Origin + (long)yy * t.Stride;
-            byte* m = mask is null ? null : mask.Origin + (long)yy * mask.Stride;
-            for (int xx = b.Left; xx < b.Right; xx++)
-            {
-                int i = (xx - x) * 3;
-                uint khi = src[i + hiAt], kg = src[i + 1], klo = src[i + loAt];
-                if ((khi | kg | klo) == 0) continue;
-                if (m != null)
-                {
-                    uint mc = m[xx];
-                    khi = PixelMath.MulDiv255Round(khi, mc); kg = PixelMath.MulDiv255Round(kg, mc); klo = PixelMath.MulDiv255Round(klo, mc);
-                }
-                uint px = d[xx];
-                if (px >> 24 == 255)
-                {
-                    d[xx] = ink.Over(px, khi, kg, klo);
-                    continue;
-                }
-                khi = kg = klo = (khi + kg + klo + 1) / 3;
-                uint ka = Math.Max(khi, Math.Max(kg, klo));
-                d[xx] = Channel(sa, sa, ka, px >> 24) << 24
-                    | Channel(shi, sa, khi, px >> 16 & 0xFF) << 16
-                    | Channel(sg, sa, kg, px >> 8 & 0xFF) << 8
-                    | Channel(slo, sa, klo, px & 0xFF);
-            }
-        }
-
-        // One channel's src-over at coverage k, premultiplied source s of alpha a.
-        static uint Channel(uint s, uint a, uint k, uint d)
-            => (s * (k + 1) >> 8) + (d * (256 - (a * (k + 1) >> 8)) >> 8);
     }
 
     /// <summary>
@@ -680,22 +612,22 @@ public sealed unsafe partial class Canvas // strokes and dashes in Stroke/Canvas
         }
 
         /// <summary>
-        /// The ink over the opaque pixel <paramref name="px"/>, each channel at its
-        /// own coverage (0..255): decoded, blended in linear light, encoded. The
-        /// result is opaque.
+        /// The ink over the opaque pixel <paramref name="px"/> at coverage
+        /// <paramref name="k"/> (0..255): decoded, blended in linear light,
+        /// encoded. The result is opaque.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public uint Over(uint px, uint khi, uint kg, uint klo)
+        public uint Over(uint px, uint k)
         {
-            if (_a != 255) return OverTranslucent(px, khi, kg, klo);
-            if ((khi & kg & klo) == 255) return _opaque;
+            if (_a != 255) return OverTranslucent(px, k);
+            if (k == 255) return _opaque;
             if (px != _ground) Ground(px);
             ref byte fromLinear = ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(Srgb.FromLinear);
             // A channel blended is ground·(255 − k) + ink·k = base + step·k, in [0, 255 · LinearMax].
             return 0xFF000000u
-                | (uint)Unsafe.Add(ref fromLinear, (_baseHi + _stepHi * (int)khi + 128) >> 8) << 16
-                | (uint)Unsafe.Add(ref fromLinear, (_baseG + _stepG * (int)kg + 128) >> 8) << 8
-                | Unsafe.Add(ref fromLinear, (_baseLo + _stepLo * (int)klo + 128) >> 8);
+                | (uint)Unsafe.Add(ref fromLinear, (_baseHi + _stepHi * (int)k + 128) >> 8) << 16
+                | (uint)Unsafe.Add(ref fromLinear, (_baseG + _stepG * (int)k + 128) >> 8) << 8
+                | Unsafe.Add(ref fromLinear, (_baseLo + _stepLo * (int)k + 128) >> 8);
         }
 
         private void Ground(uint px)
@@ -708,14 +640,14 @@ public sealed unsafe partial class Canvas // strokes and dashes in Stroke/Canvas
 
         // A colour that is not opaque: its weight is alpha times coverage, out of
         // 255², kept whole, so a faint colour at a low coverage keeps its weight.
-        private readonly uint OverTranslucent(uint px, uint khi, uint kg, uint klo)
+        private readonly uint OverTranslucent(uint px, uint k)
         {
             var lin = Srgb.ToLinear;
             var from = Srgb.FromLinear;
             return 0xFF000000u
-                | (uint)from[Mix(_hi, lin[px >> 16 & 0xFF], _a * khi)] << 16
-                | (uint)from[Mix(_g, lin[px >> 8 & 0xFF], _a * kg)] << 8
-                | from[Mix(_lo, lin[px & 0xFF], _a * klo)];
+                | (uint)from[Mix(_hi, lin[px >> 16 & 0xFF], _a * k)] << 16
+                | (uint)from[Mix(_g, lin[px >> 8 & 0xFF], _a * k)] << 8
+                | from[Mix(_lo, lin[px & 0xFF], _a * k)];
 
             // ink·w + ground·(1 − w), w out of 255², as Srgb.FromLinear is indexed.
             static int Mix(uint ink, uint ground, uint w) => (int)(((ink * w + ground * (255 * 255 - w) + 127) / 255 + 128) >> 8);

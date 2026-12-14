@@ -331,7 +331,7 @@ static partial class GlRendererTests
             // Text: the sRGB pixels, read in linear light, are the glyph's coverage blended linearly.
             using var fonts = new Fonts();
             var face = TextLayer.FaceBuiltIn(fonts, 400);
-            var o = TextLayer.GlyphFromStrike(fonts, face.Strike(30f).Node!, (ushort)face.FreeType.GlyphIndex('O'), 0, TextAntialias.Grayscale, TextLayer.HintingFromScale(1f));
+            var o = TextLayer.GlyphFromStrike(fonts, face.Strike(30f).Node!, (ushort)face.FreeType.GlyphIndex('O'), 0, TextLayer.HintingFromScale(1f));
             var box = TextLayer.GlyphBoxOf(fonts, o);
             var raster = new byte[box.Width * box.Height];
             Check(TextLayer.GlyphRasterInto(fonts, o, raster, box.Width), "the O rasterised by the test");
@@ -479,7 +479,7 @@ static partial class GlRendererTests
             using var r = new GlRenderer(h.Target);
             using var fonts = new Fonts();
             var face = TextLayer.FaceBuiltIn(fonts, 400);
-            GlyphRef Glyph(char c, float px) => TextLayer.GlyphFromStrike(fonts, face.Strike(px).Node!, (ushort)face.FreeType.GlyphIndex(c), 0, TextAntialias.Grayscale, TextLayer.HintingFromScale(1f));
+            GlyphRef Glyph(char c, float px) => TextLayer.GlyphFromStrike(fonts, face.Strike(px).Node!, (ushort)face.FreeType.GlyphIndex(c), 0, TextLayer.HintingFromScale(1f));
             var big = Glyph('O', 380f);
             var box = TextLayer.GlyphBoxOf(fonts, big);
             Check(box.Width > ShelfPacker.MaxSide || box.Height > ShelfPacker.MaxSide, $"the O is larger than any cell ({box.Width} × {box.Height})");

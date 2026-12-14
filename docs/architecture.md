@@ -413,15 +413,14 @@ current.
   order is kept: an instance joins an earlier batch only if nothing drawn
   since overlaps it.
 - **Glyph nodes and the atlas.** The text layer gives a node per glyph drawn
-  (`GlyphNode`: strike, glyph id, quarter-pixel phase, edges, hinting), with
+  (`GlyphNode`: strike, glyph id, quarter-pixel phase, hinting), with
   a generation and no pixels; the draw list carries one entry per glyph
   (node, generation, device position, colour), not runs. A renderer's atlas
   cell is derived from the node: the GL renderer's atlas (`GpuAtlas`) is one
   R8 page of 2048² cut by `ShelfPacker`, with an entry per node id checked
   against the node's generation on every glyph, and a miss rasterised by
   `TextLayer.GlyphRasterInto`. Full means evict, never fail; a glyph larger
-  than a cell is drawn from a texture of its own. Subpixel nodes are drawn
-  as grey coverage, the mean of their three samples.
+  than a cell is drawn from a texture of its own.
 - **The text policy**, the same for every renderer that draws the text
   layer's rasters: x unhinted, at quarter-pixel phases, with linear advances,
   so what is measured is what is drawn; light (vertical-only) hinting below

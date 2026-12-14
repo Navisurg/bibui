@@ -295,10 +295,8 @@ internal sealed class SkiaOps : IDisposable
         canvas.Restore();
     }
 
-    // Glyphs at subpixel positions, outlines autohinted at full strength, with
-    // the edging the text asks for. Subpixel edges are for an RGB-striped panel
-    // (SurfaceProps); inside a layer that is not opaque, Skia draws them
-    // grayscale itself. The entries' pens are device px, so they are drawn
+    // Glyphs at subpixel positions, outlines autohinted at full strength,
+    // grayscale antialiasing. The entries' pens are device px, so they are drawn
     // with no transform, through the clip in force. Skia renders its own
     // glyphs: from each entry's node it takes the face, the size and the
     // glyph id, and groups consecutive entries of one strike and one colour
@@ -308,7 +306,6 @@ internal sealed class SkiaOps : IDisposable
     {
         var entries = list.GlyphEntries.Slice(op.Start, op.Count);
         if (entries.IsEmpty || list.Fonts is not { } fonts) return;
-        var edging = s_edging[(int)list.TextAntialias];
         if (_runGlyphs.Length < entries.Length)
         {
             _runGlyphs = new ushort[Math.Max(entries.Length, _runGlyphs.Length * 2)];
@@ -328,14 +325,14 @@ internal sealed class SkiaOps : IDisposable
             if (node.Gen == 0) continue;
             if (n > 0 && (node.Strike != strike || e.Color != first.Color))
             {
-                GlyphRun(canvas, fonts, first, strike, n, edging);
+                GlyphRun(canvas, fonts, first, strike, n);
                 n = 0;
             }
             if (n == 0) (first, strike) = (e, node.Strike);
             _runGlyphs[n] = node.Glyph;
             _runPoints[n++] = e.Position;
         }
-        if (n > 0) GlyphRun(canvas, fonts, first, strike, n, edging);
+        if (n > 0) GlyphRun(canvas, fonts, first, strike, n);
         canvas.Restore();
     }
 
@@ -344,21 +341,21 @@ internal sealed class SkiaOps : IDisposable
     // per run, its font and paint (from the op's memo, or two lookups by
     // integers) and one hash of its glyphs and positions. A text with emoji, or
     // a colour per character, is several runs.
-    private void GlyphRun(SKCanvas canvas, Fonts fonts, in GlyphEntry first, int strike, int n, SKFontEdging edging)
+    private void GlyphRun(SKCanvas canvas, Fonts fonts, in GlyphEntry first, int strike, int n)
     {
         int s = Array.IndexOf(_memoStrikes, strike);
         if (s < 0)
         {
             var face = TextLayer.FaceOfGlyph(fonts, first.Glyph)!;
             float sizePx = TextLayer.StrikeOfGlyph(fonts, first.Glyph).Size;
-            ulong faceKey = FontKey(face.Id, sizePx, edging);
+            ulong faceKey = FontKey(face.Id, sizePx);
             s = _memoStrikeNext;
             _memoStrikeNext = (s + 1) % RunMemo;
             (_memoStrikes[s], _memoFontKeys[s]) = (strike, faceKey);
-            _memoFonts[s] = _textFonts.FromKey(faceKey, (Ops: this, Face: face, Size: sizePx, Edging: edging), static p => new SKFont(p.Ops.Typeface(p.Face), p.Size)
+            _memoFonts[s] = _textFonts.FromKey(faceKey, (Ops: this, Face: face, Size: sizePx), static p => new SKFont(p.Ops.Typeface(p.Face), p.Size)
             {
                 Subpixel = true,
-                Edging = p.Edging,
+                Edging = SKFontEdging.Antialias,   // grayscale, never LCD
                 ForceAutoHinting = true,
                 Hinting = SKFontHinting.Full,
             });
@@ -405,17 +402,10 @@ internal sealed class SkiaOps : IDisposable
         return System.IO.Hashing.XxHash3.HashToUInt64(MemoryMarshal.AsBytes(points), unchecked((long)ids));
     }
 
-    // A face at a size with an edging, as one integer: its id and the size's
-    // bits, the same key the core's styles use, the edging in the top two bits.
-    // What a font, and a run's blob, are kept under.
-    private static ulong FontKey(int faceId, float sizePx, SKFontEdging edging)
-        => (ulong)edging << 62 | (ulong)(uint)faceId << 32 | (uint)BitConverter.SingleToInt32Bits(sizePx);
-
-    // Skia's edging for each TextAntialias (Grayscale, Subpixel).
-    private static readonly SKFontEdging[] s_edging = [SKFontEdging.Antialias, SKFontEdging.SubpixelAntialias];
-
-    // Every surface's: subpixel text is drawn for an RGB-striped panel.
-    internal static readonly SKSurfaceProperties SurfaceProps = new(SKPixelGeometry.RgbHorizontal);
+    // A face at a size, as one integer: its id and the size's bits, the same
+    // key the core's styles use. What a font, and a run's blob, are kept under.
+    private static ulong FontKey(int faceId, float sizePx)
+        => (ulong)(uint)faceId << 32 | (uint)BitConverter.SingleToInt32Bits(sizePx);
 
     private SKTypeface Typeface(FontFace face)
     {

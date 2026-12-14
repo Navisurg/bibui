@@ -39,10 +39,7 @@ namespace Bibui.Gl;
 /// asks again. A glyph larger than a cell is not kept: the
 /// frame draws it from a texture of its own each time.</para>
 ///
-/// <para><b>Subpixel nodes</b> (a frame whose text asks for subpixel edges)
-/// are drawn as grayscale coverage, the mean of their three samples: the
-/// rect program blends one coverage a pixel (no dual-source blending in GLES
-/// 3.0 core). The GPU frame's, on its renderer's thread; released with it.</para>
+/// <para>The GPU frame's, on its renderer's thread; released with it.</para>
 ///
 /// <para><b>Shape</b> (rules C4, M5): long-lived state the frame refers to,
 /// so a <c>sealed</c> class. Its entries are a side table of struct values
@@ -55,8 +52,8 @@ internal sealed class GpuAtlas
     /// <summary>The page's side: 2048 px holds every steady scene's glyphs many times over.</summary>
     public const int PageSide = 2048;
 
-    // The staging area's rows: the largest cell's, at three bytes a pixel.
-    public const int StagingStride = ShelfPacker.MaxSide * 3;
+    // The staging area's rows: the largest cell's, a byte a pixel.
+    public const int StagingStride = ShelfPacker.MaxSide;
 
     public int Side;                // the page's side, px: PageSide, unless a test asks for a smaller page before the first glyph
     public ShelfPacker? Packer;     // the page's cells; made with the page, null until then
@@ -135,17 +132,14 @@ internal sealed class GpuAtlas
         }
         if (cell is null) return false;
         var at = cell;
-        // A row at a time: coverage as it is, subpixel coverage as the mean of its three samples.
+        // A row at a time, from the staging area's rows into the cell's.
         var mirror = atlas.Mirror.Span(atlas.Mirror.BytesSince(0));
         var staging = atlas.Staging.Span(atlas.Staging.BytesSince(0));
         int w = box.Width, side = atlas.Side;
         for (int y = 0; y < box.Height; y++)
         {
             var to = mirror.Slice((at.Y + y) * side + at.X, w);
-            var from = staging.Slice(y * StagingStride);
-            if (box.Format == GlyphFormat.Subpixel)
-                for (int x = 0; x < w; x++) to[x] = (byte)((from[3 * x] + from[3 * x + 1] + from[3 * x + 2] + 1) / 3);
-            else from[..w].CopyTo(to);
+            staging.Slice(y * StagingStride, w).CopyTo(to);
         }
         // Dirty: joined to the rect of the cell's shelf, found by its top. One
         // rect for the whole page uploaded megabytes a cold frame, most of it

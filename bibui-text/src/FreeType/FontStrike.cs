@@ -121,7 +121,7 @@ internal struct GlyphSlot
     public ulong Frame;      // TextEngine.Frame + 1 when it was filled; 0 for never
     public GlyphRef Ref;
     public ushort Glyph;     // the slot is shared by ids with the same low 8 bits
-    public byte Edges;       // its edges and hinting (TextEngine.EdgesOf)
+    public GlyphHinting Hinting;
 }
 
 /// <summary>A char below 256's glyph and advance, filled the first time it is measured the slow way.</summary>

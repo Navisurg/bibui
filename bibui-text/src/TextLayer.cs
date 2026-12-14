@@ -229,9 +229,8 @@ public static class TextLayer
     /// <summary>
     /// Writes <paramref name="glyph"/>'s raster into <paramref name="into"/>,
     /// row by row, <paramref name="stride"/> bytes apart: Width × Height bytes of
-    /// coverage for <see cref="GlyphFormat.Coverage"/>, three a pixel for
-    /// <see cref="GlyphFormat.Subpixel"/>, rendered as its node says (its
-    /// strike, glyph, phase and edges) with the text policy's flags. A node not
+    /// coverage (<see cref="GlyphFormat.Coverage"/>), rendered as its node says
+    /// (its strike, glyph, phase and hinting) with the text policy's flags. A node not
     /// sized yet is sized by the same load (<see cref="GlyphBoxOf"/> then has
     /// its box without loading). An empty glyph writes nothing. Returns false,
     /// and writes nothing, when the ref's
@@ -286,14 +285,13 @@ public static class TextLayer
     /// <summary>
     /// The node for <paramref name="glyph"/> of the live strike
     /// <paramref name="strike"/> (<see cref="StrikeFromId"/> of a <see cref="TextGlyph.Strike"/> of this
-    /// frame's) at <paramref name="phase"/> (0..3) with
-    /// <paramref name="antialias"/>'s edges and <paramref name="hinting"/>,
+    /// frame's) at <paramref name="phase"/> (0..3) with <paramref name="hinting"/>,
     /// recorded this frame: found, or made. <c>default</c> for a glyph id past
     /// the strike's font's.
     /// </summary>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    internal static GlyphRef GlyphFromStrike(Fonts f, StrikeNode strike, ushort glyph, int phase, TextAntialias antialias, GlyphHinting hinting)
-        => TextEngine.GlyphFromStrike(f.Engine, strike, glyph, phase, antialias, hinting);
+    internal static GlyphRef GlyphFromStrike(Fonts f, StrikeNode strike, ushort glyph, int phase, GlyphHinting hinting)
+        => TextEngine.GlyphFromStrike(f.Engine, strike, glyph, phase, hinting);
 
     /// <summary>
     /// The hinting of glyphs drawn at <paramref name="scale"/> device px per

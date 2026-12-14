@@ -23,9 +23,6 @@ public sealed class Fonts : IDisposable
     // A text asks for its style up to five times, and neighbours mostly share one.
     internal FontStyle? LastStyle;
 
-    // Only handed down into each frame's draw list; measuring never reads it.
-    internal TextAntialias TextAntialias;
-
     // ── This frame's glyphs ──────────────────────────────────────────────────
 
     // Layout walks a text's glyphs into the next slice and the Text keeps the
@@ -74,9 +71,6 @@ public sealed class Fonts : IDisposable
     /// <summary>Sets the colour emoji face for clusters the text's faces cannot set. Bytes FreeType cannot open change nothing.</summary>
     public void UseClusterFont(Bibui.Text.FreeType.FontData font) => TextLayer.ClusterFaceFromData(this, font);
 
-    /// <summary>Asks for text's edges drawn <paramref name="antialias"/> from the next frame on. Layout is the same either way.</summary>
-    public void UseTextAntialias(TextAntialias antialias) => TextAntialias = antialias;
-
     // ── Public: line metrics in a Font ───────────────────────────────────────
 
     /// <summary>One line's height in <paramref name="font"/>, logical px: ascent to descent, no leading.</summary>
@@ -85,13 +79,6 @@ public sealed class Fonts : IDisposable
     /// <summary>From one line's top to the next's in <paramref name="font"/>, logical px: <see cref="LineHeight"/> plus leading.</summary>
     public float LineAdvance(in Font font) => TextLayer.LineAdvanceFromSize(font.Size);
 
-}
-
-/// <summary>How glyph edges are drawn: one coverage a pixel, or one per colour stripe of the panel.</summary>
-public enum TextAntialias : byte
-{
-    Grayscale,
-    Subpixel,
 }
 
 /// <summary>Where a text too wide is broken: between words, or anywhere (a log, a path, a hash).</summary>

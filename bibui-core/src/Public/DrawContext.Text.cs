@@ -79,7 +79,6 @@ public readonly ref partial struct DrawContext
         float s = m.M11;
         var origin = Vector2.Transform(new Vector2(x, baselineY), m);
         var entries = List.GlyphsReserve(glyphs.Length, out int start);
-        var antialias = List.TextAntialias;
         var hinting = TextLayer.HintingFromScale(Scale);
         int used = 0;
         int from = 0;                  // the Id of the text's strike the glyph is set in; 0 is none
@@ -95,7 +94,7 @@ public readonly ref partial struct DrawContext
             float px = s == 1f ? origin.X + g.PenX : origin.X + g.PenX * s;
             float py = s == 1f ? origin.Y + g.PenY : origin.Y + g.PenY * s;
             float biased = px + SubpixelBias;
-            var glyph = TextLayer.GlyphFromStrike(fonts, strike!, g.Glyph, (int)((biased - MathF.Floor(biased)) * 4f) & 3, antialias, hinting);
+            var glyph = TextLayer.GlyphFromStrike(fonts, strike!, g.Glyph, (int)((biased - MathF.Floor(biased)) * 4f) & 3, hinting);
             if (glyph.Id == 0) continue;   // a glyph id past its font's: nothing to name
             entries[used++] = new GlyphEntry { Glyph = glyph, Position = new Vector2(px, py), Color = color };
         }
