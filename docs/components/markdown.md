@@ -4,7 +4,8 @@ A read-only Markdown viewer built from boxes and texts. It supports CommonMark
 blocks and inlines, with GFM tables, task items, strikethrough and bare-URL
 autolinks. A paragraph wraps as one paragraph across its styles: a bold word, a
 code span and plain text break together. Links and task boxes take the press and
-report it. The viewer never changes the source.
+report it. Given a selection state, its text can be selected and copied. The
+viewer never changes the source.
 
 ![markdown-basic](images/markdown-basic.png)
 
@@ -23,14 +24,16 @@ public static MarkdownWidget Markdown(
     BibuiStr source,
     float? width = null,
     ComponentSize textSize = ComponentSize.Md,
-    bool keepLineBreaks = false)
+    bool keepLineBreaks = false,
+    TextEditState? selection = null)
 
 public static MarkdownWidget Markdown(
     this BibuiRuntime runtime,
     string id,
     MarkdownDocument document,
     float? width = null,
-    ComponentSize textSize = ComponentSize.Md)
+    ComponentSize textSize = ComponentSize.Md,
+    TextEditState? selection = null)
 
 public static void ToggleTask(BibuiStr source, int offset);
 
@@ -49,6 +52,7 @@ public readonly record struct MarkdownWidget(Box Node, string? ClickedLink, int 
 | `width` | The viewer's width. With null, it is as wide as its parent, which must then have a width of its own. It is as tall as the document. |
 | `textSize` | Body text size. Headings use the steps above it. |
 | `keepLineBreaks` | Every line break in a paragraph breaks the line, as in mail and chat. Without it, as CommonMark has it, a line break is a space unless two spaces or a backslash end the line. `MarkdownDocument.Parse(text, keepLineBreaks)` parses the same way. |
+| `selection` | Makes the text selectable, the selection kept here (see *Selection*). With null, the viewer takes no press but its links' and task boxes'. |
 
 Emphasis is set in the italic, strong emphasis in the semibold, and the two
 together in the semibold italic (`FontWeight.Italic`, `Bold` and
@@ -77,17 +81,44 @@ exclusive.
   hold only link reference definitions.
 - The document spans the whole source, from 0.
 
+## Selection
+
+Given a `TextEditState`, the viewer's text can be selected as a read-only
+multi-line field's can:
+
+- A press puts the cursor under the pointer, and a drag selects up to it,
+  across lines and blocks. Shift with a press extends a selection that has focus.
+- A double press selects a word, and a triple press the paragraph or code
+  block; dragged on, they select by words or paragraphs.
+- With focus, Ctrl+A selects everything, Ctrl+C copies the selection, and
+  Escape gives focus up. Nothing else is taken: the keys stay the app's.
+- The selection is drawn behind the selected glyphs, dimmer without focus.
+- The pointer is an I-beam over its text (`CursorShape.Text`), as over a text
+  field, and stays the default over links and task boxes.
+
+`Cursor` and `Mark` are offsets in the document's plain text: its text in
+reading order, as Ctrl+C copies it. The lines of a paragraph are joined by the
+space their wrap took, a hard line break and the lines of a code block by a
+line break, blocks by a blank line (items of a tight list by a line break),
+table rows by a line break and cells by a tab. List markers and task boxes are
+not part of it. When the source changes, the offsets stay where they are,
+clamped to the new text.
+
 ## Claims and reports
 
 - Each link and each task box claims `InteractionKinds.LeftPress`. A table wider
   than the viewer scrolls sideways (`ViewScrollX | ClampX | Clip`).
+- Given a selection, the viewer claims `LeftPress | Keyboard`, and asks after
+  its links and task boxes, so their presses stay theirs. A press it takes is
+  drawn the next frame. Each line it draws is a retained box under its id.
 - It returns a `MarkdownWidget`. `ClickedLink` is the destination of a link
   clicked this frame. `ToggledTask` is the source offset of a task box clicked
   this frame, or -1.
 
 ## State the caller owns
 
-The source. To tick a task, pass `ToggledTask` to
+The source, and the `TextEditState` that holds the selection when you give
+one. To tick a task, pass `ToggledTask` to
 `Markdown.ToggleTask(source, offset)`, which edits your `BibuiStr` in place. To
 open a link, act on `ClickedLink` yourself.
 

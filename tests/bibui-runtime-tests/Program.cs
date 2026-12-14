@@ -8707,6 +8707,7 @@ Run("Tokens: MotionEasing.None closes every gap in one step", () =>
 Console.WriteLine();
 Console.WriteLine("Markdown");
 MarkdownTests.Register(Run);
+MarkdownSelectionTests.Register(Run);
 Console.WriteLine();
 Console.WriteLine("Style runs");
 StyleRunTests.Register(Run);
