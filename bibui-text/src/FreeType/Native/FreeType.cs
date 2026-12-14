@@ -20,7 +20,6 @@ public static unsafe partial class FT
     public const int LOAD_IGNORE_GLOBAL_ADVANCE_WIDTH = 1 << 9;
     public const int LOAD_TARGET_NORMAL = 0;
     public const int LOAD_TARGET_LIGHT = 1 << 16;   // FT_LOAD_TARGET_(FT_RENDER_MODE_LIGHT)
-    public const int LOAD_TARGET_LCD = 3 << 16;     // FT_LOAD_TARGET_(FT_RENDER_MODE_LCD)
 
     // FT_FaceRec.face_flags
     public const long FACE_FLAG_SCALABLE = 1 << 0;
@@ -28,7 +27,6 @@ public static unsafe partial class FT
     public const long FACE_FLAG_COLOR = 1 << 14;
 
     public const int RENDER_MODE_NORMAL = 0;
-    public const int RENDER_MODE_LCD = 3;
 
     // FT_Glyph_Format: FT_IMAGE_TAG('o', 'u', 't', 'l')
     internal const int GLYPH_FORMAT_OUTLINE = 0x6F75746C;

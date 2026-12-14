@@ -1043,14 +1043,10 @@ internal sealed unsafe partial class GpuFrame
     {
         Flush();
         using var scratch = Scratch.Begin();
-        int bytesPerPixel = GlyphBox.BytesPerPixel(box.Format), row = box.Width * bytesPerPixel;
-        var raster = scratch.Arena.Push<byte>(row * box.Height);
-        if (!TextLayer.GlyphRasterInto(fonts, glyph, raster, row)) return;
+        var raster = scratch.Arena.Push<byte>(box.Width * box.Height);
+        if (!TextLayer.GlyphRasterInto(fonts, glyph, raster, box.Width)) return;
         int offset = (int)Bytes.Pos;
-        var coverage = Bytes.Push<byte>(box.Width * box.Height);
-        if (box.Format == GlyphFormat.Subpixel)
-            for (int i = 0; i < coverage.Length; i++) coverage[i] = (byte)((raster[3 * i] + raster[3 * i + 1] + raster[3 * i + 2] + 1) / 3);
-        else raster.CopyTo(coverage);
+        raster.CopyTo(Bytes.Push<byte>(box.Width * box.Height));
         ref var up = ref Command(GpuCommandKind.UploadBig);
         (up.W, up.H, up.Start, up.Stride) = (box.Width, box.Height, offset, box.Width);
 

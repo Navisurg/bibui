@@ -201,9 +201,6 @@ public sealed class DrawList
     public ReadOnlySpan<Rgba> Colors => FrameArray<Rgba>.Span(_colors);
     public ReadOnlySpan<GlyphEntry> GlyphEntries => FrameArray<GlyphEntry>.Span(_glyphEntries);
 
-    /// <summary>The edges this frame's text asks for: the text layer's (<see cref="Fonts.UseTextAntialias"/>).</summary>
-    public TextAntialias TextAntialias { get; internal set; }
-
     /// <summary>
     /// The fonts this frame's text was measured and recorded with: whose glyph
     /// nodes (<see cref="TextLayer.GlyphNodeOf"/>) the glyph entries name, and

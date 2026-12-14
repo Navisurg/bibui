@@ -50,11 +50,9 @@ public void EndFontFace()
   weight in that slant (`FontRegistry.Register(family, files)` reads each
   file's weight and slant from the file), and in its nearest upright when it
   has no italic.
-- Text has grayscale edges, or subpixel ones, which keep thin stems solid on
-  an RGB-striped panel: `runtime.Fonts.UseTextAntialias(TextAntialias.Subpixel)`.
-  Keep grayscale for any other display (BGR, OLED, or not known). Layout is
-  the same either way; subpixel text costs about twice as much to draw on the
-  CPU renderers.
+- Text has grayscale edges, on every display. What keeps thin stems solid at
+  small sizes is the text policy (light hinting, darkened stems, linear
+  light): see "The GL renderer" in [architecture.md](../architecture.md).
 - A text is as large as what it holds, unless a size is begun with
   `BeginSizeX` or `BeginSizeY`. One line, no wrapping: for wrapped text use
   `runtime.MultilineTextField` with `events: 0`.

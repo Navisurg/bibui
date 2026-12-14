@@ -21,8 +21,8 @@ All notable changes to bibui are recorded here. The format is based on
 - **Glyph nodes** in `Bibui.Text` (#144): `GlyphNode`, `GlyphRef`, `GlyphBox`,
   `GlyphFormat`, read through `TextLayer.GlyphNodeOf`, `GlyphBoxOf`,
   `StrikeOfGlyph` and `FaceOfGlyph`, rasterised by `TextLayer.GlyphRasterInto`.
-- `Canvas.DrawA8` and `Canvas.DrawSubpixel` (`Bibui.Raster.Managed`) take a
-  mask whose rows are a stride apart.
+- `Canvas.DrawA8` (`Bibui.Raster.Managed`) takes a mask whose rows are a
+  stride apart.
 - `FT.LOAD_TARGET_LIGHT` and `FT.FT_Outline_EmboldenXY` in the FreeType binding.
 - **`runtime.StyleRunsFromRanges` and `StyleRunRoomFromRanges`:** the
   `StyleRun`s a `StyledTextField` breaks and measures its text with, from its
@@ -194,8 +194,14 @@ All notable changes to bibui are recorded here. The format is based on
 - **Breaking: the `Bibui.Glyphs` package is retired** (`GlyphMasks`,
   `GlyphMask`, `PlacedGlyph`, `MaskGamma`); a glyph's coverage is
   `TextLayer.GlyphRasterInto`.
-- **Breaking:** the `coverageMap` parameter of `Canvas.DrawA8` and
-  `Canvas.DrawSubpixel`.
+- **Breaking:** the `coverageMap` parameter of `Canvas.DrawA8`.
+- **Breaking: subpixel (LCD) text** (#92): `TextAntialias`,
+  `Fonts.UseTextAntialias`, `DrawList.TextAntialias` and
+  `Canvas.DrawSubpixel`, with `GlyphFormat.Subpixel`, `GlyphNode.Antialias`,
+  `FT.LOAD_TARGET_LCD`, `FT.RENDER_MODE_LCD` and the gallery's `--subpixel`.
+  Text is greyscale everywhere: the text policy (light hinting, stem
+  darkening, linear light) keeps thin stems solid, which is what subpixel
+  text was added for. Greyscale pixels are unchanged.
 - **Breaking:** `runtime.WakeUp`. The window's `Wake` is `runtime.OS.Wake`,
   which `runtime.RequestFrame()` calls; app code keeps calling
   `RequestFrame`, never `Wake`.

@@ -21,57 +21,55 @@ static class GlyphTests
 {
     public static void Register(Action<string, Action> run)
     {
-        run("Glyph nodes: one per strike, glyph, phase and edges, found again, with its box and no pixels", () =>
+        run("Glyph nodes: one per strike, glyph, phase and hinting, found again, with its box and no pixels", () =>
         {
             using var fonts = new Fonts();
             var strike = TextLayer.FaceBuiltIn(fonts, 400).Strike(17f);
             ushort w = (ushort)strike.Font.GlyphIndex('W'), space = (ushort)strike.Font.GlyphIndex(' ');
-            var a = TextLayer.GlyphFromStrike(fonts, strike.Node!, w, 2, TextAntialias.Grayscale, GlyphHinting.Light);
-            Check(a.Id > 0 && TextLayer.GlyphFromStrike(fonts, strike.Node!, w, 2, TextAntialias.Grayscale, GlyphHinting.Light) == a, "asked again: the same node, the same generation");
-            var other = TextLayer.GlyphFromStrike(fonts, strike.Node!, w, 3, TextAntialias.Grayscale, GlyphHinting.Light);
-            var lcd = TextLayer.GlyphFromStrike(fonts, strike.Node!, w, 2, TextAntialias.Subpixel, GlyphHinting.Light);
-            Check(other.Id != a.Id && lcd.Id != a.Id && lcd.Id != other.Id, "another phase, or other edges, is another node");
+            var a = TextLayer.GlyphFromStrike(fonts, strike.Node!, w, 2, GlyphHinting.Light);
+            Check(a.Id > 0 && TextLayer.GlyphFromStrike(fonts, strike.Node!, w, 2, GlyphHinting.Light) == a, "asked again: the same node, the same generation");
+            var other = TextLayer.GlyphFromStrike(fonts, strike.Node!, w, 3, GlyphHinting.Light);
+            var unhinted = TextLayer.GlyphFromStrike(fonts, strike.Node!, w, 2, GlyphHinting.None);
+            Check(other.Id != a.Id && unhinted.Id != a.Id && unhinted.Id != other.Id, "another phase, or other hinting, is another node");
 
             var box = TextLayer.GlyphBoxOf(fonts, a);
             Check(box.Format == GlyphFormat.Coverage && box.Width > 8 && box.Height > 8 && box.Top > 8, $"a W's box: {box}");
-            Check(TextLayer.GlyphBoxOf(fonts, lcd).Format == GlyphFormat.Subpixel, "subpixel edges: three samples a pixel");
             var raster = new byte[box.Width * box.Height];
             Check(TextLayer.GlyphRasterInto(fonts, a, raster, box.Width) && raster.Any(b => b == 255), "rasterised into the caller's memory: solid stems");
 
-            var blank = TextLayer.GlyphFromStrike(fonts, strike.Node!, space, 0, TextAntialias.Grayscale, GlyphHinting.Light);
+            var blank = TextLayer.GlyphFromStrike(fonts, strike.Node!, space, 0, GlyphHinting.Light);
             Check(TextLayer.GlyphBoxOf(fonts, blank) == new GlyphBox(0, 0, 0, 0, GlyphFormat.Empty), "a space has nothing to draw");
             Check(TextLayer.GlyphRasterInto(fonts, blank, default, 0), "and its raster writes nothing, into no memory");
 
             var node = TextLayer.GlyphNodeOf(fonts, a);
             Check(node.Id == a.Id && node.Glyph == w && node.Phase == 2 && TextLayer.StrikeOfGlyph(fonts, a) == strike, "the node says what it is");
             Check(TextLayer.FaceOfGlyph(fonts, a) == TextLayer.FaceBuiltIn(fonts, 400), "and the face it is set in");
-            Check(TextLayer.GlyphFromStrike(fonts, strike.Node!, 65535, 0, TextAntialias.Grayscale, GlyphHinting.Light) == default, "a glyph id past the font's is the nil ref");
+            Check(TextLayer.GlyphFromStrike(fonts, strike.Node!, 65535, 0, GlyphHinting.Light) == default, "a glyph id past the font's is the nil ref");
         });
 
         run("Glyph slots: the rest of a frame's asks for a glyph give the node its first ask gave, whichever glyph shares its slot", () =>
         {
             using var fonts = new Fonts();
             var strike = TextLayer.FaceBuiltIn(fonts, 400).Strike(16f).Node!;
-            // The zero slot's own values, in the engine's first frame: .notdef at phase 0, grayscale, light.
-            var notdef = TextLayer.GlyphFromStrike(fonts, strike, 0, 0, TextAntialias.Grayscale, GlyphHinting.Light);
+            // The zero slot's own values, in the engine's first frame: .notdef at phase 0, light.
+            var notdef = TextLayer.GlyphFromStrike(fonts, strike, 0, 0, GlyphHinting.Light);
             Check(notdef.Id > 0 && TextLayer.GlyphNodeOf(fonts, notdef).Glyph == 0, "glyph 0 in frame 0 is a node: an unfilled slot names nothing");
 
             ushort g = (ushort)strike.Font.GlyphIndex('e'), shares = (ushort)(g ^ 256);   // the same low 8 bits: the same slot
             Check(shares < strike.Font.GlyphCount, "the font has the glyph sharing its slot");
-            var a = TextLayer.GlyphFromStrike(fonts, strike, g, 1, TextAntialias.Grayscale, GlyphHinting.Light);
-            var b = TextLayer.GlyphFromStrike(fonts, strike, shares, 1, TextAntialias.Grayscale, GlyphHinting.Light);
-            var lcd = TextLayer.GlyphFromStrike(fonts, strike, g, 1, TextAntialias.Subpixel, GlyphHinting.Light);
-            var unhinted = TextLayer.GlyphFromStrike(fonts, strike, g, 1, TextAntialias.Grayscale, GlyphHinting.None);
+            var a = TextLayer.GlyphFromStrike(fonts, strike, g, 1, GlyphHinting.Light);
+            var b = TextLayer.GlyphFromStrike(fonts, strike, shares, 1, GlyphHinting.Light);
+            var unhinted = TextLayer.GlyphFromStrike(fonts, strike, g, 1, GlyphHinting.None);
             Check(a.Id != b.Id && TextLayer.GlyphNodeOf(fonts, a).Glyph == g && TextLayer.GlyphNodeOf(fonts, b).Glyph == shares, "two glyphs in one slot: a node each");
-            Check(lcd.Id != a.Id && unhinted.Id != a.Id && lcd.Id != unhinted.Id, "other edges or hinting in the slot: a node each");
+            Check(unhinted.Id != a.Id && unhinted.Id != b.Id, "other hinting in the slot: a node of its own");
             for (int k = 0; k < 3; k++)
             {
-                Check(TextLayer.GlyphFromStrike(fonts, strike, g, 1, TextAntialias.Grayscale, GlyphHinting.Light) == a
-                    && TextLayer.GlyphFromStrike(fonts, strike, shares, 1, TextAntialias.Grayscale, GlyphHinting.Light) == b
-                    && TextLayer.GlyphFromStrike(fonts, strike, g, 1, TextAntialias.Subpixel, GlyphHinting.Light) == lcd, $"asked in turn, round {k}: the same nodes");
+                Check(TextLayer.GlyphFromStrike(fonts, strike, g, 1, GlyphHinting.Light) == a
+                    && TextLayer.GlyphFromStrike(fonts, strike, shares, 1, GlyphHinting.Light) == b
+                    && TextLayer.GlyphFromStrike(fonts, strike, g, 1, GlyphHinting.None) == unhinted, $"asked in turn, round {k}: the same nodes");
             }
             TextLayer.FontsEndFrame(fonts);
-            Check(TextLayer.GlyphFromStrike(fonts, strike, g, 1, TextAntialias.Grayscale, GlyphHinting.Light) == a, "the next frame: the same node, from its chain");
+            Check(TextLayer.GlyphFromStrike(fonts, strike, g, 1, GlyphHinting.Light) == a, "the next frame: the same node, from its chain");
         });
 
         run("Glyph nodes: one unrecorded for 600 frames is freed, its generation counted up; made again, it has the same box", () =>
@@ -79,7 +77,7 @@ static class GlyphTests
             using var fonts = new Fonts();
             var face = TextLayer.FaceBuiltIn(fonts, 400);
             ushort g = (ushort)face.FreeType.GlyphIndex('g');
-            var first = TextLayer.GlyphFromStrike(fonts, face.Strike(15f).Node!, g, 1, TextAntialias.Grayscale, GlyphHinting.Light);
+            var first = TextLayer.GlyphFromStrike(fonts, face.Strike(15f).Node!, g, 1, GlyphHinting.Light);
             var box = TextLayer.GlyphBoxOf(fonts, first);
             for (ulong k = 0; k < TextEngine.KeepGlyphFrames; k++) TextLayer.FontsEndFrame(fonts);
             Check(TextLayer.GlyphBoxOf(fonts, first) == box, "kept through the frame it was recorded in and 599 unrecorded ones");
@@ -89,7 +87,7 @@ static class GlyphTests
                 "its old ref names nothing: no box, no raster");
             Check(fonts.Engine.GlyphFirst is null && fonts.Engine.GlyphFree?.Id == first.Id && fonts.Engine.GlyphLive == 0, "off the LRU and its chain, on the free list");
 
-            var again = TextLayer.GlyphFromStrike(fonts, face.Strike(15f).Node!, g, 1, TextAntialias.Grayscale, GlyphHinting.Light);
+            var again = TextLayer.GlyphFromStrike(fonts, face.Strike(15f).Node!, g, 1, GlyphHinting.Light);
             Check(again == new GlyphRef(first.Id, first.Gen + 1), "recorded again: the freed node, at its new generation");
             Check(TextLayer.GlyphBoxOf(fonts, again) == box, "with the same box");
         });
@@ -99,10 +97,10 @@ static class GlyphTests
             using var fonts = new Fonts();
             var face = TextLayer.FaceBuiltIn(fonts, 600);
             ushort g = (ushort)face.FreeType.GlyphIndex('k');
-            var first = TextLayer.GlyphFromStrike(fonts, face.Strike(21f).Node!, g, 0, TextAntialias.Grayscale, GlyphHinting.Light);
+            var first = TextLayer.GlyphFromStrike(fonts, face.Strike(21f).Node!, g, 0, GlyphHinting.Light);
             for (int k = 0; k < 3 * (int)TextEngine.KeepGlyphFrames; k++)
             {
-                Check(TextLayer.GlyphFromStrike(fonts, face.Strike(21f).Node!, g, 0, TextAntialias.Grayscale, GlyphHinting.Light) == first, $"frame {k}: the same node and generation");
+                Check(TextLayer.GlyphFromStrike(fonts, face.Strike(21f).Node!, g, 0, GlyphHinting.Light) == first, $"frame {k}: the same node and generation");
                 TextLayer.FontsEndFrame(fonts);
             }
         });
@@ -117,7 +115,7 @@ static class GlyphTests
             var refs = new List<GlyphRef>();
             for (int g = 0; g < 1300; g++)
                 for (int phase = 0; phase < 4; phase++)
-                    refs.Add(TextLayer.GlyphFromStrike(fonts, strike, (ushort)g, phase, TextAntialias.Grayscale, GlyphHinting.Light));
+                    refs.Add(TextLayer.GlyphFromStrike(fonts, strike, (ushort)g, phase, GlyphHinting.Light));
             Check(refs.Count > TextEngine.GlyphsFreedPerFrame, $"{refs.Count} nodes, more than {TextEngine.GlyphsFreedPerFrame} a frame frees");
             for (ulong k = 0; k <= TextEngine.KeepGlyphFrames; k++) TextLayer.FontsEndFrame(fonts);
             Check(refs.All(r => TextLayer.GlyphBoxOf(fonts, r) == default), "every node freed");
@@ -127,7 +125,7 @@ static class GlyphTests
             strike = face.Strike(13f).Node!;
             for (int g = 0; g < 1300; g++)
                 for (int phase = 0; phase < 4; phase++)
-                    TextLayer.GlyphFromStrike(fonts, strike, (ushort)g, phase, TextAntialias.Grayscale, GlyphHinting.Light);
+                    TextLayer.GlyphFromStrike(fonts, strike, (ushort)g, phase, GlyphHinting.Light);
             Check(fonts.Engine.GlyphNodeCount == nodes && fonts.Engine.GlyphLive == refs.Count, "made again on the freed nodes: none new");
         });
 
@@ -135,9 +133,9 @@ static class GlyphTests
         {
             using var fonts = new Fonts();
             var face = TextLayer.FaceBuiltIn(fonts, 400);
-            var glyph = TextLayer.GlyphFromStrike(fonts, face.Strike(16f).Node!, (ushort)face.FreeType.GlyphIndex('Q'), 0, TextAntialias.Subpixel, GlyphHinting.Light);
+            var glyph = TextLayer.GlyphFromStrike(fonts, face.Strike(16f).Node!, (ushort)face.FreeType.GlyphIndex('Q'), 0, GlyphHinting.Light);
             var box = TextLayer.GlyphBoxOf(fonts, glyph);
-            int row = box.Width * 3, stride = row + 7, exact = (box.Height - 1) * stride + row;
+            int row = box.Width, stride = row + 7, exact = (box.Height - 1) * stride + row;
             var memory = new byte[exact + 16];
             void Refused(GlyphRef r, int length, int s, string what)
             {
@@ -181,7 +179,7 @@ static class GlyphTests
         {
             using var fonts = new Fonts();
             var face = TextLayer.FaceBuiltIn(fonts, 400);
-            var glyph = TextLayer.GlyphFromStrike(fonts, face.Strike(14f).Node!, (ushort)face.FreeType.GlyphIndex('a'), 0, TextAntialias.Grayscale, GlyphHinting.Light);
+            var glyph = TextLayer.GlyphFromStrike(fonts, face.Strike(14f).Node!, (ushort)face.FreeType.GlyphIndex('a'), 0, GlyphHinting.Light);
             var list = new DrawList { Fonts = fonts };
             void Text(int glyphs, int used)
             {
@@ -204,10 +202,9 @@ static class GlyphTests
 
         run("Managed atlas: pixels are byte-identical with every atlas entry dropped before each frame, and kept", () =>
         {
-            (BibuiRuntime, ManagedRenderer, Surface) App(TextAntialias edges)
+            (BibuiRuntime, ManagedRenderer, Surface) App()
             {
                 var rt = BibuiRuntime.Create();
-                rt.Fonts.UseTextAntialias(edges);
                 int frame = 0;
                 rt.SetBuild(() =>
                 {
@@ -223,28 +220,25 @@ static class GlyphTests
                 }, TestBuild.Window(320, 120));
                 return (rt, new ManagedRenderer(), new Surface(320, 120));
             }
-            foreach (var edges in new[] { TextAntialias.Grayscale, TextAntialias.Subpixel })
+            var (keptRt, kept, keptSurface) = App();
+            var (droppedRt, dropped, droppedSurface) = App();
+            var a = new uint[320 * 120];
+            var b = new uint[320 * 120];
+            for (int i = 0; i < 12; i++)
             {
-                var (keptRt, kept, keptSurface) = App(edges);
-                var (droppedRt, dropped, droppedSurface) = App(edges);
-                var a = new uint[320 * 120];
-                var b = new uint[320 * 120];
-                for (int i = 0; i < 12; i++)
-                {
-                    keptRt.Step();
-                    droppedRt.Step();
-                    kept.Draw(keptRt.DrawList, keptSurface);
-                    dropped.DropGlyphAtlas();
-                    dropped.Draw(droppedRt.DrawList, droppedSurface);
-                    keptSurface.CopyTo(a);
-                    droppedSurface.CopyTo(b);
-                    Check(a.AsSpan().SequenceEqual(b), $"{edges}, frame {i}: the same pixels");
-                }
-                Check(a.Distinct().Count() > 2, $"{edges}: text was drawn");
-                Check(dropped._atlas.Misses > 4 * kept._atlas.Misses, $"{edges}: the dropped atlas rasterised every frame ({dropped._atlas.Misses} against {kept._atlas.Misses})");
-                kept.Dispose();
-                dropped.Dispose();
+                keptRt.Step();
+                droppedRt.Step();
+                kept.Draw(keptRt.DrawList, keptSurface);
+                dropped.DropGlyphAtlas();
+                dropped.Draw(droppedRt.DrawList, droppedSurface);
+                keptSurface.CopyTo(a);
+                droppedSurface.CopyTo(b);
+                Check(a.AsSpan().SequenceEqual(b), $"frame {i}: the same pixels");
             }
+            Check(a.Distinct().Count() > 2, "text was drawn");
+            Check(dropped._atlas.Misses > 4 * kept._atlas.Misses, $"the dropped atlas rasterised every frame ({dropped._atlas.Misses} against {kept._atlas.Misses})");
+            kept.Dispose();
+            dropped.Dispose();
         });
 
         run("Managed atlas: an entry naming a node freed and reused misses and is derived again; its old ref draws nothing", () =>
@@ -253,13 +247,13 @@ static class GlyphTests
             using var renderer = new ManagedRenderer();
             var surface = new Surface(48, 48);
             var face = TextLayer.FaceBuiltIn(fonts, 400);
-            var o = TextLayer.GlyphFromStrike(fonts, face.Strike(30f).Node!, (ushort)face.FreeType.GlyphIndex('O'), 0, TextAntialias.Grayscale, GlyphHinting.Light);
+            var o = TextLayer.GlyphFromStrike(fonts, face.Strike(30f).Node!, (ushort)face.FreeType.GlyphIndex('O'), 0, GlyphHinting.Light);
             var oldList = ListOf(fonts, o);
             renderer.Draw(oldList, surface);
             Check(renderer._atlas.Misses == 1 && renderer._atlas.Entries[o.Id].Gen == o.Gen, "the O rasterised into a cell for its generation");
 
             for (ulong k = 0; k <= TextEngine.KeepGlyphFrames; k++) TextLayer.FontsEndFrame(fonts);
-            var i = TextLayer.GlyphFromStrike(fonts, face.Strike(30f).Node!, (ushort)face.FreeType.GlyphIndex('i'), 0, TextAntialias.Grayscale, GlyphHinting.Light);
+            var i = TextLayer.GlyphFromStrike(fonts, face.Strike(30f).Node!, (ushort)face.FreeType.GlyphIndex('i'), 0, GlyphHinting.Light);
             Check(i == new GlyphRef(o.Id, o.Gen + 1), "the O's node, freed, now holds an i");
 
             renderer.Draw(ListOf(fonts, i), surface);
@@ -313,7 +307,6 @@ static class GlyphTests
                 var face = faces[rng.Next(faces.Length)];
                 var strike = face.Strike(sizes[rng.Next(sizes.Length)]).Node!;
                 var glyph = TextLayer.GlyphFromStrike(fonts, strike, (ushort)rng.Next(1, 400), rng.Next(4),
-                    rng.Next(8) == 0 ? TextAntialias.Subpixel : TextAntialias.Grayscale,
                     rng.Next(2) == 0 ? GlyphHinting.Light : GlyphHinting.None);
                 renderer.Draw(ListOf(fonts, glyph), surface);
                 if (TextLayer.GlyphBoxOf(fonts, glyph).Format != GlyphFormat.Empty)
@@ -357,7 +350,7 @@ static class GlyphTests
                 var entries = list.GlyphsReserve(count, out int start);
                 for (int i = 0; i < count; i++)
                 {
-                    var glyph = TextLayer.GlyphFromStrike(fonts, face.Strike(sizes[rng.Next(sizes.Length)]).Node!, (ushort)rng.Next(20, 200), rng.Next(4), TextAntialias.Grayscale, GlyphHinting.Light);
+                    var glyph = TextLayer.GlyphFromStrike(fonts, face.Strike(sizes[rng.Next(sizes.Length)]).Node!, (ushort)rng.Next(20, 200), rng.Next(4), GlyphHinting.Light);
                     entries[i] = new GlyphEntry { Glyph = glyph, Position = new Vector2(10.2f, 50f), Color = Rgba.Black };
                     drawn.Add(glyph);
                 }
@@ -415,7 +408,7 @@ static class GlyphTests
         if (box.Width > Bibui.Stdlib.ShelfPacker.MaxSide || box.Height > Bibui.Stdlib.ShelfPacker.MaxSide) return;
         var entry = renderer._atlas.Entries[glyph.Id];
         Check(entry.Gen == glyph.Gen && entry.Cell is not null && entry.Box == box, $"{what}: the entry is the node's at its generation, with its box");
-        var page = box.Format == GlyphFormat.Subpixel ? renderer._atlas.Subpixel : renderer._atlas.Coverage;
+        var page = renderer._atlas.Coverage;
         var cell = entry.Cell!;
         Check(cell.Owner == glyph.Id && cell.Width >= box.Width && cell.Height >= box.Height, $"{what}: the cell is the node's and holds its box");
         int row = box.Width * GlyphBox.BytesPerPixel(box.Format), stride = page.Width * page.BytesPerPixel;

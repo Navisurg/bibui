@@ -142,7 +142,7 @@ internal static unsafe partial class GpuFrameTests
             try
             {
                 var face = TextLayer.FaceBuiltIn(fonts, 400);
-                var o = TextLayer.GlyphFromStrike(fonts, face.Strike(30f).Node!, (ushort)face.FreeType.GlyphIndex('O'), 0, TextAntialias.Grayscale, GlyphHinting.Light);
+                var o = TextLayer.GlyphFromStrike(fonts, face.Strike(30f).Node!, (ushort)face.FreeType.GlyphIndex('O'), 0, GlyphHinting.Light);
                 var oldList = ListOf(fonts, o);
                 Build(f, oldList);
                 Check(f.Atlas.Misses == 1 && Count(f, GpuCommandKind.UploadAtlas) == 1, "the O: a miss, and its cell uploaded");
@@ -153,7 +153,7 @@ internal static unsafe partial class GpuFrameTests
                 Check(f.Atlas.Misses == 1 && Count(f, GpuCommandKind.UploadAtlas) == 0, "again: a hit, nothing uploaded");
 
                 for (ulong k = 0; k <= TextEngine.KeepGlyphFrames; k++) TextLayer.FontsEndFrame(fonts);
-                var i = TextLayer.GlyphFromStrike(fonts, face.Strike(30f).Node!, (ushort)face.FreeType.GlyphIndex('i'), 0, TextAntialias.Grayscale, GlyphHinting.Light);
+                var i = TextLayer.GlyphFromStrike(fonts, face.Strike(30f).Node!, (ushort)face.FreeType.GlyphIndex('i'), 0, GlyphHinting.Light);
                 Check(i == new GlyphRef(o.Id, o.Gen + 1), "the O's node, freed, now holds an i");
 
                 long stale = f.Atlas.Stale;
@@ -179,7 +179,7 @@ internal static unsafe partial class GpuFrameTests
                 var strike = face.Strike(26f).Node!;
                 var glyphs = new List<GlyphRef>();
                 foreach (char c in "ABCDEFGHJKLMNOPRSTUVWXYZ")
-                    glyphs.Add(TextLayer.GlyphFromStrike(fonts, strike, (ushort)face.FreeType.GlyphIndex(c), 0, TextAntialias.Grayscale, GlyphHinting.Light));
+                    glyphs.Add(TextLayer.GlyphFromStrike(fonts, strike, (ushort)face.FreeType.GlyphIndex(c), 0, GlyphHinting.Light));
                 var page = new Page(64);
 
                 // One frame of every glyph: more than the page holds, so it flushes and reuses cells within the frame.
@@ -222,7 +222,7 @@ internal static unsafe partial class GpuFrameTests
                 var glyphs = new List<GlyphRef>();
                 foreach (float px in (float[])[10f, 17f, 26f, 40f])
                     foreach (char c in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
-                        glyphs.Add(TextLayer.GlyphFromStrike(fonts, face.Strike(px).Node!, (ushort)face.FreeType.GlyphIndex(c), 0, TextAntialias.Grayscale, GlyphHinting.Light));
+                        glyphs.Add(TextLayer.GlyphFromStrike(fonts, face.Strike(px).Node!, (ushort)face.FreeType.GlyphIndex(c), 0, GlyphHinting.Light));
                 Build(f, ListOf(fonts, glyphs.ToArray()));
 
                 var tops = new HashSet<int>();
@@ -287,7 +287,7 @@ internal static unsafe partial class GpuFrameTests
                         {
                             var face = faces[rng.Next(faces.Length)];
                             var glyph = TextLayer.GlyphFromStrike(fonts, face.Strike(sizes[rng.Next(sizes.Length)]).Node!, (ushort)rng.Next(1, 400), rng.Next(4),
-                                rng.Next(8) == 0 ? TextAntialias.Subpixel : TextAntialias.Grayscale, rng.Next(2) == 0 ? GlyphHinting.Light : GlyphHinting.None);
+                                rng.Next(2) == 0 ? GlyphHinting.Light : GlyphHinting.None);
                             if (glyph == default) continue;
                             drawn.Add(glyph);
                             if (old.Count < 64) old.Add(glyph); else old[rng.Next(old.Count)] = glyph;
@@ -544,7 +544,7 @@ internal static unsafe partial class GpuFrameTests
         var strike = face.Strike(14f).Node!;
         var refs = new List<GlyphRef>();
         foreach (char c in text)
-            if (c != ' ') refs.Add(TextLayer.GlyphFromStrike(fonts, strike, (ushort)face.FreeType.GlyphIndex(c), 0, TextAntialias.Grayscale, GlyphHinting.Light));
+            if (c != ' ') refs.Add(TextLayer.GlyphFromStrike(fonts, strike, (ushort)face.FreeType.GlyphIndex(c), 0, GlyphHinting.Light));
         return refs.ToArray();
     }
 
@@ -566,19 +566,14 @@ internal static unsafe partial class GpuFrameTests
         return list;
     }
 
-    // What an instance of glyph samples must be its raster as the text layer
-    // makes it now: a subpixel raster as the mean of its samples.
+    // What an instance of glyph samples must be its raster as the text layer makes it now.
     static byte[] ExpectRaster(Fonts fonts, GlyphRef glyph, GlyphInstance inst)
     {
         var box = TextLayer.GlyphBoxOf(fonts, glyph);
         Check(inst.W == box.Width && inst.H == box.Height, $"the instance has the glyph's size ({inst.W}×{inst.H} against {box.Width}×{box.Height})");
-        int bytes = GlyphBox.BytesPerPixel(box.Format), row = box.Width * bytes;
-        var raster = new byte[row * box.Height];
-        Check(TextLayer.GlyphRasterInto(fonts, glyph, raster, row), "rasterised by the test");
-        var expected = new byte[box.Width * box.Height];
-        for (int i = 0; i < expected.Length; i++)
-            expected[i] = bytes == 3 ? (byte)((raster[3 * i] + raster[3 * i + 1] + raster[3 * i + 2] + 1) / 3) : raster[i];
-        return expected;
+        var raster = new byte[box.Width * box.Height];
+        Check(TextLayer.GlyphRasterInto(fonts, glyph, raster, box.Width), "rasterised by the test");
+        return raster;
     }
 
     /// <summary>

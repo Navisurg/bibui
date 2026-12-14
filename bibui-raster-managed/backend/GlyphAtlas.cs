@@ -4,8 +4,8 @@ using Bibui.Text;
 namespace Bibui.Raster.Managed.Backend;
 
 /// <summary>
-/// The managed renderer's CPU atlas (#144): a page for each kind of
-/// glyph raster, cut into cells by <see cref="ShelfPacker"/>, and an entry per
+/// The managed renderer's CPU atlas (#144): a page of glyph coverage,
+/// cut into cells by <see cref="ShelfPacker"/>, and an entry per
 /// glyph node saying which cell holds its raster, made for which generation.
 ///
 /// <para><b>Derived, and checked per glyph.</b> The text layer's glyph node is
@@ -24,7 +24,7 @@ namespace Bibui.Raster.Managed.Backend;
 /// A list from another (a renderer drawing several runtimes, as a gallery's
 /// pages are drawn) drops the atlas first (<see cref="BindTo"/>).</para>
 ///
-/// <para><b>Memory.</b> A page is made at the first glyph of its format, its
+/// <para><b>Memory.</b> The page is made at the first glyph with pixels, its
 /// pixels on an arena of exactly the page, and is never made smaller. Full
 /// is not a failure: the packer evicts the least recently drawn cells, and
 /// each evicted cell's entry loses it. The managed renderer blends a glyph as
@@ -43,11 +43,10 @@ internal struct GlyphAtlas
     // scene's glyphs many times over (#144).
     internal const int PageSide = 2048;
 
-    // The staging area's rows: the largest cell's, at three bytes a pixel.
-    private const int StagingStride = ShelfPacker.MaxSide * 3;
+    // The staging area's rows: the largest cell's, a byte a pixel.
+    private const int StagingStride = ShelfPacker.MaxSide;
 
-    public AtlasPage Coverage;      // GlyphFormat.Coverage's page: made at the first such glyph
-    public AtlasPage Subpixel;      // GlyphFormat.Subpixel's: made at the first such glyph
+    public AtlasPage Coverage;      // the page: made at the first glyph with pixels
     public Arena Staging;           // a miss's raster, before it is copied into its cell: made at the first miss
     public AtlasEntry[] Entries;    // by GlyphNode.Id of Of's nodes: grown by doubling, never shrunk; null until the first glyph
     public Fonts? Of;               // whose glyph nodes the entries are of
@@ -95,7 +94,7 @@ internal struct GlyphAtlas
     public static void Derive(ref GlyphAtlas atlas, Fonts fonts, GlyphRef glyph, ref AtlasEntry entry)
     {
         atlas.Misses++;
-        if (entry.Cell is not null) PageOf(ref atlas, entry.Box.Format).Packer.Free(entry.Cell);
+        if (entry.Cell is not null) PageOf(ref atlas).Packer.Free(entry.Cell);
         if (atlas.Staging.Capacity == 0)
         {
             atlas.Staging = Arena.Create((nuint)(StagingStride * ShelfPacker.MaxSide));
@@ -107,24 +106,24 @@ internal struct GlyphAtlas
         entry = new AtlasEntry { Gen = glyph.Gen, Box = box };
         if (box.Format == GlyphFormat.Empty || !rasterised) return;   // nothing to keep, or larger than any cell
 
-        ref var page = ref PageOf(ref atlas, box.Format);
+        ref var page = ref PageOf(ref atlas);
         ShelfCell? cell = page.Packer.CellFromSize(box.Width, box.Height, glyph.Id);
         // NOTE(k): an ask that returns null may have taken cells already (old
         // shelves emptied before it found the room still too short): their
         // owners forget them before the packer is asked again, which reports
         // only its own.
-        Forget(ref atlas, page.Packer, box.Format);
+        Forget(ref atlas, page.Packer);
         if (cell is null)
         {
             // Every cell that could make room was drawn since the last
             // advance, and has been blended already: they may all be taken.
             page.Packer.Advance();
             cell = page.Packer.CellFromSize(box.Width, box.Height, glyph.Id);
-            Forget(ref atlas, page.Packer, box.Format);
+            Forget(ref atlas, page.Packer);
             if (cell is null) return;   // no room even so: drawn from scratch memory, as a glyph larger than a cell
         }
-        int bytesPerPixel = GlyphBox.BytesPerPixel(box.Format), stride = page.Width * bytesPerPixel, row = box.Width * bytesPerPixel;
-        int offset = cell.Y * stride + cell.X * bytesPerPixel;
+        int stride = page.Width, row = box.Width;
+        int offset = cell.Y * stride + cell.X;
         // A copy a row: the cell holds the box, and the staging area every cell.
         var pixels = Pixels(page)[offset..];
         ref byte to = ref System.Runtime.InteropServices.MemoryMarshal.GetReference(pixels);
@@ -136,14 +135,12 @@ internal struct GlyphAtlas
         (entry.Cell, entry.Offset) = (cell, offset);
     }
 
-    // The cells the packer's last ask took from their owners, on the page of
-    // format: each owner's entry loses its cell.
-    private static void Forget(ref GlyphAtlas atlas, ShelfPacker packer, GlyphFormat format)
+    // The cells the packer's last ask took from their owners: each owner's entry loses its cell.
+    private static void Forget(ref GlyphAtlas atlas, ShelfPacker packer)
     {
         foreach (int owner in packer.Evicted())
         {
-            ref var evicted = ref atlas.Entries[owner];
-            if (evicted.Box.Format == format) evicted.Cell = null;
+            atlas.Entries[owner].Cell = null;
             atlas.Evictions++;
         }
     }
@@ -151,28 +148,26 @@ internal struct GlyphAtlas
     /// <summary>A frame begins: the cells drawn in the last may be taken again.</summary>
     public static void Advance(ref GlyphAtlas atlas)
     {
-        atlas.Coverage.Packer?.Advance();   // null: a page not made
-        atlas.Subpixel.Packer?.Advance();
+        atlas.Coverage.Packer?.Advance();   // null: the page not made
     }
 
     /// <summary>
-    /// Drops every page and entry: the next glyph of each node misses and is
-    /// rasterised again, into pages made again. Changes nothing but speed.
+    /// Drops the page and every entry: the next glyph of each node misses and is
+    /// rasterised again, into a page made again. Changes nothing but speed.
     /// </summary>
     public static void Drop(ref GlyphAtlas atlas)
     {
         Release(ref atlas.Coverage);
-        Release(ref atlas.Subpixel);
         if (atlas.Entries is not null) Array.Clear(atlas.Entries);
     }
 
-    /// <summary>The page of <paramref name="format"/>, made the first time it is asked for.</summary>
-    public static ref AtlasPage PageOf(ref GlyphAtlas atlas, GlyphFormat format)
+    /// <summary>The page, made the first time it is asked for.</summary>
+    public static ref AtlasPage PageOf(ref GlyphAtlas atlas)
     {
-        ref var page = ref format == GlyphFormat.Subpixel ? ref atlas.Subpixel : ref atlas.Coverage;
+        ref var page = ref atlas.Coverage;
         if (page.Width == 0)
         {
-            int bytesPerPixel = GlyphBox.BytesPerPixel(format);
+            const int bytesPerPixel = 1;
             page = new AtlasPage
             {
                 Packer = ShelfPacker.Create(PageSide, PageSide),
@@ -194,11 +189,10 @@ internal struct GlyphAtlas
         page = default;
     }
 
-    /// <summary>Frees the pages and the staging area: the renderer is done with them.</summary>
+    /// <summary>Frees the page and the staging area: the renderer is done with them.</summary>
     public static void Dispose(ref GlyphAtlas atlas)
     {
         Release(ref atlas.Coverage);
-        Release(ref atlas.Subpixel);
         atlas.Staging.Release();
         atlas.Staging = default;
     }
@@ -219,8 +213,8 @@ internal struct AtlasPage
 /// <summary>
 /// A glyph node's entry (<see cref="GlyphAtlas.Entries"/>[node id]): what
 /// was made from the node at generation <see cref="Gen"/>, its box, and the
-/// cell holding its raster on the page of the box's format, with where that
-/// cell starts in the page's pixels. No cell (null) when it has none: an empty
+/// cell holding its raster on the page, with where that cell starts in the
+/// page's pixels. No cell (null) when it has none: an empty
 /// glyph, one larger than a cell, or one whose cell was evicted. The zero
 /// entry matches no live node, whose generation is never 0.
 /// </summary>

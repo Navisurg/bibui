@@ -6,7 +6,7 @@ using Bibui.Text.FreeType.Native;
 namespace Bibui.Text.FreeType;
 
 // Glyph nodes (#144): a node per glyph drawn, (strike, glyph id,
-// quarter-pixel phase, edges, hinting), with a generation, and its raster's box once
+// quarter-pixel phase, hinting), with a generation, and its raster's box once
 // asked for (GlyphSize), and no pixels. A node is a sealed class (GlyphNode),
 // found by its key on GlyphHeads' hash chains (Hash in bibui-stdlib). It lives
 // on the LRU while recorded and goes on the free list, its generation counted
@@ -40,10 +40,10 @@ public sealed partial class TextEngine
     internal GlyphNode? GlyphFree;              // freed nodes, their generation counted up
 
     // A glyph node's key: its strike's number (unique among live strikes, and a
-    // strike's nodes are freed with it), its glyph id, phase, edges and hinting.
+    // strike's nodes are freed with it), its glyph id, phase and hinting.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static ulong GlyphKey(StrikeNode strike, ushort glyph, int phase, TextAntialias antialias, GlyphHinting hinting)
-        => (ulong)(uint)strike.Id << 32 | (ulong)glyph << 16 | (ulong)(uint)phase << 8 | (ulong)(byte)hinting << 1 | (byte)antialias;
+    internal static ulong GlyphKey(StrikeNode strike, ushort glyph, int phase, GlyphHinting hinting)
+        => (ulong)(uint)strike.Id << 32 | (ulong)glyph << 16 | (ulong)(uint)phase << 8 | (byte)hinting;
 
     private static void GlyphsRelease(TextEngine e)
     {
@@ -83,48 +83,42 @@ public sealed partial class TextEngine
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static int GlyphSlotOf(ushort glyph, int phase) => (glyph & 0xFF) << 2 | phase;
 
-    // A glyph node's edges and hinting in one byte, as its key holds them.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static byte EdgesOf(TextAntialias antialias, GlyphHinting hinting) => (byte)((byte)hinting << 1 | (byte)antialias);
-
     /// <summary>
     /// The node for <paramref name="glyph"/> of the live strike
-    /// <paramref name="strike"/> at <paramref name="phase"/> (0..3) with
-    /// <paramref name="antialias"/>'s edges, hinted as <paramref name="hinting"/>
-    /// says, recorded this frame: found on its chain, or made. <c>default</c> for a glyph id past the strike's font's.
+    /// <paramref name="strike"/> at <paramref name="phase"/> (0..3), hinted as
+    /// <paramref name="hinting"/> says, recorded this frame: found on its chain, or made. <c>default</c> for a glyph id past the strike's font's.
     /// Per glyph, once a frame: a hash, a chain walked, and the node marked
     /// recorded (<see cref="GlyphFromChain"/>). After that, the same glyph, phase
-    /// and edges in the same frame read the strike's slot for it (<see cref="GlyphSlot"/>)
+    /// and hinting in the same frame read the strike's slot for it (<see cref="GlyphSlot"/>)
     /// and nothing else: text repeats its glyphs, so most of a frame's asks are those.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static GlyphRef GlyphFromStrike(TextEngine e, StrikeNode strike, ushort glyph, int phase, TextAntialias antialias, GlyphHinting hinting)
+    internal static GlyphRef GlyphFromStrike(TextEngine e, StrikeNode strike, ushort glyph, int phase, GlyphHinting hinting)
     {
         Debug.Assert((uint)phase < 4, "a phase is 0..3");
-        Debug.Assert((uint)antialias < 2, "the edges are grayscale or subpixel");
         Debug.Assert((uint)hinting < 2, "the hinting is light or none");
         ref GlyphSlot slot = ref strike.Arena.Span(strike.GlyphSlots)[GlyphSlotOf(glyph, phase)];
-        if (slot.Frame == e.Frame + 1 && slot.Glyph == glyph && slot.Edges == EdgesOf(antialias, hinting)) return slot.Ref;
-        return GlyphFromChain(e, strike, glyph, phase, antialias, hinting, ref slot);
+        if (slot.Frame == e.Frame + 1 && slot.Glyph == glyph && slot.Hinting == hinting) return slot.Ref;
+        return GlyphFromChain(e, strike, glyph, phase, hinting, ref slot);
     }
 
     // GlyphFromStrike's first ask of a frame for a glyph: the node found on its
     // chain and marked recorded, or made, and its slot filled for the rest of
     // the frame. A glyph id past the font's has no node, and fills nothing.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static GlyphRef GlyphFromChain(TextEngine e, StrikeNode strike, ushort glyph, int phase, TextAntialias antialias, GlyphHinting hinting,
+    private static GlyphRef GlyphFromChain(TextEngine e, StrikeNode strike, ushort glyph, int phase, GlyphHinting hinting,
         ref GlyphSlot slot)
     {
-        ulong key = GlyphKey(strike, glyph, phase, antialias, hinting);
+        ulong key = GlyphKey(strike, glyph, phase, hinting);
         GlyphNode? n = Hash.Find<GlyphNode>(e.GlyphHeads, key);
         if (n is null)
         {
             if (glyph >= strike.Font.GlyphCount) return default;
-            n = GlyphMake(e, strike, key, glyph, phase, antialias, hinting);
+            n = GlyphMake(e, strike, key, glyph, phase, hinting);
         }
         else if (n.LastFrame != e.Frame) GlyphTouch(e, n);
         var glyphRef = new GlyphRef(n.Id, n.Gen);
-        slot = new GlyphSlot { Frame = e.Frame + 1, Ref = glyphRef, Glyph = glyph, Edges = EdgesOf(antialias, hinting) };
+        slot = new GlyphSlot { Frame = e.Frame + 1, Ref = glyphRef, Glyph = glyph, Hinting = hinting };
         return glyphRef;
     }
 
@@ -143,7 +137,7 @@ public sealed partial class TextEngine
     // the next Id, at its next generation, unsized, on its chain and at the
     // back of the LRU. Its strike is marked used, as GlyphTouch marks it.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static GlyphNode GlyphMake(TextEngine e, StrikeNode strike, ulong key, ushort glyph, int phase, TextAntialias antialias, GlyphHinting hinting)
+    private static GlyphNode GlyphMake(TextEngine e, StrikeNode strike, ulong key, ushort glyph, int phase, GlyphHinting hinting)
     {
         GlyphNode? n = Sll.Pop(ref e.GlyphFree);
         if (n is null)
@@ -157,7 +151,6 @@ public sealed partial class TextEngine
         n.StrikeNode = strike;
         n.Glyph = glyph;
         n.Phase = (byte)phase;
-        n.Antialias = antialias;
         n.Hinting = hinting;
         n.LastFrame = e.Frame;
         (n.Format, n.Left, n.Top, n.Width, n.Height, n.Sized) = (GlyphFormat.Empty, 0, 0, 0, 0, false);
@@ -211,9 +204,8 @@ public sealed partial class TextEngine
     //   phase, a quarter pixel at a time, and the advances layout measures
     //   with are the strike's linear ones (StrikeAdvance), so what is measured
     //   is what is drawn.
-    // - y: hinted vertically only (FreeType's light target; for subpixel edges
-    //   the LCD target, which hints the same way) below a device scale of 2,
-    //   not hinted from 2 (TextLayer.HintingFromScale). The baseline's whole
+    // - y: hinted vertically only (FreeType's light target) below a device
+    //   scale of 2, not hinted from 2 (TextLayer.HintingFromScale). The baseline's whole
     //   pixel is the renderer's to place.
     // - Stems darkened: the outline is widened on x by ⅛ px at 14 device px
     //   and below, tapering to none at 24 px (DarkeningFromSize), the same for
@@ -222,14 +214,10 @@ public sealed partial class TextEngine
 
     private const int LoadFlags = FT.LOAD_NO_BITMAP | FT.LOAD_IGNORE_GLOBAL_ADVANCE_WIDTH;
 
-    // The load target sets the hinting's mode and the box FreeType presets
-    // (the LCD target's is padded for its filter), so it follows the edges
+    // The light target sets the hinting's mode, and the box FreeType presets
     // whether or not the outline is hinted.
-    private static int LoadTargetOf(TextAntialias antialias, GlyphHinting hinting)
-        => (antialias == TextAntialias.Subpixel ? FT.LOAD_TARGET_LCD : FT.LOAD_TARGET_LIGHT)
-           | (hinting == GlyphHinting.None ? FT.LOAD_NO_HINTING : 0);
-    private static int RenderModeOf(TextAntialias antialias) => antialias == TextAntialias.Subpixel ? FT.RENDER_MODE_LCD : FT.RENDER_MODE_NORMAL;
-    private static int SamplesOf(TextAntialias antialias) => antialias == TextAntialias.Subpixel ? 3 : 1;
+    private static int LoadTargetOf(GlyphHinting hinting)
+        => FT.LOAD_TARGET_LIGHT | (hinting == GlyphHinting.None ? FT.LOAD_NO_HINTING : 0);
 
     /// <summary>
     /// How much a strike of <paramref name="sizePx"/> device px per em widens
@@ -254,7 +242,7 @@ public sealed partial class TextEngine
         IntPtr face = s.Font.FtFace;
         var delta = new FT.Vector { X = n.Phase * 16 };
         FT.FT_Set_Transform(face, 0, &delta);
-        int error = FT.FT_Load_Glyph(face, n.Glyph, LoadFlags | LoadTargetOf(n.Antialias, n.Hinting));
+        int error = FT.FT_Load_Glyph(face, n.Glyph, LoadFlags | LoadTargetOf(n.Hinting));
         FT.FT_Set_Transform(face, 0, null);
         if (error != 0) return 0;
         IntPtr slot = FT.Read<IntPtr>(face, FT.Face_Glyph);
@@ -263,7 +251,7 @@ public sealed partial class TextEngine
         if (darkening == 0) return slot;
         // An outline FreeType cannot widen is drawn as it is.
         FT.FT_Outline_EmboldenXY(slot + FT.Slot_Outline, darkening, 0);
-        return FT.FT_Render_Glyph(slot, RenderModeOf(n.Antialias)) == 0 ? slot : 0;
+        return FT.FT_Render_Glyph(slot, FT.RENDER_MODE_NORMAL) == 0 ? slot : 0;
     }
 
     /// <summary>
@@ -282,12 +270,12 @@ public sealed partial class TextEngine
         if (loaded == 0) return 0;
         IntPtr bitmap = loaded + FT.Slot_Bitmap;
         int rows = (int)FT.Read<uint>(bitmap, FT.Bitmap_Rows);
-        int width = (int)FT.Read<uint>(bitmap, FT.Bitmap_Width) / SamplesOf(n.Antialias);
+        int width = (int)FT.Read<uint>(bitmap, FT.Bitmap_Width);
         int left = FT.Read<int>(loaded, FT.Slot_BitmapLeft), top = FT.Read<int>(loaded, FT.Slot_BitmapTop);
         if (rows > 0 && width > 0 && rows <= ushort.MaxValue && width <= ushort.MaxValue
             && left is >= short.MinValue and <= short.MaxValue && top is >= short.MinValue and <= short.MaxValue)
         {
-            n.Format = n.Antialias == TextAntialias.Subpixel ? GlyphFormat.Subpixel : GlyphFormat.Coverage;
+            n.Format = GlyphFormat.Coverage;
             (n.Left, n.Top, n.Width, n.Height) = ((short)left, (short)top, (ushort)width, (ushort)rows);
         }
         return loaded;
@@ -296,18 +284,17 @@ public sealed partial class TextEngine
     /// <summary>
     /// Writes the raster of the live, sized node <paramref name="n"/> into
     /// <paramref name="into"/>, its rows <paramref name="stride"/> bytes apart:
-    /// Width × Height samples of coverage, three a pixel for subpixel edges. The
+    /// Width × Height bytes of coverage. The
     /// caller has checked that the rows fit. From <paramref name="loaded"/>, the
     /// slot <see cref="GlyphSize"/> just loaded it into, or loaded again when 0.
     /// A glyph FreeType cannot render is written as no coverage.
     /// </summary>
     internal static unsafe void GlyphRaster(GlyphNode n, IntPtr loaded, Span<byte> into, int stride)
     {
-        int samples = SamplesOf(n.Antialias);
-        int rowBytes = n.Width * samples;
+        int rowBytes = n.Width;
         // A darkened outline was rendered by the load: its slot holds the bitmap already.
         IntPtr slot = loaded != 0 ? loaded : GlyphLoad(n);
-        if (slot == 0 || FT.Read<int>(slot, FT.Slot_Format) == FT.GLYPH_FORMAT_OUTLINE && FT.FT_Render_Glyph(slot, RenderModeOf(n.Antialias)) != 0)
+        if (slot == 0 || FT.Read<int>(slot, FT.Slot_Format) == FT.GLYPH_FORMAT_OUTLINE && FT.FT_Render_Glyph(slot, FT.RENDER_MODE_NORMAL) != 0)
         {
             for (int y = 0; y < n.Height; y++) into.Slice(y * stride, rowBytes).Clear();
             return;
@@ -320,7 +307,7 @@ public sealed partial class TextEngine
         byte* buffer = (byte*)FT.Read<IntPtr>(bitmap, FT.Bitmap_Buffer);
         // The rendered bitmap is the box the node was made with; were it not,
         // what overlaps the box is copied where it lands, the rest left clear.
-        int dx = (FT.Read<int>(slot, FT.Slot_BitmapLeft) - n.Left) * samples;
+        int dx = FT.Read<int>(slot, FT.Slot_BitmapLeft) - n.Left;
         int dy = n.Top - FT.Read<int>(slot, FT.Slot_BitmapTop);
         bool same = dx == 0 && dy == 0 && rows == n.Height && bytes == rowBytes;
         if (same)
