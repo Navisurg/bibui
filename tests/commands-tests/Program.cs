@@ -232,8 +232,8 @@ Run("Arrays: a value in a space, its type nested arrays over a number; indexing 
     };
     Eval.Select(ctx);
     var lenses = new LensTable();
-    ctx.Add(Lenses.Text.Name, new Value(lenses.Callable, 0, 0, 0, Lenses.Text));
-    ctx.Add(Lenses.Rows.Name, new Value(lenses.Callable, 0, 0, 0, Lenses.Rows));
+    var text = new LensFunc { Name = "text" };   // a lens that only says something: its value seen through it, as it is
+    ctx.Add(text.Name, new Value(lenses.Callable, 0, 0, 0, text));
     var type = Arrays.Array(2, Arrays.Array(3, EvalTypes.U16));
     Eq(true, ReferenceEquals(type, Arrays.Array(2, Arrays.Array(3, EvalTypes.U16))), "interned: the same type");
     ctx.Add("a", Eval.InSpace(type, space, 0));
@@ -258,7 +258,6 @@ Run("Arrays: a value in a space, its type nested arrays over a number; indexing 
     Eq(true, Eval.RangeOf(seen, out var through) && through == new SpaceRange(space, 0, 12), "a lensed array's range: through its lens");
     Eq("text", Run("text(a)[1]").Type?.Lens?.Func.Name, "a lensed array's part: seen through the lens still");
     Eq(5L, Run("text(a)[1][2]").AsInt, "and its element, read");
-    Eq(true, Run("rows(1, a, a[1])[1]").Type?.Lens is null, "a lens over another set (rows) leaves its parts as they are, arrays too");
 
     // How a value was reached: what it was evaluated from; a part stepped to by code, its parent's and the step, made once
     Eq("a[1]", Exprs.Text(Run("a[1]").Expr!), "evaluated: its expression");
@@ -319,27 +318,6 @@ Run("A row's list field: its count and elements by hooks over its node's row, a 
     Eq(true, ModelEval.AddressOf(types, Run("root.lists.title")) is ({ } on, "title") && on == Nodes.IdOf(t, lists), "a field: its node and its key");
     Eq((default(NodeId), (string?)null), ModelEval.AddressOf(types, Run("root.lists.tags[1].rank")), "inside a field: no place of its own");
     Eq(Nodes.IdOf(t, lists), ModelEval.IdOf(Run("root.lists")), "a node: its id, from its place in the model space");
-});
-
-Run("rows: a value as the expressions it is given, a part each, it the value, each seen through its own lens; stepped by name, the value's own", () =>
-{
-    var t = Nodes.NewTree();
-    var lists = ListsOrNew(t);
-    SetName(t, Nodes.New(t, lists, ShelfKinds.Item), "a");
-    var types = ModelEval.MakeEvalTypes(ShelfKinds.Schema);
-    var ctx = new EvalContext();
-    Eval.Select(ctx);
-    ModelEval.AddSymbols(ctx, types, () => t);
-    var lenses = new LensTable();
-    foreach (var lens in new[] { Lenses.Text, Lenses.Rows }) ctx.Add(lens.Name, new Value(lenses.Callable, 0, 0, 0, lens));
-    var item = Exprs.Name("root").Get("lists").Get("item").At(0);
-
-    var seen = Eval.Run(Exprs.Call("rows", item, Exprs.It.Get("name"), Exprs.Call("text", Exprs.It.Get("weight"))));
-    Eq("rows", seen.Type?.Lens?.Func.Name, "seen through rows");
-    Eq(2L, Eval.Count(seen), "a part per expression past it");
-    Eq("\"a\"", Exprs.ValueText(Eval.Bare(Eval.At(seen, 0))), "a part: its expression, it the value");
-    Eq("text", Eval.At(seen, 1).Type?.Lens?.Func.Name, "each seen through its own lens");
-    Eq("\"a\"", Exprs.ValueText(Eval.Bare(Eval.Member(seen, "name"))), "by name: the value's own member");
 });
 
 Run("Typed ids by node: a node's children of a kind (First, Next; none past the last), a typed id where a NodeId is taken, a release by id total", () =>
@@ -839,9 +817,6 @@ Run("Parts: a node, a list and a record are parts; a node is told from them by M
     Eq(false, ModelEval.IsNode(list), "a list holds its parent, but is no node");
     Eq(false, ModelEval.IsNode(name), "a field's address is no node");
     Eq(Nodes.IdOf(t, Nodes.Child(t, lists, ShelfKinds.Item)), ModelEval.IdOf(item), "its handle");
-    Eq("fields", Lenses.Generic(item).Name, "named parts: drawn as fields");
-    Eq("table", Lenses.Generic(list).Name, "parts alike: drawn as a table");
-    Eq("text", Lenses.Generic(rule).Name, "an opaque value: drawn as text");
 });
 
 Run("Lenses: called, the value seen through the lens; lenses stack; arguments split as the lens says; a field read kept where it is", () =>
@@ -857,8 +832,8 @@ Run("Lenses: called, the value seen through the lens; lenses stack; arguments sp
     Eval.AddBuiltinFunctionSymbols(ctx);
     ModelEval.AddSymbols(ctx, types, () => t);
     var crop = new LensFunc { Name = "crop", Params = [new("from", ArgWhen.Once, "Where it starts.")] };
-    lenses.ByName.Add(Lenses.Table.Name, Lenses.Table);
-    lenses.ByName.Add(Lenses.Text.Name, Lenses.Text);
+    var tableLens = new LensFunc { Name = "table", Params = [new("columns", ArgWhen.PerPart, "What each column shows of a part.", Repeats: true)] };
+    lenses.ByName.Add(tableLens.Name, tableLens);
     lenses.ByName.Add(crop.Name, crop);
     foreach (var lens in lenses.ByName.Values) ctx.Add(lens.Name, new Value(lenses.Callable, 0, 0, 0, lens));
     Eq(true, lenses.ByName["crop"] == crop && lenses.ByName.ContainsKey("table"), "the lens table: the core lenses and one added, by name");
@@ -869,7 +844,7 @@ Run("Lenses: called, the value seen through the lens; lenses stack; arguments sp
     Eq(EvalKind.Parts, table.Kind, "a table of parts is parts");
     Eq(2L, table.Type!.Count!(table), "its steps are what it shows'");
     Eq("table", table.Type.Lens!.Func.Name, "its lens");
-    Eq("it.name", Exprs.Text(Lenses.Columns(table)[0]), "its columns: its per-part arguments");
+    Eq("it.name", Exprs.Text(table.Type.Lens.PerPart[0]), "its columns: its per-part arguments");
     Eq("table(root.lists.item, it.name)", Exprs.Text(table.Type.Lens.Call), "the call as written, kept");
     var call = Exprs.Call("table", items, Exprs.It.Get("name"));
     int made = lenses.LensedTypes.Count;
@@ -882,7 +857,7 @@ Run("Lenses: called, the value seen through the lens; lenses stack; arguments sp
 
     // Stacked: both kept, each with its own arguments.
     var both = Eval.Run(Exprs.Call("crop", Exprs.Call("table", items, Exprs.It.Get("name")), Exprs.Lit(1)));
-    Eq(true, Lenses.Of(both, crop) is { Once.Length: 1 } && Lenses.Of(both, Lenses.Table) is { PerPart.Length: 1 }, "a lens over a lens keeps both");
+    Eq(true, Lenses.Of(both, crop) is { Once.Length: 1 } && Lenses.Of(both, tableLens) is { PerPart.Length: 1 }, "a lens over a lens keeps both");
     Eq(types.Sets[ShelfKinds.Item], EvalTypes.Bare(both.Type), "under both, the list");
     Eq("1", Exprs.ValueText(Eval.Run(Lenses.Of(both, crop)!.Once[0])), "a once argument, kept as written, evaluated when asked");
 
@@ -1050,17 +1025,18 @@ Run("Fields: a frame's, each sort an editable field may be: a number, an enum, a
     Eq(true, framed.Choices is { Holder: null }, "its type's choices: made once, with the type; no tree of their own");
     Eq(ShelfKinds.Item, ModelEval.KindOf(framed.Choices), "the kind they are every node of: what the field may name (the schema's ref)");
     var field = Eval.Run(Exprs.Name("root").Get("frame").Get("framed"));
-    Eq(2L, Eval.Count(Lenses.ChoicesOf(field)), "read in the tree the context reads (its Model's), as every model value is: its two items");
+    Eq(2L, Eval.Count(EvalTypes.Bare(field.Type)!.Choices), "read in the tree the context reads (its Model's), as every model value is: its two items");
     var lenses = new LensTable();
     var setting = Exprs.Name("root").Get("frame").Get("zoom");
     Eq(true, ModelEval.Set(t, writing, fr.Id, "zoom", Exprs.Lit(2.0)), "set at the node, by its key");
     Eq<(bool, string?)>((true, "zoom"), ModelEval.AddressOf(types, Eval.Run(setting)) is var (n, k) ? (Nodes.At(t, Nodes.SlotOf(t, n)).Kind == ShelfKinds.Frame, k) : default, "its address: the node (the frame), and the key");
     // A lens's argument, with `it` the field it is applied to: owner(it), the node it is on.
-    ctx.Add(Lenses.Range.Name, new Value(lenses.Callable, 0, 0, 0, Lenses.Range));
+    var rangeLens = new LensFunc { Name = "range", Params = [new("min", ArgWhen.Once, "Its least value."), new("max", ArgWhen.Once, "Its greatest value.")] };
+    ctx.Add(rangeLens.Name, new Value(lenses.Callable, 0, 0, 0, rangeLens));
     var slid = Eval.Run(Exprs.Call("range", setting, Exprs.Lit(0), Exprs.Call(ModelEval.OwnerName, Exprs.It).Get("zoom")));
     using (Eval.Under(Value.Of("unrelated")))   // what `it` was before: not what the argument sees
     {
-        Eq("2", Exprs.ValueText(Lenses.Arg(Lenses.Of(slid, Lenses.Range)!, 1, slid)), "its max: owner(it).zoom, read through, `it` the field");
+        Eq("2", Exprs.ValueText(Lenses.Arg(Lenses.Of(slid, rangeLens)!, 1, slid)), "its max: owner(it).zoom, read through, `it` the field");
         Eq("\"unrelated\"", Exprs.ValueText(Eval.Run(Exprs.It)), "`it` put back after");
     }
     Eq("none", Exprs.ValueText(Eval.Run(Exprs.Call(ModelEval.OwnerName, Exprs.Lit(3)))), "owner of what is not a field: none");

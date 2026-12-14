@@ -296,7 +296,7 @@ public static class TestSession
     /// each of the app's commands, and each frame of input, answers the generations it made and
     /// what changed in them (<c>{"from":40,"gen":42,"diff":[...]}</c>).
     /// With <paramref name="schema"/>, <c>model.schema</c> answers what each kind of node is. With
-    /// <paramref name="text"/>, <c>model.text</c> answers the app drawn as text (its TextView).
+    /// <paramref name="text"/>, <c>model.text</c> answers the app drawn as text (the app's drawing as text).
     /// </summary>
     public static TestSession<TCtx> Open<TCtx>(BibuiRuntime runtime, TestPortOptions options,
         Func<RasterPixels, bool>? screenshots = null, AgentCursor? agent = null, bool waitForAnimations = false,

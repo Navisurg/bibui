@@ -5,30 +5,17 @@ namespace Bibui.Commands;
 // (Lens). The value itself is never copied or converted; only its type says how to see it. A lens over
 // a lens keeps both: crop(bitmap(seg), rect) is seg, seen through bitmap, then through crop.
 //
-// A lens has one of three roles, by what it has:
+// A lens changes the data it is over (LensFunc.Member, Index, Count: the parts its value has, for everyone who
+// reads it: a map over an array's numbers, a slice), or says something about it for whoever reads its arguments. How a
+// value is drawn is the app's: bibui sets up the evaluator and its lenses, and draws nothing by them.
 //
-//   draws       a drawer, the UI's, found by the lens's name (table, fields, mesh, bars)
-//   changes     data hooks (LensFunc.Member, Index, Count): the parts its value has, for everyone who reads
-//   the data    it (omitting members, a slice of a list); none yet
-//   changes     neither: the drawer that draws the value finds it in the lens chain and reads its
-//   how it is   arguments (a number base, a precision); none yet
-//   drawn
-//
-// A drawer draws the value through the first lens in its chain that it has a drawer for; a value seen
-// through none it draws by its shape (Generic: named parts as fields, parts alike as a table, an
-// editable field edited or picked, anything else as text), so every value can be drawn without an app
-// declaring anything. A value is seen through a lens because an expression calls one over it: a view's,
-// or one an app's type view gives a value of a type (the app's, read by its drawers, not the evaluator).
-//
-// The lenses an app has are the lens layer's table (LensTable): every lens by name, the core ones (here)
-// and the app's, each entry written out where the app hooks its layers up, read after: what lenses
-// there are. A lens's name is also its name to expressions (the EvalContext: a value to call, of the
-// table's Callable type) and to drawers (their tables).
+// The lenses an app calls in its expressions are the lens layer's table (LensTable): every lens by name, written out
+// where the app hooks its layers up. A lens's name is also its name to expressions (the EvalContext: a value to call,
+// of the table's Callable type).
 //
 // A lens's arguments past its value are kept as written, for whoever uses them, each said by the lens
-// to be evaluated once (a pick's choices) or once per part with `it` bound to it (a table's columns,
-// a bar's length): Lens.Once, read by the lens's drawer (a pick's choices), and Lenses.Columns, which
-// a table's drawer evaluates per row. The layer sees a lens only as it is called: where the call comes
+// to be evaluated once (a map's bounds) or once per part with `it` bound to it (a table's columns,
+// a bar's length): Lens.Once and Lens.PerPart, read by whoever reads the lens (Lenses.Arg). The layer sees a lens only as it is called: where the call comes
 // from is the app's (written in a view's expression, or built from where its arguments are kept), and a
 // call built again is the same call (its type found again by what it says). How a view is being looked
 // at (a board's pan and zoom, a tree's layout) is view state, by the node it is drawn for (ViewStates),
@@ -60,6 +47,16 @@ public sealed record LensParam(string Name, ArgWhen When, string Description, bo
     // Type: what the argument is, when its value alone does not say (a number that is a byte's level): what an editor
     // shows it as, so its type's rules draw it (a level, on a slider), as a debugger's schema gives a field @range. The
     // lens still reads the value as it is. Null: its value's own type.
+}
+
+/// <summary>
+/// One of a lens's parameters, typed: the lens, and its place in its Params. What an app reads an argument by
+/// (cmdgen writes one per parameter of a [LensSet] lens: BitmapLens.W), so a reader names a parameter the compiler
+/// knows, never a string.
+/// </summary>
+public readonly record struct LensParamOf(LensFunc Lens, int Index)
+{
+    public LensParam Param => Lens.Params[Index];
 }
 
 /// <summary>
@@ -131,47 +128,6 @@ public sealed class Lens
 
 public static class Lenses
 {
-    // The lenses every UI draws: what a value without one is drawn as, by its shape (Generic), and what
-    // an expression may name to draw a value so (table(x, it.a, it.b)).
-    public static readonly LensFunc Text = new() { Name = "text", Description = "A value, as text." };
-    public static readonly LensFunc Edit = new() { Name = "edit", Description = "An editable field's value, changed in place: set by node.set at its address." };
-    public static readonly LensFunc Pick = new()
-    {
-        Name = "pick", Description = "An editable field's value, chosen from a set: each choice drawn as it is seen.",
-        Params = [new("choices", ArgWhen.Once, "What it is picked from (a set, any parts); none: what the field may be set to (a handle's: the nodes of its kind)."),
-                  new("label", ArgWhen.PerPart, "How each choice is shown, it the choice (it.index); none: as it is seen.")],
-    };
-    public static readonly LensFunc Range = new()
-    {
-        Name = "range", Description = "An editable number field's value, between two bounds: slid along them.",
-        Params = [new("min", ArgWhen.Once, "Its least value."), new("max", ArgWhen.Once, "Its greatest value."),
-                  new("step", ArgWhen.Once, "What it moves by; none: continuously (an int field: whole steps).")],
-    };
-    public static readonly LensFunc Fields = new() { Name = "fields", Description = "A thing's parts, each named, each drawn as it is seen." };
-
-    /// <summary>
-    /// A data lens: a value laid out as the expressions it is given, a part each, in order, each evaluated with
-    /// `it` the value and seen through its own lens: rows(it, it.title, it.picked), a case as its title then its
-    /// mode. What the value expands to is said by expressions, not by its type, and a drawer draws each part
-    /// as it draws any value. Stepped by name, it is the value's own (rows(it, …).title is it.title).
-    /// </summary>
-    public static readonly LensFunc Rows = new()
-    {
-        Name = "rows", Description = "A value as the expressions it is given (it the value), a part each, in order, each seen through its own lens.",
-        Params = [new("parts", ArgWhen.Once, "What each part is, `it` the value: it.title, tree(vessels(it.title, …).paths, …).", Repeats: true)],
-        Count = (in Value of) => Of(of, Rows!) is { } lens ? lens.Once.Length : 0,   // Rows: itself, set by the time a value is seen through it
-        Index = (in Value of, in Value at) =>
-            Of(of, Rows!) is { } lens && Eval.Current is { } ctx && at is { Kind: EvalKind.Int, At: >= 0 } ? Run(lens, (int)at.At, of) : Value.None,
-    };
-    public static readonly LensFunc Table = new()
-    {
-        Name = "table", Description = "Parts, a row each, a column per expression over the part (it).",
-        Params = [new("columns", ArgWhen.PerPart, "What each column shows of a part; none: the parts' fields.", Repeats: true)],
-    };
-
-    /// <summary>The most rows the table lens draws as text.</summary>
-    public const long RowsDefault = 16;
-
     /// <summary>
     /// <paramref name="v"/> seen through <paramref name="func"/>, called as <paramref name="call"/>: the
     /// value, its type the lensed type for that lens, type and call, looked up in
@@ -251,16 +207,6 @@ public static class Lenses
     }
 
     /// <summary>
-    /// What <paramref name="field"/> may be set to: its type's choices (EvalType.Choices, made once with the
-    /// type): every node of a kind, read in the tree the context reads; an enum's names. None when it has none.
-    /// </summary>
-    public static Value ChoicesOf(in Value field)
-    {
-        if (EvalTypes.Bare(field.Type)?.Choices is not { IsNone: false } set) return Value.None;
-        return set;
-    }
-
-    /// <summary>
     /// <paramref name="lens"/>'s <paramref name="i"/>-th Once argument (a range's max, a pick's choices),
     /// evaluated now with `it` the value it is applied to (<paramref name="of"/>, under its lenses), as it
     /// was in the call's first argument: so range(it, 0, owner(it).source.frames) bounds each field by its
@@ -292,30 +238,4 @@ public static class Lenses
     /// <summary>A call of a lens <paramref name="table"/> has, by its name (any call, without a table): what a view's lens must be.</summary>
     public static bool IsCall(LensTable? table, Expr lens) =>
         lens is Expr.Call { Callee: Expr.Name name } && (table is null || table.ByName.ContainsKey(name.Id));
-
-    /// <summary>
-    /// The core lens <paramref name="v"/> is drawn through when no lens in its chain is drawn: by its
-    /// shape. Parts alike (a list, a set of arrays, named or not): a table; named parts (a node, a record): fields; an editable field:
-    /// picked when it has choices, else edited; anything else: text.
-    /// </summary>
-    public static LensFunc Generic(in Value v) => EvalTypes.Bare(v.Type) switch
-    {
-        { Kind: EvalKind.Parts, PartType: not null } => Table,
-        { Kind: EvalKind.Parts, PartName: not null } => Fields,
-        { Kind: EvalKind.Parts } => Table,
-        { Editable: true, Choices.IsNone: false } => Pick,
-        { Editable: true } => Edit,
-        _ => Text,
-    };
-
-    /// <summary>
-    /// A table's columns over <paramref name="shown"/>: its table lens's, when it was given some; else
-    /// a column per field of its parts (it.name, it.index), kept on the parts' type (FieldColumns).
-    /// </summary>
-    public static Expr[] Columns(in Value shown)
-    {
-        if (Of(shown, Table) is { PerPart.Length: > 0 } table) return table.PerPart;
-        if (EvalTypes.Bare(shown.Type)?.PartType is not { Fields.Length: > 0 } part) return [];
-        return part.FieldColumns ??= [.. part.Fields.Select(f => Exprs.It.Get(f))];
-    }
 }

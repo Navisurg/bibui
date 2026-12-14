@@ -1009,7 +1009,6 @@ foreach (var (lensSet, ns, lenses) in lensSets)
         var callParams = new List<string> { $"{Ev}.Expr of" };
         var callArgs = new List<string> { "of" };
         var readers = new List<string>();
-        int once = 0, perPart = 0;
         foreach (var p in ps.Skip(1))
         {
             var pname = p.Identifier.Text;
@@ -1025,17 +1024,11 @@ foreach (var (lensSet, ns, lenses) in lensSets)
             var local = "@" + char.ToLowerInvariant(pname[0]) + pname[1..];
             callParams.Add(repeats ? $"params {Ev}.Expr[] {local}" : optional ? $"{Ev}.Expr? {local} = null" : $"{Ev}.Expr {local}");
             callArgs.Add(repeats ? $".. {local}" : local);
-            if (per)
-                readers.Add(repeats
-                    ? $"/// <summary>Its arguments {Snake(pname)}, as written.</summary>\n    public static {Ev}.Expr[] {pname}(in {Ev}.Value shown) => {Ev}.Lenses.Of(shown, Func) is {{ PerPart.Length: > {perPart} }} lens ? lens.PerPart[{perPart}..] : [];"
-                    : $"/// <summary>Its argument {Snake(pname)}, as written (evaluated per part); null when left out.</summary>\n    public static {Ev}.Expr? {pname}(in {Ev}.Value shown) => {Ev}.Lenses.Of(shown, Func) is {{ PerPart.Length: > {perPart} }} lens ? lens.PerPart[{perPart}] : null;");
-            else if (!repeats)
-                readers.Add($"/// <summary>Its argument {Snake(pname)}, evaluated now, `it` the value it is applied to; none when left out.</summary>\n    public static {Ev}.Value {pname}(in {Ev}.Value shown) => {Ev}.Lenses.Of(shown, Func) is {{ }} lens ? {Ev}.Lenses.Arg(lens, {once}, shown) : {Ev}.Value.None;");
-            if (per) perPart++; else once++;
+            readers.Add($"/// <summary>Its parameter {Snake(pname)}: what its argument is read by.</summary>\n    public static readonly {Ev}.LensParamOf {pname} = new(Func, {rows.Count - 1});");
         }
         var lensDesc = Text(Attribute(lens.AttributeLists, "Description")) ?? "\"\"";
         code.AppendLine();
-        code.AppendLine($"/// <summary>The <c>{Snake(name)}</c> lens, as <see cref=\"{lensSet}.{name}\"/> declares it: its function, a call of it, and its arguments read.</summary>");
+        code.AppendLine($"/// <summary>The <c>{Snake(name)}</c> lens, as <see cref=\"{lensSet}.{name}\"/> declares it: its function, a call of it, and its parameters.</summary>");
         code.AppendLine($"static partial class {name}Lens");
         code.AppendLine("{");
         code.AppendLine($"    public static readonly {Ev}.LensFunc Func = new() {{ Name = \"{Snake(name)}\", Description = {lensDesc}, Params = [{string.Join(", ", rows)}] }};");

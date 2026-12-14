@@ -209,7 +209,7 @@ public sealed class EvalType
     public EvalType? PartType;              // a set's: the type of every part, when they share one
     public string[] Fields = [];            // a thing's fields, by name, when fixed (a kind's, a record's): a table's default columns over a set of it
     public Func<long, string>? PartName;    // what its part at a place is called, when its parts are named (a node's members)
-    public Expr[]? FieldColumns;            // a table's default columns over parts of this type: it.<field> per field, made the first time a table asks (Lenses.Columns)
+    public Expr[]? FieldColumns;            // a table's default columns over parts of this type: it.<field> per field, made the first time an app's table asks
 
     // --- Display: how a value is printed in a line (Exprs.ValueText) and named as a table's row. ---
     public TextHook? Text;       // how it is printed, when not by its kind
@@ -220,7 +220,7 @@ public sealed class EvalType
     public bool Editable;                   // an address's: a person or an agent may set it (node.set), so it is shown with the edit lens
     public Value Choices;                   // an editable address's, when what it may be set to is a set: made once, with the type, read a window at
                                             // a part at a time (Count, Eval.At); one with no space of its own (Holder null: every node of a kind) is read in the
-                                            // space its field is (Lenses.ChoicesOf). None when it has none
+                                            // space its field is. None when it has none
     public string[]? ChoiceLabels;          // Choices' parts, in their order, as a person reads them (an enum table's Label column); null: drawn as they are
 
     // --- Lens: set only on the type of a value seen through a lens, made by Lenses.Apply: the lens,
