@@ -10,9 +10,11 @@ namespace Bibui.Core.Draw;
 /// Draws a laid-out tree. Every node's <see cref="UiNode.Rect"/>,
 /// <see cref="UiNode.Extent"/> and <see cref="UiNode.ContentSize"/> are final
 /// before it is called: it lays nothing out, measures nothing, and writes
-/// nothing back to a node. It walks the tree in order and records the frame's
-/// draws through <see cref="DrawingContext"/> into a <see cref="DrawList"/>; the
-/// dropdown and tooltip roots are linked last, so they land on top.
+/// nothing back to a node. It walks the tree, a parent before its children
+/// and siblings last to first, and records the frame's draws through
+/// <see cref="DrawingContext"/> into a <see cref="DrawList"/>. So what is
+/// built first is drawn on top, as it is asked first; the dropdown and tooltip
+/// roots are linked first, so they land on top.
 /// </summary>
 internal sealed class Painter
 {
@@ -116,7 +118,10 @@ internal sealed class Painter
             // is pressed agree. Nothing else clips.
             bool clips = node is Box { Claims: var claims } && (claims & InteractionKinds.Clip) != 0;
             if (clips) ctx.PushClip(ctx.Physical(frame.X, frame.Y, frame.Width, frame.Height));
-            for (var child = node.FirstChild; child is not null; child = child.Next == child ? null : child.Next)
+            // Last to first: a sibling built earlier asked about the pointer
+            // earlier, so it took the point, and it is drawn over the later
+            // ones there.
+            for (var child = node.LastChild; child is not null; child = child.Prev == child ? null : child.Prev)
                 Node(child, theme, ctx);
             if (clips) ctx.PopClip();
         }

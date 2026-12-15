@@ -238,8 +238,9 @@ never answered, and `InteractionKinds.Disabled` takes the press without
 reporting it, so it does not fall through to what is underneath.
 
 The order in which boxes ask is their z-order: the first box to ask for a point
-gets it. Ask for controls before the container around them, and for an overlay
-before the content beneath it. The [concepts guide](concepts.md) covers this in
+gets it, and of two siblings the one built first is drawn on top. Ask for
+controls before the container around them, and build an overlay before the
+content beneath it. The [concepts guide](concepts.md) covers this in
 full.
 
 ## 5. Theming in one line

@@ -531,6 +531,19 @@ Run("Dll.PushBack appends class nodes, and Next.Next reads directly", () =>
     True(first!.Prev is null && last!.Next is null, "the ends are not null");
 });
 
+Run("Dll.PushFront puts class nodes before the first, onto an empty list too", () =>
+{
+    Box? first = null, last = null;
+    var boxes = MakeBoxes(3);
+    Dll.PushFront(ref first, ref last, boxes[1]);
+    True(first == boxes[1] && last == boxes[1], "the only node is first and last");
+    Dll.PushBack(ref first, ref last, boxes[2]);
+    Dll.PushFront(ref first, ref last, boxes[0]);
+    Eq("1,2,3", Names(first), "forward");
+    Eq("3,2,1", NamesBackward(last), "backward");
+    True(first!.Prev is null && last == boxes[2], "the ends");
+});
+
 Run("Dll.Remove unlinks the first, a middle, the last and the only class node", () =>
 {
     Box? first = null, last = null;

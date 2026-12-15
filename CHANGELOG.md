@@ -91,6 +91,24 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
 
 ### Changed
 
+- **Breaking: paint order matches ask order** (#183). The painter draws
+  siblings last to first, still a parent before its children, so of two
+  overlapping siblings the one built first, which takes the pointer, is drawn
+  on top. Where siblings overlap, build the one on top first: a floating card
+  or a close mark before what it covers. Pixels change where siblings' ink
+  overlaps. The built-in components that layer siblings build the top one
+  first: `Slider` its thumb, the text fields their caret, Markdown its
+  underlines and strike lines.
+- **`Select`, `Popover` and `Menu.BeginBelow` are local overlays** (#183):
+  the open list or panel is a floating box under its trigger or anchor
+  (`BoxFromId(id, parent: anchor)`), not a dropdown root, so it moves with its
+  anchor without lagging a frame, works inside a `Dialog`, and is cut by the
+  clips the anchor is built in. A `Popover` or menu is begun right after its
+  anchor, before the content it covers. Their open state is still
+  `OpenDropDown`'s, dismissed by a press as before, but having no root, one
+  no longer built is not closed for it. `BeginDropDown` is for root overlays
+  only; roots and the tooltip are now linked as the tree's first children
+  rather than its last.
 - `docs/versioning.md`: bibui does not follow semantic versioning for now. A
   minor release may change or remove public API, as 1.1.0 and 1.2.0 did;
   each such change is marked **Breaking** in the changelog, with what to use

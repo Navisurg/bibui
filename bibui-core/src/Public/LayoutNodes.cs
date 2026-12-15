@@ -1,8 +1,9 @@
 using System.Numerics;
+using Bibui.Stdlib;
 
 namespace Bibui.Core;
 
-public abstract class UiNode
+public abstract class UiNode : IDllClassNode<UiNode>
 {
     public string? Id { get; init; }
     /// <summary>
@@ -15,22 +16,29 @@ public abstract class UiNode
 
     // ── The tree, as links ──────────────────────────────────────────────────
     // Set when a node is pushed into its parent, and only then: there is one
-    // way into the tree. Read by the layout solver.
+    // way into the tree. Read by the layout solver. The sibling links and the
+    // child ends are the runtime's: fields, so the child ends pass by ref to
+    // Dll, behind read-only properties, and the links reach Dll only through
+    // the explicit IDllClassNode, so an app cannot set them by accident.
+    internal UiNode? _prev, _next, _firstChild, _lastChild;
+
+    UiNode? ISllClassNode<UiNode>.Next { get => _next; set => _next = value; }
+    UiNode? IDllClassNode<UiNode>.Prev { get => _prev; set => _prev = value; }
 
     /// <summary>The node this one was pushed into, or null.</summary>
     public UiNode? Parent { get; internal set; }
 
     /// <summary>The previous sibling, or null.</summary>
-    public UiNode? Prev { get; internal set; }
+    public UiNode? Prev => _prev;
 
     /// <summary>The next sibling, or null.</summary>
-    public UiNode? Next { get; internal set; }
+    public UiNode? Next => _next;
 
     /// <summary>The first node pushed into this one, or null.</summary>
-    public UiNode? FirstChild { get; internal set; }
+    public UiNode? FirstChild => _firstChild;
 
     /// <summary>The last node pushed into this one, or null.</summary>
-    public UiNode? LastChild { get; internal set; }
+    public UiNode? LastChild => _lastChild;
 
     /// <summary>
     /// Appends <paramref name="child"/> to <paramref name="parent"/>'s children.
@@ -54,31 +62,34 @@ public abstract class UiNode
         }
         if (child.Parent is not null) Unlink(child);
         child.Parent = parent;
-        child.Prev = parent.LastChild;
-        child.Next = null;
-        if (parent.LastChild is not null) parent.LastChild.Next = child;
-        else parent.FirstChild = child;
-        parent.LastChild = child;
+        Dll.PushBack(ref parent._firstChild, ref parent._lastChild, child);
     }
 
     /// <summary>
-    /// Takes <paramref name="node"/> out of its parent's children, mending the
-    /// links around it. A link is mended only where it still points at
-    /// <paramref name="node"/>: links left from an earlier frame (a parent or
-    /// sibling the runtime has since reset and reused) are not the node's to
-    /// change.
+    /// Links <paramref name="child"/>, which has no parent, as
+    /// <paramref name="parent"/>'s first child: drawn after its siblings, over
+    /// them. For the runtime's overlay roots, linked when the build returns.
+    /// </summary>
+    internal static void PushIntoParentFirst(UiNode parent, UiNode child)
+    {
+        child.Parent = parent;
+        Dll.PushFront(ref parent._firstChild, ref parent._lastChild, child);
+    }
+
+    /// <summary>
+    /// Takes <paramref name="node"/> out of its parent's children. Links left
+    /// from an earlier frame (a parent or sibling the runtime has since reset
+    /// and reused) are not the node's to change: a node no longer on its
+    /// parent's list as linked only has its own links cleared.
     /// </summary>
     internal static void Unlink(UiNode node)
     {
         UiNode parent = node.Parent!;
-        UiNode? prev = node.Prev, next = node.Next;
-        if (prev is not null) { if (prev.Next == node) prev.Next = next; }
-        else if (parent.FirstChild == node) parent.FirstChild = next;
-        if (next is not null) { if (next.Prev == node) next.Prev = prev; }
-        else if (parent.LastChild == node) parent.LastChild = prev;
+        bool linked = (node._prev is { } prev ? prev._next == node : parent._firstChild == node)
+            && (node._next is { } next ? next._prev == node : parent._lastChild == node);
+        if (linked) Dll.Remove(ref parent._firstChild, ref parent._lastChild, node);
+        else (node._prev, node._next) = (null, null);
         node.Parent = null;
-        node.Prev = null;
-        node.Next = null;
     }
 
     private static string Describe(UiNode node) => node.Id ?? node.GetType().Name;
