@@ -98,6 +98,18 @@ All notable changes to bibui are recorded here. The format is based on
   angle; diagonal hairlines on the managed renderer are no longer lighter.
 - `GlFunctions.FromTarget` also loads what the GL renderer draws with, and
   fails on a context without it, naming the function.
+- **Breaking: `runtime.Icon` and `runtime.Spinner` return a `Box`** (#179):
+  each is a keyless box that draws itself in its `Draw`, so the node tree is
+  `UiNode` ← `Box` and `Text` only. The colours that were set on the returned
+  node are arguments now: `runtime.Icon(name, size, color)` for
+  `runtime.Icon(name, size).Color = color`, and
+  `runtime.Spinner(diameter, strokeWidth, color, trackColor)`. `Text` derives
+  from `UiNode`. A still frame draws as before. A turning spinner's arc is now
+  one cached path turned by a transform, so a turning frame allocates nothing;
+  its edge pixels differ slightly from before.
+- **Breaking: `Icon.IsKnown` is `Icons.IsKnown`** (#179).
+- `DrawContext.DrawIcon` is public (#179): what `runtime.Icon` draws, for a box
+  of the app's own.
 - **Breaking: `FontStrike` is a struct handle** (`Bibui.Text`, #144): a strike
   unused for 600 frames is freed, and a stale handle makes it again when asked.
   `default(FontStrike)` is no strike. `Bibui.Text` now depends on `Bibui.Stdlib`.
@@ -201,6 +213,12 @@ All notable changes to bibui are recorded here. The format is based on
 
 ### Removed
 
+- **Breaking: the node types `Icon`, `Spinner` and `UiComponent`** (#179),
+  with `Icon.Name`, `Icon.Size`, `Icon.Color`, `Spinner.Size`,
+  `Spinner.Diameter`, `Spinner.StrokeWidth`, `Spinner.Color` and
+  `Spinner.TrackColor`. A tree walk that looked for an `Icon` node finds a
+  `Box`; an unknown icon name is caught by `Icons.IsKnown` before the call, or
+  by the throw a debug build makes.
 - **Breaking:** `RunHandle` (`Bibui.Text`).
 - **Breaking:** the managed renderer's damage tracking
   (`ManagedRenderer.DamageTracking`, `LastRepaint`, `LastFullRepaintReason`,

@@ -625,7 +625,7 @@ public static class Markdown
             box.Style.Padding = EdgeInsets.All(LineWidth);
             if (!ticked) return;
             using (_runtime.Parent(box))
-                _runtime.Icon("check", size: TaskBox - 2f).Color = UiColor.AccentForeground;
+                _runtime.Icon("check", TaskBox - 2f, UiColor.AccentForeground);
         }
 
         // Columns sized from their content: each at its widest line when they

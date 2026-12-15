@@ -148,7 +148,7 @@ public static class MenuExtensions
                 using (runtime.Parent(cell))
                 {
                     runtime.Gap(3f);
-                    runtime.Icon(icon, IconSize).Color = ink;
+                    runtime.Icon(icon, IconSize, ink);
                 }
                 runtime.Gap(IconGap);
             }

@@ -121,7 +121,7 @@ a reviewer neither copies them nor fixes them on the side of another change.
 | H2 | Public ⇄ Theming cycle | `UiColor.Token(Func<ColorTokens,string>)`, `FontSize.In(ThemeTokens)`, `MotionRates.From` | No cycles | Style values as data (`ColorRole`), resolution as Theming's functions |
 | H3 | Draw → Runtime.Platform | `Painter.Record` takes `WindowFrame` | Layers point down | Goes away with H1 |
 | H4 | `Box.Draw` set to a capturing lambda every frame | `samples/showcase/Charts.cs:20`, `Shell.cs:214`, `Sky.cs:43`, `DemoTexture.cs:70` | Hooks are made once; no garbage per frame | Draw callbacks set up once |
-| H5 | `UiNode` inheritance (`UiComponent`, `Text`, …) | `Public/LayoutNodes.cs`, `ComponentModels.cs` | Only `Box` and `Text` | One node type, or `Box` plus `Text` |
+| H5 | `UiNode` inheritance (`UiComponent`, `Text`, …) | `Public/LayoutNodes.cs`, `ComponentModels.cs` | Only `Box` and `Text` | Paid (#179): `UiNode` ← `Box` and `Text`; `Icon` and `Spinner` are components. One node type is a later question |
 | H6 | Every project references all of core for a few types | `bibui-gl`, `bibui-imaging`, the platforms, the rasters | (Layering, not a written rule yet) | Vocabulary projects below core, as in the dependency map proposal |
 | H7 | Widgets live in core | `bibui-core/src/Runtime` | (The document's own "Future work") | A `bibui-widgets` project |
 | H8 | Skia renders text itself, while measuring is `bibui-text`'s | `bibui-raster-skia` | (Named in the document as a risk) | Decide whether Skia draws `bibui-text`'s glyphs |

@@ -151,11 +151,12 @@ placement, the rule for both (#164; why, in `PathGeometry.PolygonsFromPath`).
 **Public**
 This defines the core data structures of Bibui. This includes the bibui
 [layout nodes](../bibui-core/src/Public/LayoutNodes.cs) such as `UiNode` and `Box`
-and concrete [builtin components](../bibui-core/src/Public/ComponentModels.cs) such as
-`Text` for showing text. This part of the codebase could currently use a refactor.
-We have a needles inheritance hierarchy where everything inherits from UiNode,
-including a UiComponent. We should ideally have just UiNode, or perhaps Box,
-and at most one level of inheritance for Text if any.
+and [`Text`](../bibui-core/src/Public/ComponentModels.cs) for showing text. The
+tree has two node types, each one level below `UiNode`: `Box` and `Text`.
+`UiNode` holds the links and the layout's fields; a `Box` adds its claims, its
+`Draw` and its eased hover; a `Text` adds what it shows and the face it is set
+in. Everything else, the runtime's icon and spinner included, is a box that
+draws itself. Whether the two become one node with a kind is a later question.
 
 In short, you can think of the only bibui builtin components as being `Box` or
 `Text`. There will not come anything else, and you must compose these to build

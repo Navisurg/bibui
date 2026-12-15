@@ -105,12 +105,7 @@ internal sealed class Painter
         if (node is Box hotBox) (hotT, activeT) = (hotBox.HotT, hotBox.ActiveT);
         DrawDecoration(frame, node.Style, theme, ctx, hotT, activeT);
 
-        switch (node)
-        {
-            case Text text: DrawText(text, frame, theme, ctx, _fonts, _slotFaces); break;
-            case Icon icon: DrawIcon(icon, frame, theme, ctx); break;
-            case Spinner spinner: SpinnerPainter.Draw(SpinnerPainter.FromNative(spinner), frame, theme, ctx); break;
-        }
+        if (node is Text text) DrawText(text, frame, theme, ctx, _fonts, _slotFaces);
 
         if (node.FirstChild is not null)
         {
@@ -157,14 +152,6 @@ internal sealed class Painter
     {
         var font = FontResolution.FontFromText(fonts, slotFaces, text, theme, ctx.Scale);
         ctx.DrawTextTop(text, frame.X, frame.Y, font, ResolveRgba(text.Color ?? UiColor.TextPrimary, theme));
-    }
-
-    private static void DrawIcon(Icon icon, Frame frame, ThemeTokens theme, DrawContext ctx)
-    {
-        float size = icon.Size.In(theme);
-        float w = MathF.Min(frame.Width, size), h = MathF.Min(frame.Height, size);
-        ctx.DrawIcon(icon.Name, frame.X + w / 2f, frame.Y + h / 2f, MathF.Min(w, h),
-            DrawContext.Color((icon.Color ?? UiColor.TextPrimary).Resolve(theme.Colors)));
     }
 
     /// <summary>

@@ -94,7 +94,7 @@ size depends on:
 | Size | Short name | Depends on |
 |---|---|---|
 | `SemanticSize.Pixels(n)` | `Size.Px(n)` | nothing: exactly *n* logical pixels |
-| `SemanticSize.Text()` | `Size.Text` (what `runtime.Text` and `runtime.Icon` set) | what the node holds: a text's measured lines, an icon's side |
+| `SemanticSize.Text()` | `Size.Text` (what `runtime.Text` sets) | what the node holds: a text's measured line |
 | `SemanticSize.ParentPct(f)` | `Size.Fill`, `Size.Pct(f)` | the parent: a share of the space inside its padding |
 | `SemanticSize.ChildrenSum()` | `Size.Fit` (what `Row` and `Column` start with) | the children: summed along the layout axis, the largest across it, plus padding |
 

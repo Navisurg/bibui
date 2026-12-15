@@ -2312,12 +2312,16 @@ Run("Launch(ThemeTokens): custom accent reaches an accent fill (no reflection)",
     Eq(((byte)0xE8, (byte)0x83, (byte)0x6B), (p.Red, p.Green, p.Blue), "an accent fill should use the custom theme accent");
 });
 
-Run("Icon: standalone leaf node sizes itself to Size and resolves Color", () =>
+Run("Icon: a box its size on a side, stroking its path in the colour it was given", () =>
 {
-    using var page = BibuiPage.Launch(
-        runtime => UiNode.PushIntoParent(runtime.Row(),
-            new Icon { Id = "glyph", Name = "search", Size = FontSize.Px(24f), Color = "#FF9345" }.Sized(Size.Px(24f), Size.Px(24f))),
-        TestBuild.Window(300, 200, 1f));
+    using var page = BibuiPage.Launch(runtime =>
+    {
+        // The icon is keyless; a box sized by it gives the test something to find.
+        using var row = runtime.Parent(runtime.Row());
+        var glyph = runtime.BoxFromId("glyph");
+        glyph.SizeX = glyph.SizeY = SemanticSize.ChildrenSum();
+        using (runtime.Parent(glyph)) runtime.Icon("search", 24f, "#FF9345");
+    }, TestBuild.Window(300, 200, 1f));
     var frame = page.GetBounds("glyph");
     IsTrue(Math.Abs(frame.Width - 24f) < 0.5f, $"expected width≈24, got {frame.Width}");
     IsTrue(Math.Abs(frame.Height - 24f) < 0.5f, $"expected height≈24, got {frame.Height}");
@@ -2325,13 +2329,16 @@ Run("Icon: standalone leaf node sizes itself to Size and resolves Color", () =>
     IsTrue(GlyphHas(shot, frame, 0xFF, 0x93, 0x45), "the glyph is stroked in its own colour");
 });
 
-Run("Icon: null Color falls back to the theme's TextPrimary", () =>
+Run("Icon: with no colour, the theme's TextPrimary", () =>
 {
     var theme = new ThemeTokens { Name = "t", Colors = new ColorTokens { TextPrimary = "#ABCDEF" } };
-    using var page = BibuiPage.Launch(
-        () => new Icon { Id = "glyph", Name = "play" }.Sized(Size.Px(24f), Size.Px(24f)),
-        theme,
-        TestBuild.Window(300, 200, 1f));
+    using var page = BibuiPage.Launch(runtime =>
+    {
+        using var row = runtime.Parent(runtime.Row());
+        var glyph = runtime.BoxFromId("glyph");
+        glyph.SizeX = glyph.SizeY = SemanticSize.ChildrenSum();
+        using (runtime.Parent(glyph)) runtime.Icon("play", 24f);
+    }, TestBuild.Window(300, 200, 1f), theme);
     using var shot = SkiaSharp.SKBitmap.Decode(page.Screenshot());
     IsTrue(GlyphHas(shot, page.GetBounds("glyph"), 0xAB, 0xCD, 0xEF), "the glyph is stroked in the theme's TextPrimary");
 });
@@ -2569,7 +2576,7 @@ Run("FontSize: a text's size is always said, and can be changed on the text that
 Run("FontSize: what is built in scope takes the innermost size begun, unless it says its own", () =>
 {
     var runtime = BibuiRuntime.Create();
-    Icon icon = null!;
+    Box icon = null!;
     runtime.SetBuild(() =>
     {
         Box root = runtime.Box();
@@ -4689,11 +4696,12 @@ Run("runtime.Text: keyless texts are reused frame to frame, cleared each time", 
         && seen[2].Size == ComponentSize.Md, "what one frame set does not reach the next");
 });
 
-Run("runtime.Icon and runtime.Spinner: linked, sized by their call, and reused", () =>
+Run("runtime.Icon and runtime.Spinner: boxes, linked, sized by their call, drawing themselves, and reused", () =>
 {
     var runtime = BibuiRuntime.Create();
-    var icons = new List<Icon>();
-    Spinner spinner = null!;
+    var icons = new List<Box>();
+    var draws = new List<DrawCallback?>();
+    Box spinner = null!;
     runtime.SetBuild(
         () =>
         {
@@ -4703,6 +4711,7 @@ Run("runtime.Icon and runtime.Spinner: linked, sized by their call, and reused",
                 var icon = runtime.Icon("plus", size: 20f);
                 icons.Add(icon);
                 spinner = runtime.Spinner();
+                draws.Add(spinner.Draw);
             }
             return row;
         },
@@ -4713,6 +4722,31 @@ Run("runtime.Icon and runtime.Spinner: linked, sized by their call, and reused",
     IsTrue(ReferenceEquals(icons[0], icons[1]), "and the same instance next frame");
     Eq(new System.Numerics.Vector2(24f, 24f), spinner.Extent, "the spinner is its default diameter");
     IsTrue(ReferenceEquals(spinner.Parent, icons[1].Parent), "both linked under the row");
+    IsTrue(icons[1].Draw is not null && spinner.Draw is not null, "each draws in its box's Draw");
+    IsTrue(ReferenceEquals(draws[0], draws[1]), "a plain spinner's is the same delegate each frame: none is made per frame");
+    IsTrue(icons[0].FirstChild is null && spinner.FirstChild is null, "and holds no node of its own");
+});
+
+Run("runtime.Spinner: a turning spinner's frame allocates no more than the same frame without it", () =>
+{
+    // The plain spinner's Draw is one delegate, made once, and its arc one kept
+    // path turned by a transform: nothing per frame (M1).
+    long FrameBytes(bool spinner)
+    {
+        var runtime = BibuiRuntime.Create();
+        runtime.SetBuild(() =>
+        {
+            var row = runtime.Row().Sized(Size.Px(300f), Size.Px(60f));
+            using (runtime.Parent(row)) if (spinner) runtime.Spinner();
+            return row;
+        }, TestBuild.Window(300, 60));
+        for (int i = 0; i < 200; i++) runtime.Step();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 100; i++) runtime.Step();
+        return GC.GetAllocatedBytesForCurrentThread() - before;
+    }
+    long without = FrameBytes(false), with = FrameBytes(true);
+    Eq(without, with, $"100 frames without a spinner allocated {without} bytes, with one {with}");
 });
 
 Run("Badge.Build: a pill as large as its label plus padding, linked under the parent", () =>

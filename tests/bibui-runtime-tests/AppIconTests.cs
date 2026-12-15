@@ -18,7 +18,7 @@ static class AppIconTests
         run("Icons.Register: runtime.Icon draws an app icon exactly as the built-in icon with the same path", () =>
         {
             Icons.Register("t-app-square", SquarePath);
-            Check(Icon.IsKnown("t-app-square") && Icon.IsKnown("T-App-Square"), "a registered name is known, in any case");
+            Check(Icons.IsKnown("t-app-square") && Icons.IsKnown("T-App-Square"), "a registered name is known, in any case");
             Check(Icons.Names.Contains("t-app-square") && Icons.Names.Contains("folder"), "Names lists the app's icons beside the built-in ones");
             Check(!Icons.IsBuiltIn("t-app-square") && Icons.IsBuiltIn("square"), "an app icon is not a built-in one");
 
@@ -57,7 +57,7 @@ static class AppIconTests
             Throws<FormatException>(() => Icons.Register("t-app-empty", "   "), "empty");
             Throws<FormatException>(() => Icons.Register("t-app-nothing", "M4 4"), "draws nothing");
             Throws<FormatException>(() => Icons.Register("t-app-infinite", "M4 4L1e99 4"), "finite");
-            Check(!Icon.IsKnown("t-app-bad-cmd") && !Icon.IsKnown("t-app-no-move"), "a refused icon is not known");
+            Check(!Icons.IsKnown("t-app-bad-cmd") && !Icons.IsKnown("t-app-no-move"), "a refused icon is not known");
         });
     }
 
