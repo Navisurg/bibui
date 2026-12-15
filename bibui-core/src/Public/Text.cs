@@ -231,42 +231,64 @@ public sealed class TextEditState
     /// </summary>
     public int UndoMaxRecords = 512;
 
-    // bibui's: the records, oldest first, linked with Dll, and how many there
-    // are. Null, null and 0: no history, which is also what an attached arena
-    // starts as.
-    public UndoRecord? UndoFirst;
-    public UndoRecord? UndoLast;
-    public int UndoCount;
+    // ── The history: two stacks of records ───────────────────────────────────
+    // bibui's, all of it. Each stack is a Dll of UndoRecords, oldest first and
+    // newest at the end (Last), and its count. The protocol:
+    //   - undo takes the newest record off the undo stack, applies it as a
+    //     TextOp, and pushes its inverse onto the redo stack;
+    //   - redo takes the newest record off the redo stack, applies it, and
+    //     pushes its inverse onto the undo stack;
+    //   - a new edit pushes its inverse onto the undo stack and empties the
+    //     redo stack.
+    // The undo stack is doubly linked so the UndoMaxRecords cap can drop its
+    // oldest record from the First end. Empty stacks (null, null, 0): no
+    // history, which is also what an attached arena starts as.
 
-    // bibui's: the newest record undo reaches; the records after it are what
-    // redo reaches. Null: nothing to undo, and redo starts at UndoFirst.
-    public UndoRecord? UndoAt;
+    public UndoRecord? UndoFirst;  // the oldest step undo reaches
+    public UndoRecord? UndoLast;   // the step the next undo applies
+    public int UndoCount;          // records on the undo stack: what UndoMaxRecords bounds
+
+    public UndoRecord? RedoFirst;  // the step undone first, so redone last
+    public UndoRecord? RedoLast;   // the step the next redo applies
+
+    // Records on the redo stack. Never more than the undo stack held, since
+    // only an undo pushes onto it; counted so ClearUndo can tell in constant
+    // time whether the stack fits on the capped free list.
+    public int RedoCount;
 
     /// <summary>An edit state at the start of the text with no undo memory: the same as <c>new TextEditState()</c>.</summary>
     public static TextEditState ZeroEditState() => new();
 
     /// <summary>
-    /// Empties <paramref name="edit"/>'s history and keeps its undo arena
-    /// attached, in constant time whatever the history held: the records go
-    /// onto <see cref="UndoRecord.Free"/> in one splice while it has room for
-    /// them all, and otherwise to the GC, and the arena is rewound to its
-    /// start. A field calls it when it has no focus; the app calls it when it
-    /// commits the text or changes it itself.
+    /// Empties <paramref name="edit"/>'s history, both stacks, and keeps its
+    /// undo arena attached, in constant time whatever the history held: each
+    /// stack goes onto <see cref="UndoRecord.Free"/> in one splice while it has
+    /// room for all of it, and otherwise to the GC, and the arena is rewound
+    /// to its start. A field calls it when it has no focus; the app calls it
+    /// when it commits the text or changes it itself.
     /// </summary>
     public static void ClearUndo(TextEditState edit)
     {
-        // NOTE(k): Next carries the history on to the free list as it is; the
-        // Prev links left on the free nodes are stale until Dll links them again.
-        if (edit.UndoLast is { } last && UndoRecord.FreeCount + edit.UndoCount <= UndoRecord.FreeMax)
+        // NOTE(k): Next carries a stack on to the free list as it is; the Prev
+        // links left on the free nodes are stale until Dll links them again.
+        if (edit.UndoLast is { } undoLast && UndoRecord.FreeCount + edit.UndoCount <= UndoRecord.FreeMax)
         {
-            last.Next = UndoRecord.Free;
+            undoLast.Next = UndoRecord.Free;
             UndoRecord.Free = edit.UndoFirst;
             UndoRecord.FreeCount += edit.UndoCount;
+        }
+        if (edit.RedoLast is { } redoLast && UndoRecord.FreeCount + edit.RedoCount <= UndoRecord.FreeMax)
+        {
+            redoLast.Next = UndoRecord.Free;
+            UndoRecord.Free = edit.RedoFirst;
+            UndoRecord.FreeCount += edit.RedoCount;
         }
         edit.UndoFirst = null;
         edit.UndoLast = null;
         edit.UndoCount = 0;
-        edit.UndoAt = null;
+        edit.RedoFirst = null;
+        edit.RedoLast = null;
+        edit.RedoCount = 0;
         edit.UndoArena.PopTo(0);
     }
 }
@@ -301,7 +323,7 @@ public sealed class UndoRecord : IDllClassNode<UndoRecord>
     [ThreadStatic] public static UndoRecord? Free;
     [ThreadStatic] public static int FreeCount;
 
-    // bibui's: on a history's list, oldest first, or on Free through Next.
+    // bibui's: on one of a history's two stacks, oldest first, or on Free through Next.
     public UndoRecord? Next { get; set; }
     public UndoRecord? Prev { get; set; }
 

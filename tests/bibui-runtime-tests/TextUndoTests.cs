@@ -80,14 +80,18 @@ static class TextUndoTests
                 var (runtime, text, left, focus) = Mount(field, edit);
                 Type(runtime, "abc");
                 // What a session's history will hold, set by hand: nothing records yet.
-                var record = new UndoRecord { Start = 0, Length = 3, Text = arena.PushSlice<char>(3) };
-                edit.UndoFirst = edit.UndoLast = edit.UndoAt = record;
+                var undo = new UndoRecord { Start = 0, Length = 3, Text = arena.PushSlice<char>(3) };
+                Dll.PushBack(ref edit.UndoFirst, ref edit.UndoLast, undo);
                 edit.UndoCount = 1;
+                var redo = new UndoRecord { Start = 0, Length = 0, Text = arena.PushSlice<char>(2) };
+                Dll.PushBack(ref edit.RedoFirst, ref edit.RedoLast, redo);
+                edit.RedoCount = 1;
 
                 focus.Value = false;
                 runtime.Step();
                 runtime.Step();
-                if (edit.UndoFirst != null || edit.UndoLast != null || edit.UndoAt != null || edit.UndoCount != 0)
+                if (edit.UndoFirst != null || edit.UndoLast != null || edit.UndoCount != 0
+                    || edit.RedoFirst != null || edit.RedoLast != null || edit.RedoCount != 0)
                     throw new Exception($"{field}: the history outlived the session");
                 if (arena.Pos != 0) throw new Exception($"{field}: the undo arena was not rewound ({arena.Pos} bytes)");
                 if (!edit.UndoArena.Is(arena)) throw new Exception($"{field}: clearing let go of the arena");

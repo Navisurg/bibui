@@ -19,8 +19,9 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
   yet, so a field that takes them always changes nothing. A history lasts one editing session: a field clears it
   when it does not have focus, and the app clears it with
   `TextEditState.ClearUndo(edit)`. Also `TextEditState.ZeroEditState()`,
-  `TextEditState.UndoMaxRecords` (512), and the undo record node,
-  `UndoRecord`, with its per-thread free list.
+  `TextEditState.UndoMaxRecords` (512), the history's two stacks of undo
+  record nodes (`UndoFirst`/`UndoLast`, `RedoFirst`/`RedoLast`), and the
+  record node, `UndoRecord`, with its per-thread free list.
 - **The pointer's shape** (#178): `Box.Cursor` (`CursorShape`), and a
   cursor scope, `runtime.BeginCursor(shape)`/`EndCursor()` or
   `using (runtime.Cursor(shape))`, from which a box takes its `Cursor` when
