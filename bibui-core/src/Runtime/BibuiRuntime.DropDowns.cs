@@ -10,6 +10,10 @@ public sealed partial class BibuiRuntime
     {
         public required Box Root;
         public ulong Build;
+        // Whether its caller linked the root into the tree itself, read when
+        // the build returns: then the tree orders it, and its rect covers
+        // nothing (IsUnderDropDown).
+        public bool InPlace;
         public DropDown? NextDrawn; // _drawnDropDowns
         public DropDown? NextBuilt; // _builtDropDowns
     }
@@ -79,21 +83,31 @@ public sealed partial class BibuiRuntime
     /// The root of the open dropdown named <paramref name="id"/> to build into
     /// this frame, or null when it is not open: a floating box, placed and
     /// sized by the caller. It is linked nowhere while the build runs, whatever
-    /// parent is pushed; when the build returns, the runtime links it as the
-    /// last child of the tree, so it is drawn over everything.
+    /// parent is pushed. Where it goes is the caller's to say:
     ///
-    /// <para>The rect it was drawn at last frame is its own over what is drawn
-    /// under it: a box not built in it or in a dropdown drawn over it gets no
-    /// pointer event and no hover there, whenever it asks. Its rows ask
-    /// as usual; the root asks after them, with <see cref="InteractionKinds.Press"/>,
-    /// so a press on its padding is the dropdown's.</para>
+    /// <list type="bullet">
+    /// <item><b>In place:</b> pushed into a node of the tree
+    /// (<see cref="UiNode.PushIntoParent"/>), typically its trigger, and placed
+    /// from that node's corner. It is then a box like any other: drawn and asked
+    /// in the tree's order, so it is over what is built after it there, and cut
+    /// by the clips it is built in. <see cref="Select"/>,
+    /// <see cref="Popover"/> and <see cref="Menu.BeginBelow"/> do this.</item>
+    /// <item><b>A root of its own:</b> pushed nowhere. When the build returns
+    /// the runtime links it as the tree's first child, so it is drawn over
+    /// everything, and placed in window coordinates. The rect it was drawn at
+    /// last frame is then its own over what is drawn under it: a box not built
+    /// in it or in a root drawn over it gets no pointer event and no hover
+    /// there, whenever it asks. <see cref="Dialog"/> does this, and a menu at
+    /// the pointer (<see cref="Menu.Begin"/>).</item>
+    /// </list>
     ///
-    /// <para>The caller positions it, absolutely: <c>.At(x, y)</c> in window
-    /// coordinates, typically from the trigger's rect as drawn last frame. So a
-    /// trigger that moves while the dropdown is open is followed a frame late,
-    /// and nothing keeps the dropdown inside the window.</para>
+    /// <para>Its rows ask as usual; the root asks after them, with
+    /// <see cref="InteractionKinds.Press"/>, so a press on its padding is the
+    /// dropdown's. A root placed from its trigger's rect as drawn last frame
+    /// follows a moving trigger a frame late, and nothing keeps a dropdown
+    /// inside the window.</para>
     /// </summary>
-    // TODO: place it by its anchor — after layout, move the root to the
+    // TODO: place a root by its anchor — after layout, move the root to the
     // anchor's freshly solved rect plus an offset, shift it back inside the
     // window, and lay its subtree out again. No lag, and contained.
     public Box? BeginDropDown(string id)
@@ -151,9 +165,10 @@ public sealed partial class BibuiRuntime
     /// call in a frame returns the same box, so two tooltips in a frame stack
     /// in it. It claims nothing, so it never takes the pointer. The caller
     /// places it — <see cref="DefaultToolTipOffset"/> by the mouse, or
-    /// <c>.At(x, y)</c>. Like a dropdown it is linked nowhere while the build
-    /// runs and last when the build returns, after the dropdowns, so it is
-    /// drawn over them too; with nothing built into it, it is not linked.
+    /// <c>.At(x, y)</c>. Like a dropdown root it is linked nowhere while the
+    /// build runs and first when the build returns, before the dropdown roots,
+    /// so it is drawn over them too; with nothing built into it, it is not
+    /// linked.
     /// </summary>
     public Box OpenToolTip()
     {
@@ -190,10 +205,11 @@ public sealed partial class BibuiRuntime
 
     // After the build. A press nobody took dismisses every open dropdown but
     // those opened since it came, and one neither begun nor opened this frame
-    // closes: its caller stopped building it. Then every dropdown built this
-    // frame goes last, in the order built, so it is drawn over everything
-    // built before it; then the tooltip, over them. The built dropdowns are
-    // the drawn ones from here on.
+    // closes: its caller stopped building it. Then every dropdown root built
+    // this frame goes first, each in front of the one built before it, so it
+    // is drawn over everything built before it; then the tooltip, in front of
+    // them. A dropdown its caller linked in place stays where it is. The
+    // built dropdowns are the drawn ones from here on.
     private void EndDropDowns(UiNode tree)
     {
         bool untaken = false;
@@ -211,19 +227,21 @@ public sealed partial class BibuiRuntime
 
         for (var d = _builtDropDowns.First; d is not null; d = d.NextBuilt)
         {
-            if (d.Root.Parent is null && d.Root != tree) UiNode.PushIntoParent(tree, d.Root);
+            d.InPlace = d.Root.Parent is not null || d.Root == tree;
+            if (!d.InPlace) UiNode.PushIntoParentFirst(tree, d.Root);
             d.NextDrawn = d.NextBuilt;
         }
         _drawnDropDowns = _builtDropDowns;
-        if (_toolTip.FirstChild is not null && _toolTip.Parent is null) UiNode.PushIntoParent(tree, _toolTip);
+        if (_toolTip.FirstChild is not null && _toolTip.Parent is null) UiNode.PushIntoParentFirst(tree, _toolTip);
     }
 
     /// <summary>
-    /// Whether <paramref name="pos"/> lies in a rect a dropdown drawn over
+    /// Whether <paramref name="pos"/> lies in a rect a dropdown root drawn over
     /// <paramref name="box"/> was drawn at last frame. A box is drawn with the
-    /// dropdown it is built in, or under them all; boxes ask while the build
+    /// root it is built in, or under them all; boxes ask while the build
     /// runs, when a dropdown's root has no parent, so the top of a box's tree
-    /// is the dropdown it is in.
+    /// is the root it is in. A dropdown in place is ordered by the tree, and
+    /// covers nothing here.
     /// </summary>
     private bool IsUnderDropDown(Box box, Vector2 pos)
     {
@@ -236,6 +254,7 @@ public sealed partial class BibuiRuntime
         for (var d = _drawnDropDowns.First; d is not null; d = d.NextDrawn)
         {
             var root = d.Root;
+            if (d.InPlace) continue;
             if (!covered && !(pos.X >= root.Rect.X && pos.Y >= root.Rect.Y
                 && pos.X < root.Rect.X + root.Extent.X && pos.Y < root.Rect.Y + root.Extent.Y)) continue;
             if (top is null)

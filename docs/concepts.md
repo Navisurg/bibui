@@ -80,8 +80,9 @@ Two timing rules follow from the three passes:
 
 - **Asks test last frame's rectangles.** Layout runs after the build, so while
   the build runs, a box only knows where it was drawn last frame. A box's first
-  frame is therefore not interactive. A dropdown placed under its trigger
-  follows the trigger one frame late.
+  frame is therefore not interactive. A dropdown root placed under its
+  trigger's rectangle follows the trigger one frame late; a dropdown floating
+  in place, in the trigger, moves with it.
 - **Eased values step at the end of the frame.** `HotT`, `ActiveT` and
   `runtime.Animate` read the value the previous frame settled on, so a build
   that runs twice for the same input gets the same answer both times.
@@ -427,13 +428,18 @@ box that claims `None` takes nothing and blocks nothing.
 
 An ask tests the pointer against the rectangle the box was drawn at last
 frame, and **asking consumes**. The first box to ask about a point gets the
-event, and boxes that ask after it get nothing there. Nothing else decides
-which box is on top: not tree depth, not paint order. Two rules follow:
+event, and boxes that ask after it get nothing there. **Paint order follows
+it**: the painter draws a parent before its children, and siblings last to
+first, so of two siblings the one built first is drawn on top, where it took
+the pointer. Nothing is recorded to keep the two orders together; building in
+the right order is all it takes. Two rules follow:
 
 - **A container that claims an area asks after the controls inside it.**
-  Otherwise the container takes their presses. Being their parent does not
-  give way to them by itself.
-- **An overlay asks before the content beneath it**, for the same reason.
+  Otherwise the container takes their presses. Being their parent draws it
+  under them, but does not give way to them by itself.
+- **What lies on top is built first**: an overlay, a floating card, a close
+  mark in a panel's corner is built before the siblings it covers, so it asks
+  before them and is drawn over them.
 
 This works because *acquiring*, *asking* and *describing* are three separate
 steps, and only asking has an order that matters:
@@ -496,16 +502,28 @@ the pointer keeps its shape.
 A dropdown is open from `runtime.OpenDropDown(id, anchor)` until
 `runtime.CloseDropDown(id)` or a press dismisses it. The anchor is the node it
 belongs to, its trigger usually. While it is open, `runtime.BeginDropDown(id)`
-returns a floating root to build it into, and null when it is not. You build
-it inline, wherever its trigger is. When the build returns, the runtime links
-it as the last child of the tree, so it is painted over everything. You place
-it yourself, usually under the trigger's rectangle from last frame.
+returns a floating box to build it into, and null when it is not. You build
+it inline, wherever its trigger is, and say where it goes:
 
-While a dropdown is open, **the rectangle it was drawn at last frame belongs to
-it**. A box that is not inside the dropdown gets no pointer event and no hover
-there, whenever it asks. That is why a dropdown wins even over content built
-before it. Its rows ask as usual. The root should ask after them, to take what
-they left, so that a press on its padding stops there:
+- **In place**, floating in a node of the tree: push it into its trigger
+  (`UiNode.PushIntoParent(trigger, list)`) and place it from the trigger's
+  corner. It is then an ordinary box: drawn and asked in the tree's order, so
+  begin it right after its trigger, before the content it covers is built, and
+  it is drawn over that content and takes the pointer there. It is cut by the
+  clips its trigger is built in. `Select`, `Popover` and `Menu.BeginBelow` do
+  this.
+- **A root of its own**: push it nowhere. When the build returns, the runtime
+  links it as the first child of the tree, so it is painted over everything,
+  and you place it in window coordinates. `Dialog` does this, being over the
+  whole window, and so does a menu opened at the pointer (`Menu.Begin`).
+
+While a dropdown root is open, **the rectangle it was drawn at last frame
+belongs to it**. A box that is not inside it gets no pointer event and no hover
+there, whenever it asks. That is why a root wins even over content built
+before it. A dropdown in place needs none of this: the tree's order already
+puts it over what comes after it. In both, its rows ask as usual. The dropdown
+should ask after them, to take what they left, so that a press on its padding
+stops there:
 
 ```csharp
 SelectScope select = Select.Begin(runtime, "fruit", current);
@@ -518,12 +536,12 @@ select.End();
 ```
 
 `Select.Begin` and `End` do all of this: the trigger's click opens the list or
-closes it, and they begin the list under the trigger, make it the parent in
-scope for the rows, and ask for the root last.
+closes it, and they begin the list in the trigger, make it the parent in scope
+for the rows, and ask for the list last.
 
-Whether a box is inside the dropdown is decided **when it asks**, by walking
-its parents. So a control in a dropdown (or a `Dialog` or a `Menu`, which are
-dropdowns) must already be linked under it at the moment it asks. Both forms
+Whether a box is inside a dropdown root is decided **when it asks**, by walking
+its parents. So a control in a dropdown root (a `Dialog`, say, or a context
+`Menu`) must already be linked under it at the moment it asks. Both forms
 work there:
 
 - **Built in place** is always right: build under the dropdown, or under a box
@@ -537,8 +555,8 @@ dropdown, for example acquiring a box with `BoxFromId` while a parent outside
 the dropdown is in scope, then calling `InteractionsFor` before it is pushed
 in: at that moment the box is outside the dropdown, and inside the dropdown's
 rectangle it gets nothing. Push it in first, or acquire it under the dropdown.
-`runtime.OpenToolTip()` is linked last too, after the dropdowns, but it claims
-nothing and covers nothing: the pointer goes through a tooltip.
+`runtime.OpenToolTip()` is a root too, linked first, before the dropdown roots,
+but it claims nothing and covers nothing: the pointer goes through a tooltip.
 
 A press dismisses an open dropdown in two ways, both in the runtime:
 
@@ -818,9 +836,11 @@ weight for every text built between them.
 
 ## Painting
 
-The painter draws the laid-out tree in order, depth first, so a child is drawn
-over its parent and a later sibling over an earlier one. Dropdowns and the
-tooltip are linked last, so they are drawn last. For each box it draws the
+The painter draws the laid-out tree depth first, a parent before its children
+and siblings last to first, so a child is drawn over its parent and an earlier
+sibling over a later one: the order boxes ask in (see *Ask order is
+z-order*). Dropdown roots and the tooltip are linked first, so they are drawn
+last. For each box it draws the
 shadow, background, border and children, clipped where the box claims `Clip`.
 It resolves colour tokens against the current theme as it goes.
 

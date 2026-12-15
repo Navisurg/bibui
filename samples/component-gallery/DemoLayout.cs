@@ -267,6 +267,13 @@ internal static class DemoLayout
         stack.Style.BackgroundColor = "#18181B";
         stack.Style.CornerRadius = 8f;
         runtime.BeginParent(stack);
+        // Out of it, and first: two cards at offsets from the box's corner,
+        // over the rows, so built before them. The blue one takes the press.
+        Box cardA = runtime.BoxFromId("demo-stack-card-a", InteractionKinds.LeftPress);
+        clicked = runtime.InteractionsFor(cardA).Clicked;
+        Card(runtime, cardA, "Floating card A", "#2563EB", "#3B82F6").Sized(Size.Px(180f), Size.Px(70f)).At(20f, 20f);
+        Card(runtime, runtime.Box(), "Floating card B", "#7C3AED", null).Sized(Size.Px(200f), Size.Px(60f)).At(240f, 80f);
+
         // In the flow: four striped rows down the box.
         for (int i = 0; i < 4; i++)
         {
@@ -280,13 +287,6 @@ internal static class DemoLayout
             runtime.Text($"Row {i + 1}", ComponentSize.Sm, TextColor.Disabled);
             runtime.EndParent(row);
         }
-
-        // Out of it: two cards at offsets from the box's corner, over
-        // the rows. The blue one takes the press.
-        Box cardA = runtime.BoxFromId("demo-stack-card-a", InteractionKinds.LeftPress);
-        clicked = runtime.InteractionsFor(cardA).Clicked;
-        Card(runtime, cardA, "Floating card A", "#2563EB", "#3B82F6").Sized(Size.Px(180f), Size.Px(70f)).At(20f, 20f);
-        Card(runtime, runtime.Box(), "Floating card B", "#7C3AED", null).Sized(Size.Px(200f), Size.Px(60f)).At(240f, 80f);
         runtime.EndParent(stack);
 
         runtime.Gap(16f);

@@ -62,6 +62,21 @@ public abstract class UiNode
     }
 
     /// <summary>
+    /// Links <paramref name="child"/>, which has no parent, as
+    /// <paramref name="parent"/>'s first child: drawn after its siblings, over
+    /// them. For the runtime's overlay roots, linked when the build returns.
+    /// </summary>
+    internal static void PushIntoParentFirst(UiNode parent, UiNode child)
+    {
+        child.Parent = parent;
+        child.Prev = null;
+        child.Next = parent.FirstChild;
+        if (parent.FirstChild is not null) parent.FirstChild.Prev = child;
+        else parent.LastChild = child;
+        parent.FirstChild = child;
+    }
+
+    /// <summary>
     /// Takes <paramref name="node"/> out of its parent's children, mending the
     /// links around it. A link is mended only where it still points at
     /// <paramref name="node"/>: links left from an earlier frame (a parent or

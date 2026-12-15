@@ -1079,10 +1079,11 @@ public static class Markdown
 
             using (_runtime.Parent(box))
             {
-                using (_runtime.FontFace(family, weight))
-                    _runtime.Text(chars, look.Size, color, family);
+                // The lines first, so they are drawn over the text.
                 if (link) Overlay(padX, top + MathF.Round(textHeight * UnderlineAt), width, hovering ? StrongLine : LineWidth, color);
                 if (strike) Overlay(padX, top + MathF.Round(textHeight * StrikeAt), width, LineWidth, color);
+                using (_runtime.FontFace(family, weight))
+                    _runtime.Text(chars, look.Size, color, family);
             }
         }
 

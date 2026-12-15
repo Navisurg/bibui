@@ -12,7 +12,9 @@ namespace Bibui.Core.Runtime;
 /// rows of its own. The caller keeps what is chosen. The list is a dropdown
 /// of the runtime's, named <c>id + "-list"</c>, which the trigger opens and
 /// closes with a click; a press a box outside the select takes, or one nothing
-/// takes, closes it too. The caller closes it with
+/// takes, closes it too. It floats in place, under the trigger: drawn over
+/// what is built after the select and asked before it, and cut by the clips
+/// the select is built in. The caller closes it with
 /// <see cref="SelectScope.Close"/> when it applies a row's click.
 /// </summary>
 public static class Select
@@ -29,7 +31,7 @@ public static class Select
     /// <summary>
     /// Builds the trigger named <paramref name="id"/> showing
     /// <paramref name="text"/>, under the parent in scope, and — while its list
-    /// is open — begins the list under where the trigger was drawn last frame
+    /// is open — begins the list floating under the trigger, as a child of it,
     /// and pushes it, so what is built until <see cref="SelectScope.End"/> goes
     /// into it. A click on the trigger opens the list, or closes it.
     /// </summary>
@@ -67,11 +69,12 @@ public static class Select
 
         if (runtime.BeginDropDown(listId) is not { } list) return new SelectScope(runtime, trigger, listId, list: null);
 
-        // Under the trigger, where it was drawn last frame, and as wide: a
-        // container may have stretched it past the width it asked for.
+        // Under the trigger, as wide as it was drawn last frame: a container
+        // may have stretched it past the width it asked for.
+        UiNode.PushIntoParent(trigger, list);
         list.SizeX = SemanticSize.Pixels(trigger.Extent.X > 0f ? trigger.Extent.X : width);
         list.SizeY = SemanticSize.ChildrenSum();
-        list.At(trigger.Rect.X, trigger.Rect.Y + trigger.Extent.Y + Gap);
+        list.At(0f, trigger.Extent.Y + Gap);
         list.Style.Padding = EdgeInsets.All(ListPad);
         list.Style.CornerRadius = Radius;
         list.Style.BorderWidth = theme.Borders.Width;

@@ -10,9 +10,11 @@ namespace Bibui.Core.Runtime;
 /// builds one, a button or anything else it can ask about, which opens it with
 /// <c>runtime.OpenDropDown(id, trigger)</c>.
 ///
-/// <para>It is a dropdown of the runtime's, so it is drawn over everything and
-/// the rect it was drawn at last frame is its own: nothing beneath it gets a
-/// press there. It is open until <see cref="BibuiRuntime.CloseDropDown"/> or a
+/// <para>It is a dropdown of the runtime's, floating in place under its anchor,
+/// as a child of it: drawn over what is built after the anchor, and cut by the
+/// clips the anchor is built in. It asks where it is begun, so it is begun
+/// before what it covers is built, right after its anchor; then nothing
+/// beneath it gets a press there. It is open until <see cref="BibuiRuntime.CloseDropDown"/> or a
 /// press that dismisses it: one a box outside it and its trigger takes, or one
 /// nothing takes. A caller that keeps it open while the pointer is over it
 /// opens it every frame it is.</para>
@@ -26,7 +28,7 @@ public static class Popover
     /// <summary>
     /// Begins the popover named <paramref name="id"/>, when it is open,
     /// <paramref name="width"/> px wide, centred under <paramref name="anchor"/>
-    /// where it was drawn last frame, and pushes it, so what is built until
+    /// as a child of it, and pushes it, so what is built until
     /// <see cref="PopoverScope.End"/> goes into it. As tall as what is built.
     /// Null when it is not open.
     /// </summary>
@@ -37,9 +39,10 @@ public static class Popover
         ArgumentNullException.ThrowIfNull(anchor);
 
         if (runtime.BeginDropDown(id) is not { } panel) return null;
+        UiNode.PushIntoParent(anchor, panel);
         panel.SizeX = SemanticSize.Pixels(width);
         panel.SizeY = SemanticSize.ChildrenSum();
-        panel.At(anchor.Rect.X + (anchor.Extent.X - width) / 2f, anchor.Rect.Y + anchor.Extent.Y + Gap);
+        panel.At((anchor.Extent.X - width) / 2f, anchor.Extent.Y + Gap);
         var theme = runtime.Theme;
         Style style = panel.Style;
         style.Padding = EdgeInsets.All(Pad);

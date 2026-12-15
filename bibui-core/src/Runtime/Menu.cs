@@ -19,7 +19,9 @@ namespace Bibui.Core.Runtime;
 /// press a box outside it takes, or one nothing takes. A dropdown menu's
 /// trigger opens it with itself as the anchor, so the trigger's own press
 /// leaves it to the trigger; a context menu opens on the press that wants it
-/// there, and so moves rather than closes. The caller applies what the items
+/// there, and so moves rather than closes. A dropdown menu floats in place,
+/// under its trigger (<see cref="BeginBelow"/>); a context menu is a root of
+/// its own, over everything (<see cref="Begin"/>). The caller applies what the items
 /// report: an item clicked is typically its cue to act and close the menu.</para>
 /// </summary>
 public static class Menu
@@ -39,8 +41,8 @@ public static class Menu
     /// Begins the menu named <paramref name="id"/>, when it is open, at
     /// (<paramref name="x"/>, <paramref name="y"/>) in window coordinates,
     /// <paramref name="width"/> px wide and as tall as its rows, and pushes it,
-    /// so what is built until <see cref="MenuScope.End"/> goes into it. Null
-    /// when it is not open.
+    /// so what is built until <see cref="MenuScope.End"/> goes into it. A root
+    /// of its own, drawn over everything. Null when it is not open.
     /// </summary>
     public static MenuScope? Begin(BibuiRuntime runtime, string id, float x, float y, float width = 220f)
     {
@@ -64,16 +66,20 @@ public static class Menu
     }
 
     /// <summary>
-    /// Begins the menu named <paramref name="id"/>, when it is open, under
-    /// <paramref name="anchor"/>, where it was drawn last frame: left edges
+    /// Begins the menu named <paramref name="id"/>, when it is open, floating
+    /// in place under <paramref name="anchor"/>, as a child of it: left edges
     /// aligned, <paramref name="gap"/> px below it. What a dropdown menu does
     /// with its trigger, which opens it with
-    /// <c>runtime.OpenDropDown(id, trigger)</c>. Null when it is not open.
+    /// <c>runtime.OpenDropDown(id, trigger)</c>. Begun right after the anchor,
+    /// before what it covers is built, so it asks before that does, as it is
+    /// drawn over it. Null when it is not open.
     /// </summary>
     public static MenuScope? BeginBelow(BibuiRuntime runtime, string id, UiNode anchor, float width = 220f, float gap = 4f)
     {
         ArgumentNullException.ThrowIfNull(anchor);
-        return Begin(runtime, id, anchor.Rect.X, anchor.Rect.Y + anchor.Extent.Y + gap, width);
+        if (Begin(runtime, id, 0f, anchor.Extent.Y + gap, width) is not { } menu) return null;
+        UiNode.PushIntoParent(anchor, menu._list);
+        return menu;
     }
 
 
