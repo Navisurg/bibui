@@ -42,6 +42,7 @@ public sealed partial class BibuiRuntime
         FontResolution.SlotFacesFill(_slotFaces, _fonts, _theme.Typography);
         _slotTypography = _theme.Typography;
         _measure = MeasureLeaf;
+        EmptyToolTip(_toolTip);
     }
 
     /// <summary>
@@ -245,8 +246,11 @@ public sealed partial class BibuiRuntime
     /// <summary>
     /// Closes the frame <see cref="BeginBuild"/> opened: lays the tree out and
     /// records it into <see cref="DrawList"/>, then sweeps what nobody asked
-    /// for. Draws nothing: the loop owner draws the list with its renderer. A
-    /// frame still animating asks for the next (<see cref="RequestFrame"/>).
+    /// for and hands the pointer's shape to <see cref="OS"/>'s
+    /// <see cref="OSWindow.SetCursor"/>: the active box's <see cref="UiNode.Cursor"/>,
+    /// or else the hot box's, or else <see cref="CursorShape.Default"/>. Draws
+    /// nothing: the loop owner draws the list with its renderer. A frame still
+    /// animating asks for the next (<see cref="RequestFrame"/>).
     /// </summary>
     public void EndBuild()
     {

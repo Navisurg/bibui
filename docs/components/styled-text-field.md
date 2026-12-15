@@ -68,7 +68,8 @@ Every other parameter is `MultilineTextField`'s; see [TextField](text-field.md).
 
 The same as `MultilineTextField`'s: the view box claims `Clip`,
 `ViewScrollY | ClampY`, and `LeftPress` and `Keyboard` when `events` is not 0;
-it returns a `BibuiWidget` whose `Node` is the view. Up, Down, Page Up and
+it returns a `BibuiWidget` whose `Node` is the view, and the pointer is an
+I-beam over it. Up, Down, Page Up and
 Page Down move by the field's lines as its faces break them. Escape ends the
 edit; Enter is a line break.
 

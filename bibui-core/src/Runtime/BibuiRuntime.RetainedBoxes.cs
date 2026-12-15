@@ -1,5 +1,6 @@
 using System.Numerics;
 using Bibui.Core.Theming;
+using Bibui.Core.Runtime.Platform;
 
 namespace Bibui.Core.Runtime;
 
@@ -91,15 +92,20 @@ public sealed partial class BibuiRuntime
     /// The Style is cleared in place rather than replaced, so the retained box
     /// keeps one Style instance for its whole life.
     /// </summary>
-    private static void ResetForBuild(Box box)
+    private void ResetForBuild(Box box)
     {
         ResetNode(box);
         box.Draw = null;
     }
 
-    /// <summary>What every node a build describes again starts from: no style, no links, no size.</summary>
-    private static void ResetNode(UiNode node)
+    /// <summary>
+    /// What every node a build describes again starts from: no style, no links,
+    /// no size, and the pointer's shape in scope. Every way a node is made comes
+    /// through here.
+    /// </summary>
+    private void ResetNode(UiNode node)
     {
+        node.Cursor = CursorInScope();
         node.Style.Clear();
         node.Parent = null;
         node.Prev = null;
@@ -148,17 +154,18 @@ public sealed partial class BibuiRuntime
         // frame's parent.
         bool unbalanced = _parentStack.Count > 0 || _axisStack.Count > 0
             || _sizeXStack.Count > 0 || _sizeYStack.Count > 0 || _fontSizeStack.Count > 0 || _faceStack.Count > 0
-            || _centerStack.Count > 0;
+            || _cursorStack.Count > 0 || _centerStack.Count > 0;
         _parentStack.Clear();
         _axisStack.Clear();
         _sizeXStack.Clear();
         _sizeYStack.Clear();
         _fontSizeStack.Clear();
         _faceStack.Clear();
+        _cursorStack.Clear();
         _centerStack.Clear();
         if (unbalanced)
             throw new InvalidOperationException(
-                "A BeginParent, BeginAxis, BeginSizeX, BeginSizeY, BeginFontSize, BeginFontFace or BeginCenter had no End before the build returned (or its Push scope was not disposed).");
+                "A BeginParent, BeginAxis, BeginSizeX, BeginSizeY, BeginFontSize, BeginFontFace, BeginCursor or BeginCenter had no End before the build returned (or its Push scope was not disposed).");
 
         animating = StepHotAndActive();
         animating |= StepEased();
@@ -180,6 +187,17 @@ public sealed partial class BibuiRuntime
                 && (!_interactiveBoxes.TryGetValue(activeId, out var activeBox)
                     || activeBox.Claims == InteractionKinds.Disabled))
                 _activeId[b] = null;
+
+        // The pointer's shape: the active box's (left, then right, then
+        // middle), so a drag that leaves its box keeps the box's shape until
+        // the release; else the hot box's; else Default. After the sweep
+        // above, so a box no longer built does not hold it; before hot is
+        // cleared below. Handed over every build and never compared with the
+        // last: the platform skips repeats (rule P10). A null hook, no window
+        // or one that cannot, leaves the pointer as it is.
+        string? pointerId = _activeId[Left] ?? _activeId[Right] ?? _activeId[Middle] ?? _hotId;
+        CursorShape pointer = pointerId is not null && PeekBox(pointerId) is { } pointerBox ? pointerBox.Cursor : CursorShape.Default;
+        OS.SetCursor?.Invoke(pointer);
 
         // Cleared once a frame so the asks that come next decide it
         // afresh — but only while no button is held: a drag that wanders

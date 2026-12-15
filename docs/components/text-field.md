@@ -93,6 +93,11 @@ should also acquire its frame with `InteractionKinds.Disabled`, as the
   `events` is not 0.
 - It returns a `BibuiWidget` whose `Node` is the view. A press or drag places the
   caret and selects; a double press selects a word.
+- The pointer is an I-beam (`CursorShape.Text`) over a field whose `events` is
+  not 0: the field builds inside a `runtime.Cursor(CursorShape.Text)` scope, so
+  the view box's `Cursor` is `Text`. It stays one while a drag that began in the
+  field is held outside it. A field that only shows the text takes no press,
+  and leaves the pointer to what is under it.
 - Focus is the runtime's. A press on the field gives it focus from the next
   frame (`Interaction.Focused`, and `FocusGained` in the first of them). It keeps
   focus while it is built and no press lands elsewhere; a press on another field

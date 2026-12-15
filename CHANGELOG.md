@@ -8,6 +8,16 @@ All notable changes to bibui are recorded here. The format is based on
 
 ### Added
 
+- **The pointer's shape** (#178): `UiNode.Cursor` (`CursorShape`), and a
+  cursor scope, `runtime.BeginCursor(shape)`/`EndCursor()` or
+  `using (runtime.Cursor(shape))`, from which a node takes its `Cursor` when
+  it is made (`Default` with none begun; set afterwards, it overrides the
+  scope). At the end of every build the runtime calls `OS.SetCursor` with the
+  active box's shape, or else the hot box's, or else `Default`, so a drag
+  keeps its box's shape until the release. The text fields, styled and
+  Markdown editor fields included, show an I-beam (`CursorShape.Text`) when
+  they take events; buttons and everything else stay `Default`. See
+  [the pointer's shape](docs/concepts.md#the-pointers-shape).
 - **`Bibui.Stdlib`**, a package of its own: the arena (`Arena`, `ArenaSlice<T>`,
   and `Arena.BytesSince`, the bytes pushed since a position as one slice),
   the thread's scratch arena (`Scratch`), and the functions intrusive lists

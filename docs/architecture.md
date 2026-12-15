@@ -1084,8 +1084,10 @@ host that cannot do it gives, and the wrong shape a PR might reach for.
   last title it set, to compare.
 
 **The pointer's shape.**
-- *Shape:* a box asks for a shape; core calls `SetCursor` with the hot or
-  active box's shape.
+- *Shape:* a box asks for a shape (`UiNode.Cursor`, taken from the cursor
+  scope, `BeginCursor`/`EndCursor`, when it is made); at the end of every
+  build core calls `SetCursor` with the active box's shape, or else the hot
+  box's, or else `Default`.
 - *What crosses:* a `CursorShape`.
 - *Meaning:* core decides which box's shape wins, as it decides hot and active.
 - *A host that cannot:* `SetCursor` is null, and the pointer keeps its shape.

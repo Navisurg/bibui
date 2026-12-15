@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Numerics;
 using Bibui.Core;
 using Bibui.Core.TextEdit;
+using Bibui.Core.Runtime.Platform;
 using static Bibui.Core.Runtime.TextField;
 
 namespace Bibui.Core.Runtime;
@@ -154,6 +155,8 @@ public static class StyledTextFieldExtensions
         Span<TextStyleRange> ranges, Span<StyleRun> runs, Span<Font> faces, uint events, TextColor textColor,
         ReadOnlySpan<char> placeholder, TextWrap wrap)
     {
+        // An I-beam over a field that selects; one that only shows takes no press.
+        using var pointer = events != 0 ? runtime.Cursor(CursorShape.Text) : default;
         // The field's own view: as tall as the size pushed, scrolling, cut at its edge.
         var claims = InteractionKinds.ViewScrollY | InteractionKinds.ClampY | InteractionKinds.Clip
             | (events != 0 ? InteractionKinds.LeftPress | InteractionKinds.Keyboard : InteractionKinds.None);
