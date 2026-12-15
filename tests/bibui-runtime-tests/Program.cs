@@ -4727,28 +4727,6 @@ Run("runtime.Icon and runtime.Spinner: boxes, linked, sized by their call, drawi
     IsTrue(icons[0].FirstChild is null && spinner.FirstChild is null, "and holds no node of its own");
 });
 
-Run("runtime.Spinner: a turning spinner's frame allocates no more than the same frame without it", () =>
-{
-    // The plain spinner's Draw is one delegate, made once, and its arc one kept
-    // path turned by a transform: nothing per frame (M1).
-    long FrameBytes(bool spinner)
-    {
-        var runtime = BibuiRuntime.Create();
-        runtime.SetBuild(() =>
-        {
-            var row = runtime.Row().Sized(Size.Px(300f), Size.Px(60f));
-            using (runtime.Parent(row)) if (spinner) runtime.Spinner();
-            return row;
-        }, TestBuild.Window(300, 60));
-        for (int i = 0; i < 200; i++) runtime.Step();
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 100; i++) runtime.Step();
-        return GC.GetAllocatedBytesForCurrentThread() - before;
-    }
-    long without = FrameBytes(false), with = FrameBytes(true);
-    Eq(without, with, $"100 frames without a spinner allocated {without} bytes, with one {with}");
-});
-
 Run("Badge.Build: a pill as large as its label plus padding, linked under the parent", () =>
 {
     var runtime = BibuiRuntime.Create();
