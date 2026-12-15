@@ -1,6 +1,7 @@
 using Bibui.Core;
 using Bibui.Core.Runtime;
 using Bibui.Gl;
+using Bibui.Text;
 using Bibui.Text.FreeType;
 using Size = Bibui.Core.Size;
 
@@ -9,7 +10,7 @@ using Size = Bibui.Core.Size;
 /// is drawn in its own colours, at the text's size, where Skia draws it, and
 /// clear of the lines. Once from a bitmap face (the CBDT emoji subset, whose
 /// one strike is 109 px) and once from COLR layers (the Noto Znamenny subset);
-/// then, with no context, the page a GPU frame puts the emoji on.
+/// then, with no context, the page a GPU frame puts the emoji on, in one cell.
 /// </summary>
 static class ColourGlyphTests
 {
@@ -77,6 +78,9 @@ static class ColourGlyphTests
                 var pages = GpuFrame.All<GpuBatch>(f.Batches).ToArray().Where(b => b.Stream == 1).Select(b => b.Page);
                 Check(string.Join(",", pages) == "0,1,0", $"glyph batches by page: {string.Join(",", pages)}");
                 Check(GpuFrame.All<GpuCommand>(f.Commands).ToArray().Count(c => c.Kind == GpuCommandKind.UploadAtlas && c.Page == 1) == 1, "the emoji's cell uploaded to the colour page");
+                var face = rt.Fonts.ClusterFace;
+                var phases = Enumerable.Range(0, 4).Select(p => TextLayer.GlyphFromStrike(rt.Fonts, face.Strike(40f).Node!, (ushort)face.FreeType.GlyphIndex(0x1F44D), p, GlyphHinting.None));
+                Check(phases.Distinct().Count() == 1, "an emoji is one node, so one cell, at every quarter-pixel phase");
             }
             finally { GpuFrame.Release(f); }
         });

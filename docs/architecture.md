@@ -421,9 +421,12 @@ current.
   page per raster format, an R8 page of 2048² for coverage and an RGBA8 page
   of 1024² for colour glyphs (emoji), each cut by its own `ShelfPacker`, with
   an entry per node id checked against the node's generation on every glyph,
-  and a miss rasterised by `TextLayer.GlyphRasterInto`. A glyph instance
-  names the page it samples, and a batch samples one page. Full means evict,
-  never fail; a glyph larger than a cell is drawn from a texture of its own.
+  and a miss rasterised by `TextLayer.GlyphRasterInto` straight into the
+  frame's upload bytes. The pages live only on the GPU: there is no copy on
+  the CPU, so recovering from a lost context means rasterising again. New cells side by side
+  on a shelf are one upload. A glyph instance names the page it samples, and
+  a batch samples one page. Full means evict, never fail; a glyph larger
+  than a cell is drawn from a texture of its own.
 - **The text policy**, the same for every renderer that draws the text
   layer's rasters: x unhinted, at quarter-pixel phases, with linear advances,
   so what is measured is what is drawn; light (vertical-only) hinting below
@@ -1330,7 +1333,8 @@ raster when a renderer asks for it.
   of grapheme clusters (`ClusterShape` nodes, at most 1,024, the least
   recently used reused), found on hash chains by a hash of their chars and style.
 - Glyph nodes: a glyph as it is drawn (strike, glyph id, quarter-pixel phase,
-  edges, hinting), with its raster's box and a generation and no pixels. Each
+  edges, hinting), with its raster's box and a generation and no pixels. A
+  colour glyph sits on whole pixels: its node is at phase 0 for every phase. Each
   is a node (a `sealed` class, `GlyphNode`) found by its key on the engine's
   hash chains, freed after 600 frames unrecorded or with its strike onto a
   free list, and reused by the next glyph made. A draw list names one by a

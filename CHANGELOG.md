@@ -15,9 +15,11 @@ All notable changes to bibui are recorded here. The format is based on
   loaded empty) or a COLR glyph as grey coverage in the text colour. The text
   layer gives a colour glyph as `GlyphFormat.Color`: four bytes a pixel, RGBA,
   premultiplied, scaled from a bitmap strike's fixed size, on whole device
-  pixels, untouched by the text policy. The GL atlas keeps them on a page of
-  their own (RGBA8). A glyph that is not in colour draws as before. The
-  obsolete managed renderer draws no colour glyphs.
+  pixels, untouched by the text policy, one node (and one atlas cell) for
+  every quarter-pixel phase. The GL atlas keeps them on a page of their own
+  (RGBA8). A glyph that is not in colour draws as before. The obsolete
+  managed renderer draws no colour glyphs.
+
 - **The pointer's shape** (#178): `Box.Cursor` (`CursorShape`), and a
   cursor scope, `runtime.BeginCursor(shape)`/`EndCursor()` or
   `using (runtime.Cursor(shape))`, from which a box takes its `Cursor` when
@@ -96,6 +98,11 @@ All notable changes to bibui are recorded here. The format is based on
 
 ### Changed
 
+- **The GL atlas keeps no copy of its pages on the CPU** (#174): a new glyph
+  is rasterised straight into the frame's upload bytes, and new cells side by
+  side on a shelf are one upload. That saves 4 MiB for the coverage page and
+  4 MiB for the colour page. Recovering from a lost GL context (not handled
+  yet) will mean rasterising the glyphs again, not uploading a copy.
 - **An unbalanced scope throws only in a debug build** (#178): a `Begin` left
   open when the build returns, an `End` with nothing to end, and `EndBuild`
   with a `BeginParent` still open. A release build empties the stacks or

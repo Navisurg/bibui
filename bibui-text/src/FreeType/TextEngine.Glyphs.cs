@@ -38,6 +38,8 @@ public sealed partial class TextEngine
     internal int GlyphLive;                     // nodes on the chains
     internal GlyphNode? GlyphFirst, GlyphLast;  // the live nodes, least recently recorded first
     internal GlyphNode? GlyphFree;              // freed nodes, their generation counted up
+    internal GlyphNode? LoadedGlyph;            // the node GlyphSize loaded last, still in its font's glyph slot (LoadedSlot); null once anything loads again
+    internal IntPtr LoadedSlot;
 
     // A glyph node's key: its strike's number (unique among live strikes, and a
     // strike's nodes are freed with it), its glyph id, phase and hinting.
@@ -49,7 +51,7 @@ public sealed partial class TextEngine
     {
         // A ref kept past this finds no node, and a node kept past this is stale.
         foreach (GlyphNode n in Sll.Each(e.GlyphFirst)) n.Gen++;
-        (e.GlyphFirst, e.GlyphLast, e.GlyphFree) = (null, null, null);
+        (e.GlyphFirst, e.GlyphLast, e.GlyphFree, e.LoadedGlyph) = (null, null, null, null);
         Array.Clear(e.GlyphHeads);
         e.GlyphById = [];
         e.GlyphLive = 0;
@@ -109,6 +111,9 @@ public sealed partial class TextEngine
     private static GlyphRef GlyphFromChain(TextEngine e, StrikeNode strike, ushort glyph, int phase, GlyphHinting hinting,
         ref GlyphSlot slot)
     {
+        // A colour glyph sits on whole pixels: one node, at phase 0, stands
+        // for every phase (the slot of the phase asked for names it).
+        if (phase != 0 && strike.Font.HasColor && GlyphIsColor(strike, glyph)) phase = 0;
         ulong key = GlyphKey(strike, glyph, phase, hinting);
         GlyphNode? n = Hash.Find<GlyphNode>(e.GlyphHeads, key);
         if (n is null)
@@ -165,6 +170,7 @@ public sealed partial class TextEngine
     // list with its generation counted up (never to 0).
     private static void GlyphFreeNode(TextEngine e, GlyphNode n)
     {
+        if (e.LoadedGlyph == n) e.LoadedGlyph = null;
         Hash.Remove<GlyphNode>(e.GlyphHeads, n);
         e.GlyphLive--;
         Dll.Remove(ref e.GlyphFirst, ref e.GlyphLast, n);
@@ -240,6 +246,7 @@ public sealed partial class TextEngine
     {
         StrikeNode s = n.StrikeNode;
         StrikeActivate(s);
+        s.Font.Engine.LoadedGlyph = null;
         IntPtr face = s.Font.FtFace;
         var delta = new FT.Vector { X = n.Phase * 16 };
         FT.FT_Set_Transform(face, 0, &delta);
@@ -268,7 +275,7 @@ public sealed partial class TextEngine
         if (n.Sized) return 0;
         n.Sized = true;
         GlyphFormat format = GlyphFormat.Coverage;
-        IntPtr loaded = n.StrikeNode.Font.HasColor ? GlyphLoadColor(n) : 0;
+        IntPtr loaded = n.StrikeNode.Font.HasColor ? GlyphLoadColor(n.StrikeNode, n.Glyph) : 0;
         if (loaded != 0) format = GlyphFormat.Color;
         else loaded = GlyphLoad(n);
         if (loaded == 0) return 0;
@@ -284,7 +291,6 @@ public sealed partial class TextEngine
                 (width, rows) = (Math.Max(1, (int)MathF.Round(width * k)), Math.Max(1, (int)MathF.Round(rows * k)));
                 (left, top) = ((int)MathF.Round(left * k), (int)MathF.Round(top * k));
             }
-            left += n.Phase >> 1;   // the nearer whole pixel (Colour glyphs, below)
         }
         if (rows > 0 && width > 0 && rows <= ushort.MaxValue && width <= ushort.MaxValue
             && left is >= short.MinValue and <= short.MaxValue && top is >= short.MinValue and <= short.MaxValue)
@@ -292,6 +298,8 @@ public sealed partial class TextEngine
             n.Format = format;
             (n.Left, n.Top, n.Width, n.Height) = ((short)left, (short)top, (ushort)width, (ushort)rows);
         }
+        var e = n.StrikeNode.Font.Engine;
+        (e.LoadedGlyph, e.LoadedSlot) = (n, loaded);
         return loaded;
     }
 
@@ -307,7 +315,7 @@ public sealed partial class TextEngine
     {
         if (n.Format == GlyphFormat.Color)
         {
-            GlyphRasterColor(n, loaded != 0 ? loaded : GlyphLoadColor(n), into, stride);
+            GlyphRasterColor(n, loaded != 0 ? loaded : GlyphLoadColor(n.StrikeNode, n.Glyph), into, stride);
             return;
         }
         int rowBytes = n.Width;
@@ -359,8 +367,9 @@ public sealed partial class TextEngine
     // phase, and its colours are not corrected for the text's. A bitmap strike
     // was drawn at one of the face's fixed sizes, so its rasters are scaled by
     // the strike's BitmapScale. It sits on whole device pixels, as Skia puts
-    // it: its phase only picks the nearer one (its box one pixel further right
-    // at phases 2 and 3), so a bitmap is never resampled at a quarter pixel.
+    // it, so a bitmap is never resampled at a quarter pixel: its node is at
+    // phase 0 whatever phase it is asked at (GlyphFromChain), and a renderer
+    // rounds its pen to the nearer pixel.
     // A glyph the face has no colour for is coverage, loaded as any other.
 
     private const int ColorLoadFlags = FT.LOAD_COLOR | FT.LOAD_NO_HINTING | FT.LOAD_IGNORE_GLOBAL_ADVANCE_WIDTH;
@@ -368,17 +377,40 @@ public sealed partial class TextEngine
     // Loads the live node n's glyph in colour, rendered, into its font's glyph
     // slot, and returns the slot: premultiplied BGRA at the strike's size (a
     // bitmap strike's at its fixed size). 0 when the glyph has no colour.
-    private static IntPtr GlyphLoadColor(GlyphNode n)
+    private static IntPtr GlyphLoadColor(StrikeNode s, ushort glyph)
     {
-        StrikeNode s = n.StrikeNode;
         StrikeActivate(s);
+        s.Font.Engine.LoadedGlyph = null;
         IntPtr face = s.Font.FtFace;
-        if (FT.FT_Load_Glyph(face, n.Glyph, ColorLoadFlags) != 0) return 0;
+        if (FT.FT_Load_Glyph(face, glyph, ColorLoadFlags) != 0) return 0;
         IntPtr slot = FT.Read<IntPtr>(face, FT.Face_Glyph);
         if (FT.Read<int>(slot, FT.Slot_Format) == FT.GLYPH_FORMAT_OUTLINE && FT.FT_Render_Glyph(slot, FT.RENDER_MODE_NORMAL) != 0) return 0;
         IntPtr bitmap = slot + FT.Slot_Bitmap;
         return FT.Read<byte>(bitmap, FT.Bitmap_PixelMode) == FT.PIXEL_MODE_BGRA
             && FT.Read<int>(bitmap, FT.Bitmap_Pitch) >= 4 * (int)FT.Read<uint>(bitmap, FT.Bitmap_Width) ? slot : 0;
+    }
+
+    // Whether the font has the glyph in colour, loaded once a font for each
+    // glyph id (Font.ColorGlyphs) the first time it is asked at a phase other
+    // than 0. The same at every size: a face's colour tables are by glyph id.
+    private static bool GlyphIsColor(StrikeNode s, ushort glyph)
+    {
+        var known = s.Font.ColorGlyphs ??= new byte[s.Font.GlyphCount];
+        if (known[glyph] == 0) known[glyph] = GlyphLoadColor(s, glyph) != 0 ? (byte)1 : (byte)2;
+        return known[glyph] == 1;
+    }
+
+    /// <summary>
+    /// The glyph slot <paramref name="n"/>, sized already, is still loaded in,
+    /// or 0: what <see cref="GlyphSize"/> loaded last, while nothing of the
+    /// engine has loaded since. A caller that sizes a node and then asks for its
+    /// raster (the GL atlas, which needs the box to find a cell before it
+    /// rasterises into it) loads the glyph once.
+    /// </summary>
+    internal static IntPtr LoadedSlotOf(GlyphNode n)
+    {
+        var e = n.StrikeNode.Font.Engine;
+        return e.LoadedGlyph == n ? e.LoadedSlot : 0;
     }
 
     // Writes the colour node n's raster from slot, which GlyphLoadColor loaded

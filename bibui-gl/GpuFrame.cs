@@ -48,7 +48,7 @@ namespace Bibui.Gl;
 /// renderer's thread; <see cref="Release"/> frees it.</para>
 ///
 /// <para><b>Kept between frames:</b> the glyph atlas (<see cref="Atlas"/>:
-/// which cell holds which glyph node, and the pages' texels on the CPU), the
+/// which cell holds which glyph node; the pages' texels are the GPU's only), the
 /// path cache (<see cref="Paths"/>: fans and their cells, and where they are
 /// in the GPU's buffer and page) and the counts the tests and the benchmark
 /// read. Everything else of the build
@@ -92,7 +92,7 @@ internal sealed unsafe partial class GpuFrame
 
     // ── Kept between frames ──────────────────────────────────────────────────
 
-    /// <summary>The glyph atlas on the CPU: its cells, the pages' texels and an entry per glyph node.</summary>
+    /// <summary>The glyph atlas on the CPU: its pages' cells and an entry per glyph node. Its texels are the GPU's only.</summary>
     public readonly GpuAtlas Atlas = new();
 
     /// <summary>The path cache on the CPU: fans, their cells, the vertex buffer's blocks and the path page's cells.</summary>
@@ -119,13 +119,14 @@ internal sealed unsafe partial class GpuFrame
         Covers = Arena.Create(ListBytes);
         Targets = Arena.Create(ListBytes);
         _stack = Arena.Create(ListBytes);
+        _runs = Arena.Create(ListBytes);
     }
 
     /// <summary>Frees the frame's arenas and the atlas's memory: the renderer is done with it.</summary>
     public static void Release(GpuFrame f)
     {
-        foreach (var a in (ReadOnlySpan<Arena>)[f.Shapes, f.Glyphs, f.Batches, f.Commands, f.Table, f.Ramp, f.Bytes, f.Layers, f.Targets, f.Covers, f._stack]) a.Release();
-        (f.Shapes, f.Glyphs, f.Batches, f.Commands, f.Table, f.Ramp, f.Bytes, f.Layers, f.Targets, f.Covers, f._stack) = (default, default, default, default, default, default, default, default, default, default, default);
+        foreach (var a in (ReadOnlySpan<Arena>)[f.Shapes, f.Glyphs, f.Batches, f.Commands, f.Table, f.Ramp, f.Bytes, f.Layers, f.Targets, f.Covers, f._stack, f._runs]) a.Release();
+        (f.Shapes, f.Glyphs, f.Batches, f.Commands, f.Table, f.Ramp, f.Bytes, f.Layers, f.Targets, f.Covers, f._stack, f._runs) = (default, default, default, default, default, default, default, default, default, default, default, default);
         GpuAtlas.Dispose(f.Atlas);
         GpuPaths.Release(f.Paths);
     }
@@ -142,6 +143,7 @@ internal sealed unsafe partial class GpuFrame
     private TextureTable<GpuTexture> _textures = null!;
     private DrawState _state;
     private Arena _stack;                   // DrawState: the states pushes replaced
+    private Arena _runs;                    // GpuAtlasRun: the atlas's open runs of new cells, in the order their regions were pushed on Bytes
     private int _flushed;                   // batches before this are in a draw command
     private bool _clearPending;             // a clear asked for and not yet in a command, of the target drawn into now
     private Rgba _clearColor;
@@ -214,6 +216,8 @@ internal sealed unsafe partial class GpuFrame
         }
         while (CountOf<DrawState>(f._stack) > 0) f.Pop();
         f.Flush();
+        // A run whose glyphs were all outside the clip has no draw to flush it.
+        f.CloseRuns();
         f.IssueClear();
         f.LastFrameBatches = CountOf<GpuBatch>(f.Batches);
         GpuPaths.EndFrame(f.Paths);
@@ -222,7 +226,7 @@ internal sealed unsafe partial class GpuFrame
 
     private void BeginFrame(int width, int height)
     {
-        foreach (var a in (ReadOnlySpan<Arena>)[Shapes, Glyphs, Batches, Commands, Table, Ramp, Bytes, Layers, Targets, Covers, _stack]) a.PopTo(0);
+        foreach (var a in (ReadOnlySpan<Arena>)[Shapes, Glyphs, Batches, Commands, Table, Ramp, Bytes, Layers, Targets, Covers, _stack, _runs]) a.PopTo(0);
         (Width, Height) = (width, height);
         (_freeTarget, _givenBack) = (0, 0);
         _tableGen++;
@@ -487,31 +491,13 @@ internal sealed unsafe partial class GpuFrame
     }
 
     // Upload commands for what was written since the last ones: the atlas
-    // pages' new cells, the table run's new rows and the ramp run's new rows.
-    // For a draw, or a blur pass, that reads them. A page's dirty rects are
-    // copied out of it into Bytes, packed: the page may change before the
-    // submit runs (a full page takes cells again within the frame), and the
-    // frame's uploads then all read one buffer, which the submit gives the
-    // GPU at once.
+    // pages' new cells (their open runs closed), the table run's new rows and
+    // the ramp run's new rows. For a draw, or a blur pass, that reads them.
+    // The frame's uploads all read one buffer, Bytes, which the submit gives
+    // the GPU at once.
     private void Uploads()
     {
-        foreach (var page in (ReadOnlySpan<GpuAtlasPage>)[Atlas.Coverage, Atlas.Color])
-        {
-            var dirty = All<PixelRect>(page.Dirty);
-            if (dirty.IsEmpty) continue;
-            var texels = page.Mirror.Span(page.Mirror.BytesSince(0));
-            int bpp = page.BytesPerPixel, rowBytes = page.Side * bpp;
-            foreach (var r in dirty)
-            {
-                int w = (r.Right - r.Left) * bpp, h = r.Bottom - r.Top, offset = (int)Bytes.Pos;
-                var to = Bytes.Push<byte>(w * h);
-                for (int y = 0; y < h; y++) texels.Slice((r.Top + y) * rowBytes + r.Left * bpp, w).CopyTo(to.Slice(y * w, w));
-                ref var up = ref Command(GpuCommandKind.UploadAtlas);
-                (up.X, up.Y, up.W, up.H) = (r.Left, r.Top, r.Right - r.Left, h);
-                (up.Start, up.Stride, up.Page) = (offset, w, (byte)page.Index);
-            }
-            page.Dirty.PopTo(0);
-        }
+        CloseRuns();
         int rows = CountOf<Vector4>(Table) - _tableRun;
         if (rows > _tableUploaded)
         {
@@ -908,7 +894,8 @@ internal sealed unsafe partial class GpuFrame
     private const float SubpixelBias = 1f / 8f;
 
     // Each entry's glyph node drawn from its cell, at the entry's pen: its
-    // whole pixel (x + 1/8 floored; y rounded) plus the node's box. Per glyph
+    // whole pixel (x + 1/8 floored, or rounded for a colour glyph; y rounded)
+    // plus the node's box. Per glyph
     // on a hit: the node looked up and its generation compared, the atlas
     // entry's compared, the cell touched once a frame, and 16 bytes written.
     // An entry whose node has been freed since it was recorded is not drawn
@@ -955,7 +942,7 @@ internal sealed unsafe partial class GpuFrame
                     GlyphBatches(first, n, bx0, by0, bx1, by1, mixed);
                     (first, n) = (first + n, 0);
                     (bx0, by0, bx1, by1) = (int.MaxValue, int.MaxValue, int.MinValue, int.MinValue);
-                    Full(index, ref entry);
+                    Full(fonts, e.Glyph, ref entry);
                     epoch = _touchEpoch;
                 }
             }
@@ -967,6 +954,8 @@ internal sealed unsafe partial class GpuFrame
             }
             int x = float.ConvertToIntegerNative<int>(MathF.Floor(e.Position.X + SubpixelBias)) + entry.Box.Left;
             int y = float.ConvertToIntegerNative<int>(MathF.Floor(e.Position.Y + 0.5f)) - entry.Box.Top;
+            // A colour glyph's raster has no phase: it sits on the nearer whole pixel, as Skia puts it.
+            if (format == GlyphFormat.Color) x = float.ConvertToIntegerNative<int>(MathF.Floor(e.Position.X + 0.5f)) + entry.Box.Left;
             int w = entry.Box.Width, h = entry.Box.Height;
             if (x >= cx1 || y >= cy1 || x + w <= cx0 || y + h <= cy0) continue;
             if (entry.Cell is null)
@@ -1037,26 +1026,111 @@ internal sealed unsafe partial class GpuFrame
         }
     }
 
-    // A miss, out of the loop: the entry derived from the node and its raster
-    // put in a cell. False when every cell that could make room is drawn by a
-    // batch not yet in a draw command (Full then makes room).
+    // A miss, out of the loop: the entry derived from the node and, when it is
+    // kept, a cell found and the raster written into its page's run. False
+    // when every cell that could make room is drawn by a batch not yet in a
+    // draw command (Full then makes room).
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private bool Miss(Fonts fonts, GlyphRef glyph, ref GpuAtlasEntry entry) =>
-        !GpuAtlas.Derive(Atlas, fonts, glyph, ref entry) || GpuAtlas.CellFor(Atlas, glyph.Id, ref entry);
+    private bool Miss(Fonts fonts, GlyphRef glyph, ref GpuAtlasEntry entry)
+    {
+        if (!GpuAtlas.Derive(Atlas, fonts, glyph, ref entry)) return true;
+        if (!GpuAtlas.CellFor(Atlas, glyph.Id, ref entry)) return false;
+        IntoRun(fonts, glyph, entry);
+        return true;
+    }
 
     // Every cell of the miss's page that could make room is drawn by a batch
     // not yet in a draw command: what is written so far becomes one, after
-    // the uploads it names (their texels copied out of the pages, which the
-    // cells taken next will change), the packers may take any cell again, and
-    // the miss gets its cell.
+    // the uploads it names, the packers may take any cell again, and the miss
+    // gets its cell. A cell taken now may be one a draw before the flush
+    // samples: its upload is a command after that draw, from bytes of its
+    // own, and the uploads before the draw read bytes nothing writes again
+    // this frame (Bytes is only pushed onto), so each draw samples what was
+    // in its cells when it was recorded. The GL submit keeps command order.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void Full(int node, ref GpuAtlasEntry entry)
+    private void Full(Fonts fonts, GlyphRef glyph, ref GpuAtlasEntry entry)
     {
         Atlas.FullFlushes++;
         Flush();
         GpuAtlas.Advance(Atlas);
         _touchEpoch++;
-        GpuAtlas.CellFor(Atlas, node, ref entry);
+        GpuAtlas.CellFor(Atlas, glyph.Id, ref entry);
+        IntoRun(fonts, glyph, entry);
+    }
+
+    // ── Atlas uploads: runs of new cells ─────────────────────────────────────
+    //
+    // The pages keep no texels on the CPU: a new glyph is rasterised by the
+    // text layer straight into Bytes, where its upload reads it. Cells taken
+    // side by side on a shelf, as a cold frame's mostly are, share a run
+    // (GpuAtlasRun): a region of Bytes reserved with rows as wide as the page
+    // from the run's left, each raster written at its cell's column. A shelf
+    // can have a run open while others do, so glyphs of several sizes in one
+    // line still make about a rect a shelf (#166). An upload covers only new
+    // cells, never a cell between them that did not change.
+    //
+    // The runs close together, before the draw that samples them: each
+    // becomes one upload, its rows packed down to its width, the regions one
+    // after another, so the bytes the submit gives GL are the rasters' and
+    // little else. A region with other bytes pushed after it (a path's
+    // vertices) stays where it is: the runs after those bytes pack after them.
+
+    // The entry's raster, whose cell CellFor just found, into a run: the open
+    // one of its page that ends where the cell starts on its shelf, else a new one.
+    private void IntoRun(Fonts fonts, GlyphRef glyph, in GpuAtlasEntry entry)
+    {
+        var box = entry.Box;
+        var page = GpuAtlas.PageOf(Atlas, box.Format);
+        var cell = entry.Cell!;
+        int bpp = page.BytesPerPixel;
+        var runs = All<GpuAtlasRun>(_runs);
+        int k = runs.Length - 1;
+        while (k >= 0 && (runs[k].Page != page.Index || runs[k].Y != cell.Y || runs[k].Next != cell.X)) k--;
+        if (k < 0)
+        {
+            k = runs.Length;
+            int stride = (page.Side - cell.X) * bpp;
+            _runs.Push<GpuAtlasRun>(1)[0] = new GpuAtlasRun
+            {
+                Page = (byte)page.Index, X = cell.X, Y = cell.Y, Right = cell.X, Bottom = cell.Y,
+                Stride = stride, Rows = cell.Height, Start = (int)Bytes.Pos,
+            };
+            Bytes.Push<byte>(stride * cell.Height);
+            runs = All<GpuAtlasRun>(_runs);
+        }
+        ref var run = ref runs[k];
+        var into = All<byte>(Bytes).Slice(run.Start + (cell.X - run.X) * bpp, (box.Height - 1) * run.Stride + box.Width * bpp);
+        TextLayer.GlyphRasterInto(fonts, glyph, into, run.Stride);
+        run.Next = cell.X + cell.Width;
+        run.Right = Math.Max(run.Right, cell.X + box.Width);
+        run.Bottom = Math.Max(run.Bottom, cell.Y + box.Height);
+    }
+
+    // Every open run becomes its upload command, packed down in Bytes over
+    // the width its region reserved. What a rect takes in beyond the rasters
+    // (a cell's columns and rows past its glyph) is bytes no draw samples.
+    private void CloseRuns()
+    {
+        var runs = All<GpuAtlasRun>(_runs);
+        if (runs.IsEmpty) return;
+        var all = All<byte>(Bytes);
+        int to = runs[0].Start, reservedEnd = runs[0].Start;
+        foreach (ref readonly var run in runs)
+        {
+            if (run.Start != reservedEnd) to = run.Start;   // other bytes between: they stay, and this run packs after them
+            int bpp = run.Page == Atlas.Color.Index ? Atlas.Color.BytesPerPixel : Atlas.Coverage.BytesPerPixel;
+            int w = run.Right - run.X, h = run.Bottom - run.Y, rowBytes = w * bpp;
+            // Rows move only to lower bytes, in order, so none is overwritten before it is read.
+            for (int y = 0; y < h; y++)
+                all.Slice(run.Start + y * run.Stride, rowBytes).CopyTo(all.Slice(to + y * rowBytes, rowBytes));
+            ref var up = ref Command(GpuCommandKind.UploadAtlas);
+            (up.X, up.Y, up.W, up.H) = (run.X, run.Y, w, h);
+            (up.Start, up.Stride, up.Page) = (to, rowBytes, run.Page);
+            reservedEnd = run.Start + run.Stride * run.Rows;
+            to += rowBytes * h;
+        }
+        if ((int)Bytes.Pos == reservedEnd) Bytes.PopTo((nuint)to);
+        _runs.PopTo(0);
     }
 
     // The entry's cell drawn this frame (once a frame): the packer keeps it.
@@ -1227,6 +1301,21 @@ internal sealed unsafe partial class GpuFrame
 }
 
 /// <summary>
+/// A run of new atlas cells side by side on one shelf of a page, while it is
+/// open (GpuFrame.IntoRun): the region of the frame's Bytes their rasters are
+/// written into, and the rect they cover. Bulk data on the frame's arena,
+/// written and read in order (rule C4).
+/// </summary>
+internal struct GpuAtlasRun
+{
+    public byte Page;               // GpuAtlasPage.Index
+    public int X, Y;                // its top-left on the page, px
+    public int Next;                // where a cell must start to join it: the last cell's right edge, px
+    public int Right, Bottom;       // the right and bottom of the rasters in it, px: what its upload covers
+    public int Start, Stride, Rows; // its region: first byte in Bytes, bytes a row (to the page's right edge), and the shelf's cell height
+}
+
+/// <summary>
 /// One command of a <see cref="GpuFrame"/>, a kind and its fields (rule C3):
 /// what the submit does, in order. The zero command does nothing.
 /// </summary>
@@ -1254,7 +1343,7 @@ internal enum GpuCommandKind : byte
     Target,
     /// <summary>Fill the target, or a rect of it, with a colour.</summary>
     Clear,
-    /// <summary>A rect of one of the glyph atlas's pages, from its texels on the CPU.</summary>
+    /// <summary>A rect of one of the glyph atlas's pages: a run of new cells, rasterised into the frame's Bytes.</summary>
     UploadAtlas,
     /// <summary>A glyph too large for the atlas into the texture big glyphs of its format are drawn from.</summary>
     UploadBig,
