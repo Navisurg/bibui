@@ -8760,6 +8760,9 @@ ScrollListTests.Register(Run);
 Console.WriteLine();
 Console.WriteLine("The pointer's shape");
 CursorTests.Register(Run);
+Console.WriteLine();
+Console.WriteLine("Undo and redo in the text fields");
+TextUndoTests.Register(Run);
 
 // ── Key repeat ──────────────────────────────────────────────────────────────
 

@@ -186,6 +186,9 @@ public static class StyledTextFieldExtensions
             edit.Cursor += piece.Start; edit.Mark += piece.Start;
         }
 
+        // A history lasts one editing session: without focus it is cleared.
+        if (!focused) TextEditState.ClearUndo(edit);
+
         // A page as MultilineTextField counts one: the lines shown last frame less one.
         int pagedLines = 0;
         bool edited = focused && ApplyEdits(runtime, text, edit, events, font, ranges, runs, faces, room, wrap,
@@ -261,6 +264,7 @@ public static class StyledTextFieldExtensions
     {
         pagedLines = 0;
         bool edited = false;
+        kinds = EventsWithUndo(kinds, edit);
         Span<char> charBuf = stackalloc char[TextOp.MaxCharsPerCodePoint];
         foreach (var ev in runtime.UnconsumedEvents)
         {

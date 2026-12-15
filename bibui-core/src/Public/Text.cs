@@ -1,3 +1,4 @@
+using Bibui.Stdlib;
 
 namespace Bibui.Core.TextEdit;
 
@@ -27,6 +28,12 @@ public ref struct TextOp
     ///
     /// <para><paramref name="buf"/> holds a typed code point, encoded: at least
     /// <see cref="MaxCharsPerCodePoint"/> chars.</para>
+    ///
+    /// <para>An <see cref="BibUiEventKind.Undo"/> or
+    /// <see cref="BibUiEventKind.Redo"/> with nothing in
+    /// <paramref name="state"/>'s history to undo or redo changes nothing: no
+    /// range, no text, the caret and mark where they are. Nothing records
+    /// history yet, so that is every one.</para>
     /// </summary>
     public static TextOp FromStateAndEvent(Fonts fonts,
                                            in Font font,
@@ -37,6 +44,15 @@ public ref struct TextOp
     {
         TextOp op = new();
         op.NewMark = state.Mark;
+
+        // Undo and redo — what the history says, and with no history, nothing.
+        // Before everything else: Ctrl+Shift+Z carries the shift's KeepMark,
+        // which is not a move.
+        if (ev.Kind is BibUiEventKind.Undo or BibUiEventKind.Redo)
+        {
+            op.NewCursor = state.Cursor;
+            return op;
+        }
 
         // Submit — done with this line: a line break at the cursor, and no
         // selection after it. The selected text is kept: ending a line is not
@@ -169,7 +185,8 @@ public enum TextActionFlags : UInt32
 
 
 /// <summary>
-/// Where the caret and the other end of the selection are in a text.
+/// Where the caret and the other end of the selection are in a text, and the
+/// text's undo history when the app gives it memory for one.
 ///
 /// <para>Every offset in text editing — Cursor and Mark here, and
 /// TextOp's Range, NewCursor and NewMark — counts UTF-16 code units: chars,
@@ -178,9 +195,119 @@ public enum TextActionFlags : UInt32
 /// one cluster but three code points and five chars). A cursor always sits
 /// on a cluster boundary, as the text layer sets the text
 /// (TextLayer.ScanCluster).</para>
+///
+/// <para><see cref="ZeroEditState"/>, as <c>new TextEditState()</c>, has no undo
+/// memory: undo and redo do nothing, and a field leaves Ctrl+Z to the app. To
+/// give a field undo, the app attaches an arena of its own for the history's
+/// text (<c>edit.UndoArena = Arena.Create(capacity)</c>), and releases it when
+/// it is done with the edit state.</para>
+///
+/// <para>A history lasts one editing session: a field clears it when it does
+/// not have focus. The app clears it with <see cref="ClearUndo"/> when it
+/// commits or replaces the text itself, so no record's offsets outlive the
+/// text they were made in.</para>
 /// </summary>
 public sealed class TextEditState
 {
     public int Cursor = 0;  // In chars, on a cluster boundary
     public int Mark = 0;    // In chars, on a cluster boundary
+
+    // ── Undo memory ──────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// The arena the undo history's text goes on: the app's, and the history's
+    /// alone, since clearing rewinds it to its start. The app creates it,
+    /// keeps it as long as the edit state lives, and releases it; bibui never
+    /// allocates undo memory and never frees it. The zero arena means no undo,
+    /// and a field then leaves Undo and Redo to the app; an attached arena with
+    /// nothing on it means no history yet. Only text goes on it: the records
+    /// are nodes (<see cref="UndoRecord"/>) that refer to their text by slice.
+    /// </summary>
+    public Arena UndoArena;
+
+    /// <summary>
+    /// The most records a session's history keeps; past it, the oldest go, so
+    /// undo reaches back this many steps. The app's to set.
+    /// </summary>
+    public int UndoMaxRecords = 512;
+
+    // bibui's: the records, oldest first, linked with Dll, and how many there
+    // are. Null, null and 0: no history, which is also what an attached arena
+    // starts as.
+    public UndoRecord? UndoFirst;
+    public UndoRecord? UndoLast;
+    public int UndoCount;
+
+    // bibui's: the newest record undo reaches; the records after it are what
+    // redo reaches. Null: nothing to undo, and redo starts at UndoFirst.
+    public UndoRecord? UndoAt;
+
+    /// <summary>An edit state at the start of the text with no undo memory: the same as <c>new TextEditState()</c>.</summary>
+    public static TextEditState ZeroEditState() => new();
+
+    /// <summary>
+    /// Empties <paramref name="edit"/>'s history and keeps its undo arena
+    /// attached, in constant time whatever the history held: the records go
+    /// onto <see cref="UndoRecord.Free"/> in one splice while it has room for
+    /// them all, and otherwise to the GC, and the arena is rewound to its
+    /// start. A field calls it when it has no focus; the app calls it when it
+    /// commits the text or changes it itself.
+    /// </summary>
+    public static void ClearUndo(TextEditState edit)
+    {
+        // NOTE(k): Next carries the history on to the free list as it is; the
+        // Prev links left on the free nodes are stale until Dll links them again.
+        if (edit.UndoLast is { } last && UndoRecord.FreeCount + edit.UndoCount <= UndoRecord.FreeMax)
+        {
+            last.Next = UndoRecord.Free;
+            UndoRecord.Free = edit.UndoFirst;
+            UndoRecord.FreeCount += edit.UndoCount;
+        }
+        edit.UndoFirst = null;
+        edit.UndoLast = null;
+        edit.UndoCount = 0;
+        edit.UndoAt = null;
+        edit.UndoArena.PopTo(0);
+    }
+}
+
+/// <summary>
+/// One step of undo history, as a stored <see cref="TextOp"/>: replace
+/// <see cref="Length"/> chars from <see cref="Start"/> with <see cref="Text"/>,
+/// and put the caret and mark back at <see cref="Cursor"/> and
+/// <see cref="Mark"/>. One text per record, only what goes in: undoing typing
+/// stores none, undoing a deletion stores what was deleted.
+///
+/// <para>Records are made per edit, not per frame (typed characters merge into
+/// one), and reused through <see cref="Free"/>: one is taken where it is
+/// needed with <c>Sll.Pop(ref UndoRecord.Free)</c> (and <see cref="FreeCount"/>
+/// counted down), or else <c>new</c>. A record dropped or cleared goes back on
+/// the free list while it holds fewer than <see cref="FreeMax"/>, and otherwise
+/// is left to the GC.</para>
+/// </summary>
+public sealed class UndoRecord : IDllClassNode<UndoRecord>
+{
+    /// <summary>
+    /// The most nodes <see cref="Free"/> keeps: one session's worth at the
+    /// default <see cref="TextEditState.UndoMaxRecords"/>, so a cleared
+    /// history is reused whole by the next session, and a thread never holds
+    /// more idle nodes than one full history.
+    /// </summary>
+    public const int FreeMax = 512;
+
+    // NOTE(k): per thread, so tests running in parallel on runtimes of their
+    // own never share a node; a node freed on one thread is reused on that one.
+    // FreeCount is how many nodes are on Free, never more than FreeMax.
+    [ThreadStatic] public static UndoRecord? Free;
+    [ThreadStatic] public static int FreeCount;
+
+    // bibui's: on a history's list, oldest first, or on Free through Next.
+    public UndoRecord? Next { get; set; }
+    public UndoRecord? Prev { get; set; }
+
+    public int Start;              // In chars: where the range it replaces starts
+    public int Length;             // In chars: how much it replaces
+    public int Cursor;             // In chars: the caret to restore
+    public int Mark;               // In chars: the mark to restore
+    public ArenaSlice<char> Text;  // On the edit state's UndoArena: what it puts in; empty for none
 }

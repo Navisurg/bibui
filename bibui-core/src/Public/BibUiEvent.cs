@@ -32,6 +32,13 @@ public enum BibUiEventKind
     // can still take it. Flags carry Copy and KeepMark. Cut, which also
     // deletes, is an Edit.
     Copy,
+
+    // Undo and redo the last edit in a text, or whatever the app undoes when no
+    // field takes them. A field takes them only when its edit state has undo
+    // memory (TextEditState.UndoArena); otherwise they reach the app
+    // unconsumed. After Copy, so no kind before them changes number.
+    Undo,       // Ctrl+Z
+    Redo,       // Ctrl+Shift+Z, Ctrl+Y
 }
 
 /// <summary>
@@ -72,8 +79,10 @@ public sealed class BibUiEvent
     /// <see cref="BibUiEventKind.Press"/>, <see cref="BibUiEventKind.Navigate"/>
     /// (arrows, Home, End, Page Up and Page Down without Ctrl or Alt, Ctrl+A),
     /// <see cref="BibUiEventKind.Submit"/> (Enter),
-    /// <see cref="BibUiEventKind.Edit"/> (Backspace, Delete, Ctrl+X, Ctrl+V) or
-    /// <see cref="BibUiEventKind.Copy"/> (Ctrl+C). What an app's shortcut handler
+    /// <see cref="BibUiEventKind.Edit"/> (Backspace, Delete, Ctrl+X, Ctrl+V),
+    /// <see cref="BibUiEventKind.Copy"/> (Ctrl+C),
+    /// <see cref="BibUiEventKind.Undo"/> (Ctrl+Z) or
+    /// <see cref="BibUiEventKind.Redo"/> (Ctrl+Shift+Z, Ctrl+Y). What an app's shortcut handler
     /// filters on before it reads <see cref="Key"/>: filtering on Press alone never
     /// sees ↑, ↓ or Enter.
     ///
@@ -86,7 +95,8 @@ public sealed class BibUiEvent
     /// remember that the key focused the field, and eat the Text that follows it.</para>
     /// </summary>
     public bool IsKeyDown => Kind is BibUiEventKind.Press or BibUiEventKind.Navigate
-        or BibUiEventKind.Submit or BibUiEventKind.Edit or BibUiEventKind.Copy;
+        or BibUiEventKind.Submit or BibUiEventKind.Edit or BibUiEventKind.Copy
+        or BibUiEventKind.Undo or BibUiEventKind.Redo;
 
     /// <summary>
     /// What was held when this happened, stamped where the event was made.
@@ -342,6 +352,15 @@ public sealed class BibUiEvent
                 // with the text, so the translation stays I/O-free and a paste
                 // with no clipboard behind it pastes nothing.
                 ev.Paste(null);
+                break;
+            // Shift turns undo into redo, the binding beside Ctrl+Y. The
+            // shift's KeepMark stays on the event; TextOp reads no flag of a
+            // Redo.
+            case Key.Z when ev.Ctrl:
+                ev.Kind = ev.Shift ? BibUiEventKind.Redo : BibUiEventKind.Undo;
+                break;
+            case Key.Y when ev.Ctrl:
+                ev.Kind = BibUiEventKind.Redo;
                 break;
             default:
                 ev.Kind = BibUiEventKind.Press;

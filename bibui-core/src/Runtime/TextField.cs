@@ -39,6 +39,19 @@ public static class TextField
                                        | 1u << (int)BibUiEventKind.Edit;
     public const uint MultiLineEvents = SingleLineEvents | 1u << (int)BibUiEventKind.Submit;
 
+    // Undo and redo are the edit state's to grant, not the mask's: a field that
+    // edits takes them when its edit state has undo memory, and otherwise
+    // never, so Ctrl+Z reaches the app.
+    internal const uint UndoEvents = 1u << (int)BibUiEventKind.Undo | 1u << (int)BibUiEventKind.Redo;
+
+    internal static uint EventsWithUndo(uint kinds, TextEditState edit)
+    {
+        bool edits = (kinds & 1u << (int)BibUiEventKind.Edit) != 0;
+        kinds &= ~UndoEvents;
+        if (edits && edit.UndoArena.Capacity > 0) kinds |= UndoEvents;
+        return kinds;
+    }
+
 
 
 
@@ -226,6 +239,7 @@ public static class TextField
     {
         pagedLines = 0;
         bool edited = false;
+        kinds = EventsWithUndo(kinds, edit);
         Span<char> charBuf = stackalloc char[TextOp.MaxCharsPerCodePoint];
         foreach (var ev in runtime.UnconsumedEvents)
         {
@@ -313,7 +327,8 @@ public static class TextFieldExtensions
     /// <paramref name="events"/>: <see cref="SingleLineEvents"/> to edit,
     /// <see cref="SingleLineReadOnlyEvents"/> to select, none to only show it
     /// (it never takes focus). Enter, when it edits, reports
-    /// <see cref="Interaction.Submitted"/>.
+    /// <see cref="Interaction.Submitted"/>. Undo and redo it takes when it edits
+    /// and <paramref name="edit"/> has undo memory (<see cref="TextEditState.UndoArena"/>).
     /// </summary>
     public static BibuiWidget TextField(this BibuiRuntime runtime, string id, BibuiStr text,
         TextEditState edit, uint events = global::Bibui.Core.Runtime.TextField.SingleLineEvents,
@@ -345,6 +360,8 @@ public static class TextFieldExtensions
             HandlePointer(runtime, font, interaction, text.Str, edit, pointerX, focused);
         }
 
+        // A history lasts one editing session: without focus it is cleared.
+        if (!focused) TextEditState.ClearUndo(edit);
         bool edited = focused && ApplyEdits(runtime, text, edit, events, font, float.PositiveInfinity, TextWrap.Words, 0, out _);
         if (focused) EndingKeys(runtime, ref interaction, submits: (events & 1u << (int)BibUiEventKind.Text) != 0);
 
@@ -426,6 +443,9 @@ public static class TextFieldExtensions
             HandlePointer(runtime, font, interaction, lineText, edit, pointerX, focused);
             edit.Cursor += lineStart; edit.Mark += lineStart;
         }
+
+        // A history lasts one editing session: without focus it is cleared.
+        if (!focused) TextEditState.ClearUndo(edit);
 
         // A page is the lines the view showed last frame less one, kept from the
         // page before (PageRows). A field sized to its text shows all of it, so
