@@ -84,6 +84,10 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
 - `GlFunctions` gains `GL_ZERO` and `GL_ONE_MINUS_SRC_COLOR`.
 - **`EglContext`** in `Bibui.Platform.Wayland` (#164): an EGL display, config,
   OpenGL ES 3.0 context and window surface, also usable with no window.
+- **`keepLineBreaks`** on `runtime.Markdown`, `MarkdownEditor` and
+  `MarkdownDocument.Parse`: every line break in a paragraph breaks the line,
+  as in mail and chat, rather than only one after two spaces or a backslash.
+  Off by default, as CommonMark has it.
 
 ### Changed
 
