@@ -20,6 +20,7 @@ public static unsafe partial class FT
     public const int LOAD_IGNORE_GLOBAL_ADVANCE_WIDTH = 1 << 9;
     public const int LOAD_TARGET_NORMAL = 0;
     public const int LOAD_TARGET_LIGHT = 1 << 16;   // FT_LOAD_TARGET_(FT_RENDER_MODE_LIGHT)
+    internal const int LOAD_COLOR = 1 << 20;
 
     // FT_FaceRec.face_flags
     public const long FACE_FLAG_SCALABLE = 1 << 0;
@@ -30,6 +31,9 @@ public static unsafe partial class FT
 
     // FT_Glyph_Format: FT_IMAGE_TAG('o', 'u', 't', 'l')
     internal const int GLYPH_FORMAT_OUTLINE = 0x6F75746C;
+
+    // FT_Bitmap.pixel_mode: premultiplied B, G, R, A bytes, what a colour glyph renders to
+    internal const byte PIXEL_MODE_BGRA = 7;
 
     // Offsets for LP64 (x86-64, arm64) and ILP32 (wasm32, where FT_Long and
     // pointers are 4 bytes; checked with offsetof under Emscripten 3.1.56).
@@ -58,6 +62,7 @@ public static unsafe partial class FT
     public const int Bitmap_Width = 4;
     public const int Bitmap_Pitch = 8;
     public static readonly int Bitmap_Buffer = P64 ? 16 : 12;
+    internal static readonly int Bitmap_PixelMode = P64 ? 26 : 18;
 
     // FT_Bitmap_Size: one entry of FT_FaceRec.available_sizes
     public static readonly int BitmapSize_Size = P64 ? 32 : 16;

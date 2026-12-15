@@ -228,9 +228,11 @@ public static class TextLayer
 
     /// <summary>
     /// Writes <paramref name="glyph"/>'s raster into <paramref name="into"/>,
-    /// row by row, <paramref name="stride"/> bytes apart: Width × Height bytes of
-    /// coverage (<see cref="GlyphFormat.Coverage"/>), rendered as its node says
-    /// (its strike, glyph, phase and hinting) with the text policy's flags. A node not
+    /// row by row, <paramref name="stride"/> bytes apart: Width × Height pixels
+    /// of its box's format, a byte of coverage (<see cref="GlyphFormat.Coverage"/>),
+    /// rendered as its node says (its strike, glyph, phase and hinting) with the
+    /// text policy's flags, or four of premultiplied colour
+    /// (<see cref="GlyphFormat.Color"/>), which the policy does not touch. A node not
     /// sized yet is sized by the same load (<see cref="GlyphBoxOf"/> then has
     /// its box without loading). An empty glyph writes nothing. Returns false,
     /// and writes nothing, when the ref's

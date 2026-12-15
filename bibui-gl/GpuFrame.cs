@@ -48,7 +48,7 @@ namespace Bibui.Gl;
 /// renderer's thread; <see cref="Release"/> frees it.</para>
 ///
 /// <para><b>Kept between frames:</b> the glyph atlas (<see cref="Atlas"/>:
-/// which cell holds which glyph node, and the page's texels on the CPU), the
+/// which cell holds which glyph node, and the pages' texels on the CPU), the
 /// path cache (<see cref="Paths"/>: fans and their cells, and where they are
 /// in the GPU's buffer and page) and the counts the tests and the benchmark
 /// read. Everything else of the build
@@ -92,7 +92,7 @@ internal sealed unsafe partial class GpuFrame
 
     // ── Kept between frames ──────────────────────────────────────────────────
 
-    /// <summary>The glyph atlas on the CPU: its cells, the page's texels and an entry per glyph node.</summary>
+    /// <summary>The glyph atlas on the CPU: its cells, the pages' texels and an entry per glyph node.</summary>
     public readonly GpuAtlas Atlas = new();
 
     /// <summary>The path cache on the CPU: fans, their cells, the vertex buffer's blocks and the path page's cells.</summary>
@@ -149,7 +149,7 @@ internal sealed unsafe partial class GpuFrame
     private int _tableUploaded;             // its rows already in an upload command
     private uint _tableGen;                 // counted up when a table run starts (S6): a row of another gen is gone
     private int _rampRun, _rampUploaded;    // the current ramp run's first row in Ramp, and its rows already uploaded
-    private ulong _touchEpoch;              // counted up at each advance of the atlas's packer; kept between frames
+    private ulong _touchEpoch;              // counted up at each advance of the atlas's packers; kept between frames
     private int _freeTarget;                // the first target no layer holds now, by Targets index + 1; 0: none
     private int _givenBack;                 // targets given back so far this frame: GpuTarget.GivenBack and GpuLayer.Opened count it
 
@@ -232,7 +232,7 @@ internal sealed unsafe partial class GpuFrame
         _clearPending = false;
 
         if (_list.Fonts is { } fonts) GpuAtlas.BindTo(Atlas, fonts);
-        Atlas.Packer?.Advance();   // null: no page made yet
+        GpuAtlas.Advance(Atlas);
         _touchEpoch++;
         GpuPaths.BeginFrame(Paths);
         Target();
@@ -442,10 +442,10 @@ internal sealed unsafe partial class GpuFrame
         return ref Shapes.Push<ShapeInstance>(1)[0];
     }
 
-    // Glyph instances first .. first + count, just written, joined to the
-    // latest glyphs' batch since the last flush when nothing after it
-    // overlaps them, else a batch.
-    private void GlyphBatch(int first, int count, float x0, float y0, float x1, float y1)
+    // Glyph instances first .. first + count, just written, all sampling one
+    // atlas page, joined to the latest glyphs' batch since the last flush when
+    // it samples that page and nothing after it overlaps them, else a batch.
+    private void GlyphBatch(int first, int count, float x0, float y0, float x1, float y1, byte page)
     {
         if (count == 0) return;
         var batches = All<GpuBatch>(Batches);
@@ -454,7 +454,7 @@ internal sealed unsafe partial class GpuFrame
             ref var b = ref batches[i];
             if (b.Stream == 1)
             {
-                if (b.First + b.Count != first) break;
+                if (b.First + b.Count != first || b.Page != page) break;
                 b.Count += count;
                 Grow(ref b, x0, y0, x1, y1);
                 return;
@@ -462,7 +462,7 @@ internal sealed unsafe partial class GpuFrame
             if (b.X0 < x1 && x0 < b.X1 && b.Y0 < y1 && y0 < b.Y1) break;
         }
         ref var fresh = ref Batches.Push<GpuBatch>(1)[0];
-        fresh.Stream = 1;
+        (fresh.Stream, fresh.Page) = (1, page);
         (fresh.First, fresh.Count) = (first, count);
         (fresh.X0, fresh.Y0, fresh.X1, fresh.Y1) = (x0, y0, x1, y1);
     }
@@ -486,31 +486,31 @@ internal sealed unsafe partial class GpuFrame
         _flushed = batches;
     }
 
-    // Upload commands for what was written since the last ones: the atlas's
-    // new cells, the table run's new rows and the ramp run's new rows. For a
-    // draw, or a blur pass, that reads them. The atlas's dirty rects are
-    // copied out of the page into Bytes, packed: the page may change before
-    // the submit runs (a full atlas takes cells again within the frame), and
-    // the frame's uploads then all read one buffer, which the submit gives
-    // the GPU at once.
+    // Upload commands for what was written since the last ones: the atlas
+    // pages' new cells, the table run's new rows and the ramp run's new rows.
+    // For a draw, or a blur pass, that reads them. A page's dirty rects are
+    // copied out of it into Bytes, packed: the page may change before the
+    // submit runs (a full page takes cells again within the frame), and the
+    // frame's uploads then all read one buffer, which the submit gives the
+    // GPU at once.
     private void Uploads()
     {
-        var atlas = Atlas;
-        var dirty = All<PixelRect>(atlas.Dirty);
-        if (!dirty.IsEmpty)
+        foreach (var page in (ReadOnlySpan<GpuAtlasPage>)[Atlas.Coverage, Atlas.Color])
         {
-            var page = atlas.Mirror.Span(atlas.Mirror.BytesSince(0));
-            int side = atlas.Side;
+            var dirty = All<PixelRect>(page.Dirty);
+            if (dirty.IsEmpty) continue;
+            var texels = page.Mirror.Span(page.Mirror.BytesSince(0));
+            int bpp = page.BytesPerPixel, rowBytes = page.Side * bpp;
             foreach (var r in dirty)
             {
-                int w = r.Right - r.Left, h = r.Bottom - r.Top, offset = (int)Bytes.Pos;
+                int w = (r.Right - r.Left) * bpp, h = r.Bottom - r.Top, offset = (int)Bytes.Pos;
                 var to = Bytes.Push<byte>(w * h);
-                for (int y = 0; y < h; y++) page.Slice((r.Top + y) * side + r.Left, w).CopyTo(to.Slice(y * w, w));
+                for (int y = 0; y < h; y++) texels.Slice((r.Top + y) * rowBytes + r.Left * bpp, w).CopyTo(to.Slice(y * w, w));
                 ref var up = ref Command(GpuCommandKind.UploadAtlas);
-                (up.X, up.Y, up.W, up.H) = (r.Left, r.Top, w, h);
-                (up.Start, up.Stride) = (offset, w);
+                (up.X, up.Y, up.W, up.H) = (r.Left, r.Top, r.Right - r.Left, h);
+                (up.Start, up.Stride, up.Page) = (offset, w, (byte)page.Index);
             }
-            atlas.Dirty.PopTo(0);
+            page.Dirty.PopTo(0);
         }
         int rows = CountOf<Vector4>(Table) - _tableRun;
         if (rows > _tableUploaded)
@@ -913,7 +913,9 @@ internal sealed unsafe partial class GpuFrame
     // entry's compared, the cell touched once a frame, and 16 bytes written.
     // An entry whose node has been freed since it was recorded is not drawn
     // (counted as stale): it names a glyph that is gone. The pens are device
-    // px, so the transform is not applied; the clip is.
+    // px, so the transform is not applied; the clip is. A batch samples one
+    // page, so a run with colour glyphs among its text is batched by page
+    // (GlyphBatches).
     private void GlyphRun(in DrawOp op)
     {
         var entries = _list.GlyphEntries.Slice(op.Start, op.Count);
@@ -935,6 +937,7 @@ internal sealed unsafe partial class GpuFrame
         int written = 0;
         int bx0 = int.MaxValue, by0 = int.MaxValue, bx1 = int.MinValue, by1 = int.MinValue;
         ulong epoch = _touchEpoch;
+        bool mixed = false;     // a colour glyph is among the instances since first: they are batched by page
         for (int g = 0; g < entries.Length; g++)
         {
             ref readonly var e = ref entries[g];
@@ -949,14 +952,19 @@ internal sealed unsafe partial class GpuFrame
                 // packer may take any cell again.
                 if (!Miss(fonts, e.Glyph, ref entry))
                 {
-                    GlyphBatch(first, n, bx0, by0, bx1, by1);
+                    GlyphBatches(first, n, bx0, by0, bx1, by1, mixed);
                     (first, n) = (first + n, 0);
                     (bx0, by0, bx1, by1) = (int.MaxValue, int.MaxValue, int.MinValue, int.MinValue);
                     Full(index, ref entry);
                     epoch = _touchEpoch;
                 }
             }
-            if (entry.Box.Format == GlyphFormat.Empty) continue;
+            GlyphFormat format = entry.Box.Format;
+            if (format != GlyphFormat.Coverage)
+            {
+                if (format == GlyphFormat.Empty) continue;
+                mixed = true;
+            }
             int x = float.ConvertToIntegerNative<int>(MathF.Floor(e.Position.X + SubpixelBias)) + entry.Box.Left;
             int y = float.ConvertToIntegerNative<int>(MathF.Floor(e.Position.Y + 0.5f)) - entry.Box.Top;
             int w = entry.Box.Width, h = entry.Box.Height;
@@ -964,7 +972,7 @@ internal sealed unsafe partial class GpuFrame
             if (entry.Cell is null)
             {
                 // Larger than a cell: drawn from a texture of its own, each time.
-                GlyphBatch(first, n, bx0, by0, bx1, by1);
+                GlyphBatches(first, n, bx0, by0, bx1, by1, mixed);
                 (first, n) = (first + n, 0);
                 (bx0, by0, bx1, by1) = (int.MaxValue, int.MaxValue, int.MinValue, int.MinValue);
                 Big(fonts, e.Glyph, entry.Box, x, y, e.Color);
@@ -976,7 +984,7 @@ internal sealed unsafe partial class GpuFrame
                 if (TableFull(1))
                 {
                     // The run starts over: what is written so far is drawn first, with the rows it names.
-                    GlyphBatch(first, n, bx0, by0, bx1, by1);
+                    GlyphBatches(first, n, bx0, by0, bx1, by1, mixed);
                     (first, n) = (first + n, 0);
                     (bx0, by0, bx1, by1) = (int.MaxValue, int.MaxValue, int.MinValue, int.MinValue);
                     TableReset();
@@ -991,14 +999,42 @@ internal sealed unsafe partial class GpuFrame
                 X = (short)x, Y = (short)y, AtlasX = entry.X, AtlasY = entry.Y,
                 W = (byte)w, H = (byte)h, Color = color, Clip = clip,
             };
+            // The colour page, set apart: a page computed in the initialiser made every glyph's write slower.
+            if (format == GlyphFormat.Color) at[written - 1].Page = (byte)Atlas.Color.Index;
             n++;
             bx0 = Math.Min(bx0, x);
             by0 = Math.Min(by0, y);
             bx1 = Math.Max(bx1, x + w);
             by1 = Math.Max(by1, y + h);
         }
-        GlyphBatch(first, n, bx0, by0, bx1, by1);
+        GlyphBatches(first, n, bx0, by0, bx1, by1, mixed);
         Glyphs.PopTo((nuint)(first + n) * (nuint)sizeof(GlyphInstance));
+    }
+
+    // Glyph instances first .. first + count, just written, as batches: one,
+    // of the coverage page, or where colour glyphs are among them (mixed), a
+    // batch for each stretch of one page, since a batch samples one page.
+    // Kept out of GlyphRun's loop, which then carries no page of its own.
+    private void GlyphBatches(int first, int count, float x0, float y0, float x1, float y1, bool mixed)
+    {
+        if (!mixed)
+        {
+            GlyphBatch(first, count, x0, y0, x1, y1, 0);
+            return;
+        }
+        var all = All<GlyphInstance>(Glyphs);
+        for (int start = first, end = first + count; start < end;)
+        {
+            byte page = all[start].Page;
+            int bx0 = int.MaxValue, by0 = int.MaxValue, bx1 = int.MinValue, by1 = int.MinValue, i = start;
+            for (; i < end && all[i].Page == page; i++)
+            {
+                ref readonly var g = ref all[i];
+                (bx0, by0, bx1, by1) = (Math.Min(bx0, g.X), Math.Min(by0, g.Y), Math.Max(bx1, g.X + g.W), Math.Max(by1, g.Y + g.H));
+            }
+            GlyphBatch(start, i - start, bx0, by0, bx1, by1, page);
+            start = i;
+        }
     }
 
     // A miss, out of the loop: the entry derived from the node and its raster
@@ -1008,17 +1044,17 @@ internal sealed unsafe partial class GpuFrame
     private bool Miss(Fonts fonts, GlyphRef glyph, ref GpuAtlasEntry entry) =>
         !GpuAtlas.Derive(Atlas, fonts, glyph, ref entry) || GpuAtlas.CellFor(Atlas, glyph.Id, ref entry);
 
-    // Every cell that could make room is drawn by a batch not yet in a draw
-    // command: what is written so far becomes one, after the uploads it
-    // names (their texels copied out of the page, which the cells taken next
-    // will change), the packer may take any cell again, and the miss gets its
-    // cell.
+    // Every cell of the miss's page that could make room is drawn by a batch
+    // not yet in a draw command: what is written so far becomes one, after
+    // the uploads it names (their texels copied out of the pages, which the
+    // cells taken next will change), the packers may take any cell again, and
+    // the miss gets its cell.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void Full(int node, ref GpuAtlasEntry entry)
     {
         Atlas.FullFlushes++;
         Flush();
-        Atlas.Packer!.Advance();
+        GpuAtlas.Advance(Atlas);
         _touchEpoch++;
         GpuAtlas.CellFor(Atlas, node, ref entry);
     }
@@ -1027,7 +1063,7 @@ internal sealed unsafe partial class GpuFrame
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void Touch(ref GpuAtlasEntry entry)
     {
-        Atlas.Packer!.Touch(entry.Cell);
+        GpuAtlas.PageOf(Atlas, entry.Box.Format).Packer!.Touch(entry.Cell);
         entry.Touched = _touchEpoch;
     }
 
@@ -1036,28 +1072,32 @@ internal sealed unsafe partial class GpuFrame
         box.Format != GlyphFormat.Empty && box.Width <= ShelfPacker.MaxSide && box.Height <= ShelfPacker.MaxSide;
 
     // A glyph larger than any cell (#144, decided): rasterised into the
-    // frame's bytes and uploaded into a texture of the submit's, then drawn
-    // as a coverage cell. What came before is drawn first, and the cell is
-    // drawn at once, so the next such glyph may overwrite the texture.
+    // frame's bytes and uploaded into a texture of the submit's for its
+    // format, then drawn as a coverage cell, or a colour glyph as a
+    // premultiplied image at the text colour's alpha. What came before is
+    // drawn first, and the cell is drawn at once, so the next such glyph may
+    // overwrite the texture.
     private void Big(Fonts fonts, GlyphRef glyph, GlyphBox box, int x, int y, Rgba color)
     {
         Flush();
+        var page = GpuAtlas.PageOf(Atlas, box.Format);
+        int stride = box.Width * page.BytesPerPixel;
         using var scratch = Scratch.Begin();
-        var raster = scratch.Arena.Push<byte>(box.Width * box.Height);
-        if (!TextLayer.GlyphRasterInto(fonts, glyph, raster, box.Width)) return;
+        var raster = scratch.Arena.Push<byte>(stride * box.Height);
+        if (!TextLayer.GlyphRasterInto(fonts, glyph, raster, stride)) return;
         int offset = (int)Bytes.Pos;
-        raster.CopyTo(Bytes.Push<byte>(box.Width * box.Height));
+        raster.CopyTo(Bytes.Push<byte>(stride * box.Height));
         ref var up = ref Command(GpuCommandKind.UploadBig);
-        (up.W, up.H, up.Start, up.Stride) = (box.Width, box.Height, offset, box.Width);
+        (up.W, up.H, up.Start, up.Stride, up.Page) = (box.Width, box.Height, offset, stride, (byte)page.Index);
 
         ushort clip = ClipRow();
-        ref var batch = ref ShapeBatch(x, y, x + box.Width, y + box.Height, GpuTexture.RefBig | GpuTexture.NearestBit, 0, out int slot, out _);
+        ref var batch = ref ShapeBatch(x, y, x + box.Width, y + box.Height, GpuTexture.RefBig | (uint)page.Index | GpuTexture.NearestBit, 0, out int slot, out _);
         ref var s = ref NewShape(ref batch);
         (s.X0, s.Y0, s.X1, s.Y1) = (x, y, x + box.Width, y + box.Height);
         s.Color = Bytes4(color);
-        s.Kind = GlShaders.KindCell;
+        s.Kind = page == Atlas.Color ? (ushort)(GlShaders.KindImage | GlShaders.FlagNearest << 8) : (ushort)GlShaders.KindCell;
         s.Clip = clip;
-        s.Paint = (ushort)slot;
+        s.Paint = (ushort)(slot | (page == Atlas.Color ? GlShaders.FormatLayer << 8 : 0));
         (s.U0, s.V0, s.U1, s.V1) = (0, 0, (ushort)box.Width, (ushort)box.Height);
         Flush();
     }
@@ -1202,6 +1242,7 @@ internal struct GpuCommand
     public Rgba Color;              // Clear: straight, in sRGB values
     public int Start;               // UploadTable, UploadRamp: the run's first row; UploadAtlas, UploadBig, UploadPathVertices: the first byte in GpuFrame.Bytes
     public int Stride;              // UploadAtlas, UploadBig: bytes from one row to the next
+    public byte Page;               // UploadAtlas: the atlas page (GpuAtlasPage.Index); UploadBig: the big texture of that page's format
     public int First, Count;        // UploadTable: the run's rows (First 0); UploadRamp: rows of the run; Draw: batches; CoverPaths: covers; UploadPathVertices: at vertex First, Count vertices; GrowPathVertices: First kept, Count all; Blur: the table rows of its pairs of taps
     public Vector4 Pass;            // Blur: the direction (x, y); source texels per texel written (1, or 2 to halve); the centre tap's weight
 }
@@ -1213,9 +1254,9 @@ internal enum GpuCommandKind : byte
     Target,
     /// <summary>Fill the target, or a rect of it, with a colour.</summary>
     Clear,
-    /// <summary>A rect of the glyph atlas's page, from its texels on the CPU.</summary>
+    /// <summary>A rect of one of the glyph atlas's pages, from its texels on the CPU.</summary>
     UploadAtlas,
-    /// <summary>A glyph too large for the atlas into the texture big glyphs are drawn from.</summary>
+    /// <summary>A glyph too large for the atlas into the texture big glyphs of its format are drawn from.</summary>
     UploadBig,
     /// <summary>The frame table's rows for the draws that follow.</summary>
     UploadTable,
@@ -1268,6 +1309,7 @@ internal unsafe struct GpuBatch
     public const int MaxSlots = 8;
 
     public byte Stream;             // 0: shapes, 1: glyphs
+    public byte Page;               // glyphs: the atlas page its instances sample (GpuAtlasPage.Index)
     public int First, Count;        // instances of the stream
     public float X0, Y0, X1, Y1;    // device bounds of what its instances draw
     public int SlotCount;
@@ -1343,7 +1385,7 @@ internal sealed class GpuTexture
     /// <summary>A reference to a frame's layer: its index in the bits below.</summary>
     public const uint RefLayer = 1u << 29;
 
-    /// <summary>A reference to the texture glyphs too large for the atlas are drawn from.</summary>
+    /// <summary>A reference to a texture glyphs too large for the atlas are drawn from: the index of their format's page in the bits below.</summary>
     public const uint RefBig = 2u << 29;
 
     /// <summary>A reference to a texture of the path pass's: its index in the bits below (<see cref="RefPathPage"/>, <see cref="RefPathTransient"/>).</summary>

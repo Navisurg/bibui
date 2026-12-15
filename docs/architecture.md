@@ -417,16 +417,22 @@ current.
   (`GlyphNode`: strike, glyph id, quarter-pixel phase, hinting), with
   a generation and no pixels; the draw list carries one entry per glyph
   (node, generation, device position, colour), not runs. A renderer's atlas
-  cell is derived from the node: the GL renderer's atlas (`GpuAtlas`) is one
-  R8 page of 2048² cut by `ShelfPacker`, with an entry per node id checked
-  against the node's generation on every glyph, and a miss rasterised by
-  `TextLayer.GlyphRasterInto`. Full means evict, never fail; a glyph larger
-  than a cell is drawn from a texture of its own.
+  cell is derived from the node: the GL renderer's atlas (`GpuAtlas`) has a
+  page per raster format, an R8 page of 2048² for coverage and an RGBA8 page
+  of 1024² for colour glyphs (emoji), each cut by its own `ShelfPacker`, with
+  an entry per node id checked against the node's generation on every glyph,
+  and a miss rasterised by `TextLayer.GlyphRasterInto`. A glyph instance
+  names the page it samples, and a batch samples one page. Full means evict,
+  never fail; a glyph larger than a cell is drawn from a texture of its own.
 - **The text policy**, the same for every renderer that draws the text
   layer's rasters: x unhinted, at quarter-pixel phases, with linear advances,
   so what is measured is what is drawn; light (vertical-only) hinting below
   a device scale of 2 and none from 2; stems widened by ⅛ px at 14 device
-  px and below, tapering to none at 24 px; no embedded bitmaps.
+  px and below, tapering to none at 24 px; no embedded bitmaps. Colour
+  glyphs (`GlyphFormat.Color`: CBDT bitmaps scaled from their strike's size,
+  COLR layers) are not coverage and the policy does not touch them: they are
+  premultiplied RGBA on whole device pixels, drawn in their own colours at
+  the text colour's alpha.
 - **Colour: sRGB values, linear light for text only.** Every colour is
   sRGB values, straight alpha, premultiplied in the shader. The framebuffer
   stores sRGB values and everything blends in them, as browsers and Skia
@@ -1342,7 +1348,7 @@ raster when a renderer asks for it.
 ### Never
 
 - Draws text, or keeps pixels. `GlyphRasterInto` writes one glyph node's
-  coverage into memory the caller gives, a transformation of the node's data
+  raster (coverage, or a colour glyph's RGBA) into memory the caller gives, a transformation of the node's data
   as measuring is of chars; the atlases, and drawing, are the renderers'.
 - Knows about `UiNode`, themes or anything else in `bibui-core`.
 - Keeps state that needs invalidating.

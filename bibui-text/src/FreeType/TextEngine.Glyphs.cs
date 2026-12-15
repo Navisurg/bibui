@@ -210,7 +210,8 @@ public sealed partial class TextEngine
     // - Stems darkened: the outline is widened on x by ⅛ px at 14 device px
     //   and below, tapering to none at 24 px (DarkeningFromSize), the same for
     //   every colour, since renderers blend in linear light.
-    // - No embedded bitmaps.
+    // - No embedded bitmaps. Colour glyphs are not coverage, and the policy
+    //   does not apply to them (Colour glyphs, below).
 
     private const int LoadFlags = FT.LOAD_NO_BITMAP | FT.LOAD_IGNORE_GLOBAL_ADVANCE_WIDTH;
 
@@ -266,16 +267,29 @@ public sealed partial class TextEngine
     {
         if (n.Sized) return 0;
         n.Sized = true;
-        IntPtr loaded = GlyphLoad(n);
+        GlyphFormat format = GlyphFormat.Coverage;
+        IntPtr loaded = n.StrikeNode.Font.HasColor ? GlyphLoadColor(n) : 0;
+        if (loaded != 0) format = GlyphFormat.Color;
+        else loaded = GlyphLoad(n);
         if (loaded == 0) return 0;
         IntPtr bitmap = loaded + FT.Slot_Bitmap;
         int rows = (int)FT.Read<uint>(bitmap, FT.Bitmap_Rows);
         int width = (int)FT.Read<uint>(bitmap, FT.Bitmap_Width);
         int left = FT.Read<int>(loaded, FT.Slot_BitmapLeft), top = FT.Read<int>(loaded, FT.Slot_BitmapTop);
+        if (format == GlyphFormat.Color)
+        {
+            float k = n.StrikeNode.BitmapScale;
+            if (k != 1f && rows > 0 && width > 0)
+            {
+                (width, rows) = (Math.Max(1, (int)MathF.Round(width * k)), Math.Max(1, (int)MathF.Round(rows * k)));
+                (left, top) = ((int)MathF.Round(left * k), (int)MathF.Round(top * k));
+            }
+            left += n.Phase >> 1;   // the nearer whole pixel (Colour glyphs, below)
+        }
         if (rows > 0 && width > 0 && rows <= ushort.MaxValue && width <= ushort.MaxValue
             && left is >= short.MinValue and <= short.MaxValue && top is >= short.MinValue and <= short.MaxValue)
         {
-            n.Format = GlyphFormat.Coverage;
+            n.Format = format;
             (n.Left, n.Top, n.Width, n.Height) = ((short)left, (short)top, (ushort)width, (ushort)rows);
         }
         return loaded;
@@ -284,13 +298,18 @@ public sealed partial class TextEngine
     /// <summary>
     /// Writes the raster of the live, sized node <paramref name="n"/> into
     /// <paramref name="into"/>, its rows <paramref name="stride"/> bytes apart:
-    /// Width × Height bytes of coverage. The
+    /// Width × Height pixels of its format. The
     /// caller has checked that the rows fit. From <paramref name="loaded"/>, the
     /// slot <see cref="GlyphSize"/> just loaded it into, or loaded again when 0.
     /// A glyph FreeType cannot render is written as no coverage.
     /// </summary>
     internal static unsafe void GlyphRaster(GlyphNode n, IntPtr loaded, Span<byte> into, int stride)
     {
+        if (n.Format == GlyphFormat.Color)
+        {
+            GlyphRasterColor(n, loaded != 0 ? loaded : GlyphLoadColor(n), into, stride);
+            return;
+        }
         int rowBytes = n.Width;
         // A darkened outline was rendered by the load: its slot holds the bitmap already.
         IntPtr slot = loaded != 0 ? loaded : GlyphLoad(n);
@@ -330,4 +349,104 @@ public sealed partial class TextEngine
                 new ReadOnlySpan<byte>(buffer + (nint)from * pitch + (start - dx), end - start).CopyTo(row[start..end]);
         }
     }
+
+    // ── Colour glyphs ────────────────────────────────────────────────────────
+    //
+    // A face with colour glyphs (Font.HasColor) is asked for each glyph in
+    // colour first: a CBDT or sbix bitmap, or COLR layers that FreeType blends
+    // as it renders the outline. The text policy is for coverage, and none of
+    // it applies: a colour glyph is not hinted, not darkened, not moved by its
+    // phase, and its colours are not corrected for the text's. A bitmap strike
+    // was drawn at one of the face's fixed sizes, so its rasters are scaled by
+    // the strike's BitmapScale. It sits on whole device pixels, as Skia puts
+    // it: its phase only picks the nearer one (its box one pixel further right
+    // at phases 2 and 3), so a bitmap is never resampled at a quarter pixel.
+    // A glyph the face has no colour for is coverage, loaded as any other.
+
+    private const int ColorLoadFlags = FT.LOAD_COLOR | FT.LOAD_NO_HINTING | FT.LOAD_IGNORE_GLOBAL_ADVANCE_WIDTH;
+
+    // Loads the live node n's glyph in colour, rendered, into its font's glyph
+    // slot, and returns the slot: premultiplied BGRA at the strike's size (a
+    // bitmap strike's at its fixed size). 0 when the glyph has no colour.
+    private static IntPtr GlyphLoadColor(GlyphNode n)
+    {
+        StrikeNode s = n.StrikeNode;
+        StrikeActivate(s);
+        IntPtr face = s.Font.FtFace;
+        if (FT.FT_Load_Glyph(face, n.Glyph, ColorLoadFlags) != 0) return 0;
+        IntPtr slot = FT.Read<IntPtr>(face, FT.Face_Glyph);
+        if (FT.Read<int>(slot, FT.Slot_Format) == FT.GLYPH_FORMAT_OUTLINE && FT.FT_Render_Glyph(slot, FT.RENDER_MODE_NORMAL) != 0) return 0;
+        IntPtr bitmap = slot + FT.Slot_Bitmap;
+        return FT.Read<byte>(bitmap, FT.Bitmap_PixelMode) == FT.PIXEL_MODE_BGRA
+            && FT.Read<int>(bitmap, FT.Bitmap_Pitch) >= 4 * (int)FT.Read<uint>(bitmap, FT.Bitmap_Width) ? slot : 0;
+    }
+
+    // Writes the colour node n's raster from slot, which GlyphLoadColor loaded
+    // (0: nothing, written as clear), into its box, R, G, B, A: FreeType's
+    // B, G, R, A swapped, scaled from the bitmap's size to the box's by area
+    // averaging when it shrinks and bilinearly when it grows. Premultiplied
+    // stays premultiplied: no channel is written above its alpha.
+    private static unsafe void GlyphRasterColor(GlyphNode n, IntPtr slot, Span<byte> into, int stride)
+    {
+        int dw = n.Width, dh = n.Height;
+        IntPtr bitmap = slot + FT.Slot_Bitmap;
+        int sh = slot == 0 ? 0 : (int)FT.Read<uint>(bitmap, FT.Bitmap_Rows);
+        int sw = slot == 0 ? 0 : (int)FT.Read<uint>(bitmap, FT.Bitmap_Width);
+        if (sw == 0 || sh == 0)
+        {
+            for (int y = 0; y < dh; y++) into.Slice(y * stride, dw * 4).Clear();
+            return;
+        }
+        int pitch = FT.Read<int>(bitmap, FT.Bitmap_Pitch);
+        byte* src = (byte*)FT.Read<IntPtr>(bitmap, FT.Bitmap_Buffer);
+        float fx = sw / (float)dw, fy = sh / (float)dh;
+        bool shrinks = fx >= 1f && fy >= 1f;
+        float norm = shrinks ? 1f / (fx * fy) : 1f;
+        for (int y = 0; y < dh; y++)
+        {
+            var row = into.Slice(y * stride, dw * 4);
+            for (int x = 0; x < dw; x++)
+            {
+                float b = 0f, g = 0f, r = 0f, a = 0f;
+                if (shrinks)
+                {
+                    // Every source pixel under the box's pixel, by the share of it inside.
+                    float x0 = x * fx, x1 = x0 + fx, y0 = y * fy, y1 = y0 + fy;
+                    int sy1 = Math.Min(sh, (int)MathF.Ceiling(y1)), sx1 = Math.Min(sw, (int)MathF.Ceiling(x1));
+                    for (int sy = (int)y0; sy < sy1; sy++)
+                    {
+                        float wy = MathF.Min(y1, sy + 1) - MathF.Max(y0, sy);
+                        for (int sx = (int)x0; sx < sx1; sx++)
+                        {
+                            float w = (MathF.Min(x1, sx + 1) - MathF.Max(x0, sx)) * wy;
+                            Tap(src + (nint)sy * pitch + sx * 4, w, ref b, ref g, ref r, ref a);
+                        }
+                    }
+                }
+                else
+                {
+                    float sx = MathF.Max(0f, (x + 0.5f) * fx - 0.5f), sy = MathF.Max(0f, (y + 0.5f) * fy - 0.5f);
+                    int ax = Math.Min(sw - 1, (int)sx), ay = Math.Min(sh - 1, (int)sy);
+                    int bx = Math.Min(sw - 1, ax + 1), by = Math.Min(sh - 1, ay + 1);
+                    float tx = sx - ax, ty = sy - ay;
+                    byte* top = src + (nint)ay * pitch, bottom = src + (nint)by * pitch;
+                    Tap(top + ax * 4, (1 - tx) * (1 - ty), ref b, ref g, ref r, ref a);
+                    Tap(top + bx * 4, tx * (1 - ty), ref b, ref g, ref r, ref a);
+                    Tap(bottom + ax * 4, (1 - tx) * ty, ref b, ref g, ref r, ref a);
+                    Tap(bottom + bx * 4, tx * ty, ref b, ref g, ref r, ref a);
+                }
+                byte alpha = ByteOf(a * norm);
+                row[x * 4] = Math.Min(alpha, ByteOf(r * norm));
+                row[x * 4 + 1] = Math.Min(alpha, ByteOf(g * norm));
+                row[x * 4 + 2] = Math.Min(alpha, ByteOf(b * norm));
+                row[x * 4 + 3] = alpha;
+            }
+        }
+    }
+
+    // A BGRA source pixel, weighted, into the sums.
+    private static unsafe void Tap(byte* p, float w, ref float b, ref float g, ref float r, ref float a)
+        => (b, g, r, a) = (b + p[0] * w, g + p[1] * w, r + p[2] * w, a + p[3] * w);
+
+    private static byte ByteOf(float v) => (byte)Math.Clamp((int)MathF.Round(v), 0, 255);
 }
