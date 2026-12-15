@@ -490,15 +490,11 @@ internal readonly unsafe partial record struct XdgToplevel(nint Handle) : IWlPro
     {
         uint v = WaylandNative.wl_proxy_get_version(Handle);
         WlArgument* a = stackalloc WlArgument[1];
-        byte* titleUtf8 = WlUtf8.Alloc(title);
-        try
+        using var scratch = global::Bibui.Stdlib.Scratch.Begin();
+        fixed (byte* titleUtf8 = WlUtf8.Push(scratch.Arena, title))
         {
             a[0].S = (nint)titleUtf8;
             WaylandNative.wl_proxy_marshal_array_flags(Handle, 2, null, v, 0, a);
-        }
-        finally
-        {
-            WlUtf8.Free(titleUtf8);
         }
     }
 
@@ -508,15 +504,11 @@ internal readonly unsafe partial record struct XdgToplevel(nint Handle) : IWlPro
     {
         uint v = WaylandNative.wl_proxy_get_version(Handle);
         WlArgument* a = stackalloc WlArgument[1];
-        byte* appIdUtf8 = WlUtf8.Alloc(appId);
-        try
+        using var scratch = global::Bibui.Stdlib.Scratch.Begin();
+        fixed (byte* appIdUtf8 = WlUtf8.Push(scratch.Arena, appId))
         {
             a[0].S = (nint)appIdUtf8;
             WaylandNative.wl_proxy_marshal_array_flags(Handle, 3, null, v, 0, a);
-        }
-        finally
-        {
-            WlUtf8.Free(appIdUtf8);
         }
     }
 

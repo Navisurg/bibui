@@ -143,8 +143,8 @@ public sealed partial class BibuiRuntime
 
     // The one tooltip root. Cleared as each build begins, so a build starts
     // with an empty one and the frame it built stays as it was; linked only
-    // if something was built into it.
-    private readonly Box _toolTip = EmptyToolTip(new Box { Id = "bibui-tooltip" });
+    // if something was built into it. Emptied first in the constructor.
+    private readonly Box _toolTip = new() { Id = "bibui-tooltip" };
 
     /// <summary>
     /// The tooltip: one floating column, sized by what is built into it. Every
@@ -179,14 +179,13 @@ public sealed partial class BibuiRuntime
         _builtDropDowns = default;
     }
 
-    private static Box EmptyToolTip(Box box)
+    private void EmptyToolTip(Box box)
     {
         ResetForBuild(box);
         box.Claims = InteractionKinds.None;
         box.ChildLayoutAxis = LayoutAxis.Y;
         box.SizeX = box.SizeY = SemanticSize.ChildrenSum();
         box.FloatingX = box.FloatingY = true;
-        return box;
     }
 
     // After the build. A press nobody took dismisses every open dropdown but

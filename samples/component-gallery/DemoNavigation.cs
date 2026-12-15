@@ -57,7 +57,7 @@ internal static class DemoNavigation
     internal static void MidIcon(BibuiRuntime runtime, string name, float size, UiColor color)
     {
         runtime.BeginCenterAcross();
-        runtime.Icon(name, size).Color = color;
+        runtime.Icon(name, size, color);
         runtime.EndCenterAcross();
     }
 

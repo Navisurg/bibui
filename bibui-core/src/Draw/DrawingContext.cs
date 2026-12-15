@@ -1,3 +1,4 @@
+using System.Numerics;
 using Bibui.Core;
 using Bibui.Core.Draw;
 using Bibui.Core.Theming;
@@ -38,13 +39,48 @@ internal sealed class DrawingContext
         SurfaceHeight = height;
         PaintDepth = 0;
         (StateDepth, StateFloor) = (0, 0);
+        _matrices[0] = Matrix3x2.Identity;
     }
 
     // The clip/transform/opacity stack's depth, and the depth a pop may not go
     // below: the painter raises the floor around a callback, so the callback
     // cannot pop what the painter pushed, and pops what it left pushed itself.
+    // Written through StatePush and StatePop.
     internal int StateDepth;
     internal int StateFloor;
+
+    // The transform in force at each depth of the state stack, [0] the
+    // identity: what a glyph's pen is mapped through when it is recorded, in
+    // device px. Composed as the renderers compose the ops (TransformPushed),
+    // so a pen lands where the canvas's matrix puts it. Reused from frame to
+    // frame, grown, never shrunk.
+    private Matrix3x2[] _matrices = new Matrix3x2[16];
+
+    /// <summary>The transform in force: every transform pushed and not popped, the latest applied first.</summary>
+    internal ref readonly Matrix3x2 Transform() => ref _matrices[StateDepth];
+
+    /// <summary>One level more on the state stack, with <paramref name="transform"/> in force in it.</summary>
+    internal void StatePush(in Matrix3x2 transform)
+    {
+        if (StateDepth + 1 == _matrices.Length) Array.Resize(ref _matrices, _matrices.Length * 2);
+        _matrices[++StateDepth] = transform;
+    }
+
+    internal void StatePop() => StateDepth--;
+
+    /// <summary>
+    /// <paramref name="m"/> pushed on <paramref name="current"/>: applied before
+    /// it. A translation, and a uniform scale after it, as a translation then a
+    /// scale, and anything else as the whole matrix: the steps the renderers'
+    /// canvases take for a <see cref="DrawOpKind.PushTransform"/>, so the
+    /// product is the canvas's to the bit.
+    /// </summary>
+    internal static Matrix3x2 TransformPushed(in Matrix3x2 m, in Matrix3x2 current)
+    {
+        if (m.M12 != 0f || m.M21 != 0f || m.M11 != m.M22) return m * current;
+        var moved = Matrix3x2.CreateTranslation(m.M31, m.M32) * current;
+        return m.M11 != 1f ? Matrix3x2.CreateScale(m.M11, m.M11) * moved : moved;
+    }
 
     // The current paint: what a draw without its own is drawn in. A stack reused
     // from frame to frame; the painter restores its depth after every callback,

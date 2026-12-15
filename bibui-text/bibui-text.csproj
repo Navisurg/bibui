@@ -15,11 +15,17 @@
     <NuGetAudit>false</NuGetAudit>
     <UseAppHost>false</UseAppHost>
     <PackageId>Bibui.Text</PackageId>
-    <Description>Bibui.Text, bibui's text layer: fonts and faces on FreeType and HarfBuzz, measuring, a text's runs and glyphs, line breaking, and the built-in Inter. Knows nothing of nodes, themes or platforms; Bibui.Core lays text out and draws it with it, and a platform sets up what is the system's (the colour emoji face).</Description>
+    <Description>Bibui.Text, bibui's text layer: fonts and faces on FreeType and HarfBuzz, measuring, a text's glyphs, the glyph nodes they are drawn from and their rasters, line breaking, and the built-in Inter. Knows nothing of nodes, themes or platforms; Bibui.Core lays text out and draws it with it, and a platform sets up what is the system's (the colour emoji face).</Description>
     <PackageTags>$(PackageTags);text;fonts;freetype;harfbuzz;aot</PackageTags>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <IsPackable>true</IsPackable>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The bottom layer: the strikes' arenas, their lists, and the hash
+         chains strikes, cluster shapes and wraps are found by. -->
+    <ProjectReference Include="../bibui-stdlib/bibui-stdlib.csproj" />
+  </ItemGroup>
 
   <ItemGroup>
     <!-- WrapKey hashes a wrap's text and settings. -->
@@ -28,7 +34,7 @@
 
   <ItemGroup>
     <!-- The core lays text out and paints it from the layer's data (Fonts'
-         run table, FontStyle, TextLayer's functions), and the runtime tests
+         frame glyphs, FontStyle, TextLayer's functions), and the runtime tests
          check that data directly. The layer's API for apps is its public types. -->
     <InternalsVisibleTo Include="Bibui.Core" />
     <InternalsVisibleTo Include="bibui-runtime-tests" />
