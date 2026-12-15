@@ -50,9 +50,38 @@ public static class Menu
         ArgumentNullException.ThrowIfNull(id);
 
         if (runtime.BeginDropDown(id) is not { } list) return null;
+        list.At(x, y);
+        return BeginList(runtime, list, width);
+    }
+
+    /// <summary>
+    /// Begins the menu named <paramref name="id"/>, when it is open, as a
+    /// floating box under <paramref name="anchor"/>, a child of it: left edges
+    /// aligned, <paramref name="gap"/> px below it. What a dropdown menu does
+    /// with its trigger, which opens it with
+    /// <c>runtime.OpenDropDown(id, trigger)</c>. Begun right after the anchor,
+    /// before what it covers is built, so it asks before that does, as it is
+    /// drawn over it. Null when it is not open.
+    /// </summary>
+    public static MenuScope? BeginBelow(BibuiRuntime runtime, string id, UiNode anchor, float width = 220f, float gap = 4f)
+    {
+        ArgumentNullException.ThrowIfNull(runtime);
+        ArgumentNullException.ThrowIfNull(id);
+        ArgumentNullException.ThrowIfNull(anchor);
+
+        if (!runtime.IsDropDownOpen(id)) return null;
+        Box list = runtime.BoxFromId(id, parent: anchor);
+        list.ChildLayoutAxis = LayoutAxis.Y;
+        list.FloatingX = list.FloatingY = true;
+        list.At(0f, anchor.Extent.Y + gap);
+        return BeginList(runtime, list, width);
+    }
+
+    // The raised list, wherever it floats, pushed for its rows.
+    private static MenuScope BeginList(BibuiRuntime runtime, Box list, float width)
+    {
         list.SizeX = SemanticSize.Pixels(width);
         list.SizeY = SemanticSize.ChildrenSum();
-        list.At(x, y);
         var theme = runtime.Theme;
         Style style = list.Style;
         style.Padding = EdgeInsets.All(ListPad);
@@ -63,23 +92,6 @@ public static class Menu
         style.BackgroundColor = UiColor.SurfaceRaised;
         runtime.BeginParent(list);
         return new MenuScope(runtime, list);
-    }
-
-    /// <summary>
-    /// Begins the menu named <paramref name="id"/>, when it is open, floating
-    /// in place under <paramref name="anchor"/>, as a child of it: left edges
-    /// aligned, <paramref name="gap"/> px below it. What a dropdown menu does
-    /// with its trigger, which opens it with
-    /// <c>runtime.OpenDropDown(id, trigger)</c>. Begun right after the anchor,
-    /// before what it covers is built, so it asks before that does, as it is
-    /// drawn over it. Null when it is not open.
-    /// </summary>
-    public static MenuScope? BeginBelow(BibuiRuntime runtime, string id, UiNode anchor, float width = 220f, float gap = 4f)
-    {
-        ArgumentNullException.ThrowIfNull(anchor);
-        if (Begin(runtime, id, 0f, anchor.Extent.Y + gap, width) is not { } menu) return null;
-        UiNode.PushIntoParent(anchor, menu._list);
-        return menu;
     }
 
 

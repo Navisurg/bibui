@@ -10,11 +10,11 @@ namespace Bibui.Core.Runtime;
 /// builds one, a button or anything else it can ask about, which opens it with
 /// <c>runtime.OpenDropDown(id, trigger)</c>.
 ///
-/// <para>It is a dropdown of the runtime's, floating in place under its anchor,
-/// as a child of it: drawn over what is built after the anchor, and cut by the
-/// clips the anchor is built in. It asks where it is begun, so it is begun
-/// before what it covers is built, right after its anchor; then nothing
-/// beneath it gets a press there. It is open until <see cref="BibuiRuntime.CloseDropDown"/> or a
+/// <para>It is a floating box under its anchor, a child of it: drawn over
+/// what is built after the anchor, and cut by the clips the anchor is built
+/// in. It asks where it is begun, so it is begun before what it covers is
+/// built, right after its anchor; then nothing beneath it gets a press there.
+/// Whether it is open is the runtime's dropdown state under its name. It is open until <see cref="BibuiRuntime.CloseDropDown"/> or a
 /// press that dismisses it: one a box outside it and its trigger takes, or one
 /// nothing takes. A caller that keeps it open while the pointer is over it
 /// opens it every frame it is.</para>
@@ -38,8 +38,10 @@ public static class Popover
         ArgumentNullException.ThrowIfNull(id);
         ArgumentNullException.ThrowIfNull(anchor);
 
-        if (runtime.BeginDropDown(id) is not { } panel) return null;
-        UiNode.PushIntoParent(anchor, panel);
+        if (!runtime.IsDropDownOpen(id)) return null;
+        Box panel = runtime.BoxFromId(id, parent: anchor);
+        panel.ChildLayoutAxis = LayoutAxis.Y;
+        panel.FloatingX = panel.FloatingY = true;
         panel.SizeX = SemanticSize.Pixels(width);
         panel.SizeY = SemanticSize.ChildrenSum();
         panel.At((anchor.Extent.X - width) / 2f, anchor.Extent.Y + Gap);

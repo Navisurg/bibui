@@ -80,9 +80,9 @@ Two timing rules follow from the three passes:
 
 - **Asks test last frame's rectangles.** Layout runs after the build, so while
   the build runs, a box only knows where it was drawn last frame. A box's first
-  frame is therefore not interactive. A dropdown root placed under its
-  trigger's rectangle follows the trigger one frame late; a dropdown floating
-  in place, in the trigger, moves with it.
+  frame is therefore not interactive. A root overlay placed under its
+  trigger's rectangle follows the trigger one frame late; a local overlay,
+  floating in the trigger, moves with it.
 - **Eased values step at the end of the frame.** `HotT`, `ActiveT` and
   `runtime.Animate` read the value the previous frame settled on, so a build
   that runs twice for the same input gets the same answer both times.
@@ -501,29 +501,35 @@ the pointer keeps its shape.
 
 A dropdown is open from `runtime.OpenDropDown(id, anchor)` until
 `runtime.CloseDropDown(id)` or a press dismisses it. The anchor is the node it
-belongs to, its trigger usually. While it is open, `runtime.BeginDropDown(id)`
-returns a floating box to build it into, and null when it is not. You build
-it inline, wherever its trigger is, and say where it goes:
+belongs to, its trigger usually. An overlay is one of two kinds:
 
-- **In place**, floating in a node of the tree: push it into its trigger
-  (`UiNode.PushIntoParent(trigger, list)`) and place it from the trigger's
-  corner. It is then an ordinary box: drawn and asked in the tree's order, so
-  begin it right after its trigger, before the content it covers is built, and
-  it is drawn over that content and takes the pointer there. It is cut by the
-  clips its trigger is built in. `Select`, `Popover` and `Menu.BeginBelow` do
-  this.
-- **A root of its own**: push it nowhere. When the build returns, the runtime
-  links it as the first child of the tree, so it is painted over everything,
-  and you place it in window coordinates. `Dialog` does this, being over the
-  whole window, and so does a menu opened at the pointer (`Menu.Begin`).
+- **A local overlay** is a floating box in the tree, anchored where it
+  belongs: acquired under its trigger (`runtime.BoxFromId(id, parent:
+  trigger)`), floating, placed from the trigger's corner. Built right after its
+  anchor, it is asked before what is built after it and drawn over it. The
+  order matters on purpose: that is the whole mechanism. It is cut by the
+  clips its anchor is built in, and as a floating box it adds nothing to its
+  parent's size, so an open `Select` does not grow the list it is in.
+  `Select`, `Popover` and `Menu.BeginBelow` are local overlays.
+- **A root overlay** must cover content built before it, or escape the tree:
+  modal dialogs and drawers (`Dialog`), context menus (`Menu.Begin`), the
+  tooltip, popups that flip above their trigger, a toast. While it is open,
+  `runtime.BeginDropDown(id)` returns a floating root to build it into, and
+  null when it is not. When the build returns, the runtime links it as the
+  first child of the tree, so it is painted over everything; you place it in
+  window coordinates.
 
-While a dropdown root is open, **the rectangle it was drawn at last frame
-belongs to it**. A box that is not inside it gets no pointer event and no hover
-there, whenever it asks. That is why a root wins even over content built
-before it. A dropdown in place needs none of this: the tree's order already
-puts it over what comes after it. In both, its rows ask as usual. The dropdown
-should ask after them, to take what they left, so that a press on its padding
-stops there:
+The line, for now: **in place when it covers only what is built after it; a
+root otherwise.** Menus are likely two kinds, a context menu (a root) and a
+menu local to its parent; `Menu` does not split them yet.
+
+While a root is open, **the rectangle it was drawn at last frame belongs to
+it**. A box that is not inside it gets no pointer event and no hover there,
+whenever it asks. That is why a root wins even over content built before it.
+A local overlay needs none of this: the tree's order already puts it over
+what comes after it. In both, its rows ask as usual. The overlay should ask
+after them, to take what they left, so that a press on its padding stops
+there:
 
 ```csharp
 SelectScope select = Select.Begin(runtime, "fruit", current);
@@ -536,8 +542,8 @@ select.End();
 ```
 
 `Select.Begin` and `End` do all of this: the trigger's click opens the list or
-closes it, and they begin the list in the trigger, make it the parent in scope
-for the rows, and ask for the list last.
+closes it, and they acquire the list under the trigger, make it the parent in
+scope for the rows, and ask for the list last.
 
 Whether a box is inside a dropdown root is decided **when it asks**, by walking
 its parents. So a control in a dropdown root (a `Dialog`, say, or a context
@@ -558,7 +564,8 @@ rectangle it gets nothing. Push it in first, or acquire it under the dropdown.
 `runtime.OpenToolTip()` is a root too, linked first, before the dropdown roots,
 but it claims nothing and covers nothing: the pointer goes through a tooltip.
 
-A press dismisses an open dropdown in two ways, both in the runtime:
+A press dismisses an open dropdown, local or root, in two ways, both in the
+runtime:
 
 - **A box takes it** that is not under the dropdown's root or its anchor. The
   runtime closes the dropdown in `InteractionsFor`, as the box takes the press,
@@ -571,8 +578,8 @@ What is said last in a frame stands. The box that took the press closed the
 dropdown before its caller read what it reported, so a caller that opens the
 dropdown on that press opens it again: a right press on another row closes a
 context menu and opens it there. A dropdown opened in every frame it is built
-is never dismissed, which is how `Dialog` stays up. One that is not begun in a
-frame, and not opened in it, closes.
+is never dismissed, which is how `Dialog` stays up. A root that is not begun in
+a frame, and not opened in it, closes.
 
 Escape is a key, not a press, so the runtime does not close dropdowns on it.
 `Menu` eats an Escape no one has eaten and closes itself; any other dropdown

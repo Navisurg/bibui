@@ -9,12 +9,12 @@ namespace Bibui.Core.Runtime;
 /// A select: a trigger that opens a dropdown, built between
 /// <see cref="Begin"/> and <see cref="SelectScope.End"/>. Whatever the caller
 /// builds in between goes into the dropdown — <see cref="Item"/> rows, or
-/// rows of its own. The caller keeps what is chosen. The list is a dropdown
-/// of the runtime's, named <c>id + "-list"</c>, which the trigger opens and
-/// closes with a click; a press a box outside the select takes, or one nothing
-/// takes, closes it too. It floats in place, under the trigger: drawn over
-/// what is built after the select and asked before it, and cut by the clips
-/// the select is built in. The caller closes it with
+/// rows of its own. The caller keeps what is chosen. The list is a floating
+/// box under the trigger, named <c>id + "-list"</c>: drawn over what is built
+/// after the select and asked before it, and cut by the clips the select is
+/// built in. Whether it is open is the runtime's dropdown state under that
+/// name: the trigger opens and closes it with a click, and a press a box
+/// outside the select takes, or one nothing takes, closes it too. The caller closes it with
 /// <see cref="SelectScope.Close"/> when it applies a row's click.
 /// </summary>
 public static class Select
@@ -67,11 +67,13 @@ public static class Select
             runtime.Icon(open ? "chevron-up" : "chevron-down", 16f, UiColor.TextSecondary);
         }
 
-        if (runtime.BeginDropDown(listId) is not { } list) return new SelectScope(runtime, trigger, listId, list: null);
+        if (!open) return new SelectScope(runtime, trigger, listId, list: null);
 
         // Under the trigger, as wide as it was drawn last frame: a container
         // may have stretched it past the width it asked for.
-        UiNode.PushIntoParent(trigger, list);
+        Box list = runtime.BoxFromId(listId, parent: trigger);
+        list.ChildLayoutAxis = LayoutAxis.Y;
+        list.FloatingX = list.FloatingY = true;
         list.SizeX = SemanticSize.Pixels(trigger.Extent.X > 0f ? trigger.Extent.X : width);
         list.SizeY = SemanticSize.ChildrenSum();
         list.At(0f, trigger.Extent.Y + Gap);
