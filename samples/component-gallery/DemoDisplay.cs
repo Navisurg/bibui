@@ -284,12 +284,14 @@ internal static class DemoDisplay
 
     // A spinner at one of the size steps, `diameter` across: drawn with the
     // step's stroke, not the one a diameter of its own would give it.
-    private static Spinner StepSpinner(BibuiRuntime runtime, ComponentSize size, float diameter)
-    {
-        var spinner = runtime.Spinner(diameter);
-        (spinner.Size, spinner.Diameter) = (size, null);
-        return spinner;
-    }
+    private static Box StepSpinner(BibuiRuntime runtime, ComponentSize size, float diameter) =>
+        runtime.Spinner(diameter, strokeWidth: size switch
+        {
+            ComponentSize.Sm => 2f,
+            ComponentSize.Lg => 3f,
+            ComponentSize.Xl => 4f,
+            _ => 2.5f,
+        });
 
     // ── Avatar ──────────────────────────────────────────────────────────────
 
@@ -363,7 +365,7 @@ internal static class DemoDisplay
         alert.Style.Padding = new EdgeInsets(0f, 12f, 0f, 12f);
         runtime.BeginParent(alert);
         runtime.BeginCenterAcross();
-        runtime.Icon(icon, 20f).Color = accent;
+        runtime.Icon(icon, 20f, accent);
         runtime.EndCenterAcross();
         runtime.Gap(8f);
         var text = runtime.BeginParent(runtime.Column());
@@ -681,7 +683,7 @@ internal static class DemoDisplay
         UiColor ink = disabled ? TextColor.Disabled : TextColor.Primary;
         runtime.BeginParent(row);
         runtime.BeginCenterAcross();
-        runtime.Icon(icon, 16f).Color = ink;
+        runtime.Icon(icon, 16f, ink);
         runtime.EndCenterAcross();
         runtime.Gap(8f);
         runtime.BeginCenterAcross();
@@ -723,7 +725,7 @@ internal static class DemoDisplay
         var empty = runtime.BeginParent(runtime.Column().Sized(Size.Px(400f), Size.Px(160f)));
         runtime.Spacer(Size.Fill);
         runtime.BeginCenterAcross();
-        runtime.Icon("folder", 48f).Color = TextColor.Disabled;
+        runtime.Icon("folder", 48f, TextColor.Disabled);
         runtime.EndCenterAcross();
         runtime.Gap(12f);
         runtime.BeginCenterAcross();
@@ -795,7 +797,7 @@ internal static class DemoDisplay
         CentredIcon(runtime, close, "x", 14f, TextColor.Secondary);
 
         runtime.BeginCenterAcross();
-        runtime.Icon("bell", 18f).Color = UiColor.Border;
+        runtime.Icon("bell", 18f, UiColor.Border);
         runtime.EndCenterAcross();
         runtime.Gap(8f);
 
@@ -818,7 +820,7 @@ internal static class DemoDisplay
         box.ChildLayoutAxis = LayoutAxis.X;
         runtime.BeginParent(box);
         runtime.BeginCenterXY();
-        runtime.Icon(name, size).Color = color;
+        runtime.Icon(name, size, color);
         runtime.EndCenterXY();
         runtime.EndParent(box);
     }

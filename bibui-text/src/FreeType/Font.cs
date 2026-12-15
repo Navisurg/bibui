@@ -5,7 +5,7 @@ namespace Bibui.Text.FreeType;
 /// <summary>
 /// One <see cref="FontData"/> opened in one <see cref="TextEngine"/>: the size-free
 /// part of a face, i.e. its character map, design metrics and HarfBuzz face. Sized
-/// work happens on a <see cref="FontStrike"/>, from <see cref="TextEngine.Strike(Font, float)"/>.
+/// work happens on a strike (<see cref="FontStrike"/>), from <see cref="TextEngine.Strike(Font, float)"/>.
 ///
 /// <para>Owned by its engine and confined to the engine's thread.</para>
 /// </summary>
@@ -28,6 +28,9 @@ public sealed unsafe class Font
     internal IntPtr ActiveSize { get; set; }
     internal TextEngine Engine { get; }
 
+    /// <summary>Its place among its engine's fonts, in the order they were opened: the high half of its strikes' keys (<see cref="TextEngine.StrikeKey"/>).</summary>
+    internal int Index;
+
     /// <summary>The bytes this font reads.</summary>
     public FontData Data { get; }
 
@@ -48,6 +51,9 @@ public sealed unsafe class Font
 
     /// <summary>Whether the face has colour glyphs (CBDT bitmaps, COLR layers).</summary>
     public bool HasColor { get; }
+
+    // Per glyph id, whether the face has it in colour: 0 not yet known, 1 yes, 2 no. Made at the first ask (TextEngine.GlyphIsColor).
+    internal byte[]? ColorGlyphs;
 
     /// <summary>The pixel sizes of the face's embedded bitmap sizes, as FreeType lists them; empty for an outline font.</summary>
     internal float[] FixedSizes { get; }

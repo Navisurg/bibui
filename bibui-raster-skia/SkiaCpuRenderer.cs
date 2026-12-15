@@ -44,7 +44,7 @@ public sealed class SkiaCpuRenderer : IDisposable
 
     /// <summary>
     /// Draws <paramref name="target"/>'s pixels from <paramref name="list"/>:
-    /// BGRA8888 premultiplied memory the caller owns, a <c>wl_shm</c> buffer or a
+    /// BGRA8888 premultiplied memory the caller owns, a <c>GlCpuFramebuffer</c>'s or a
     /// test's array.
     /// </summary>
     public void Draw(DrawList list, RasterPixels target)
@@ -53,7 +53,7 @@ public sealed class SkiaCpuRenderer : IDisposable
         {
             _wrapped?.Dispose();
             var info = new SKImageInfo(target.Width, target.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
-            _wrapped = SKSurface.Create(info, target.Address, target.RowBytes, SkiaOps.SurfaceProps)
+            _wrapped = SKSurface.Create(info, target.Address, target.RowBytes)
                 ?? throw new InvalidOperationException(
                     $"SKSurface.Create returned null over {target.Width}x{target.Height} (row {target.RowBytes} bytes).");
             _wrappedPixels = target;
@@ -61,7 +61,7 @@ public sealed class SkiaCpuRenderer : IDisposable
         Draw(list, _wrapped);
     }
 
-    /// <summary>Draws <paramref name="list"/> onto <paramref name="surface"/>, then ages what is cached: once per frame. Subpixel text needs a surface with an RGB pixel geometry.</summary>
+    /// <summary>Draws <paramref name="list"/> onto <paramref name="surface"/>, then ages what is cached: once per frame.</summary>
     public void Draw(DrawList list, SKSurface surface) => _ops.Draw(list, surface);
 
     // ── Textures ─────────────────────────────────────────────────────────────

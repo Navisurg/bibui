@@ -64,7 +64,9 @@ public sealed partial class BibuiRuntime
     /// <para>Claims are read off the instance — this frame's. Bounds come from
     /// the last painted frame, so a box's first frame is not interactive.
     /// Where two boxes cover the same point the first to ask has it: asking
-    /// consumes the event, and that is how z-order is expressed.</para>
+    /// consumes the event, and that is how z-order is expressed. The painter
+    /// draws siblings last to first, so the box that asks first is drawn on
+    /// top.</para>
     /// </summary>
     public Interaction InteractionsFor(Box box)
     {
@@ -228,7 +230,7 @@ public sealed partial class BibuiRuntime
             && (_hotId is null || _hotId == id)
             && NoOtherBoxActive(id))
         {
-            // This means first ask wins. This requires builder code to invent their own z-ordering.
+            // First ask wins, as the first built is drawn on top.
             _hotId = id;
             interaction.Hovering = true;
         }

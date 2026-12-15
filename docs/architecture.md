@@ -25,10 +25,12 @@ descriptions below are instances of them.
    [What state bibui keeps, and why](#what-state-bibui-keeps-and-why).
 
 Both projects and layers must only point downwards for their dependencies.
-At the bottom, we have leaf level projects/layers such as `bibui-gl`
-which sets up OpenGL for rendering, but know nothing about bibui apps.
+At the bottom, we have leaf level projects/layers such as `bibui-gl`, the
+GL layer: GL's bindings and the GL renderer on them, which knows nothing
+about bibui apps.
 Similarly, bibui-text exists to answer questions about text such as sizing,
-fonts, grapheme clusters and more. It also depends on nothing.
+fonts, grapheme clusters and more. It depends only on `bibui-stdlib`, the
+bottom layer, for its arenas, lists and hash table.
 Both contain just one layer - the project itself.
 
 On the other hand, bibui-core is a project with multiple layers to define
@@ -66,7 +68,7 @@ the compile target for the platform+renderer, and you won't have compiled in
 dependencies for other platforms.
 
 **Goal:** an app's code names no platform and no renderer. Changing its compile
-target (for example `-p:App=WaylandManaged`) moves the same app, unchanged, to
+target (for example `-p:App=Wayland`) moves the same app, unchanged, to
 another platform or renderer. Every platform+renderer package provides the same
 `partial` members of `BibuiApp`, so the choice is made at compile time, not
 through an interface at run time.
@@ -92,12 +94,15 @@ app code                 builds the UI every frame, from state it holds
    v
 bibui-core               the UI: boxes and text, layout, interaction, the DrawList
    |
-   +--> bibui-text       called with its own state (Fonts): widths, runs, lines
-   +--> renderer         Skia (CPU or GL) or managed: interprets the DrawList
+   +--> bibui-text       called with its own state (Fonts): widths, glyphs, lines
+   +--> renderer         GL, Skia (CPU or GL) or managed: interprets the DrawList
    +--> window layer     a platform (Silk, Wayland, browser): the OS's window
 
 bibui-apps               the loop that joins one platform and one renderer,
                          chosen at compile time
+
+bibui-stdlib             below every layer: arenas, intrusive lists and other
+                         C-style helpers any project may use
 ```
 
 Arrows point from a layer to the layers below it. Input comes back up as data
@@ -134,15 +139,24 @@ At the bottom sits the `Draw` layer which emits drawing operations which a
 renderer then converts to dedicated draw calls that makes sense for that
 renderer.
 Draw uses no other layers.
+It also holds the geometry every renderer draws paths from (`PathGeometry`,
+#164): a path and a stroke become polygons, with no pixels. Curves are
+flattened to a tolerance, a stroke is dashed and outlined (its joins, caps
+and hairlines), and the polygons are filled non-zero. The GL renderer covers
+them, the managed renderer fills them, and neither depends on the other.
+A hairline (a stroke a device pixel wide or thinner) is the one-pixel band
+centred on its line, each pixel its exact share: the GL renderer's
+placement, the rule for both (#164; why, in `PathGeometry.PolygonsFromPath`).
 
 **Public**
 This defines the core data structures of Bibui. This includes the bibui
 [layout nodes](../bibui-core/src/Public/LayoutNodes.cs) such as `UiNode` and `Box`
-and concrete [builtin components](../bibui-core/src/Public/ComponentModels.cs) such as
-`Text` for showing text. This part of the codebase could currently use a refactor.
-We have a needles inheritance hierarchy where everything inherits from UiNode,
-including a UiComponent. We should ideally have just UiNode, or perhaps Box,
-and at most one level of inheritance for Text if any.
+and [`Text`](../bibui-core/src/Public/ComponentModels.cs) for showing text. The
+tree has two node types, each one level below `UiNode`: `Box` and `Text`.
+`UiNode` holds the links and the layout's fields; a `Box` adds its claims, its
+`Draw` and its eased hover; a `Text` adds what it shows and the face it is set
+in. Everything else, the runtime's icon and spinner included, is a box that
+draws itself. Whether the two become one node with a kind is a later question.
 
 In short, you can think of the only bibui builtin components as being `Box` or
 `Text`. There will not come anything else, and you must compose these to build
@@ -168,7 +182,7 @@ working on the builtin bibui components.
   when the app asks.
 - **Out, to the renderer:** the frame as a `DrawList`.
 - **Down, into bibui-text:** calls with the text layer's state (`Fonts`),
-  returning widths, runs and lines.
+  returning widths, glyphs and lines, and the glyph nodes the draw list names.
 
 What crosses the boundary into `bibui-core` is facts from another layer,
 and not a instructions on what to do. 
@@ -198,11 +212,141 @@ layer that can transform the platform dependent events into bibui-events.
 Similarly, you will have to hook an existing bibui renderer into your new
 platform or build a new one that fits the platform.
 
+#### When a frame is drawn
+
+The contract every platform keeps, and what it means today:
+
+1. **A platform answers the OS itself whenever it reads events** (`GetEvents`):
+   a ping, a configure, a release, input. That never needs an app frame.
+2. **An app frame is one function** (`BibuiApp.Frame`, the loop's body),
+   drawn when there is a reason (a requested frame or input) and the platform
+   says it is ready. On Wayland "ready" is `wl_surface.frame`: every swap has
+   had its callback, or a configure waits to be acked. A swap chain's
+   waitable object on Windows and a display link on macOS are the same
+   signal, for later platforms. *Only Wayland has a ready signal today*; the
+   Silk platform is always ready and sleeps to the display's rate
+   (`PacesFrames` is false).
+3. **Normally the loop calls the frame.** Only while the OS holds the loop
+   (live resize on Windows and macOS) does the platform call it itself,
+   through `OnRefresh`. The Wayland platform never does: a configure asks the
+   loop for a frame.
+4. **Vsync comes from the ready signal, not from blocking in a swap.** The
+   Wayland window swaps with interval 0, and draws at most one frame per
+   compositor refresh. *Silk still sleeps to the refresh rate.*
+5. **Hidden, nothing is drawn.** A compositor sends no frame callbacks to a
+   window it does not show, so the Wayland window draws nothing and keeps
+   answering pings. Requests made meanwhile become one frame, with the input
+   gathered meanwhile, when it is shown again. *Wayland only today.*
+
 #### Layers
 
-Each platform simply has a single layer that translates platform events into bibui events.
-The implementation is different for each platform, and the details don't matter.
-    
+A platform translates the OS's events into `WindowEvent`s and the window's
+state into a `WindowFrame`; how it is built inside differs from platform to
+platform. The Silk platform is one layer over GLFW. The Wayland platform
+([bibui-platform-wayland](../bibui-platform-wayland)) talks to the compositor
+itself, so it has two:
+
+- **Protocol**: typed proxies and listener tables generated from the protocol
+  XML (`tools/wayland-scanner`), over libwayland-client. A request's string
+  argument is UTF-8 on the thread's scratch arena for the length of the call,
+  and the interface tables are pushed once on an arena that lives as long as
+  the process (both from `bibui-stdlib`). Beside it, the EGL functions the
+  window presents with, written by hand from Khronos' `EGL/egl.h` at a named
+  commit, one line each, and libwayland-egl's three.
+- **The window** (`WaylandWindow`): one class that holds the connection, the
+  surface and the queue of `WindowEvent`s, with its parts as fields, each
+  binding its own globals: input (`WaylandInput`), the clipboard
+  (`WaylandClipboard`), and scale and the cursor (`WaylandScaleAndCursor`).
+  Every Wayland object it tracks (an output, an offer, our data source) is
+  one fat node, `WaylandUserData`, with a kind and the fields
+  each kind uses. They are struct nodes linked by index, since an object's
+  listener data is its node's address (rules C4 and M5). They live on the
+  window's node arena, a plain `Arena` that holds only them, the nil node
+  first, so they are one span and an index is a slot. A part takes a node
+  where it needs one, from the primitives: the first of its own free list,
+  or else a push at the arena's end (rule E1). The arena never shrinks, and
+  the window releases it when it disconnects. Its callbacks write only into its node, and only what
+  happened: an event with no payload bumps a generation (the surface is on
+  an output while its enter and leave generations differ; our source is
+  cancelled once its cancel generation is not 0), and one with a payload
+  waits in the node (our source's sends). The loop, which owns the
+  lists, reads the nodes and moves them; no node points back to a store or
+  to the window. The window and its parts are each named by one handle,
+  made once when the window opens and freed by `Dispose` (`PartHandles`).
+  Listeners record what the compositor said into plain state, and send only
+  what the protocol wants at once (a pong, the cursor on a pointer enter,
+  destroying a superseded offer). That state is
+  turned into what bibui and the compositor take, input as its events arrive
+  and the rest by the loop, never by a call into the runtime:
+  - wl_pointer events, gathered per `wl_pointer.frame` (`PointerFrame`), and
+    key events through libxkbcommon (`XkbKeyboard`), become `WindowEvent`s on
+    the queue; key repeat is a schedule (`KeyRepeat`) timed by a timerfd.
+  - The xdg configure handshake (`ToplevelConfigure`) and the preferred scale
+    (`ScaleState`) become the window's logical size and scale; the buffer
+    size is derived from the two. The outputs are on one list, and the scale
+    and refresh rate are derived from those the surface is on.
+  - The window presents through EGL (`EglWindow`): one struct of the
+    window's, holding an `EglContext` (the platform's EGL layer: the EGL display on its
+    connection, a config and an OpenGL ES 3.0 context, the one kind it
+    makes; the GL layer asks GL what it is, #164) and a window surface on a
+    `wl_egl_window` at the framebuffer's size, storing sRGB values as written.
+    It is made once the first configure has sized the window, after checking
+    once that EGL is 1.5 with `EGL_KHR_platform_wayland` and OpenGL ES (functions from
+    the strings EGL answers to what it lacks, tested on data); it is told the
+    derived size where the window is
+    sized (`ApplySize`), and keeps no size of its own; it is swapped as a
+    frame ends, a failed swap being thrown once by the next `GetEvents`; and
+    it is destroyed before the surface. The driver owns the buffers and
+    attaches and commits one at each swap, so nothing of theirs is tracked
+    here. The swap interval is 0: the window paces itself on
+    `wl_surface.frame`, so a hidden window's swap never blocks and its pings
+    are answered. The window's GL framebuffer is a `GlTarget`
+    (`bibui-gl`), whose loader is `eglGetProcAddress`. `Bibui.App.Wayland`
+    draws it with the GL renderer (`bibui-gl`). A renderer that draws on the
+    CPU draws into a `GlCpuFramebuffer` instead, whose memory (one arena per
+    size) is uploaded into one texture and blitted onto the framebuffer.
+  - The wanted cursor (`CursorState`) becomes what to show (`CursorShow`),
+    sent by cursor-shape-v1 or an XCursor theme, chosen by an enum derived
+    from what is bound. Whether the pointer is inside, and its enter's
+    serial, are kept once, by the pointer's frame (`PointerFrame`), and the
+    cursor is given them; so is the pointer, which input holds.
+  - The clipboard's offers (`SelectionOffers`: alive, then dead until
+    destroyed) each hold the best text type they list, as the offer spelled
+    it; the selection's becomes what to paste; the data device is made on
+    input's seat. The text we copied is kept once, as UTF-8 on an arena of
+    its own, which serves each `send` (`OwnSelection`); our source's sends
+    and its cancel wait in its node, and the loop takes them after each
+    dispatch. What a paste, a copy, a
+    `send` and a selection change do is decided from that data by functions
+    (`PasteFromState`: our own text, receive this mime, or nothing), and a
+    thin step carries the decision out against the protocol directly. A paste
+    is read onto an arena of the clipboard's own, a push per `read`, and is
+    one run of bytes (`Arena.BytesSince`), which becomes text
+    (`TextFromUtf8`); the arena is made by a frame's first paste and released
+    as the next frame begins.
+  - **The worker** (`WaylandWorker`): one thread of the platform's, made when
+    the window connects and stopped by `Dispose`, for OS work that must not
+    block the loop: today, writing our copied text to each client that pastes
+    it. The loop hands work over as data through a single-producer queue the
+    worker owns (the copied text when it changes, and each `send`'s fd). The
+    worker waits on every send in flight with one `poll` and writes to each
+    reader, without blocking, when it has room; a reader that never reads
+    stalls only its own send. The queue and the lists are fields of the
+    worker. A send is a struct node on an arena of the worker's that holds
+    only sends, taken from the worker's free list or else pushed, and in
+    flight from its `send` to its last byte or its failure. The copied
+    text is the worker's once handed over: it is released when a newer one
+    has replaced it and no send in flight writes it, so it outlives a newer
+    copy exactly as long as its sends do.
+
+  Each of those transformations is tested on data, without a compositor, in
+  `tests/wayland-tests`. The EGL and GL bindings are exercised there on a
+  surfaceless EGL display, with no window. EGL is this platform's own layer
+  (`Egl/`: the bindings, `EglContext` and `EglWindow`), since nothing else
+  uses it (#164); the GL layer is handed only its loader, through the
+  `GlTarget`. The GL renderer's pixel tests draw on a surfaceless
+  `EglContext` too.
+
 #### What crosses its boundaries
 
 - **Out, to core:** `WindowEvent`s for what happened, and the `WindowFrame`
@@ -223,16 +367,93 @@ us issues.
 
 - **In, from core:** calls that take the text layer's state (`Fonts`) and
   plain data (characters, a style, a width).
-- **Out, to core:** plain data in return: widths, runs (`RunHandle`), lines
-  (`TextLine`). The text layer never calls core.   
+- **Out, to core:** plain data in return: widths, a text's glyphs
+  (`GlyphSpan`), lines (`TextLine`), and the glyph node each glyph is drawn
+  from (`GlyphRef`). The text layer never calls core.
+- **Out, to a renderer:** a draw list's glyph nodes (`TextLayer.GlyphNodeOf`),
+  read only, and a node's raster written into memory the renderer gives
+  (`TextLayer.GlyphRasterInto`). The renderer's atlas is its own.   
 
 ### Render layer
 
-Builtin to bibui are three different renderers in their own project:
+Builtin to bibui are three renderers, each in its own project:
 
 - [bibui-raster-skia](../bibui-raster-skia/) renders using Skia.
 Together with the platform, this can render either on the CPU or OpenGL
-- [bibui-raster-managed](../bibui-raster-managed) uses a simple c# rasterizer
+- [bibui-raster-managed](../bibui-raster-managed) uses a simple c# rasterizer.
+  **Obsolete** (#164): `ManagedRenderer` is marked `[Obsolete]`, and the GL
+  renderer (`Bibui.Gl`'s `GlRenderer`) replaces it. It draws each frame
+  whole, with no damage tracking, until it is removed; code in this repository
+  that still names it (the managed app packages, tests, samples) suppresses
+  the warning where it does, with a comment why.
+- [bibui-gl](../bibui-gl), the GL layer, draws with OpenGL ES 3.0 itself
+(`GlRenderer`), through one broad instanced shader, its text from its own
+atlas of the text layer's glyph nodes, its paths by stencil-then-cover into
+cells of coverage, from the polygons of core's path geometry (#144).
+`Bibui.App.Wayland` draws with it. The GL bindings and the GL renderer are
+one layer (#164): it needs only the loader of a context the platform made
+current.
+
+#### The GL renderer
+
+- **The GPU frame and the submit** (#164). The renderer is two steps: a
+  transformation from the draw list to the frame's GPU work as data
+  (`GpuFrame`: the instances of two streams, batches, commands, the frame
+  table's rows, uploads and layers), which knows no graphics API and is
+  tested with no context, and a thin submit (`GlRenderer`) that carries it
+  out with GL. Another graphics API (Metal, Direct3D) writes the submit and
+  the shaders again, and nothing else. The frame's lists are structs on
+  arenas, popped as the next frame's build starts, so a steady frame
+  allocates nothing. The CPU renderer does not use the GPU frame.
+- **One rect program.** Shapes (48-byte instances) and glyphs (16-byte
+  instances) are drawn by one vertex and fragment shader, a kind per
+  instance: rounded rects, borders, shadows in closed form, segments,
+  images, lookups, glyph cells and path cells. Clips, transforms, the
+  palette and gradient geometry are rows of a per-frame table that instances
+  name by index, so a clip or colour change does not break a batch. Paint
+  order is kept: an instance joins an earlier batch only if nothing drawn
+  since overlaps it.
+- **Glyph nodes and the atlas.** The text layer gives a node per glyph drawn
+  (`GlyphNode`: strike, glyph id, quarter-pixel phase, hinting), with
+  a generation and no pixels; the draw list carries one entry per glyph
+  (node, generation, device position, colour), not runs. A renderer's atlas
+  cell is derived from the node: the GL renderer's atlas (`GpuAtlas`) has a
+  page per raster format, an R8 page of 2048² for coverage and an RGBA8 page
+  of 1024² for colour glyphs (emoji), each cut by its own `ShelfPacker`, with
+  an entry per node id checked against the node's generation on every glyph,
+  and a miss rasterised by `TextLayer.GlyphRasterInto` straight into the
+  frame's upload bytes. The pages live only on the GPU: there is no copy on
+  the CPU, so recovering from a lost context means rasterising again. New cells side by side
+  on a shelf are one upload. A glyph instance names the page it samples, and
+  a batch samples one page. Full means evict, never fail; a glyph larger
+  than a cell is drawn from a texture of its own.
+- **The text policy**, the same for every renderer that draws the text
+  layer's rasters: x unhinted, at quarter-pixel phases, with linear advances,
+  so what is measured is what is drawn; light (vertical-only) hinting below
+  a device scale of 2 and none from 2; stems widened by ⅛ px at 14 device
+  px and below, tapering to none at 24 px; no embedded bitmaps. Colour
+  glyphs (`GlyphFormat.Color`: CBDT bitmaps scaled from their strike's size,
+  COLR layers) are not coverage and the policy does not touch them: they are
+  premultiplied RGBA on whole device pixels, drawn in their own colours at
+  the text colour's alpha.
+- **Colour: sRGB values, linear light for text only.** Every colour is
+  sRGB values, straight alpha, premultiplied in the shader. The framebuffer
+  stores sRGB values and everything blends in them, as browsers and Skia
+  blend: alpha, fades, gradients and layers. Text alone blends in linear
+  light, through a coverage correction from its colour's luminance. No sRGB
+  framebuffer, surface or texture is used.
+- **Paths** (`GpuPaths`) are drawn by stencil-then-cover into a cell of
+  coverage, then drawn like a glyph with the op's paint. Polygons come from
+  core's path geometry, flattened to a quarter of a device pixel; each is a
+  fan, counted into a 4× multisampled stencil. Fans and cells are cached,
+  keyed by the path, its flattening scale, stroke and fill rule (rule S4);
+  a path larger than a cell, or one the page cannot hold this frame, goes
+  through a transient texture.
+- **Layers** (`GpuFrameLayers`): a group composited at an alpha, through a
+  colour matrix or by a blend mode is drawn into a pooled target and
+  composited at its pop; layers whose lifetimes do not overlap share a
+  target. Backdrop and image blur are passes of a separable Gaussian on a
+  halved copy.
 
 The pattern for a rasterizer is again that it translates the `DrawOp`s from the
 `Draw` layer of `bibui-core` to draw calls that makes sense in that layer.
@@ -247,6 +468,9 @@ into something the rasterizer has.
 #### What crosses its boundaries
 
 - **In, from core:** the frame's `DrawList`, through the loop.
+- **In, from the text layer:** the glyph table, read only, and each glyph
+  node's raster, written into the renderer's own atlas
+  (`TextLayer.GlyphRasterInto`).
 - **Out, to the app:** a `TextureHandle` for each texture the app creates on
   the renderer; core carries the handle inside `DrawOp`s without knowing what
   it refers to.
@@ -373,9 +597,9 @@ layers below it, and nothing about the layers above. Some places where bibui
 already works this way:
 
 - **`bibui-core` → `bibui-text`.** Core measures, shapes and wraps text by
-  calling the text layer. `bibui-text` references no bibui project: it knows
-  nothing of boxes, themes or the runtime, so `bibui-glyphs` and any other
-  project can use it as well.
+  calling the text layer. `bibui-text` references no bibui project but
+  `bibui-stdlib`: it knows nothing of boxes, themes or the runtime, so the
+  renderers and any other project can use it as well.
 - **Inside core, Imaging is a leaf.** It decodes and encodes pictures
   (`Png`, `RgbaImage`) and uses no other layer in core. The Runtime uses it,
   for example to save a frame as a picture.
@@ -514,6 +738,51 @@ needs to be passed across and shared.
 
 Bibui tries to either use structs, or reuse class instances through pooling
 and free-lists.
+
+Memory is reasoned about by lifetime, not by object. Things that live and die
+together are pushed on one arena and freed together; temporary memory comes
+from a scratch arena that is popped when its scope ends. Memory passed to
+native code comes from an arena too, so a native call allocates nothing.
+
+Data structures are nodes that carry their own links. A node type has its
+`Next` (and `Prev` where it needs one), and a list is its first and last node,
+not a collection wrapped around the nodes. That makes three things easy to see:
+which arena a node lives on, which list it is in, and what happens when it is
+freed: it goes on a free list and the next node of its kind reuses it.
+
+The arena, the scratch arena and the few functions intrusive lists and hash
+chains need live in `bibui-stdlib`, at the bottom of the layers:
+
+- `Arena` hands out native memory as spans: `Push<T>(count)` returns a
+  `Span<T>` to write into, and `PushSlice<T>(count)` an `ArenaSlice<T>` to keep
+  in a field and turn back into a span with `arena.Span(slice)`.
+  `BytesSince(pos)` is everything pushed since a position, as one slice:
+  bytes pushed a piece at a time are contiguous. A native call
+  takes the span, or a `ref T`, through `LibraryImport`, which pins nothing
+  (the memory never moves) and makes the pointer itself.
+- `Scratch` is a `using` scope on the thread's scratch arena.
+- Nodes are structs in one span (an arena slice, an array), and their links
+  are `int` indices into it. Index 0 is nil: slot 0 is a nil node that is never
+  on a list, so `default` is an empty list and nothing checks for null. A node
+  type names its links through `ISllNode<T>` / `IDllNode<T>`, and `Sll` and
+  `Dll` push, pop, remove and walk; `Sll.NodeFromFreeList` reuses a freed node
+  before taking a new slot. These are for memory on an arena and for native
+  interop.
+- Class nodes are fine when they are `sealed` and reused through a free list.
+  Their links are references (`null` for none), as auto-properties named
+  through `ISllClassNode<T>` / `IDllClassNode<T>`, so `node.Next.Next` reads
+  directly; the same `Sll` and `Dll` functions take them, and
+  `Sll.NodeFromFreeList` allocates only when the free list is empty.
+- Hash chains find a class node by a 64-bit key that is not where it lives (a
+  hash of content, numbers packed into one). The node carries its chain link
+  and its key, named through `IHashClassNode<T>` (`HashNext`, `Key`); the
+  owner keeps an array of chain heads, a power of two of them, and
+  `Hash.Find`, `Hash.Insert` and `Hash.Remove` work over it. There is no table
+  type, no tombstone and no second copy of the key, and the chain link is a
+  link of its own, so a node can be on its chain, an LRU list and a free list
+  at once.
+
+None of it needs `unsafe` from the caller (rule M6).
 
 ## Code Style
 
@@ -825,8 +1094,10 @@ host that cannot do it gives, and the wrong shape a PR might reach for.
   last title it set, to compare.
 
 **The pointer's shape.**
-- *Shape:* a box asks for a shape; core calls `SetCursor` with the hot or
-  active box's shape.
+- *Shape:* a box asks for a shape (`Box.Cursor`, taken from the cursor
+  scope, `BeginCursor`/`EndCursor`, when it is made); at the end of every
+  build core calls `SetCursor` with the active box's shape, or else the hot
+  box's, or else `Default`.
 - *What crosses:* a `CursorShape`.
 - *Meaning:* core decides which box's shape wins, as it decides hot and active.
 - *A host that cannot:* `SetCursor` is null, and the pointer keeps its shape.
@@ -893,7 +1164,12 @@ was asked, so a test can check what bibui asked the OS to do. Together with
 `WindowEvent`s for input, a `WindowFrame` the test builds, and the managed
 renderer drawing into memory, a whole app runs headless, in tests and in CI.
 
-A platform's own OS code is tested separately, against a fake of its OS.
+A platform's own code is tested separately, on its transformations: tests give
+them the OS's data and check the bibui data that comes out (rule P14). The thin
+steps that carry a decision out against the OS are not covered where running
+them would act on the person's session (the Wayland clipboard's copy and
+receive); live probes cover what can run without that, such as binding globals
+and making and tearing down protocol objects.
 
 ### What a PR for an integration shows
 
@@ -902,9 +1178,9 @@ A platform's own OS code is tested separately, against a fake of its OS.
   properties, `InteractionKinds` flags, and the exact meaning of each,
   including its sentinel and what a null hook gives.
 - Tests on both sides, without a real OS: runtime tests that send the
-  `WindowEvent`s a host would and pass the hooks a host would, and platform
-  tests against a fake of the OS (as `tests/wayland-tests` does over its fake
-  wire).
+  `WindowEvent`s a host would through a test `OSWindow`, and platform tests
+  that give the platform's transformations the OS's data and check the bibui
+  data that comes out. A platform has no test seam of its own (rule P14).
 - Which hosts are covered, and what an app sees on the others.
 
 ## bibui-core
@@ -1003,7 +1279,7 @@ State in a bibui app falls into three kinds, and only one of them is the app's.
 
 The line wrap cache is the third kind. `TextLayer.LinesFromText`
 ([TextLayer.cs](../bibui-text/src/TextLayer.cs)) answers "what are this text's
-lines at this width?", and keeps the answer in `Fonts.Wraps`
+lines at this width?", and keeps the answer in a wrap node (`WrapNode`)
 ([Fonts.cs](../bibui-text/src/Fonts.cs)). The key is a hash of everything that
 can move a line break: the characters, the width, the style, the scale and the
 wrap mode. A changed input is therefore a different key, never a stale entry,
@@ -1039,26 +1315,51 @@ Thiese should move to their own `bibui-widgets` project.
 
 ### Purpose
 
-Answer questions about text: which face sets a character, the glyphs and
-advances of a run, how wide a text is, where its grapheme clusters are, and
-where its lines break at a given width.
+Answer questions about text: which face sets a character, a text's glyphs
+and their pens, how wide a text is, where its grapheme clusters are, where its
+lines break at a given width, and what each glyph drawn is: its box, and its
+raster when a renderer asks for it.
 
 ### Owns
 
 - Fonts and faces (`Fonts`, `FontFace`), and finding them on the system.
-- Glyph tables and advances for each face and size.
-- Shaping: each frame's runs, in a buffer emptied every frame.
-- The line wrap cache (`Fonts.Wraps`), a memo with nothing to invalidate.
+- Strikes: a face at a size, with its glyph tables and advances. Each is a
+  node (a `sealed` class, `StrikeNode`) found by its font and size on the
+  engine's intrusive hash chains (`Hash` in `bibui-stdlib`), freed after 600
+  frames unused onto a free list, and reused by the next strike made. A handle
+  to one (`FontStrike`, a struct) refers to the node and carries a generation,
+  so one kept past that is known to be stale and the strike is made again.
+- Shaping: each frame's glyphs, in a buffer emptied every frame, and the shapes
+  of grapheme clusters (`ClusterShape` nodes, at most 1,024, the least
+  recently used reused), found on hash chains by a hash of their chars and style.
+- Glyph nodes: a glyph as it is drawn (strike, glyph id, quarter-pixel phase,
+  edges, hinting), with its raster's box and a generation and no pixels. A
+  colour glyph sits on whole pixels: its node is at phase 0 for every phase. Each
+  is a node (a `sealed` class, `GlyphNode`) found by its key on the engine's
+  hash chains, freed after 600 frames unrecorded or with its strike onto a
+  free list, and reused by the next glyph made. A draw list names one by a
+  `GlyphRef` (a struct: the node's id and generation), since its entries are
+  native memory. Once a glyph is recorded in a frame, the rest of that frame
+  finds its ref in its strike's glyph slots (a direct table by glyph id and
+  phase, on the strike's arena), with no hash and no node touched; a slot is
+  good only in the frame it was filled in, so nothing invalidates it.
+- The text policy its rasters are made with (#144): no horizontal hinting,
+  light hinting below a device scale of 2 and none from 2, stems darkened at
+  small sizes for renderers that blend in linear light.
+- The line wrap cache (`WrapNode`s on an LRU and a free list, found on
+  `Fonts.WrapHeads`' hash chains), a memo with nothing to invalidate.
 
 ### Never
 
-- Draws or rasterises text. Glyph masks live in `bibui-glyphs`, drawing in the renderers.
+- Draws text, or keeps pixels. `GlyphRasterInto` writes one glyph node's
+  raster (coverage, or a colour glyph's RGBA) into memory the caller gives, a transformation of the node's data
+  as measuring is of chars; the atlases, and drawing, are the renderers'.
 - Knows about `UiNode`, themes or anything else in `bibui-core`.
 - Keeps state that needs invalidating.
 
 ### Depends on
 
-No bibui project. Natively, FreeType and HarfBuzz.
+`bibui-stdlib` only. Natively, FreeType and HarfBuzz.
 
 ### Text Layer and Text Rendering
 

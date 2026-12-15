@@ -15,6 +15,10 @@ desktop services), except groups K and T, which are for one project each.
 A rule may have exceptions. A PR that deviates from a rule says so and why, and
 a reviewer pays close attention to it.
 
+Sometimes following one rule means breaking another, or a rule seems not to
+fit. That is allowed, but the PR names the rules involved and why it chose as
+it did, so a reviewer can decide.
+
 ## N. Fit
 
 This section covers a set of rule to determine whether a change fits for Bibui
@@ -50,7 +54,6 @@ and why it falls short.
 **N3. There are two node types, `Box` and `Text`.** Everything else is
 composed from them.
 - *Breaks it:* a new `UiNode` subclass, or a new kind of node in the tree.
-- *Known debt:* the `UiNode` inheritance (`UiComponent` and others).
 - *Blocking.* → [Core bibui project](architecture.md#core-bibui-project)
 
 **N4. Built-in widgets are generic, common and reusable.** What one app needs
@@ -64,7 +67,28 @@ target moves it, unchanged, to another platform or renderer.
   must change to switch target.
 - *Blocking.* → [A typical bibui application](architecture.md#a-typical-bibui-application)
 
+**N6. When a feature cannot be built on bibui, add the smallest missing
+primitive, not the feature.** Name the primitive that would let the feature be
+built in the app, or in a project above bibui. That primitive is the PR; the
+feature is app code, or a later PR in a project of its own. It is the split
+between `Box` and `Text` and the widgets built from them: the primitives are
+bibui, and a widget belongs in bibui only when it serves every app. A feature
+built from the primitives is a widget in that sense.
+- *Signs that a change is a feature, not a primitive:* the feature's own words
+  in core or a renderer; the same feature written once in every renderer; types
+  or parameters only this feature uses; a PR that grows by thousands of lines.
+- *Signs that it needs a new layer:* a concern with its own vocabulary that no
+  existing layer needs, called by app code and by nothing in bibui. It becomes
+  a project of its own that calls down into bibui; bibui knows nothing of it.
+- *Breaks it:* a feature that an app could build from bibui's public API, added
+  to bibui; a second route to a capability bibui already has.
+- *Blocking.* → [bibui and apps use the same primitives](architecture.md#bibui-and-apps-use-the-same-primitives)
+
 ## A. Layers and data across boundaries
+
+Where two layers meet, intent crosses as data that the other side interprets
+(A4, A5). When code must call something that has several implementations it
+does not know, it calls a hook (A3), and the hook's call carries data too.
 
 **A1. Dependencies point down. No new cycle between projects or layers.**
 - *Breaks it:* a project reference to a project above; a layer using a type
@@ -85,20 +109,29 @@ hold another concern's types because they were convenient to put there.
   which core and the platforms both use.
 - *Advice.* → [Only Downwards Dependent Layer dependencies](architecture.md#only-downwards-dependent-layer-dependencies)
 
-**A3. A layer reaches code it cannot reference only through a hook. Hooks are
-named delegate types, grouped in structs, set up once.** A hook is called only
-through its struct, by the code that holds the struct; it is never passed to a
-function.
-- *Breaks it:* `Func`/`Action` as a hook; a lambda made per frame for a hook;
-  a hook as a lone field instead of in its struct; a function that takes a hook
-  as an argument (see C7).
-- *Known debt:* `Box.Draw` set to a lambda every frame.
+**A3. A hook is for calling code whose implementer the caller does not
+know:** platform-independent code reaching what each platform fills in, as
+`OSWindow` does. Hooks only cross layers, never within one. They are named
+delegate types, grouped in a struct, set up once by the implementer. A hook is
+called only through its struct, by the code that holds it; it is never passed
+to a function.
+- *Breaks it:* a hook within a layer, or one whose implementer the caller
+  knows (one implementation, or the same project), for example to let tests
+  swap it; a struct of hooks used as an interface, so each layer or test can
+  implement it; `Func`/`Action` as a hook; a lambda made per frame for a hook;
+  a hook as a lone field instead of in its struct; a hook passed as an argument
+  (see C7).
+- *Known debt:* `Box.Draw` set to a lambda every frame. Until it can carry
+  data, a component may set it to a capturing lambda; this is the only place a
+  per-frame closure is allowed.
 - *Blocking.* → [Layers Are Immediate Mode](architecture.md#layers-are-immediate-mode-and-no-layer-mirrors-anothers-state)
 
 **A4. Information crosses a boundary as a data structure, not through an
 interface.** With data, a side that has nothing to say says nothing (A8). An
 interface makes every implementer answer every member, so a side that cannot
-must pretend or throw.
+must pretend or throw. A hook (A3) is the one kind of call that crosses, and
+its call carries data: what it returns and what it takes are data structures,
+not further calls or objects to call back.
 - *Breaks it:* an interface one side implements and the other calls.
 - *Blocking.* → [Cross Layer Data Flow](architecture.md#cross-layer-data-flow)
 
@@ -174,15 +207,24 @@ but time.** Caches are for performance, never for correctness.
 
 **S5. What a layer hands out from its per-frame buffers is valid until the
 frame ends.**
-- *Breaks it:* holding lines from `LinesFromText`, runs or a hook's buffer past
+- *Breaks it:* holding lines from `LinesFromText`, a text's glyphs or a hook's buffer past
   the end of the frame.
 - *Blocking.* → [What state bibui keeps, and why](architecture.md#what-state-bibui-keeps-and-why)
+
+**S6. Something that happened is counted as a generation, not kept as a
+flag.** The side that sees it counts it up; the side that acts on it compares
+it with a count of its own. Each count has one writer, nothing is lost when it
+happens twice before anyone looks, and nothing has to be cleared.
+- *Breaks it:* a flag set by one side that the other must remember to clear; a
+  bool that loses an event when it happens again before it is read.
+- *Advice.* → [Layers Are Immediate Mode](architecture.md#layers-are-immediate-mode-and-no-layer-mirrors-anothers-state)
 
 ## M. Memory
 
 **M1. A steady frame allocates no managed garbage.**
 - *Breaks it:* `new` of a class, a lambda that captures, LINQ, boxing or string
   building in code that runs every frame.
+- *Allowed:* a capturing lambda for `Box.Draw` (see A3).
 - *Blocking.* → [Don't Rely on the GC](architecture.md#dont-rely-on-the-gc)
 
 **M2. Objects that come and go are reused through pools and free lists.**
@@ -198,6 +240,38 @@ retained boxes, caches) is the runtime's.
   widget state a widget keeps for itself instead of in the caller's state
   object.
 - *Blocking.* → [Don't Rely on the GC](architecture.md#dont-rely-on-the-gc)
+
+**M4. Memory that shares a lifetime comes from an arena.** Things freed
+together are pushed on one arena and freed together by popping it; temporary
+memory comes from a scratch arena for the scope that needs it. Memory handed to
+native code comes from an arena, not from an allocation per call.
+- *Breaks it:* an allocation per item for things that die together; a buffer
+  allocated, or an array pinned, for each native call.
+- *Advice.* → [Don't Rely on the GC](architecture.md#dont-rely-on-the-gc)
+
+**M5. Prefer nodes that carry their own links over collections that wrap
+them.** A node type has its `Next` (and `Prev` where needed); a list is its
+first and last node. Then it is plain which arena a node lives on, which list
+it is in, and a freed node goes on a free list to be reused. Nodes are
+`sealed` classes, linked by reference and reused through a free list, by
+default (C4). Struct nodes linked by index are for memory that must be native
+or contiguous: on an arena handed to native code, or bulk data iterated in
+order.
+- *Breaks it:* a `List<T>` of nodes that already form a list; a node allocated
+  again instead of reused from a free list; a class node that is not sealed;
+  state kept as flags on a node when it could be which list the node is on; a
+  fixed capacity that makes "full" a failure path, where an arena and a free
+  list would grow.
+- *Advice.* → [Don't Rely on the GC](architecture.md#dont-rely-on-the-gc)
+
+**M6. Unsafe calls and native resources are fine inside bibui, but the
+public primitives and calls you use when you use bibui have a safe API.** The
+pointer is made inside the call that needs it: memory crosses a public API as a
+span, a `ref` or a handle such as `ArenaSlice<T>`, and native calls take it the
+same way through `LibraryImport`.
+- *Breaks it:* a public member that takes or returns a pointer, or that needs
+  `unsafe` from the caller.
+- *Advice.* → [Don't Rely on the GC](architecture.md#dont-rely-on-the-gc)
 
 ## C. Code style
 
@@ -215,7 +289,7 @@ what something is or can do.**
   make a test seam.
 - *Allowed:* an interface used only as a generic constraint over structs, to
   specialise a hot loop (`ICoverageSink`).
-- *Known debt:* the Wayland interfaces, `IPathStroker`, `IMaskBlur`.
+- *Known debt:* `IPathStroker`, `IMaskBlur`.
 - *Blocking.* → [Style of Data Structures](architecture.md#style-of-data-structures)
 
 **C3. Few fat types, with a kind and flags, over many small types and
@@ -227,7 +301,18 @@ button is a box with flags.
   in a hot loop, where a switch on a kind or a table would do.
 - *Advice.* → [Style of Data Structures](architecture.md#style-of-data-structures)
 
-**C4. Prefer structs; a class only where reference identity is needed.**
+**C4. Structs for values, classes for things that are referred to.** A struct
+is for what is copied: positions, rectangles, colours, keys, handles, and bulk
+data written and read in order (a draw list's entries, GPU instances). A class
+is for a node or fat state that other code refers to and that is reused
+through a free list. A struct whose copies would be changed by mistake should
+be a class.
+- *Breaks it:* a node or long-lived state kept as a struct only to avoid a
+  class, so that code reaches it through `ref` and indices and a copy changed by
+  mistake goes unnoticed; a small value made a class.
+- *Allowed:* struct nodes where their memory must be native or contiguous: on
+  an arena handed to native code (its address as a callback's user data), or
+  bulk data iterated in order.
 - *Advice.* → [Style of Data Structures](architecture.md#style-of-data-structures)
 
 **C5. A function that produces a thing reads like a pure function and is
@@ -267,6 +352,12 @@ kind or a field), or a primitive that usage code composes with other
 primitives and builds on top of.
 - *Breaks it:* changing a primitive to handle another case with a branch of its
   own, rather than as data its existing path already handles.
+- *Breaks it:* a new type that only combines primitives for convenience, such
+  as a node pool made of an arena and a free list. It hides the primitives it
+  is made of, and so whose memory it is and how long it lives. The next caller
+  that needs something slightly different changes the shared type for its own
+  case, and the other callers pay for it. Use the primitives where they are
+  needed, and combine them there.
 - *Allowed:* flags that change behaviour inside a data transformation, such as
   the interaction flags in `bibui-core`; generalising a simple case so that one
   path, through data, handles the simple case and a broader set of inputs.
@@ -301,8 +392,11 @@ stage is a `ThingFromOtherThing` and can be tested on its own.
 **E6. A mechanism needed twice becomes one parameterised piece, but not before
 the second caller.** Write the usage code first; the shape to extract comes
 from the code that uses it.
-- *Breaks it:* a second copy of a cache, a pool or a loop; an abstraction
-  extracted with one caller.
+- *Breaks it:* a second copy of a mechanism with logic of its own, such as a
+  cache or a hash table; an abstraction extracted with one caller.
+- *Not this rule:* the same few lines of primitives in several places, such as
+  taking a node from a free list or else pushing one on an arena. That is not a
+  mechanism to extract; see E1.
 - *Advice.* → (to write)
 
 **E7. Continuous granularity: a higher-level function can be replaced by a few
@@ -313,9 +407,9 @@ stay private; the primitives may not.
 - *Breaks it:* a built-in widget that depends on a primitive an app cannot
   reach; a mid-level function changed to suit one use, so another use loses its
   level.
-- *To check:* whether `TextField`'s internal helpers (`HandlePointer`,
-  `ScrollToCaret`, …) are primitives an app needs to build its own text field,
-  or only implementation details.
+- *A primitive, not a detail:* a data transformation a widget builds on, such
+  as styling ranges into runs, or text into lines. It is public, so an app can
+  build the same widget or measure what it draws.
 - *Blocking.* → (to write)
 
 **E8. Using one part does not require another.** Each part of bibui works on
@@ -419,10 +513,27 @@ returns paths); what the app does next is the app's.
   `Task`-based service API; a service that goes on past the person's part.
 - *Blocking.* → [Desktop services](architecture.md#desktop-services-are-one-project-of-their-own)
 
-**P14. An integration is tested without a real OS:** runtime tests that send
-what a host would, and platform tests against a fake of the OS.
-- *Breaks it:* an integration whose only test needs a real window or a person.
+**P14. A platform is tested on its transformations, without a real OS.**
+Platform tests give the platform's transformations the OS's data (protocol
+events, offers, bytes) and check the bibui data that comes out (`WindowEvent`s,
+what an `OSWindow` call returns). Core and app code are tested with a test
+`OSWindow`. Neither needs a seam inside the platform.
+- *Breaks it:* a fake of the OS's protocol inside a platform that tests swap
+  in, as an interface or a struct of hooks; a test that checks which calls a
+  platform made instead of the data it produced; an integration whose only
+  test needs a real window.
 - *Blocking.* → [What a PR for an integration shows](architecture.md#what-a-pr-for-an-integration-shows)
+
+**P15. An OS callback writes what happened into the node it is given; the
+loop that owns the lists reads the nodes and acts.** The OS hands a callback
+one pointer, its user data, and that pointer is the node. The callback records
+the event in the node (a generation, S6, or the event's payload); the
+platform's loop, which holds the lists and the rest of the platform's state,
+interprets it in one place (A5).
+- *Breaks it:* a callback that changes state outside its node (moves it between
+  lists, queues work elsewhere); a pointer from a node back to its container or
+  the window, kept so a callback can.
+- *Advice.* → [Platform layer](architecture.md#platform-layer)
 
 ## K. bibui-core
 
@@ -439,6 +550,6 @@ platform or a renderer.** It reaches the OS only through `OSWindow`.
 
 ## T. bibui-text
 
-**T1. The text layer depends on no bibui project, never calls core, and draws
-nothing.**
+**T1. The text layer depends on no bibui project but `bibui-stdlib`, never
+calls core, and draws nothing.**
 - *Blocking.* → [bibui-text, Never](architecture.md#never-1)

@@ -60,8 +60,8 @@ public readonly record struct PixelRect(int Left, int Top, int Right, int Bottom
 
 /// <summary>
 /// Pixel memory the caller owns, for a renderer to draw a frame into: BGRA8888
-/// premultiplied — the layout of a <c>wl_shm</c> ARGB8888 buffer on a
-/// little-endian machine.
+/// premultiplied — ARGB8888 as a 32-bit word on a little-endian machine, the
+/// layout GL takes as <c>GL_BGRA</c> / <c>GL_UNSIGNED_BYTE</c>.
 /// </summary>
 /// <param name="Address">The first byte of the top row. Must stay valid and pinned while a renderer draws into it.</param>
 /// <param name="RowBytes">Bytes from one row to the next; at least <c>Width * 4</c>.</param>

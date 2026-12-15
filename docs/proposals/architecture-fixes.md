@@ -34,11 +34,16 @@ used to say what something *is* or *can do*: no `IDrawable`, `IKeyboard`,
 | # | Interface | Where | Kind | Fix |
 |---|---|---|---|---|
 | F1 | `ICoverageSink`, `IHairlineSink` | `bibui-raster-managed/src` | Generic constraint over structs: specialises the rasteriser's hot loops, with no virtual calls | **Allowed.** Nothing to fix |
-| F2 | `IClipboardWire`, `IBufferAllocator<T>`, `ICursorSink` | `bibui-platform-wayland` | Test seams: production code and fakes in `tests/wayland-tests` | Hook structs with named delegates |
-| F3 | `IWaylandFeature`, `IPointerCursorHooks` | `bibui-platform-wayland` | A list of features, and an interface with one implementation | Concrete types; the features as fields of the window |
 | F4 | `IPathStroker`, `IMaskBlur` (public) | `bibui-raster-managed/src/Paint.cs:99,114` | Public, one production implementation each (and one test stroker) | A named delegate in a struct, or the concrete type. Breaks `Bibui.Raster.Managed`'s API |
 
-F2 and F3 are one PR (Wayland); F4 is its own (managed rasteriser).
+F4 is its own PR (managed rasteriser). F2 and F3, the Wayland platform's
+interfaces, are fixed: its parts (input, clipboard, scale and cursor) are
+fields of the window, called directly; buffers are nodes whose state is the
+list of the pool they are on, and the window makes and destroys them; the
+cursor's route is an enum; and the clipboard
+calls the protocol directly, its decisions made by functions over its data,
+which the tests check.
+`IWlProxy<TSelf>` in the generated bindings stays: it is a type constraint.
 
 The browser platform's async start-up (`BrowserWindow.OpenAsync`,
 `BrowserInterop.LoadAsync`) is not fixed: see deferred item H9.
@@ -57,6 +62,12 @@ child (`BibuiRuntime.DropDowns.cs:213-219`), only so that it is painted on top.
 |---|---|---|---|---|---|
 | I1 | Paint order is tree order, input order is ask order | `Painter.cs`, `BibuiRuntime.Interactions.cs` | Derive from state you already have: z-order is decided once, by asking, and painting should follow it rather than keep its own order | Paint in reverse ask order: a box that asked earlier is painted later, so what takes the input is what is seen on top | Pixels may change where a tree relied on tree order |
 | I2 | `Select`, `Menu` and `Dialog` are built into floating roots linked last | `BibuiRuntime.DropDowns.cs` | Roots are only for what truly is a root | With I1, a select's list stays in the tree where it is built. A root is kept only for what has no place in the tree | Possibly: `BeginDropDown` returns a box in place |
+
+An example of what I1 allows: a 3D view's camera control becomes a plain box,
+built and asked before the geometry's box. It takes the drag and is painted on
+top. The app holds the camera's state; the runtime keeps nothing for it by id.
+Interaction state (hot, active) stays the runtime's; a camera the user drags
+is the app's (M3).
 
 Open questions for the design, before I1 is built:
 
@@ -110,7 +121,7 @@ a reviewer neither copies them nor fixes them on the side of another change.
 | H2 | Public ⇄ Theming cycle | `UiColor.Token(Func<ColorTokens,string>)`, `FontSize.In(ThemeTokens)`, `MotionRates.From` | No cycles | Style values as data (`ColorRole`), resolution as Theming's functions |
 | H3 | Draw → Runtime.Platform | `Painter.Record` takes `WindowFrame` | Layers point down | Goes away with H1 |
 | H4 | `Box.Draw` set to a capturing lambda every frame | `samples/showcase/Charts.cs:20`, `Shell.cs:214`, `Sky.cs:43`, `DemoTexture.cs:70` | Hooks are made once; no garbage per frame | Draw callbacks set up once |
-| H5 | `UiNode` inheritance (`UiComponent`, `Text`, …) | `Public/LayoutNodes.cs`, `ComponentModels.cs` | Only `Box` and `Text` | One node type, or `Box` plus `Text` |
+| H5 | `UiNode` inheritance (`UiComponent`, `Text`, …) | `Public/LayoutNodes.cs`, `ComponentModels.cs` | Only `Box` and `Text` | Paid (#179): `UiNode` ← `Box` and `Text`; `Icon` and `Spinner` are components. One node type is a later question |
 | H6 | Every project references all of core for a few types | `bibui-gl`, `bibui-imaging`, the platforms, the rasters | (Layering, not a written rule yet) | Vocabulary projects below core, as in the dependency map proposal |
 | H7 | Widgets live in core | `bibui-core/src/Runtime` | (The document's own "Future work") | A `bibui-widgets` project |
 | H8 | Skia renders text itself, while measuring is `bibui-text`'s | `bibui-raster-skia` | (Named in the document as a risk) | Decide whether Skia draws `bibui-text`'s glyphs |

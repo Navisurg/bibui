@@ -80,8 +80,9 @@ Two timing rules follow from the three passes:
 
 - **Asks test last frame's rectangles.** Layout runs after the build, so while
   the build runs, a box only knows where it was drawn last frame. A box's first
-  frame is therefore not interactive. A dropdown placed under its trigger
-  follows the trigger one frame late.
+  frame is therefore not interactive. A root overlay placed under its
+  trigger's rectangle follows the trigger one frame late; a local overlay,
+  floating in the trigger, moves with it.
 - **Eased values step at the end of the frame.** `HotT`, `ActiveT` and
   `runtime.Animate` read the value the previous frame settled on, so a build
   that runs twice for the same input gets the same answer both times.
@@ -94,7 +95,7 @@ size depends on:
 | Size | Short name | Depends on |
 |---|---|---|
 | `SemanticSize.Pixels(n)` | `Size.Px(n)` | nothing: exactly *n* logical pixels |
-| `SemanticSize.Text()` | `Size.Text` (what `runtime.Text` and `runtime.Icon` set) | what the node holds: a text's measured lines, an icon's side |
+| `SemanticSize.Text()` | `Size.Text` (what `runtime.Text` sets) | what the node holds: a text's measured line |
 | `SemanticSize.ParentPct(f)` | `Size.Fill`, `Size.Pct(f)` | the parent: a share of the space inside its padding |
 | `SemanticSize.ChildrenSum()` | `Size.Fit` (what `Row` and `Column` start with) | the children: summed along the layout axis, the largest across it, plus padding |
 
@@ -131,6 +132,11 @@ How the solver uses those sizes:
   parent.
 - **Floating nodes** (`.At(x, y)`) are out of the flow. They sit at that offset
   from the parent's top-left corner, and the parent's size does not count them.
+  A floating `Size.Fill` or `Size.Pct` is a share of the parent's final size,
+  after the parent has given up room to its siblings or been cut to its own
+  parent.
+  A floating box's percent of its parent is taken from the parent's final
+  size, after constraints.
 - **The root** is always the size of the window (`WindowFrame`, in logical pixels), whatever it asks for. Its
   children can fill it.
 
@@ -359,11 +365,12 @@ a build. Pushing a node into the parent it is already in moves it to the end.
 Pushing a node into one of its own descendants throws.
 
 Every `Begin…` has its `End…`: `BeginParent`/`EndParent`, `BeginAxis`,
-`BeginSizeX`/`Y`, `BeginFontSize`, `BeginFontFace` and the centres. Each has a
-scope form named without the `Begin` (`Parent(box)`, `Axis`, `SizeX`, `SizeY`,
-`FontSize`, `FontFace`, `Center`, `CenterAcross`, `CenterX`, `CenterY`,
-`CenterXY`): the `Begin` handing back a scope whose `Dispose` is the `End`,
-for a build that would rather say it with `using`:
+`BeginSizeX`/`Y`, `BeginFontSize`, `BeginFontFace`, `BeginCursor` and the
+centres. Each has a scope form named without the `Begin` (`Parent(box)`,
+`Axis`, `SizeX`, `SizeY`, `FontSize`, `FontFace`, `Cursor`, `Center`,
+`CenterAcross`, `CenterX`, `CenterY`, `CenterXY`): the `Begin` handing back
+a scope whose `Dispose` is the `End`, for a build that would rather say it
+with `using`:
 
 ```csharp
 using (runtime.Parent(card))
@@ -372,9 +379,13 @@ using (runtime.CenterXY())
 ```
 
 A scope hands back the scope, not the cell a centre makes; take the cell from
-`BeginCenterAcross` or `BeginCenterXY`. If a scope is still open when
-the build returns, the runtime throws rather than linking next frame's boxes
-under this frame's parent.
+`BeginCenterAcross` or `BeginCenterXY`. When the build returns, the runtime
+empties every stack, so a scope left open never links next frame's boxes
+under this frame's parent. An unbalanced scope, a `Begin` still open there or
+an `End` with nothing to end, throws in a debug build; a release build empties
+the stacks or ignores the `End`, and goes on. An `End` of the wrong `Begin`
+(`EndParent` of another box, `EndCenter` of a `BeginCenterAcross`) and
+`EndBuild` without its `BeginBuild` throw in every build.
 
 ## Claims and asks
 
@@ -417,13 +428,18 @@ box that claims `None` takes nothing and blocks nothing.
 
 An ask tests the pointer against the rectangle the box was drawn at last
 frame, and **asking consumes**. The first box to ask about a point gets the
-event, and boxes that ask after it get nothing there. Nothing else decides
-which box is on top: not tree depth, not paint order. Two rules follow:
+event, and boxes that ask after it get nothing there. **Paint order follows
+it**: the painter draws a parent before its children, and siblings last to
+first, so of two siblings the one built first is drawn on top, where it took
+the pointer. Nothing is recorded to keep the two orders together; building in
+the right order is all it takes. Two rules follow:
 
 - **A container that claims an area asks after the controls inside it.**
-  Otherwise the container takes their presses. Being their parent does not
-  give way to them by itself.
-- **An overlay asks before the content beneath it**, for the same reason.
+  Otherwise the container takes their presses. Being their parent draws it
+  under them, but does not give way to them by itself.
+- **What lies on top is built first**: an overlay, a floating card, a close
+  mark in a panel's corner is built before the siblings it covers, so it asks
+  before them and is drawn over them.
 
 This works because *acquiring*, *asking* and *describing* are three separate
 steps, and only asking has an order that matters:
@@ -452,21 +468,68 @@ by accident. The only way to hold a box is `BoxFromId`, which clears it and
 sets its claims in the same call, so holding a box proves it was described
 this frame.
 
+### The pointer's shape
+
+A box's `Cursor` (`CursorShape`) is the pointer's shape over it. At the end
+of every build the runtime takes the active box's (the one holding the left
+button, else the right, else the middle), or else the hot box's, or else
+`Default`, and hands it to `runtime.OS.SetCursor`. So a drag that leaves its
+box keeps the box's shape until the release. Only a box that claims a press
+can be hot or active, so only such a box's shape shows.
+
+A box takes its `Cursor` from the cursor scope when it is made:
+`BeginCursor(shape)` … `EndCursor()`, or `using (runtime.Cursor(shape))`.
+Nested scopes stack, and the innermost wins; with none begun, a box takes
+`Default`. Setting `Cursor` on a box after it is made overrides the scope:
+
+```csharp
+using (runtime.Cursor(CursorShape.ResizeHorizontal))
+{
+    var splitter = runtime.BoxFromId("splitter", InteractionKinds.LeftPress);
+    runtime.InteractionsFor(splitter);
+}
+var link = runtime.BoxFromId("link", InteractionKinds.LeftPress);
+link.Cursor = CursorShape.Pointer;
+```
+
+The text fields build inside a `Text` scope; buttons stay `Default`. The
+runtime keeps no last shape to compare: it calls `SetCursor` every build, and
+the platform skips repeats. With no hook (no window, or a host that cannot),
+the pointer keeps its shape.
+
 ### Dropdowns are the exception
 
 A dropdown is open from `runtime.OpenDropDown(id, anchor)` until
 `runtime.CloseDropDown(id)` or a press dismisses it. The anchor is the node it
-belongs to, its trigger usually. While it is open, `runtime.BeginDropDown(id)`
-returns a floating root to build it into, and null when it is not. You build
-it inline, wherever its trigger is. When the build returns, the runtime links
-it as the last child of the tree, so it is painted over everything. You place
-it yourself, usually under the trigger's rectangle from last frame.
+belongs to, its trigger usually. An overlay is one of two kinds:
 
-While a dropdown is open, **the rectangle it was drawn at last frame belongs to
-it**. A box that is not inside the dropdown gets no pointer event and no hover
-there, whenever it asks. That is why a dropdown wins even over content built
-before it. Its rows ask as usual. The root should ask after them, to take what
-they left, so that a press on its padding stops there:
+- **A local overlay** is a floating box in the tree, anchored where it
+  belongs: acquired under its trigger (`runtime.BoxFromId(id, parent:
+  trigger)`), floating, placed from the trigger's corner. Built right after its
+  anchor, it is asked before what is built after it and drawn over it. The
+  order matters on purpose: that is the whole mechanism. It is cut by the
+  clips its anchor is built in, and as a floating box it adds nothing to its
+  parent's size, so an open `Select` does not grow the list it is in.
+  `Select`, `Popover` and `Menu.BeginBelow` are local overlays.
+- **A root overlay** must cover content built before it, or escape the tree:
+  modal dialogs and drawers (`Dialog`), context menus (`Menu.Begin`), the
+  tooltip, popups that flip above their trigger, a toast. While it is open,
+  `runtime.BeginDropDown(id)` returns a floating root to build it into, and
+  null when it is not. When the build returns, the runtime links it as the
+  first child of the tree, so it is painted over everything; you place it in
+  window coordinates.
+
+The line, for now: **in place when it covers only what is built after it; a
+root otherwise.** Menus are likely two kinds, a context menu (a root) and a
+menu local to its parent; `Menu` does not split them yet.
+
+While a root is open, **the rectangle it was drawn at last frame belongs to
+it**. A box that is not inside it gets no pointer event and no hover there,
+whenever it asks. That is why a root wins even over content built before it.
+A local overlay needs none of this: the tree's order already puts it over
+what comes after it. In both, its rows ask as usual. The overlay should ask
+after them, to take what they left, so that a press on its padding stops
+there:
 
 ```csharp
 SelectScope select = Select.Begin(runtime, "fruit", current);
@@ -479,12 +542,12 @@ select.End();
 ```
 
 `Select.Begin` and `End` do all of this: the trigger's click opens the list or
-closes it, and they begin the list under the trigger, make it the parent in
-scope for the rows, and ask for the root last.
+closes it, and they acquire the list under the trigger, make it the parent in
+scope for the rows, and ask for the list last.
 
-Whether a box is inside the dropdown is decided **when it asks**, by walking
-its parents. So a control in a dropdown (or a `Dialog` or a `Menu`, which are
-dropdowns) must already be linked under it at the moment it asks. Both forms
+Whether a box is inside a dropdown root is decided **when it asks**, by walking
+its parents. So a control in a dropdown root (a `Dialog`, say, or a context
+`Menu`) must already be linked under it at the moment it asks. Both forms
 work there:
 
 - **Built in place** is always right: build under the dropdown, or under a box
@@ -498,10 +561,11 @@ dropdown, for example acquiring a box with `BoxFromId` while a parent outside
 the dropdown is in scope, then calling `InteractionsFor` before it is pushed
 in: at that moment the box is outside the dropdown, and inside the dropdown's
 rectangle it gets nothing. Push it in first, or acquire it under the dropdown.
-`runtime.OpenToolTip()` is linked last too, after the dropdowns, but it claims
-nothing and covers nothing: the pointer goes through a tooltip.
+`runtime.OpenToolTip()` is a root too, linked first, before the dropdown roots,
+but it claims nothing and covers nothing: the pointer goes through a tooltip.
 
-A press dismisses an open dropdown in two ways, both in the runtime:
+A press dismisses an open dropdown, local or root, in two ways, both in the
+runtime:
 
 - **A box takes it** that is not under the dropdown's root or its anchor. The
   runtime closes the dropdown in `InteractionsFor`, as the box takes the press,
@@ -514,8 +578,8 @@ What is said last in a frame stands. The box that took the press closed the
 dropdown before its caller read what it reported, so a caller that opens the
 dropdown on that press opens it again: a right press on another row closes a
 context menu and opens it there. A dropdown opened in every frame it is built
-is never dismissed, which is how `Dialog` stays up. One that is not begun in a
-frame, and not opened in it, closes.
+is never dismissed, which is how `Dialog` stays up. A root that is not begun in
+a frame, and not opened in it, closes.
 
 Escape is a key, not a press, so the runtime does not close dropdowns on it.
 `Menu` eats an Escape no one has eaten and closes itself; any other dropdown
@@ -779,9 +843,11 @@ weight for every text built between them.
 
 ## Painting
 
-The painter draws the laid-out tree in order, depth first, so a child is drawn
-over its parent and a later sibling over an earlier one. Dropdowns and the
-tooltip are linked last, so they are drawn last. For each box it draws the
+The painter draws the laid-out tree depth first, a parent before its children
+and siblings last to first, so a child is drawn over its parent and an earlier
+sibling over a later one: the order boxes ask in (see *Ask order is
+z-order*). Dropdown roots and the tooltip are linked first, so they are drawn
+last. For each box it draws the
 shadow, background, border and children, clipped where the box claims `Clip`.
 It resolves colour tokens against the current theme as it goes.
 
@@ -823,7 +889,7 @@ building. `ctx.Theme` is the theme the frame is painted in, the same one the
 painter resolves every built-in node against, so a callback follows a theme
 that changed between build and paint, and `WithAlpha` applies as it does to a
 `Style` colour. Everything a callback draws is recorded into the same
-`DrawList` as the built-in nodes, so damage tracking sees it like any other
+`DrawList` as the built-in nodes, so a renderer draws it like any other
 paint.
 
 The draw context knows textures, not renderers. A callback that draws an image
@@ -896,12 +962,14 @@ owner of the loop chose draws that list. Two pieces connect it to the outside:
   nothing to draw. The runtime paces the loop to the window's refresh rate (on
   Wayland the compositor's frame callback does). A window offers a target to
   draw into: on Silk, `SilkGl.Target(window)`, the GL framebuffer of a window
-  opened with `SilkGl.Options`; on Wayland and in the browser, `window.Cpu`,
-  memory the window presents.
+  opened with `SilkGl.Options`; on Wayland, `window.Gl`, the window's GL
+  framebuffer on its EGL context; in the browser, `window.Cpu`, memory the
+  window presents. On a GL target, a renderer that draws on the CPU draws
+  into a `GlCpuFramebuffer`'s memory, shown on the framebuffer as one texture.
 - A **renderer** draws a `DrawList`: clipping, transforms, shapes, paths,
   textures and glyphs. Bound to a window's target, `renderer.Draw(runtime.DrawList)`
-  draws there: `new SkiaGlRenderer(gl)`, `new SkiaCpuRenderer(window.Cpu)`
-  or `new ManagedRenderer(window.Cpu)`. Unbound, `SkiaCpuRenderer` draws into an
+  draws there: `new SkiaGlRenderer(gl)`, `new SkiaCpuRenderer(shown.Cpu)`
+  or `new ManagedRenderer(shown.Cpu)`. Unbound, `SkiaCpuRenderer` draws into an
   `SKSurface` or into `RasterPixels` (BGRA8888 premultiplied memory the caller
   owns), and `ManagedRenderer` into `RasterPixels`. Each also makes the
   textures its lists draw. There is no default: you construct the one you
@@ -936,15 +1004,10 @@ global using Renderer = Bibui.Raster.Skia.SkiaGlRenderer;   // or Bibui.Raster.M
 Textures belong to the renderer that made them: a renderer swapped while the
 app runs makes its textures again.
 
-**Damage tracking.** The managed rasterizer can rasterise only what changed.
-With `new ManagedRenderer { DamageTracking = true }` (or `BIBUI_DAMAGE=1`),
-the renderer compares each `DrawList` draw by draw with the one before, and rasterises only the
-rectangles that differ onto a surface that still holds an earlier frame, such
-as the Wayland window's shared-memory buffers. Nothing above the rasterizer
-changes: every frame is still built, laid out and recorded whole. The result is
-byte-identical to a full repaint, and past half the surface the whole frame is
-drawn. Skia always draws whole frames. See [Performance](performance.md) for
-measurements.
+**Whole frames.** Every renderer draws each frame whole. The managed
+rasterizer's damage tracking, which rasterised only what changed, was removed
+with the managed renderer marked obsolete (#164); damage tracking is to be
+redone for the GL renderer.
 
 A headless program (tests, a command-line tool that writes PNGs) needs no window
 at all. It builds between `runtime.BeginBuild(window)`, on a `WindowFrame` of its

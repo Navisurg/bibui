@@ -57,7 +57,7 @@ internal static class DemoNavigation
     internal static void MidIcon(BibuiRuntime runtime, string name, float size, UiColor color)
     {
         runtime.BeginCenterAcross();
-        runtime.Icon(name, size).Color = color;
+        runtime.Icon(name, size, color);
         runtime.EndCenterAcross();
     }
 
@@ -450,15 +450,17 @@ internal static class DemoNavigation
         runtime.EndParent(bar);
     }
 
-    // The menu named id, when it is open: a dropdown under its trigger, where
-    // the trigger was drawn last frame. Reports whether an item was clicked,
-    // which closes it.
+    // The menu named id, when it is open: a dropdown floating under its
+    // trigger, in it. Reports whether an item was clicked, which closes it.
     private static bool MenuDropDown(BibuiRuntime runtime, string id, (string Label, string? Icon, string Shortcut)[] items, Box trigger)
     {
-        if (runtime.BeginDropDown(id) is not { } list) return false;
+        if (!runtime.IsDropDownOpen(id)) return false;
+        Box list = runtime.BoxFromId(id, parent: trigger);
+        list.ChildLayoutAxis = LayoutAxis.Y;
+        list.FloatingX = list.FloatingY = true;
         list.SizeX = SemanticSize.Pixels(220f);
         list.SizeY = SemanticSize.ChildrenSum();
-        list.At(trigger.Rect.X, trigger.Rect.Y + trigger.Extent.Y + 6f);
+        list.At(0f, trigger.Extent.Y + 6f);
         list.Style.Padding = EdgeInsets.All(4f);
         list.Style.CornerRadius = 6f;
         list.Style.BorderColor = UiColor.Border;

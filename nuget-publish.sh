@@ -27,10 +27,10 @@ if [[ -z "$VERSION" ]]; then
 fi
 
 PROJECTS=(
+  # Arenas and intrusive lists: the bottom layer, under the Wayland platform.
+  "bibui-stdlib/bibui-stdlib.csproj"
   # The text layer the core lays text out with: fonts, runs, line breaking.
   "bibui-text/bibui-text.csproj"
-  # Glyph masks rendered with FreeType: the managed raster backend's text.
-  "bibui-glyphs/bibui-glyphs.csproj"
   "bibui-core/bibui-core.csproj"
   "bibui-gl/bibui-gl.csproj"
   "bibui-raster-skia/bibui-raster-skia.csproj"
@@ -55,8 +55,7 @@ PROJECTS=(
   "bibui-apps/silk-skia-gl/bibui-app-silk-skia-gl.csproj"
   "bibui-apps/silk-skia-cpu/bibui-app-silk-skia-cpu.csproj"
   "bibui-apps/silk-managed/bibui-app-silk-managed.csproj"
-  "bibui-apps/wayland-managed/bibui-app-wayland-managed.csproj"
-  "bibui-apps/wayland-skia-cpu/bibui-app-wayland-skia-cpu.csproj"
+  "bibui-apps/wayland/bibui-app-wayland.csproj"
   # Bibui: all of the above in one reference, the default app among them.
   "bibui-all/bibui-all.csproj"
 )

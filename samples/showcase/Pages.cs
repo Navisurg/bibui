@@ -194,26 +194,6 @@ internal sealed partial class App
         }
         float R = dome.R;
 
-        // Ask, top first: the glass card's buttons, the glass card, the toggles, then the targets under them.
-        // These four sit over the targets but come after them in the card, and
-        // ask order is z-order, so they are built (and ask) here and are moved
-        // into the card below: the one build here out of the tree's order.
-        BibuiWidget slew = default, open = default;
-        Box? frost = null;
-        if (glass)
-        {
-            slew = rt.Button("slew", Pointing == Selected ? "On target" : "Slew here", disabled: Pointing == Selected, size: ComponentSize.Sm);
-            if (slew.Clicked) Slew();
-            open = rt.Button("open-log", "Open log", ghost: true, size: ComponentSize.Sm);
-            if (open.Clicked) Page = Page.Journal;
-            frost = rt.BoxFromId("sky-glass", InteractionKinds.LeftPress);
-            rt.InteractionsFor(frost);
-        }
-        var grid = rt.Toggle("sky-grid", Grid, icon: "grid");
-        if (grid.Clicked) Grid = !Grid;
-        var labels = rt.Toggle("sky-labels", Labels, icon: "tag");
-        if (labels.Clicked) Labels = !Labels;
-
         var pal = new Sky.Palette(UiColor.Accent, UiColor.Success, UiColor.Token(c => c.Warning), UiColor.Rgba(205, 214, 245, 230));
         float radius = rt.Theme.Radii.Lg + 4f;
         bool reduced = rt.Theme.Motion.Easing == Bibui.Core.Theming.MotionEasing.None;
@@ -222,69 +202,30 @@ internal sealed partial class App
         card.Sized(Size.Px(w), Size.Px(h));
         card.Style.CornerRadius = radius;
         card.Style.Shadow = rt.Theme.Elevation.Level(2);
-        // The sky is the card's first child, so the hit boxes and labels built after it paint over it.
-        Box canvas = rt.BoxFromId("sky-canvas", parent: card);
-        canvas.Sized(Size.Px(w), Size.Px(h));
         rt.BeginParent(card);
 
-        var marks = new List<Sky.Mark>();
-        (float X, float Y)? from = null;
-        foreach (var t in Data.Targets)
+        // Top first: what is built first in the card asks first and is drawn
+        // on top. The glass card's buttons ask before the glass card, which is
+        // described further down; they are moved into it there.
+        BibuiWidget slew = default, open = default;
+        Box? frost = null;
+        if (glass)
         {
-            var (alt, az) = Data.AltAz(t.RaHours, t.DecDeg, lst);
-            if (alt < 3) continue;
-            var (x, y) = Sky.Project(alt, az, R);
-            if (t.Id == Pointing) from = (x, y);
-            Box hit = rt.BoxFromId("sky-t-" + t.Id, InteractionKinds.LeftPress);
-            Interaction i = rt.InteractionsFor(hit);
-            if (i.Clicked) Selected = t.Id;
-            if (i.Clicked && i.ClickCount >= 2) Slew();
-            hit.Sized(Size.Px(30f), Size.Px(30f)).At(dome.Cx + x - 15f, dome.Cy + y - 15f);
-            bool chosen = t.Id == Selected;
-            marks.Add(new Sky.Mark(x, y, t.Status, hit.HotT, chosen));
-            if (i.Hovering) Tooltip.Build(rt, $"{t.Name}  ·  alt {alt:0}°  ·  {Data.StatusName(t.Status)}", hit);
-            if (Labels && (chosen || t.Status == TargetStatus.Imaging))
-            {
-                var tag = rt.BeginParent(rt.Row());
-                tag.Style = new Style
-                {
-                    Padding = EdgeInsets.Symmetric(horizontal: 7f, vertical: 3f),
-                    CornerRadius = 6f,
-                    BackgroundColor = chosen ? UiColor.Accent : "#0B1030CC",
-                };
-                Bold(rt, t.Name, FontSize.Px(11.5f), chosen ? UiColor.AccentForeground : "#DCE3FA");
-                rt.EndParent(tag);
-                // Beside the mark, on whichever side has room.
-                float tagW = 16f + 6.6f * t.Name.Length;
-                bool left = dome.Cx + x + 22f + tagW > w - 12f;
-                tag.At(dome.Cx + x + (left ? -22f - tagW : 22f), dome.Cy + y - 11f);
-            }
+            slew = rt.Button("slew", Pointing == Selected ? "On target" : "Slew here", disabled: Pointing == Selected, size: ComponentSize.Sm);
+            if (slew.Clicked) Slew();
+            open = rt.Button("open-log", "Open log", ghost: true, size: ComponentSize.Sm);
+            if (open.Clicked) Page = Page.Journal;
+            frost = rt.BoxFromId("sky-glass", InteractionKinds.LeftPress, card);
+            rt.InteractionsFor(frost);
         }
 
-        // The sky is painted once the marks are known.
-        Sky.PaintOn(canvas, dome, lst, [.. marks], from, pal, Grid, radius, reduced);
-
-        // North up, east left: the sky seen from below.
-        foreach (var (letter, x, y) in new[] { ("N", 0f, -1f), ("S", 0f, 1f), ("E", -1f, 0f), ("W", 1f, 0f) })
-            Bold(rt, letter, FontSize.Px(12f), "#8E9AD0").At(dome.Cx + x * (R + 20f) - 4f, dome.Cy + y * (R + 20f) - 8f);
-
-        // Top left: what this is. Top right: what to show.
-        string lstText = $"LST {(int)lst:00}:{(int)((lst % 1) * 60):00}";
-        var chip = rt.BeginParent(rt.Row().Sized(y: Size.Px(32f)).At(16f, 16f));
-        chip.Style = Glass(10f, padX: 8f, padY: 0f);
-        rt.BeginCenterAcross();
-        Pill(rt, "ALL-SKY", UiColor.Accent, dot: true, height: 20f);
-        rt.EndCenterAcross();
-        rt.Gap(10f);
-        rt.BeginCenterAcross();
-        T(rt, w > 520f ? "Fisheye · north up · " + lstText : lstText, FontSize.Px(12f), "#AEB8DE");
-        rt.EndCenterAcross();
-        rt.EndParent(chip);
+        // Top right: what to show.
         var toggles = rt.BeginParent(rt.Row().At(w - 16f - 2 * 36f - 6f, 16f));
-        // Built above, to ask before the targets.
-        UiNode.PushIntoParent(toggles, grid.Node);
+        var grid = rt.Toggle("sky-grid", Grid, icon: "grid");
+        if (grid.Clicked) Grid = !Grid;
         rt.Gap(6f);
-        UiNode.PushIntoParent(toggles, labels.Node);
+        var labels = rt.Toggle("sky-labels", Labels, icon: "tag");
+        if (labels.Clicked) Labels = !Labels;
         rt.EndParent(toggles);
 
         // The legend, bottom right, where the dome leaves room for it.
@@ -301,6 +242,64 @@ internal sealed partial class App
             LegendRow(rt, "Weather hold", UiColor.Token(c => c.Warning));
             rt.EndParent(legend);
         }
+
+        // Top left: what this is.
+        string lstText = $"LST {(int)lst:00}:{(int)((lst % 1) * 60):00}";
+        var chip = rt.BeginParent(rt.Row().Sized(y: Size.Px(32f)).At(16f, 16f));
+        chip.Style = Glass(10f, padX: 8f, padY: 0f);
+        rt.BeginCenterAcross();
+        Pill(rt, "ALL-SKY", UiColor.Accent, dot: true, height: 20f);
+        rt.EndCenterAcross();
+        rt.Gap(10f);
+        rt.BeginCenterAcross();
+        T(rt, w > 520f ? "Fisheye · north up · " + lstText : lstText, FontSize.Px(12f), "#AEB8DE");
+        rt.EndCenterAcross();
+        rt.EndParent(chip);
+
+        // North up, east left: the sky seen from below.
+        foreach (var (letter, x, y) in new[] { ("N", 0f, -1f), ("S", 0f, 1f), ("E", -1f, 0f), ("W", 1f, 0f) })
+            Bold(rt, letter, FontSize.Px(12f), "#8E9AD0").At(dome.Cx + x * (R + 20f) - 4f, dome.Cy + y * (R + 20f) - 8f);
+
+        // The targets: a mark's label over its hit box, so built before it.
+        var marks = new List<Sky.Mark>();
+        (float X, float Y)? from = null;
+        foreach (var t in Data.Targets)
+        {
+            var (alt, az) = Data.AltAz(t.RaHours, t.DecDeg, lst);
+            if (alt < 3) continue;
+            var (x, y) = Sky.Project(alt, az, R);
+            if (t.Id == Pointing) from = (x, y);
+            bool chosen = t.Id == Selected;
+            if (Labels && (chosen || t.Status == TargetStatus.Imaging))
+            {
+                var tag = rt.BeginParent(rt.Row());
+                tag.Style = new Style
+                {
+                    Padding = EdgeInsets.Symmetric(horizontal: 7f, vertical: 3f),
+                    CornerRadius = 6f,
+                    BackgroundColor = chosen ? UiColor.Accent : "#0B1030CC",
+                };
+                Bold(rt, t.Name, FontSize.Px(11.5f), chosen ? UiColor.AccentForeground : "#DCE3FA");
+                rt.EndParent(tag);
+                // Beside the mark, on whichever side has room.
+                float tagW = 16f + 6.6f * t.Name.Length;
+                bool left = dome.Cx + x + 22f + tagW > w - 12f;
+                tag.At(dome.Cx + x + (left ? -22f - tagW : 22f), dome.Cy + y - 11f);
+            }
+            Box hit = rt.BoxFromId("sky-t-" + t.Id, InteractionKinds.LeftPress);
+            Interaction i = rt.InteractionsFor(hit);
+            if (i.Clicked) Selected = t.Id;
+            if (i.Clicked && i.ClickCount >= 2) Slew();
+            hit.Sized(Size.Px(30f), Size.Px(30f)).At(dome.Cx + x - 15f, dome.Cy + y - 15f);
+            marks.Add(new Sky.Mark(x, y, t.Status, hit.HotT, t.Id == Selected));
+            if (i.Hovering) Tooltip.Build(rt, $"{t.Name}  ·  alt {alt:0}°  ·  {Data.StatusName(t.Status)}", hit);
+        }
+
+        // The sky, under everything else in the card, so last; painted once
+        // the marks are known.
+        Box canvas = rt.BoxFromId("sky-canvas", parent: card);
+        canvas.Sized(Size.Px(w), Size.Px(h));
+        Sky.PaintOn(canvas, dome, lst, [.. marks], from, pal, Grid, radius, reduced);
         rt.EndParent(card);
 
         if (frost is { } g)
@@ -342,11 +341,10 @@ internal sealed partial class App
             UiNode.PushIntoParent(actions, open.Node);
             rt.EndParent(actions);
             rt.EndParent(g);
-            // Acquired above, to ask before the targets, so moved into the card here.
             // Beside the dome, centred down the card under its header chip; under the dome, at the foot.
             float gh = g.Extent.Y > 0 ? g.Extent.Y : GlassH;
             float gy = beside ? MathF.Max(60f, 24f + (h - gh) / 2f) : h - 16f - gh;
-            UiNode.PushIntoParent(card, g.At(16f, MathF.Min(gy, h - 16f - gh)));
+            g.At(16f, MathF.Min(gy, h - 16f - gh));
         }
     }
 

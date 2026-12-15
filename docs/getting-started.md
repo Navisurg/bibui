@@ -19,8 +19,8 @@ dotnet add package Bibui.App.SilkSkiaGl
 library; `Bibui.Platform.Silk`, a platform that opens the window (GLFW) and puts
 frames on screen with OpenGL; and `Bibui.Raster.Skia`, the renderer that draws
 them, with Skia on the GPU. This route runs on the JIT; for a single native
-binary, section 7 moves the same app to Wayland with the managed rasterizer by
-changing the package.
+binary, section 7 moves the same app to Wayland, drawn by bibui's GL renderer,
+by changing the package.
 
 ### Building against a clone instead
 
@@ -238,8 +238,9 @@ never answered, and `InteractionKinds.Disabled` takes the press without
 reporting it, so it does not fall through to what is underneath.
 
 The order in which boxes ask is their z-order: the first box to ask for a point
-gets it. Ask for controls before the container around them, and for an overlay
-before the content beneath it. The [concepts guide](concepts.md) covers this in
+gets it, and of two siblings the one built first is drawn on top. Ask for
+controls before the container around them, and build an overlay before the
+content beneath it. The [concepts guide](concepts.md) covers this in
 full.
 
 ## 5. Theming in one line
@@ -374,12 +375,12 @@ component. To drive the running app from outside instead, over a socket, see
 
 ## 7. Publishing with Native AOT
 
-The Wayland route has no native dependencies beyond libwayland-client and
-publishes as one self-contained binary. Swap the package:
+The Wayland route has no native dependencies beyond the system's Wayland,
+EGL and xkbcommon libraries, and publishes as one self-contained binary. Swap the package:
 
 ```bash
 dotnet remove package Bibui.App.SilkSkiaGl
-dotnet add package Bibui.App.WaylandManaged
+dotnet add package Bibui.App.Wayland
 ```
 
 Nothing in `Program.cs`, `App.cs` or `Stepper.cs` has to change: `BibuiApp` is
@@ -391,8 +392,8 @@ using var app = BibuiApp.Open(runtime, new("Stepper", 480, 320),
     new BibuiAppOptions { AppId = "dev.example.stepper" });
 ```
 
-The window draws on the CPU: the managed rasterizer draws each frame into the
-window's `wl_shm` buffer.
+The managed rasterizer draws each frame on the CPU, and the window shows it
+through EGL as one GL texture.
 
 Publish:
 
@@ -402,12 +403,12 @@ dotnet publish -c Release -r linux-x64 -p:PublishAot=true -o out
 ```
 
 Native AOT needs `clang` and the zlib development headers (`zlib1g-dev` on
-Debian and Ubuntu). The result is a single executable of about 5 MB that runs
+Debian and Ubuntu). The result is a single executable of about 7 MB that runs
 under a Wayland compositor. `WaylandWindow.IsSupported` tells you whether
 the current session can open a window.
 
 The Silk + Skia route is JIT-only for now: Silk.NET itself is not trim-safe,
-so Native AOT is supported on the Wayland + managed route only. [Publishing
+so Native AOT is supported on the Wayland route only. [Publishing
 with Native AOT](aot.md) covers the trimming rules your own code has to keep,
 and what to expect of size and start-up time.
 

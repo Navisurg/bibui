@@ -10,9 +10,11 @@ namespace Bibui.Core.Draw;
 /// Draws a laid-out tree. Every node's <see cref="UiNode.Rect"/>,
 /// <see cref="UiNode.Extent"/> and <see cref="UiNode.ContentSize"/> are final
 /// before it is called: it lays nothing out, measures nothing, and writes
-/// nothing back to a node. It walks the tree in order and records the frame's
-/// draws through <see cref="DrawingContext"/> into a <see cref="DrawList"/>; the
-/// dropdown and tooltip roots are linked last, so they land on top.
+/// nothing back to a node. It walks the tree, a parent before its children
+/// and siblings last to first, and records the frame's draws through
+/// <see cref="DrawingContext"/> into a <see cref="DrawList"/>. So what is
+/// built first is drawn on top, as it is asked first; the dropdown and tooltip
+/// roots are linked first, so they land on top.
 /// </summary>
 internal sealed class Painter
 {
@@ -45,7 +47,7 @@ internal sealed class Painter
     internal void Record(DrawList list, UiNode root, WindowFrame window, ThemeTokens theme, FrameInput input)
     {
         list.Reset();
-        list.TextAntialias = _fonts.TextAntialias;
+        list.Fonts = _fonts;
         list.Push(DrawOpKind.Clear).Color = DrawingContext.ParseColor(theme.Colors.Background);
         _drawing.Begin(list, window.Scale, input, theme, window.LogicalWidth, window.LogicalHeight);
         Node(root, theme, _drawing.Root);
@@ -105,12 +107,7 @@ internal sealed class Painter
         if (node is Box hotBox) (hotT, activeT) = (hotBox.HotT, hotBox.ActiveT);
         DrawDecoration(frame, node.Style, theme, ctx, hotT, activeT);
 
-        switch (node)
-        {
-            case Text text: DrawText(text, frame, theme, ctx, _fonts, _slotFaces); break;
-            case Icon icon: DrawIcon(icon, frame, theme, ctx); break;
-            case Spinner spinner: SpinnerPainter.Draw(SpinnerPainter.FromNative(spinner), frame, theme, ctx); break;
-        }
+        if (node is Text text) DrawText(text, frame, theme, ctx, _fonts, _slotFaces);
 
         if (node.FirstChild is not null)
         {
@@ -121,7 +118,10 @@ internal sealed class Painter
             // is pressed agree. Nothing else clips.
             bool clips = node is Box { Claims: var claims } && (claims & InteractionKinds.Clip) != 0;
             if (clips) ctx.PushClip(ctx.Physical(frame.X, frame.Y, frame.Width, frame.Height));
-            for (var child = node.FirstChild; child is not null; child = child.Next == child ? null : child.Next)
+            // Last to first: a sibling built earlier asked about the pointer
+            // earlier, so it took the point, and it is drawn over the later
+            // ones there.
+            for (var child = node.LastChild; child is not null; child = child.Prev == child ? null : child.Prev)
                 Node(child, theme, ctx);
             if (clips) ctx.PopClip();
         }
@@ -156,15 +156,7 @@ internal sealed class Painter
     private static void DrawText(Text text, Frame frame, ThemeTokens theme, DrawContext ctx, Fonts fonts, FontFace?[] slotFaces)
     {
         var font = FontResolution.FontFromText(fonts, slotFaces, text, theme, ctx.Scale);
-        ctx.DrawTextTop(text, frame.X, frame.Y, font, (text.Color ?? UiColor.TextPrimary).Resolve(theme.Colors));
-    }
-
-    private static void DrawIcon(Icon icon, Frame frame, ThemeTokens theme, DrawContext ctx)
-    {
-        float size = icon.Size.In(theme);
-        float w = MathF.Min(frame.Width, size), h = MathF.Min(frame.Height, size);
-        ctx.DrawIcon(icon.Name, frame.X + w / 2f, frame.Y + h / 2f, MathF.Min(w, h),
-            DrawContext.Color((icon.Color ?? UiColor.TextPrimary).Resolve(theme.Colors)));
+        ctx.DrawTextTop(text, frame.X, frame.Y, font, ResolveRgba(text.Color ?? UiColor.TextPrimary, theme));
     }
 
     /// <summary>

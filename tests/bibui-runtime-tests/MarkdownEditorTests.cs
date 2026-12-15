@@ -20,6 +20,93 @@ static class MarkdownEditorTests
     public static void Register(Action<string, Action> run)
     {
 
+        run("MarkdownEditor: Enter in a list or quote begins the next item, and Enter on an empty one ends it", () =>
+        {
+            foreach (var (text, typed, expected) in new[]
+            {
+                ("- one", "two", "- one\n- two"),
+                ("* one", "two", "* one\n* two"),
+                ("1. one", "two", "1. one\n2. two"),
+                ("9) one", "two", "9) one\n10) two"),
+                ("- [x] done", "next", "- [x] done\n- [ ] next"),
+                ("> quoted", "more", "> quoted\n> more"),
+                ("> - in a quote", "more", "> - in a quote\n> - more"),
+                ("  - nested", "more", "  - nested\n  - more"),
+            })
+            {
+                var (runtime, state, _) = Editor(text);
+                Open(runtime, state, text.Length);
+                runtime.Step([WindowEvent.KeyPress(Bibui.Core.Key.Enter)]);
+                Steps(runtime, 1);
+                Type(runtime, typed);
+                Steps(runtime, 2);
+                Equal(expected, Source(runtime), $"after {text}");
+            }
+
+            var (list, listState, _) = Editor("- one");
+            Open(list, listState, 5);
+            list.Step([WindowEvent.KeyPress(Bibui.Core.Key.Enter)]);
+            Steps(list, 1);
+            list.Step([WindowEvent.KeyPress(Bibui.Core.Key.Enter)]);
+            Steps(list, 2);
+            Equal("- one\n", Source(list), "Enter on an empty item takes its marker away: the list ends");
+
+            var (plain, plainState, _) = Editor("Just text");
+            Open(plain, plainState, 9);
+            plain.Step([WindowEvent.KeyPress(Bibui.Core.Key.Enter)]);
+            Steps(plain, 1);
+            Equal("Just text\n", Source(plain), "a paragraph gets a plain line break");
+
+            var (code, codeState, _) = Editor("```\n- not a list\n```");
+            Open(code, codeState, 16);
+            code.Step([WindowEvent.KeyPress(Bibui.Core.Key.Enter)]);
+            Steps(code, 1);
+            Equal("```\n- not a list\n\n```", Source(code), "nor does a line in code");
+        });
+
+        run("MarkdownEditor: continuing a list allocates nothing", () =>
+        {
+            var (runtime, state, _) = Editor("- one");
+            Open(runtime, state, 5);
+            var source = s_runs.TryGetValue(runtime, out var r) ? r.Source : throw new Exception("no run");
+            source.Grow();   // room for the new line, so only the continuation is measured
+            var doc = MarkdownDocument.Parse(source.Str);
+            var region = MarkdownEditing.RegionOf(doc, (int)source.Length, state.Edit.Cursor);
+            runtime.BeginBuild(new WindowFrame(400, 600, 1f, 60f), [WindowEvent.KeyPress(Bibui.Core.Key.Enter)]);
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            bool continued = MarkdownEditing.ContinueMarker(runtime, state, source, doc, region);
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+            runtime.EndBuild();
+            IsTrue(continued, "Enter on the item continued the list");
+            Equal("- one\n- ", source.ToString(), "the next item begun");
+            Equal(0L, bytes, "bytes the continuation allocated");
+        });
+
+        run("Markdown, MarkdownEditor: with keepLineBreaks every line break in a paragraph breaks the line", () =>
+        {
+            const string text = "Best,\nTommy";
+            var kept = MarkdownDocument.Parse(text, keepLineBreaks: true);
+            Equal("Best,\nTommy", kept.PlainText(kept.Root.Children[0]), "kept: a line break");
+            var joined = MarkdownDocument.Parse(text);
+            Equal("Best, Tommy", joined.PlainText(joined.Root.Children[0]), "by default: a space, as CommonMark has it");
+
+            float Height(bool keep, bool editor)
+            {
+                var source = BibuiStr.FromStrLit(text);
+                var state = new MarkdownEditState();
+                var runtime = BibuiRuntime.Create();
+                runtime.SetBuild(() => runtime.Into(runtime.Column().Sized(Size.Fill, Size.Fill), () =>
+                {
+                    if (editor) runtime.MarkdownEditor("ed", source, state, width: Width, keepLineBreaks: keep);
+                    else runtime.Into(runtime.Column().Sized(Size.Px(Width)), () => runtime.Markdown("md", source, width: Width, keepLineBreaks: keep));
+                }), new WindowFrame(400, 600, 1f, 60f));
+                Steps(runtime, 2);
+                return Find(runtime, editor ? "ed/before" : "md").Extent.Y;
+            }
+            IsTrue(Height(true, editor: false) > Height(false, editor: false) + 5f, "the viewer sets two lines, not one");
+            IsTrue(Math.Abs(Height(true, editor: true) - Height(true, editor: false)) < 0.5f, "the editor reads as the viewer does");
+        });
+
         run("MarkdownEditor: viewing draws the pixels runtime.Markdown does", () =>
         {
             var source = BibuiStr.FromStrLit(Sample);
@@ -267,9 +354,12 @@ static class MarkdownEditorTests
             IsTrue(texts.Count(t => t.Content is "**" && Equals(t.Color, UiColor.TextSecondary)) == 2, "both markers dimmed, moved with it");
         });
 
-        run("MarkdownEditor: a steady frame editing a block allocates nothing, its styled field included", () =>
+        run("MarkdownEditor: a steady frame editing a block allocates nothing but its checked task's icon closure, its styled field included", () =>
         {
-            Equal(0L, SteadyFrame("Some **strong** and *soft* words, `code` and [a link](https://example.com).\n\n- [x] item\n\nEnd."),
+            // The checked task draws runtime.Icon, whose Box.Draw is a closure
+            // made per frame (the exception rules.md allows under A3): that
+            // closure, and nothing else.
+            Equal(IconCallBytes(), SteadyFrame("Some **strong** and *soft* words, `code` and [a link](https://example.com).\n\n- [x] item\n\nEnd."),
                 "bytes the editor's call allocated");
         });
 
@@ -314,6 +404,22 @@ static class MarkdownEditorTests
         s_runs.AddOrUpdate(runtime, new Run(source, state));
         Steps(runtime, 2);
         return (runtime, state, () => last);
+    }
+
+    // What one runtime.Icon call allocates in a steady frame: its Draw's closure.
+    private static long IconCallBytes()
+    {
+        var runtime = BibuiRuntime.Create();
+        long bytes = 0;
+        runtime.SetBuild(() => runtime.Into(runtime.Column().Sized(Size.Fill, Size.Fill), () =>
+            {
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                runtime.Icon("check", 12f, UiColor.AccentForeground);
+                bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+            }),
+            new WindowFrame(100, 100, 1f, 60f));
+        Steps(runtime, 3);
+        return bytes;
     }
 
     private static string Source(BibuiRuntime runtime) => s_runs.TryGetValue(runtime, out var run) ? run.Source.ToString() : "";

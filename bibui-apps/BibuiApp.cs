@@ -58,7 +58,9 @@ public sealed partial class BibuiApp : IDisposable
     /// (<c>CreateTexture</c>, <c>UpdateTexture</c>, <c>ReleaseTexture</c>, the same
     /// calls in every renderer).
     /// </summary>
+#pragma warning disable CS0618 // AppRenderer is the obsolete managed renderer in the managed app packages (#164), named while they use it
     public readonly AppRenderer Renderer;
+#pragma warning restore CS0618
 
     /// <summary>
     /// This frame's input, for <c>runtime.BeginBuild</c>: the window's events. Set by
@@ -72,7 +74,10 @@ public sealed partial class BibuiApp : IDisposable
     /// drawn and the loop cannot (a resize, which on Windows and macOS holds the
     /// loop). It builds and presents (<see cref="Present"/>), and does not wait
     /// (<see cref="WaitForFrame"/>). Without one, the window asks the loop for a
-    /// frame instead, drawn once the loop runs again.
+    /// frame instead, drawn once the loop runs again. A window that paces its
+    /// own frames (<c>PacesFrames</c>, Wayland) never holds the loop, so it is
+    /// never handed the frame: it always asks the loop, which draws once the
+    /// window is ready.
     /// </summary>
     public Action? Frame
     {
@@ -80,7 +85,7 @@ public sealed partial class BibuiApp : IDisposable
         set
         {
             _frame = value;
-            Window.OnRefresh = value ?? Runtime.RequestFrame;
+            Window.OnRefresh = Window.PacesFrames ? Runtime.RequestFrame : value ?? Runtime.RequestFrame;
         }
     }
     private Action? _frame;
@@ -109,7 +114,10 @@ public sealed partial class BibuiApp : IDisposable
     /// uses nothing. With a frame owed (<c>runtime.RequestFrame</c>) it sleeps
     /// until it is due, at the window's refresh rate, and takes the input that
     /// came meanwhile. The frame's input is then in <see cref="Events"/>, and one
-    /// owed frame is taken.
+    /// owed frame is taken. On a window that paces its frames (Wayland) a frame
+    /// is drawn only when there is a reason and the window is ready: its wait
+    /// without waiting returns once the compositor has answered the last swap,
+    /// and answers the OS meanwhile.
     /// </summary>
     public bool WaitForFrame()
     {
@@ -123,6 +131,10 @@ public sealed partial class BibuiApp : IDisposable
             // Awake is not the same as having something to draw: a focus change or
             // a wake with nothing owed draws nothing, and waits again.
             if (Runtime.FramesRequested == 0 && Window.Events.Count == 0) continue;
+            // A reason that came while the window waited idle: on a window that
+            // paces its frames, the next round's wait (not idle) returns only
+            // once it is ready, so the frame is drawn then, with this input.
+            if (idle && Window.PacesFrames) continue;
             Events = Window.Events;
             // Taken before the frame is built, so what the build asks for is still owed after it.
             Runtime.ConsumeFrame();
@@ -143,7 +155,9 @@ public sealed partial class BibuiApp : IDisposable
     // and shows it.
     private static partial void SetUpText(Fonts fonts);
     private static partial AppWindow OpenWindow(BibuiRuntime runtime, PlatformWindowOptions window, BibuiAppOptions options);
+#pragma warning disable CS0618 // AppRenderer is the obsolete managed renderer in the managed app packages (#164), named while they use it
     private partial AppRenderer MakeRenderer();
+#pragma warning restore CS0618
     private bool _drawn;   // a frame is drawn and not yet shown: what ReadPixels reads
 
     /// <summary>Draws the runtime's <c>DrawList</c> into the window's buffer, not shown yet: after <c>runtime.EndBuild</c>.</summary>

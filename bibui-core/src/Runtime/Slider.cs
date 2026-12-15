@@ -92,17 +92,19 @@ public static class SliderExtensions
             : value;
         float t = max > min ? Math.Clamp((live - min) / (max - min), 0f, 1f) : 0f;
 
+        // Top first: siblings are drawn last to first, so the thumb, built
+        // first, is over the fill, and the fill over the groove.
         using (runtime.Parent(track))
         {
-            float grooveTop = (Height - GrooveHeight) / 2f;
-            Pill(runtime, SemanticSize.ParentPct(1f), GrooveHeight, UiColor.SurfaceRaised).At(0f, grooveTop);
-            Pill(runtime, SemanticSize.ParentPct(t), GrooveHeight, disabled ? UiColor.TextDisabled : UiColor.Accent).At(0f, grooveTop);
-
             // Centred on the value, so it overhangs the ends by half itself.
             var thumb = Pill(runtime, SemanticSize.Pixels(Height), Height, disabled ? UiColor.TextDisabled : UiColor.TextPrimary);
             thumb.Style.BorderColor = UiColor.Border;
             thumb.Style.BorderWidth = runtime.Theme.Borders.Width;
             thumb.At(track.Extent.X * t - Height / 2f, 0f);
+
+            float grooveTop = (Height - GrooveHeight) / 2f;
+            Pill(runtime, SemanticSize.ParentPct(t), GrooveHeight, disabled ? UiColor.TextDisabled : UiColor.Accent).At(0f, grooveTop);
+            Pill(runtime, SemanticSize.ParentPct(1f), GrooveHeight, UiColor.SurfaceRaised).At(0f, grooveTop);
         }
 
         return new SliderWidget(column ?? (UiNode)track, live, interaction);

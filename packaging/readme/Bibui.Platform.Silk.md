@@ -18,7 +18,7 @@ using var skia = new SkiaGlRenderer(gl);   // Bibui.Raster.Skia
 Most apps take it through a `Bibui.App` package (`Bibui.App.SilkSkiaGl`,
 `SilkSkiaCpu`, `SilkManaged`), which runs the loop. [Writing the loop yourself](https://github.com/Navisurg/bibui/blob/main/docs/app-packages.md#writing-the-loop-yourself) shows the
 loop on the window and a renderer directly. It runs under the JIT; for a
-Native AOT app, use `Bibui.App.WaylandManaged`.
+Native AOT app, use `Bibui.App.Wayland`.
 
 Part of bibui, a code-first native UI library for .NET:
 <https://github.com/Navisurg/bibui>. Licensed under Apache-2.0.

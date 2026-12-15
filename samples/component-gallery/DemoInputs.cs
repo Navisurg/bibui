@@ -337,7 +337,7 @@ internal static class DemoInputs
     private static void CentredIcon(BibuiRuntime runtime, string name, float size, UiColor color)
     {
         runtime.BeginCenterAcross();
-        runtime.Icon(name, size).Color = color;
+        runtime.Icon(name, size, color);
         runtime.EndCenterAcross();
     }
 
@@ -712,7 +712,7 @@ internal static class DemoInputs
         button.Style.HoverBackgroundColor = UiColor.SurfaceRaisedHover;
         button.Style.Padding = EdgeInsets.All(7f);
         runtime.BeginParent(button);
-        runtime.Icon(icon, 14f).Color = UiColor.TextPrimary;
+        runtime.Icon(icon, 14f, UiColor.TextPrimary);
         runtime.EndParent(button);
         runtime.EndCenterAcross();
         return clicked;

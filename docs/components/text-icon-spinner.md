@@ -1,9 +1,9 @@
 # Text, Icon and Spinner
 
-These three are the runtime's own leaves, not component classes. They are
-methods on `BibuiRuntime` that every component builds from. Each one links a
-node under the parent in scope and returns it, so you can change it before the
-frame is laid out.
+These three are methods on `BibuiRuntime` that every component builds from.
+Each one links a node under the parent in scope and returns it, so you can
+change it before the frame is laid out. A text is a `Text` node; an icon and a
+spinner are each a keyless `Box` that draws itself in its `Draw`.
 
 | Text | Bold, large, accent | Wrapped (see [TextField](text-field.md)) |
 |---|---|---|
@@ -50,11 +50,9 @@ public void EndFontFace()
   weight in that slant (`FontRegistry.Register(family, files)` reads each
   file's weight and slant from the file), and in its nearest upright when it
   has no italic.
-- Text has grayscale edges, or subpixel ones, which keep thin stems solid on
-  an RGB-striped panel: `runtime.Fonts.UseTextAntialias(TextAntialias.Subpixel)`.
-  Keep grayscale for any other display (BGR, OLED, or not known). Layout is
-  the same either way; subpixel text costs about twice as much to draw on the
-  CPU renderers.
+- Text has grayscale edges, on every display. What keeps thin stems solid at
+  small sizes is the text policy (light hinting, darkened stems, linear
+  light): see "The GL renderer" in [architecture.md](../architecture.md).
 - A text is as large as what it holds, unless a size is begun with
   `BeginSizeX` or `BeginSizeY`. One line, no wrapping: for wrapped text use
   `runtime.MultilineTextField` with `events: 0`.
@@ -64,22 +62,26 @@ public void EndFontFace()
 ## Icon
 
 ```cs
-public Icon Icon(string name, float? size = null)
+public Box Icon(string name, float? size = null, UiColor? color = null)
 ```
 
 - `name` is a Lucide-style glyph name, such as `"search"`, `"check"` or
   `"chevron-down"`, or the name of an icon the app registered (below). Names
   ignore case. An unknown name throws in a debug build and draws its first
   letter in a release build; check a name that comes from data with
-  `Icon.IsKnown`.
+  `Icons.IsKnown`.
 - `size` is the side in pixels. Without one, the icon uses the font size in
   scope, so an icon beside a label matches the label.
-- Set `Color` on the returned `Icon`. Without it, the icon is `TextPrimary`.
+- `color` is the stroke's colour, resolved at paint. Without one, the icon is
+  `TextPrimary`.
+- What comes back is the icon's box: style it or move it as any box. It draws
+  with `DrawContext.DrawIcon`, which a box of your own may call too.
 
 ### Icons of the app's own
 
 ```cs
 public static void Icons.Register(string name, string svgPathData)
+public static bool Icons.IsKnown(string? name)
 public static bool Icons.IsBuiltIn(string? name)
 public static IReadOnlyList<string> Icons.Names
 ```
@@ -113,8 +115,7 @@ runtime.Icon("moon", 16f);
 - Registration is plain strings: no discovery, no reflection, safe under Native
   AOT. It is meant to finish before the first frame; reads while it happens
   are safe, but there is no unregistering.
-- `Icon.IsKnown` and the fixture verifier's unknown-icon check see registered
-  icons. `Icons.Names` lists every name, built-in then registered, for a
+- `Icons.IsKnown` sees registered icons. `Icons.Names` lists every name, built-in then registered, for a
   gallery or a picker.
 - Ship the icon's licence with the app. The showcase's `AppIcons.cs` registers
   five Lucide icons and credits them in `NOTICE`.
@@ -122,13 +123,14 @@ runtime.Icon("moon", 16f);
 ## Spinner
 
 ```cs
-public Spinner Spinner(float diameter = 24f)
+public Box Spinner(float diameter = 24f, float? strokeWidth = null, UiColor? color = null, UiColor? trackColor = null)
 ```
 
 - A ring that turns by itself: it asks for the next frame, so it needs no clock
   from you.
-- The arc is `TextPrimary` and the track ring is `Border`, unless you set
-  `Color` or `TrackColor` on the returned `Spinner`.
+- The arc is `color`, or `TextPrimary`, and the track ring `trackColor`, or
+  `Border`. The stroke is `strokeWidth`, or a ninth of the diameter within 1 to
+  4 px.
 
 ## Claims and reports
 
@@ -157,7 +159,7 @@ sealed class SearchStatus
 
         var row = runtime.BeginParent(runtime.Row());
         if (Busy) runtime.Spinner(16f);
-        else runtime.Icon("search", 16f).Color = UiColor.Accent;
+        else runtime.Icon("search", 16f, UiColor.Accent);
         runtime.Gap(8f);
         runtime.Text(Searching, ComponentSize.Sm);
         runtime.EndParent(row);
