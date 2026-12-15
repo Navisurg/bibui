@@ -88,8 +88,10 @@ All notable changes to bibui are recorded here. The format is based on
   `UiNode` ← `Box` and `Text` only. The colours that were set on the returned
   node are arguments now: `runtime.Icon(name, size, color)` for
   `runtime.Icon(name, size).Color = color`, and
-  `runtime.Spinner(diameter, strokeWidth, color, trackColor)`. Pixels are
-  unchanged. `Text` derives from `UiNode`.
+  `runtime.Spinner(diameter, strokeWidth, color, trackColor)`. `Text` derives
+  from `UiNode`. A still frame draws as before. A turning spinner's arc is now
+  one cached path turned by a transform, so a turning frame allocates nothing;
+  its edge pixels differ slightly from before.
 - **Breaking: `Icon.IsKnown` is `Icons.IsKnown`** (#179).
 - `DrawContext.DrawIcon` is public (#179): what `runtime.Icon` draws, for a box
   of the app's own.

@@ -141,14 +141,12 @@ public sealed partial class BibuiRuntime
     private void RewindLeaves()
     {
         _texts.Rewind();
-        _iconPaints.Rewind();
-        _spinnerPaints.Rewind();
         _boxes.Rewind();
         _retainedTexts.EndFrame();
     }
 
     /// <summary>Instances of one kind, handed out in order and taken back all at once.</summary>
-    private sealed class NodePool<T>(Func<T> create) where T : class
+    private sealed class NodePool<T>(Func<T> create) where T : UiNode
     {
         private readonly List<T> _items = [];
         private int _used;

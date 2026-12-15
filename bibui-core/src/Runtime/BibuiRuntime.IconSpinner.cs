@@ -1,16 +1,12 @@
+using System.Numerics;
+
 namespace Bibui.Core.Runtime;
 
 // An icon and a spinner are components like any other: a keyless Box, sized
 // here, that draws itself in its Draw. Nothing else in the tree, the layout or
-// the painter knows them. What the Draw reads is a paint record, the n-th of
-// the frame for the n-th call, from a pool rewound with the leaves; each
-// record's delegate is bound once, when the record is made, so a steady frame
-// binds none and allocates nothing.
+// the painter knows them.
 public sealed partial class BibuiRuntime
 {
-    private readonly NodePool<IconPaint> _iconPaints = new(static () => new IconPaint());
-    private readonly NodePool<SpinnerPaint> _spinnerPaints = new(static () => new SpinnerPaint());
-
     private const float SpinnerDiameter = 24f;
 
     /// <summary>
@@ -37,17 +33,22 @@ public sealed partial class BibuiRuntime
         if (!Icons.IsKnown(name))
             throw new ArgumentException($"There is no icon called '{name}' (see Icons.IsKnown; an app adds its own with Icons.Register at start-up).", nameof(name));
 #endif
-        var paint = _iconPaints.Next();
-        paint.Name = name;
-        paint.Side = (size is { } pixels ? Bibui.Core.FontSize.Px(pixels) : SizeInScope()).In(_theme);
-        paint.Color = color ?? UiColor.TextPrimary;
+        float side = (size is { } pixels ? Bibui.Core.FontSize.Px(pixels) : SizeInScope()).In(_theme);
+        UiColor ink = color ?? UiColor.TextPrimary;
 
         var box = Box();
-        box.SizeX = box.SizeY = SemanticSize.Pixels(paint.Side);
+        box.SizeX = box.SizeY = SemanticSize.Pixels(side);
         // Unclipped: a stroke's soft edge may reach the box's edge, and the
         // icon was never cut there.
         box.Style.Draw = DrawFlags.Unclipped;
-        box.Draw = paint.Draw;
+        // NOTE(k): a closure per icon per frame: A3's known debt, copied on
+        // purpose until Box.Draw can carry data (rules.md, A3).
+        box.Draw = (b, ctx) =>
+        {
+            // In the corner of the box, as large as the box allows, up to its side.
+            float w = MathF.Min(b.Extent.X, side), h = MathF.Min(b.Extent.Y, side);
+            ctx.DrawIcon(name, w / 2f, h / 2f, MathF.Min(w, h), ctx.Resolve(ink));
+        };
         return box;
     }
 
@@ -63,68 +64,63 @@ public sealed partial class BibuiRuntime
     public Box Spinner(float diameter = SpinnerDiameter, float? strokeWidth = null,
         UiColor? color = null, UiColor? trackColor = null)
     {
-        var paint = _spinnerPaints.Next();
-        paint.Diameter = diameter;
-        paint.Stroke = strokeWidth ?? Math.Clamp(diameter / 9f, 1f, 4f);
-        paint.Color = color ?? UiColor.TextPrimary;
-        paint.Track = trackColor ?? UiColor.Border;
-
         var box = Box();
         box.SizeX = box.SizeY = SemanticSize.Pixels(diameter);
         // Unclipped: the ring's stroke reaches the box's edge.
         box.Style.Draw = DrawFlags.Unclipped;
-        box.Draw = paint.Draw;
+        if (strokeWidth is null && color is null && trackColor is null)
+        {
+            // The plain spinner reads all it needs from its box and the theme:
+            // one delegate for every spinner, made once.
+            box.Draw = SpinnerDefaultDraw;
+        }
+        else
+        {
+            // NOTE(k): a closure per spinner per frame, only for one that says
+            // its own stroke or colours: A3's known debt, copied on purpose.
+            // It captures locals of this block, not the parameters: a captured
+            // parameter makes the closure at the method's entry, for the plain
+            // spinner too.
+            float across = diameter, stroke = strokeWidth ?? SpinnerStroke(diameter);
+            UiColor arc = color ?? UiColor.TextPrimary, track = trackColor ?? UiColor.Border;
+            box.Draw = (_, ctx) => DrawSpinner(ctx, across, stroke, ctx.Resolve(arc), ctx.Resolve(track));
+        }
         return box;
     }
 
-    // What an icon's box draws. Written by Icon during the build, read by Draw
-    // at paint, in the same frame; the pool rewinds after the paint.
-    private sealed class IconPaint
+    private static readonly DrawCallback SpinnerDefaultDraw = static (box, ctx) =>
     {
-        public string Name = "";
-        public float Side;           // logical px
-        public UiColor Color;
-        public readonly DrawCallback Draw;
+        float diameter = box.Extent.X;
+        DrawSpinner(ctx, diameter, SpinnerStroke(diameter), ctx.Resolve(UiColor.TextPrimary), ctx.Resolve(UiColor.Border));
+    };
 
-        public IconPaint() => Draw = Paint;
+    private static float SpinnerStroke(float diameter) => Math.Clamp(diameter / 9f, 1f, 4f);
 
-        // In the corner of the box, as large as the box allows, up to its side.
-        private void Paint(Box box, DrawContext ctx)
-        {
-            float w = MathF.Min(box.Extent.X, Side), h = MathF.Min(box.Extent.Y, Side);
-            ctx.DrawIcon(Name, w / 2f, h / 2f, MathF.Min(w, h), ctx.Resolve(Color));
-        }
-    }
+    // Every spinner turns on the one ramp, so spinners on screen together turn
+    // together.
+    private static readonly AnimKey Spin = AnimKey.For(null, "spin");
 
-    // What a spinner's box draws. Written by Spinner during the build, read by
-    // Draw at paint, in the same frame; the pool rewinds after the paint.
-    private sealed class SpinnerPaint
+    // The ring, and a 270° arc turned about the centre. The arc is always the
+    // same path (one start angle), so the renderer's cache keeps it and a
+    // turning spinner makes nothing new; the turn is a transform.
+    private static void DrawSpinner(DrawContext ctx, float diameter, float stroke, Rgba arc, Rgba track)
     {
-        public float Diameter;       // logical px
-        public float Stroke;         // logical px
-        public UiColor Color;
-        public UiColor Track;
-        public readonly DrawCallback Draw;
+        float centre = diameter / 2f;
+        float radius = (diameter - stroke) / 2f;
 
-        // Every spinner turns on the one ramp, so spinners on screen together
-        // turn together.
-        private static readonly AnimKey Spin = AnimKey.For(null, "spin");
+        // One turn per ramp. The ramp asks for the next frame by never
+        // settling, so the spinner keeps itself spinning.
+        float rotation = ctx.Sawtooth(Spin) * 360f;
+        ctx.DrawArc(centre, centre, radius, stroke, track, startAngle: 0f, sweepAngle: 360f);
 
-        public SpinnerPaint() => Draw = Paint;
-
-        private void Paint(Box box, DrawContext ctx)
+        // Unturned, nothing is pushed: the arc is drawn exactly where it starts.
+        bool turned = rotation != 0f;
+        if (turned)
         {
-            float centre = Diameter / 2f;
-            float radius = (Diameter - Stroke) / 2f;
-
-            // One turn per ramp. The ramp asks for the next frame by never
-            // settling, so the spinner keeps itself spinning.
-            //
-            // NOTE(k): the arc's path is kept, keyed by its start angle, so each
-            // frame it turns is a new path for the renderer to build (#164).
-            float rotation = ctx.Sawtooth(Spin) * 360f;
-            ctx.DrawArc(centre, centre, radius, Stroke, ctx.Resolve(Track), startAngle: 0f, sweepAngle: 360f);
-            ctx.DrawArc(centre, centre, radius, Stroke, ctx.Resolve(Color), startAngle: rotation - 90f, sweepAngle: 270f);
+            float c = centre * ctx.Scale;
+            ctx.PushTransform(Matrix3x2.CreateRotation(rotation * MathF.PI / 180f, new Vector2(c, c)));
         }
+        ctx.DrawArc(centre, centre, radius, stroke, arc, startAngle: -90f, sweepAngle: 270f);
+        if (turned) ctx.PopTransform();
     }
 }

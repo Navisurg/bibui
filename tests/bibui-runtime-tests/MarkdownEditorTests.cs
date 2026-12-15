@@ -266,9 +266,12 @@ static class MarkdownEditorTests
             IsTrue(texts.Count(t => t.Content is "**" && Equals(t.Color, UiColor.TextSecondary)) == 2, "both markers dimmed, moved with it");
         });
 
-        run("MarkdownEditor: a steady frame editing a block allocates nothing, its styled field included", () =>
+        run("MarkdownEditor: a steady frame editing a block allocates nothing but its checked task's icon closure, its styled field included", () =>
         {
-            Equal(0L, SteadyFrame("Some **strong** and *soft* words, `code` and [a link](https://example.com).\n\n- [x] item\n\nEnd."),
+            // The checked task draws runtime.Icon, whose Box.Draw is a closure
+            // made per frame (the exception rules.md allows under A3): that
+            // closure, and nothing else.
+            Equal(IconCallBytes(), SteadyFrame("Some **strong** and *soft* words, `code` and [a link](https://example.com).\n\n- [x] item\n\nEnd."),
                 "bytes the editor's call allocated");
         });
 
@@ -313,6 +316,22 @@ static class MarkdownEditorTests
         s_runs.AddOrUpdate(runtime, new Run(source, state));
         Steps(runtime, 2);
         return (runtime, state, () => last);
+    }
+
+    // What one runtime.Icon call allocates in a steady frame: its Draw's closure.
+    private static long IconCallBytes()
+    {
+        var runtime = BibuiRuntime.Create();
+        long bytes = 0;
+        runtime.SetBuild(() => runtime.Into(runtime.Column().Sized(Size.Fill, Size.Fill), () =>
+            {
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                runtime.Icon("check", 12f, UiColor.AccentForeground);
+                bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+            }),
+            new WindowFrame(100, 100, 1f, 60f));
+        Steps(runtime, 3);
+        return bytes;
     }
 
     private static string Source(BibuiRuntime runtime) => s_runs.TryGetValue(runtime, out var run) ? run.Source.ToString() : "";

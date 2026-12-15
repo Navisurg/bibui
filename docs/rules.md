@@ -121,7 +121,9 @@ to a function.
   implement it; `Func`/`Action` as a hook; a lambda made per frame for a hook;
   a hook as a lone field instead of in its struct; a hook passed as an argument
   (see C7).
-- *Known debt:* `Box.Draw` set to a lambda every frame.
+- *Known debt:* `Box.Draw` set to a lambda every frame. Until it can carry
+  data, a component may set it to a capturing lambda; this is the only place a
+  per-frame closure is allowed.
 - *Blocking.* → [Layers Are Immediate Mode](architecture.md#layers-are-immediate-mode-and-no-layer-mirrors-anothers-state)
 
 **A4. Information crosses a boundary as a data structure, not through an
@@ -222,6 +224,7 @@ happens twice before anyone looks, and nothing has to be cleared.
 **M1. A steady frame allocates no managed garbage.**
 - *Breaks it:* `new` of a class, a lambda that captures, LINQ, boxing or string
   building in code that runs every frame.
+- *Allowed:* a capturing lambda for `Box.Draw` (see A3).
 - *Blocking.* → [Don't Rely on the GC](architecture.md#dont-rely-on-the-gc)
 
 **M2. Objects that come and go are reused through pools and free lists.**
