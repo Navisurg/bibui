@@ -217,7 +217,7 @@ internal static class DemoOverlays
         runtime.Gap(8f);
         var lowered = runtime.BeginParent(runtime.Column());
         runtime.Gap(3f);
-        runtime.Icon(runtime.IsDropDownOpen(id) ? "chevron-up" : "chevron-down", 14f).Color = UiColor.TextSecondary;
+        runtime.Icon(runtime.IsDropDownOpen(id) ? "chevron-up" : "chevron-down", 14f, UiColor.TextSecondary);
         runtime.EndParent(lowered);
         runtime.EndParent(trigger);
         runtime.Spacer(Size.Fill);
@@ -336,7 +336,7 @@ internal static class DemoOverlays
         runtime.BeginParent(search);
         var lowered = runtime.BeginParent(runtime.Column());
         runtime.Gap(2f);
-        runtime.Icon("search", 16f).Color = UiColor.TextSecondary;
+        runtime.Icon("search", 16f, UiColor.TextSecondary);
         runtime.EndParent(lowered);
         runtime.Gap(12f);
         var field = runtime.BeginParent(runtime.Row().Sized(Size.Fill));

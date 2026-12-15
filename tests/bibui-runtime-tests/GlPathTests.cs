@@ -393,8 +393,8 @@ static class GlPathTests
             long drawn = GC.GetAllocatedBytesForCurrentThread() - before;
             Check(drawn == 0, $"steady: drawing allocated {drawn} bytes over 200 frames");
 
-            // Stepped: the spinner's arc is a new kept path every frame, a fan and a cell each frame.
-            // Once fans age out (120 frames), their nodes and blocks are reused: nothing more is made.
+            // Stepped: the spinner turns, but its arc is one kept path turned by a transform,
+            // so no fan is built as it turns and drawing makes nothing.
             long misses = r._frame.Paths.FanMisses;
             drawn = 0;
             for (int i = 0; i < 600; i++)
@@ -404,8 +404,8 @@ static class GlPathTests
                 r.Draw(rt.DrawList);
                 if (i >= 450) drawn += GC.GetAllocatedBytesForCurrentThread() - at;
             }
-            Check(r._frame.Paths.FanMisses - misses >= 500, $"the spinner's arc built a fan each frame ({r._frame.Paths.FanMisses - misses} in 600)");
-            Check(drawn == 0, $"stepped: drawing allocated {drawn} bytes over 150 frames, once fans aged out");
+            Check(r._frame.Paths.FanMisses - misses == 0, $"the turning spinner built no fan ({r._frame.Paths.FanMisses - misses} in 600)");
+            Check(drawn == 0, $"stepped: drawing allocated {drawn} bytes over 150 frames");
 
             // A payload path that changes every frame: a fan and a cell each frame, the old ones aging out.
             var list = Cleared(Rgba.Black);
