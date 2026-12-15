@@ -1,8 +1,9 @@
 # Changelog
 
 All notable changes to bibui are recorded here. The format is based on
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and bibui follows
-[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). bibui does not
+follow Semantic Versioning for now: a minor release may change or remove
+public API, marked **Breaking** below ([versioning](docs/versioning.md)).
 
 ## [Unreleased]
 
@@ -95,6 +96,10 @@ All notable changes to bibui are recorded here. The format is based on
 - `GlFunctions` gains `GL_ZERO` and `GL_ONE_MINUS_SRC_COLOR`.
 - **`EglContext`** in `Bibui.Platform.Wayland` (#164): an EGL display, config,
   OpenGL ES 3.0 context and window surface, also usable with no window.
+- **`keepLineBreaks`** on `runtime.Markdown`, `MarkdownEditor` and
+  `MarkdownDocument.Parse`: every line break in a paragraph breaks the line,
+  as in mail and chat, rather than only one after two spaces or a backslash.
+  Off by default, as CommonMark has it.
 
 ### Changed
 
@@ -103,6 +108,28 @@ All notable changes to bibui are recorded here. The format is based on
   side on a shelf are one upload. That saves 4 MiB for the coverage page and
   4 MiB for the colour page. Recovering from a lost GL context (not handled
   yet) will mean rasterising the glyphs again, not uploading a copy.
+- **Breaking: paint order matches ask order** (#183). The painter draws
+  siblings last to first, still a parent before its children, so of two
+  overlapping siblings the one built first, which takes the pointer, is drawn
+  on top. Where siblings overlap, build the one on top first: a floating card
+  or a close mark before what it covers. Pixels change where siblings' ink
+  overlaps. The built-in components that layer siblings build the top one
+  first: `Slider` its thumb, the text fields their caret, Markdown its
+  underlines and strike lines.
+- **`Select`, `Popover` and `Menu.BeginBelow` are local overlays** (#183):
+  the open list or panel is a floating box under its trigger or anchor
+  (`BoxFromId(id, parent: anchor)`), not a dropdown root, so it moves with its
+  anchor without lagging a frame, works inside a `Dialog`, and is cut by the
+  clips the anchor is built in. A `Popover` or menu is begun right after its
+  anchor, before the content it covers. Their open state is still
+  `OpenDropDown`'s, dismissed by a press as before, but having no root, one
+  no longer built is not closed for it. `BeginDropDown` is for root overlays
+  only; roots and the tooltip are now linked as the tree's first children
+  rather than its last.
+- `docs/versioning.md`: bibui does not follow semantic versioning for now. A
+  minor release may change or remove public API, as 1.1.0 and 1.2.0 did;
+  each such change is marked **Breaking** in the changelog, with what to use
+  instead. A patch release still never changes the public API.
 - **An unbalanced scope throws only in a debug build** (#178): a `Begin` left
   open when the build returns, an `End` with nothing to end, and `EndBuild`
   with a `BeginParent` still open. A release build empties the stacks or
@@ -222,6 +249,11 @@ All notable changes to bibui are recorded here. The format is based on
   pixels, light hinting below a device scale of 2, stem darkening at small
   sizes, linear blending. Text pixels change on the managed renderer; layout
   and measured widths do not. The Skia renderers keep Skia's text.
+- **`MarkdownEditor`: Enter goes on with a list or quote.** On a list item it
+  begins the next item with the same markers (a number one up, a task box
+  empty, in the same quote and indent); on a quoted line, the next with `>`.
+  On one with nothing after its markers, it takes them away and ends the list
+  or quote. Shift+Enter is a plain line break.
 
 ### Deprecated
 
@@ -268,6 +300,14 @@ All notable changes to bibui are recorded here. The format is based on
 - `TextField`, `StyledTextField`: Ctrl+X put the text after the cut on the
   clipboard, not the text it cut. The selection is now copied before it is
   deleted.
+- **A floating share is a share of its parent's final size.** A floating
+  child (`.At(x, y)`) sized `Size.Fill` or `Size.Pct` took its share of the
+  parent before the constraints shrank the parent, and kept it: in a 600 px
+  column of `[content: Size.Fill][status bar: Size.Px(28f)]`, the content is
+  572 px tall but an overlay floating over it with `Size.Fill` stayed 600 px
+  and ran over the status bar. The share is now taken again of the parent's
+  size once its own parent has constrained it, along the layout axis and
+  across it. Children in the flow are unchanged.
 
 ## [1.2.0] - 2026-11-11
 

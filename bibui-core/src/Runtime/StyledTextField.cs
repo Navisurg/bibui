@@ -210,14 +210,28 @@ public static class StyledTextFieldExtensions
 
         using var inView = runtime.Parent(view);
 
+        // The caret first, so it is drawn over the text, at its x in its
+        // line's faces. Its line is the first that holds it, or the space
+        // after it does.
+        if (focused)
+        {
+            int caretLineIndex = 0;
+            while (caretLineIndex + 1 < lines.Length && caret > lines[caretLineIndex].Next - 1) caretLineIndex++;
+            float lineTop = caretLineIndex * lineAdvance;
+            DrawCaretAt(runtime, view, styled.Measure(lines[caretLineIndex].Start, caret), lineTop,
+                SemanticSize.Pixels(lineHeight), edited);
+
+            // Its line is kept in sight when it moves, so a wheel scroll is left alone.
+            if (!empty && (edited || edit.Cursor != caretBefore))
+                ScrollToCaret(view, new Vector2(0f, lineTop), new Vector2(0f, lineHeight),
+                    new Vector2(0f, lineHeight + Math.Max(0, lines.Length - 1) * lineAdvance), new Vector2(0f, lineHeight));
+        }
+
         // A row per line, LineAdvance apart.
-        int caretLine = -1;
         for (int index = 0; index < lines.Length; index++)
         {
             var line = lines[index];
             if (index > 0) runtime.Gap(lineAdvance - lineHeight);
-            // The caret's line: the first that holds it, or the space after it does.
-            if (caretLine < 0 && caret <= (index + 1 < lines.Length ? line.Next - 1 : int.MaxValue)) caretLine = index;
 
             Box row = runtime.Box();
             row.ChildLayoutAxis = LayoutAxis.X;
@@ -232,20 +246,6 @@ public static class StyledTextFieldExtensions
                 else
                     DrawStyledLine(runtime, shown, styled.Ranges, line.Start, line.End, selectionStart, selectionEnd, color, highlight);
             }
-        }
-
-        // The caret last, over the text, at its x in its line's faces.
-        if (focused)
-        {
-            int caretLineIndex = Math.Max(0, caretLine);
-            float lineTop = caretLineIndex * lineAdvance;
-            DrawCaretAt(runtime, view, styled.Measure(lines[caretLineIndex].Start, caret), lineTop,
-                SemanticSize.Pixels(lineHeight), edited);
-
-            // Its line is kept in sight when it moves, so a wheel scroll is left alone.
-            if (!empty && (edited || edit.Cursor != caretBefore))
-                ScrollToCaret(view, new Vector2(0f, lineTop), new Vector2(0f, lineHeight),
-                    new Vector2(0f, lineHeight + Math.Max(0, lines.Length - 1) * lineAdvance), new Vector2(0f, lineHeight));
         }
         return new BibuiWidget(view, interaction);
     }

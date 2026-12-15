@@ -270,8 +270,8 @@ public sealed partial class BibuiRuntime
         UiNode tree = _root;
         if (_root.FirstChild is { } only && only == _root.LastChild)
         {
-            (_root.FirstChild, _root.LastChild) = (null, null);
-            (only.Parent, only.Prev, only.Next) = (null, null, null);
+            (_root._firstChild, _root._lastChild) = (null, null);
+            (only.Parent, only._prev, only._next) = (null, null, null);
             tree = only;
         }
 

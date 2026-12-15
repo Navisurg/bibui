@@ -372,9 +372,9 @@ public static class TextFieldExtensions
 
         using (runtime.Parent(view))
         {
-            DrawLine(runtime, shown, lo, hi, color, focused ? Highlight : UnfocusedHighlight);
-            // Draw carret last so it appears over text
+            // The caret first, so it is drawn over the text.
             if (focused) DrawCaret(runtime, view, font, shown, lo, hi, caret, top: 0f, SemanticSize.Pixels(lineHeight), edited);
+            DrawLine(runtime, shown, lo, hi, color, focused ? Highlight : UnfocusedHighlight);
         }
         return new BibuiWidget(view, interaction);
     }
@@ -451,31 +451,13 @@ public static class TextFieldExtensions
 
         using var inView = runtime.Parent(view);
 
-        // A row per line, LineAdvance apart.
-        int caretLine = -1;
-        for (int index = 0; index < lines.Length; index++)
-        {
-            var line = lines[index];
-            if (index > 0) runtime.Gap(lineAdvance - lineHeight);
-            // The caret's line: the first that holds it, or the space after it does.
-            if (caretLine < 0 && caret <= (index + 1 < lines.Length ? line.Next - 1 : int.MaxValue)) caretLine = index;
-
-            Box row = runtime.Box();
-            row.ChildLayoutAxis = LayoutAxis.X;
-            row.SizeX = SemanticSize.ParentPct(1f);
-            row.SizeY = SemanticSize.Pixels(lineHeight);
-            // The selection's part on this line, in the line's offsets.
-            int selectionStart = Math.Clamp(lo, line.Start, line.End) - line.Start;
-            int selectionEnd = Math.Clamp(hi, line.Start, line.End) - line.Start;
-            using (runtime.Parent(row))
-                DrawLine(runtime, shown[line.Start..line.End], selectionStart, selectionEnd, color,
-                    focused ? Highlight : UnfocusedHighlight);
-        }
-
-        // Draw carret last so it appears over text: on its line as on a single line, at that line's place.
+        // The caret first, so it is drawn over the text: on its line as on a
+        // single line, at that line's place. Its line is the first that holds
+        // it, or the space after it does.
         if (focused)
         {
-            int caretLineIndex = Math.Max(0, caretLine);
+            int caretLineIndex = 0;
+            while (caretLineIndex + 1 < lines.Length && caret > lines[caretLineIndex].Next - 1) caretLineIndex++;
             int lineStart = lines[caretLineIndex].Start, lineEnd = lines[caretLineIndex].End;
             // The caret and the selection in the caret's line's offsets.
             int selectionStart = Math.Clamp(lo, lineStart, lineEnd) - lineStart;
@@ -490,6 +472,24 @@ public static class TextFieldExtensions
             if (!empty && (edited || edit.Cursor != caretBefore))
                 ScrollToCaret(view, new Vector2(0f, lineTop), new Vector2(0f, lineHeight),
                     new Vector2(0f, lineHeight + Math.Max(0, lines.Length - 1) * lineAdvance), new Vector2(0f, lineHeight));
+        }
+
+        // A row per line, LineAdvance apart.
+        for (int index = 0; index < lines.Length; index++)
+        {
+            var line = lines[index];
+            if (index > 0) runtime.Gap(lineAdvance - lineHeight);
+
+            Box row = runtime.Box();
+            row.ChildLayoutAxis = LayoutAxis.X;
+            row.SizeX = SemanticSize.ParentPct(1f);
+            row.SizeY = SemanticSize.Pixels(lineHeight);
+            // The selection's part on this line, in the line's offsets.
+            int selectionStart = Math.Clamp(lo, line.Start, line.End) - line.Start;
+            int selectionEnd = Math.Clamp(hi, line.Start, line.End) - line.Start;
+            using (runtime.Parent(row))
+                DrawLine(runtime, shown[line.Start..line.End], selectionStart, selectionEnd, color,
+                    focused ? Highlight : UnfocusedHighlight);
         }
         return new BibuiWidget(view, interaction);
     }

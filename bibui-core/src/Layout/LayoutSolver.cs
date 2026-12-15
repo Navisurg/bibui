@@ -20,7 +20,8 @@ internal delegate Vector2 MeasureLeaf(UiNode node, float availableWidth);
 /// <item>Sizes that depend on the parent, top-down.</item>
 /// <item>Sizes that depend on the children, bottom-up.</item>
 /// <item>Children that overflow a parent that does not allow it are shrunk, by
-/// as much as each may give up.</item>
+/// as much as each may give up. A floating child's percent of its parent is
+/// taken from the parent's final size, after constraints.</item>
 /// <item>Positions, minus the parent's view offset.</item>
 /// </list>
 /// <para>Allocates nothing: it walks the links and writes into the nodes.</para>
@@ -142,6 +143,12 @@ internal static class LayoutSolver
     {
         float inner = MathF.Max(0f, Get(node.FixedSize, a) - PadStart(node, a) - PadEnd(node, a));
 
+        // A floating child is out of the flow, so nothing below shrinks it: its share of this
+        // node is taken again of the size this node now has, which its own parent may have cut.
+        for (var child = node.FirstChild; child is not null; child = NextOf(child))
+            if (Floats(child, a) && Sem(child, a) is { Kind: SizeKind.ParentPct } share)
+                child.FixedSize = With(child.FixedSize, a, inner * share.Value);
+
         if (!AllowsOverflow(node, a))
         {
             if ((int)node.ChildLayoutAxis == a)
@@ -179,9 +186,9 @@ internal static class LayoutSolver
         else
         {
             // Children that run past keep their size, but a share of the parent
-            // is a share of its size as it now is.
+            // is a share of its size as it now is. Floating shares were taken above.
             for (var child = node.FirstChild; child is not null; child = NextOf(child))
-                if (Sem(child, a) is { Kind: SizeKind.ParentPct } pct)
+                if (!Floats(child, a) && Sem(child, a) is { Kind: SizeKind.ParentPct } pct)
                     child.FixedSize = With(child.FixedSize, a, inner * pct.Value);
         }
 

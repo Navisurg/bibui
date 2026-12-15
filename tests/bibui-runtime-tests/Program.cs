@@ -2281,7 +2281,8 @@ Run("Style.BorderBottom: a dashed edge is broken into dashes", () =>
 Run("Style.BackdropBlur: a glass chip still paints its own fill on top of the blurred region", () =>
 {
     using var page = BibuiPage.Launch(
-        () => Layer(null, new Box { Style = new Style { BackgroundGradient = Gradient.Diagonal(new ColorStop(0f, "#2A1B2E"), new ColorStop(1f, "#E8836B")) } }.Sized(Size.Px(300), Size.Px(200)), new Box
+        // The chip first: it is drawn over the gradient built after it.
+        () => Layer(null, new Box
                 {
                     Id = "chip",
                     Style = new Style
@@ -2290,7 +2291,7 @@ Run("Style.BackdropBlur: a glass chip still paints its own fill on top of the bl
                         BackgroundColor = "#15151599",
                         CornerRadius = 6,
                     },
-                }.Sized(Size.Px(80), Size.Px(24)).At(12, 12)).Sized(Size.Px(300), Size.Px(200)),
+                }.Sized(Size.Px(80), Size.Px(24)).At(12, 12), new Box { Style = new Style { BackgroundGradient = Gradient.Diagonal(new ColorStop(0f, "#2A1B2E"), new ColorStop(1f, "#E8836B")) } }.Sized(Size.Px(300), Size.Px(200))).Sized(Size.Px(300), Size.Px(200)),
         TestBuild.Window(300, 200, 1f));
     IsTrue(page.IsVisible("chip"), "the glass chip itself should still render");
     using var shot = SkiaSharp.SKBitmap.Decode(page.Screenshot());
@@ -4866,12 +4867,12 @@ static (BibuiRuntime Runtime, Func<(int Under, int Item)> Counts, Action<bool> S
     return (runtime, () => (under, item), v => open = v, () => tree);
 }
 
-Run("BeginDropDown: linked nowhere while building, last in the tree after", () =>
+Run("BeginDropDown: linked nowhere while building, first in the tree after", () =>
 {
     var (runtime, _, _, tree) = DropDownPage();
     runtime.Step();
-    var last = tree().LastChild;
-    Eq("menu", last?.Id, "the dropdown is the tree's last child, not the row's");
+    var first = tree().FirstChild;
+    Eq("menu", first?.Id, "the dropdown is the tree's first child, drawn last, not the row's");
     UiNode? row = null;
     for (var n = tree().FirstChild; n is not null; n = n.Next) if (n.Id == "row") row = n;
     IsTrue(row is not null, "the row is in the tree");
@@ -5104,7 +5105,7 @@ Run("PushIntoParent: in a Select, rows built in expression form are picked by a 
     Eq(0, under, "and the box beneath the list got nothing");
 });
 
-Run("OpenToolTip: one tooltip a frame, last in the tree, placed by its default offset, taking nothing", () =>
+Run("OpenToolTip: one tooltip a frame, first in the tree, placed by its default offset, taking nothing", () =>
 {
     var runtime = BibuiRuntime.Create();
     int presses = 0;
@@ -5137,7 +5138,8 @@ Run("OpenToolTip: one tooltip a frame, last in the tree, placed by its default o
 
     IsTrue(ReferenceEquals(first, second), "a second open in the frame is the same tooltip");
     Eq("two", new string(((Text)first.LastChild!).Content), "and both texts are in it");
-    IsTrue(ReferenceEquals(tree.LastChild, first), "it is the tree's last child, after the dropdown");
+    IsTrue(ReferenceEquals(tree.FirstChild, first), "it is the tree's first child, before the dropdown");
+    Eq("menu", first.Next?.Id, "which comes next");
     Eq(new System.Numerics.Vector2(55f, 45f), first.Rect, "the default offset: the mouse plus 15");
 
     ClickAt(runtime, 60f, 50f);   // on the tooltip, over the box beneath
@@ -7171,17 +7173,17 @@ Run("Popover: its open panel blocks the box beneath it, and only there", () =>
         using (runtime.Parent(page))
         {
             var trigger = runtime.Button("pop-trigger", "Open");
-            // Asking before the popover does, and covering the whole page under
-            // the trigger: only the panel's rect being its own keeps the press from it.
-            var below = runtime.Button("below", "Beneath");
-            below.Node.Sized(Size.Fill, Size.Fill);
-            if (below.Clicked) beneath++;
             runtime.OpenDropDown("pop", trigger.Node);
+            // Begun before what it covers, so it asks first, and is drawn over it.
             if (Bibui.Core.Runtime.Popover.Begin(runtime, "pop", trigger.Node, width: 200f) is { } popover)
             {
                 runtime.Text("Floating over the button below");
                 panel = (Box)popover.End().Node;
             }
+            // Covering the whole page under the trigger.
+            var below = runtime.Button("below", "Beneath");
+            below.Node.Sized(Size.Fill, Size.Fill);
+            if (below.Clicked) beneath++;
         }
         return page;
     }, TestBuild.Window(400, 300));
@@ -7192,6 +7194,83 @@ Run("Popover: its open panel blocks the box beneath it, and only there", () =>
     Eq(0, beneath, "a press on the panel does not reach the button beneath");
     ClickAt(runtime, 390f, 290f);
     Eq(1, beneath, "a press beside it does");
+});
+
+// The pixel at logical (x, y) of a frame at 1x: red, green, blue.
+static (byte R, byte G, byte B) PixelAt(Pixels frame, float x, float y)
+{
+    int i = ((int)y * frame.Width + (int)x) * 4;
+    return (frame.RawBgraBytes[i + 2], frame.RawBgraBytes[i + 1], frame.RawBgraBytes[i]);
+}
+
+Run("Z-order: of two overlapping siblings, the one built first takes the press and is drawn on top", () =>
+{
+    var runtime = BibuiRuntime.Create();
+    int first = 0, second = 0;
+    runtime.SetBuild(() =>
+    {
+        var page = runtime.Column().Sized(Size.Fill, Size.Fill);
+        using (runtime.Parent(page))
+        {
+            var a = runtime.BoxFromId("first", InteractionKinds.LeftPress);
+            if (runtime.InteractionsFor(a).Clicked) first++;
+            a.Sized(Size.Px(100f), Size.Px(100f)).At(20f, 20f);
+            a.Style.BackgroundColor = "#FF0000";
+            var b = runtime.BoxFromId("second", InteractionKinds.LeftPress);
+            if (runtime.InteractionsFor(b).Clicked) second++;
+            b.Sized(Size.Px(100f), Size.Px(100f)).At(70f, 70f);
+            b.Style.BackgroundColor = "#0000FF";
+        }
+        return page;
+    }, TestBuild.Window(200, 200));
+    runtime.Step();
+    var frame = runtime.Frame();
+    Eq(((byte)255, (byte)0, (byte)0), PixelAt(frame, 95f, 95f), "where they overlap, the first is drawn");
+    Eq(((byte)0, (byte)0, (byte)255), PixelAt(frame, 150f, 150f), "and the second where it is alone");
+    ClickAt(runtime, 95f, 95f);
+    Eq((1, 0), (first, second), "where they overlap, the first takes the press");
+    ClickAt(runtime, 150f, 150f);
+    Eq((1, 1), (first, second), "and the second where it is alone");
+});
+
+Run("Z-order: an open Select's list floats in the tree, over what is built after it, and takes the press there", () =>
+{
+    var runtime = BibuiRuntime.Create();
+    var state = new SelectState();
+    int beneath = 0;
+    UiNode tree = null!;
+    runtime.SetBuild(() =>
+    {
+        var page = runtime.Column().Sized(Size.Fill, Size.Fill);
+        using (runtime.Parent(page))
+        {
+            BuildSelect(runtime, state, "sel");
+            // Red, under the list, built after the select.
+            var content = runtime.BoxFromId("content", InteractionKinds.LeftPress);
+            if (runtime.InteractionsFor(content).Clicked) beneath++;
+            content.Sized(Size.Fill, Size.Fill);
+            content.Style.BackgroundColor = "#FF0000";
+        }
+        return tree = page;
+    }, TestBuild.Window(400, 300));
+    runtime.Step();
+    ClickCentre(runtime, "sel");
+    IsTrue(runtime.IsDropDownOpen("sel-list"), "the trigger opens it");
+    runtime.Step();
+    var frame = runtime.Frame();
+
+    var list = runtime.Page().GetBounds("sel-list");
+    var content = runtime.Page().GetBounds("content");
+    IsTrue(list.Y + list.Height > content.Y + 20f, "the list hangs over the content");
+    Eq("sel", runtime.FindById("sel-list")?.Parent?.Id, "it is in the tree, under its trigger: no root of its own");
+    Eq("sel", tree.FirstChild?.Id, "and the tree begins with the select, not with a dropdown");
+    var option = runtime.Page().GetBounds("sel-option-c");
+    var ink = PixelAt(frame, option.X + option.Width - 4f, option.Y + option.Height / 2f);
+    IsTrue(!(ink.R > 200 && ink.G < 60 && ink.B < 60), $"the list is drawn over the content: {ink}");
+
+    ClickCentre(runtime, "sel-option-c");
+    Eq("c", state.Value, "a press on its row picks it");
+    Eq(0, beneath, "and the content beneath gets nothing");
 });
 
 Run("Tooltip: claims nothing, so a press on it reaches what is beneath", () =>
@@ -7406,9 +7485,9 @@ Run("runtime.TextField: in a padded box, a press is measured from where the text
     ClickAt(runtime, 20f + afterHe + 0.5f, 15f);
     runtime.Step();
     Eq(2, edit.Cursor, "after He, counted from inside the padding");
-    // The caret is the last child of the line's view, placed floating in it. It may still
+    // The caret is the first child of the line's view, placed floating in it. It may still
     // be gliding from the start of the text, so it is somewhere on the text, not before it.
-    var caret = field.FirstChild!.LastChild!;
+    var caret = field.FirstChild!.FirstChild!;
     float left = caret.Rect.X - field.Rect.X + 1f;   // its middle, from the box's edge
     IsTrue(left >= 20f - 0.5f && left <= 20f + afterHe + 0.5f, $"the caret is on the text, inside the padding: {left}");
     Eq(10f, caret.Rect.Y - field.Rect.Y, "its top is the padding's");
@@ -7530,7 +7609,7 @@ Run("runtime.TextField: a line wider than its box scrolls to the caret, and back
     var view = field.FirstChild!;   // the line's own view, inside the field
     IsTrue(MathF.Abs(width - 100f - view.TargetViewOffset.X) < 0.01f,
         $"at the end, the view is the line's width less the box's: {view.TargetViewOffset.X} vs {width - 100f}");
-    var caret = view.LastChild!;
+    var caret = view.FirstChild!;
     IsTrue(caret.Rect.X >= field.Rect.X - 1f && caret.Rect.X <= field.Rect.X + 100f,
         $"the caret is in the box: {caret.Rect.X} in {field.Rect.X}..{field.Rect.X + 100f}");
 
@@ -8353,6 +8432,24 @@ Run("Solver: a floating child is placed where it says and not counted", () =>
     Eq(V(40, 20), size, "the floating child adds nothing");
     LayoutSolver.Layout(root, V(100, 100), size, leaf);
     Eq(V(107, 109), floating.Rect);
+});
+
+Run("Solver: a floating share is a share of the parent's final size", () =>
+{
+    // A fill gives up 28 px to a status bar, and a box floating over it fills it: the overlay is
+    // as tall as the fill ends, not as tall as the fill was before it gave room up. Across, the
+    // same: a column cut to its 200 px parent cuts its floating fill with it.
+    var root = Node(null, SemanticSize.Pixels(200), SemanticSize.Pixels(600), LayoutAxis.Y);
+    var content = Node(root, SemanticSize.Pixels(300, 0f), SemanticSize.ParentPct(1), LayoutAxis.Y);
+    Node(root, SemanticSize.ParentPct(1), SemanticSize.Pixels(28));
+    var overlay = Node(content, SemanticSize.ParentPct(1), SemanticSize.ParentPct(1));
+    overlay.FloatingX = overlay.FloatingY = true;
+    var half = Node(content, SemanticSize.ParentPct(0.5f), SemanticSize.ParentPct(0.5f));
+    half.FloatingX = half.FloatingY = true;
+    LayoutSolver.Layout(root, V(0, 0), V(200, 600), leaf);
+    Eq(V(200, 572), content.Extent, "the fill gives the status bar its 28 px and is cut to the root");
+    Eq(V(200, 572), overlay.Extent, "the floating fill is the fill's final size");
+    Eq(V(100, 286), half.Extent, "and a floating half is half of it");
 });
 
 Run("Solver: text wraps at the width it is given, not the parent's", () =>

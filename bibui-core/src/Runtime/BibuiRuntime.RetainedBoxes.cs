@@ -1,4 +1,5 @@
 using System.Numerics;
+using Bibui.Stdlib;
 using Bibui.Core.Theming;
 using Bibui.Core.Runtime.Platform;
 
@@ -108,10 +109,8 @@ public sealed partial class BibuiRuntime
         if (node is Box box) box.Cursor = CursorInScope();
         node.Style.Clear();
         node.Parent = null;
-        node.Prev = null;
-        node.Next = null;
-        node.FirstChild = null;
-        node.LastChild = null;
+        node._prev = node._next = null;
+        node._firstChild = node._lastChild = null;
         node.SizeX = default;
         node.SizeY = default;
         node.AllowOverflowX = node.AllowOverflowY = false;
@@ -126,10 +125,7 @@ public sealed partial class BibuiRuntime
         // A box acquired again inside its own scope is not its own child.
         if (parent is null || parent == node) return;
         node.Parent = parent;
-        node.Prev = parent.LastChild;
-        if (parent.LastChild is not null) parent.LastChild.Next = node;
-        else parent.FirstChild = node;
-        parent.LastChild = node;
+        Dll.PushBack(ref parent._firstChild, ref parent._lastChild, node);
     }
 
     /// <summary>Where an ease is close enough to its target to be called arrived.</summary>
