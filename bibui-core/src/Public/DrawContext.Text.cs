@@ -1,110 +1,133 @@
 using System.Numerics;
 using Bibui.Core.Draw;
+using StrikeNode = Bibui.Text.FreeType.StrikeNode;
 
 namespace Bibui.Core;
 
 /// <summary>
 /// Text, icons and the backdrop blur. Split out because they are the draws that
-/// need more than geometry and a paint: text resolves typefaces per run through
-/// <see cref="Fonts"/>, icons parse SVG from the registry, and the blur
+/// need more than geometry and a paint: text is recorded glyph by glyph as the
+/// text layer's glyph nodes, icons parse SVG from the registry, and the blur
 /// snapshots the surface. The paint machinery for those stays on DrawingContext
 /// — this file owns the drawing.
 /// </summary>
 public readonly ref partial struct DrawContext
 {
-    /// <summary>
-    /// Draws one line of <paramref name="text"/> with its baseline at
-    /// <paramref name="baselineY"/>. Position is physical; <paramref name="size"/>
-    /// is logical, as everywhere a font size is named.
-    ///
-    /// Each run is shaped by <see cref="Fonts"/> and handed to the canvas as
-    /// glyphs, so the backend draws exactly what was measured.
-    /// </summary>
-    private void DrawRuns(ReadOnlySpan<char> text, float x, float baselineY,
-        float size, Rgba color, string? family, int weight)
-    {
-        float cursor = x;
-        float sizePx = size * Scale;
-        for (var run = Fonts.SplitRuns(text, family, weight); run is not null; run = run.Next)
-        {
-            var shaped = Fonts.Shape(text[run.Start..run.End], run.Face, sizePx);
-            ref var op = ref List.Push(DrawOpKind.Glyphs);
-            op.Resource = List.AddFace(run.Face);
-            (op.A, op.B, op.C, op.Color) = (cursor, baselineY, sizePx, color);
-            (op.Start, op.Count, op.Start2) = (List.AddGlyphs(shaped.Glyphs), shaped.Glyphs.Length, List.AddPoints(shaped.Positions));
-            cursor += shaped.Width;
-        }
-    }
-
-    /// <summary>Ascent and descent of the base font — one baseline for every run.</summary>
-    public TextMetrics FontMetrics(float size, string? family = null, int weight = 400)
-        => _ctx.Metrics(size, family, weight);
+    // Half a quarter pixel: a pen lands on the quarter pixel x + 1/8 floors to.
+    private const float SubpixelBias = 1f / 8f;
 
     /// <summary>
-    /// The height one line of text occupies, in logical px: the font's own em box,
-    /// ascent to descent, and nothing else. Successive lines of a paragraph are
-    /// spaced <see cref="LineAdvance"/> apart.
+    /// Ascent and descent of <paramref name="font"/> at this canvas's scale, in
+    /// physical px: one baseline for every glyph of a text.
     /// </summary>
-    public float LineBox(float fontSize, string? family = null, int weight = 400)
-        => Fonts.LineBox(fontSize, family, weight, Scale);
+    public TextMetrics FontMetrics(in Font font) => TextLayer.StyleFromFont(Fonts, font, Scale).Metrics;
 
     /// <summary>
     /// Baseline-to-baseline distance between wrapped lines, in logical px — the
-    /// leading that <see cref="LineBox"/> no longer bakes into a single line.
+    /// leading that <see cref="Fonts.LineHeight"/> does not bake into a single line.
     /// </summary>
-    public static float LineAdvance(float fontSize) => Bibui.Core.Fonts.LineAdvance(fontSize);
-
-    /// <summary>
-    /// Total height of <paramref name="lines"/> stacked lines: the last line's em box
-    /// plus one advance for every line above it. One line is exactly its em box.
-    /// </summary>
-    public float BlockHeight(int lines, float fontSize, string? family = null, int weight = 400)
-        => Fonts.BlockHeight(lines, fontSize, family, weight, Scale);
-
-    /// <summary>
-    /// One line of <paramref name="text"/> in <paramref name="font"/>, its
-    /// ascent at <paramref name="top"/>. What a <see cref="Text"/> is drawn with.
-    /// </summary>
-    internal void DrawTextTop(ReadOnlySpan<char> text, float x, float top, in Font font, ReadOnlySpan<char> color)
-        => DrawText(text, x * Scale, top * Scale, font, Color(color));
+    public static float LineAdvance(float fontSize) => TextLayer.LineAdvanceFromSize(fontSize);
 
     /// <summary>
     /// One line of <paramref name="text"/> in <paramref name="font"/>, drawn as a
-    /// <see cref="Text"/> is: at (<paramref name="x"/>, <paramref name="top"/>) in
-    /// physical px, its ascent at the top. Measure it with <see cref="Fonts"/> and
-    /// the same font.
+    /// <see cref="Text"/> is: walked as layout walks a text (TextLayer.GlyphsFromChars)
+    /// and recorded from its glyphs, at (<paramref name="x"/>, <paramref name="top"/>) in
+    /// physical px, its ascent at the top. For a draw callback's own text.
     /// </summary>
     public void DrawText(ReadOnlySpan<char> text, float x, float top, in Font font, Rgba color)
     {
         if (text.IsEmpty) return;
-        float baselineY = top - FontMetrics(font.Size, font.Family, font.Weight).Ascent;
-        DrawRuns(text, x, baselineY, font.Size, color, font.Family, font.Weight);
+        var style = TextLayer.StyleFromFont(Fonts, font, Scale);
+        DrawGlyphs(TextLayer.GlyphsFromChars(Fonts, text, style), x, top - style.Metrics.Ascent, color);
     }
 
-    // An icon with no path: one glyph, centred in the logical rect.
+    /// <summary>
+    /// <paramref name="text"/> in <paramref name="font"/>, its ascent at
+    /// <paramref name="top"/>: recorded from the glyphs layout walked it into
+    /// this frame, or walked again when it has none, or ones walked in another style.
+    /// </summary>
+    internal void DrawTextTop(Text text, float x, float top, in Font font, Rgba color)
+    {
+        if (text.Content.IsEmpty) return;
+        var style = TextLayer.StyleFromFont(Fonts, font, Scale);
+        var glyphs = TextLayer.GlyphsAreCurrent(Fonts, text.Glyphs, style) ? text.Glyphs : TextLayer.GlyphsFromChars(Fonts, text.Content, style);
+        DrawGlyphs(glyphs, x * Scale, top * Scale - style.Metrics.Ascent, color);
+    }
+
+    // The glyphs a text was walked into, its pen at (x, baselineY) in physical
+    // px, recorded one entry each: the pen through the transform in force, in
+    // device px, the glyph node of its strike at the device size, of the
+    // pen's quarter pixel and hinted for the canvas's scale, and the colour.
+    // Under a rotation or a skew nothing is recorded: text is drawn only
+    // upright, as the managed renderer always drew it (#144).
+    // Every glyph is recorded, a space too: what a node's raster holds is the text layer's
+    // rasteriser's, and a renderer that renders glyphs itself (Skia, a colour
+    // emoji) may draw what that one has nothing for.
+    //
+    // The pen is mapped in two steps, the text's origin through the transform
+    // and then each glyph's pen times its scale, as renderers placed text
+    // before glyphs were recorded in device px: a glyph lands on the device
+    // pixel, and the quarter pixel, it always did.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private void DrawGlyphs(GlyphSpan span, float x, float baselineY, Rgba color)
+    {
+        var fonts = Fonts;
+        var glyphs = TextLayer.GlyphsOf(fonts, span);
+        if (glyphs.IsEmpty) return;
+        ref readonly var m = ref _ctx.Transform();
+        if (!(m.M12 == 0f && m.M21 == 0f && m.M11 == m.M22 && m.M11 > 0f)) return;
+        float s = m.M11;
+        var origin = Vector2.Transform(new Vector2(x, baselineY), m);
+        var entries = List.GlyphsReserve(glyphs.Length, out int start);
+        var hinting = TextLayer.HintingFromScale(Scale);
+        int used = 0;
+        int from = 0;                  // the Id of the text's strike the glyph is set in; 0 is none
+        StrikeNode? strike = null;     // and the strike drawn at the device size
+        foreach (ref readonly var g in glyphs)
+        {
+            if (g.Strike != from)
+            {
+                from = g.Strike;
+                var node = TextLayer.StrikeFromId(fonts, from);
+                strike = s == 1f ? node : TextLayer.StrikeScaled(fonts, node, s);
+            }
+            float px = s == 1f ? origin.X + g.PenX : origin.X + g.PenX * s;
+            float py = s == 1f ? origin.Y + g.PenY : origin.Y + g.PenY * s;
+            float biased = px + SubpixelBias;
+            var glyph = TextLayer.GlyphFromStrike(fonts, strike!, g.Glyph, (int)((biased - MathF.Floor(biased)) * 4f) & 3, hinting);
+            if (glyph.Id == 0) continue;   // a glyph id past its font's: nothing to name
+            entries[used++] = new GlyphEntry { Glyph = glyph, Position = new Vector2(px, py), Color = color };
+        }
+        List.GlyphsCommit(start, used);
+    }
+
+    // An icon with no path: one glyph in the built-in Inter's SemiBold, centred
+    // in the logical rect.
     private void DrawGlyphCentered(ReadOnlySpan<char> text, float rectX, float rectY, float rectW, float rectH,
         float fontSize, Rgba color)
     {
-        const int weight = 600;
-        var metrics = FontMetrics(fontSize, null, weight);
-        float textWidth = _ctx.MeasureRuns(text, fontSize, null, weight);
+        var style = TextLayer.StyleFromFaceSize(Fonts, TextLayer.FaceBuiltIn(Fonts, 600), fontSize * Scale);
+        var metrics = style.Metrics;
+        float textWidth = TextLayer.WidthFromChars(Fonts, text, style, 1f);
         float textHeight = metrics.Descent - metrics.Ascent;
         float textX = (rectX * Scale) + ((rectW * Scale) - textWidth) / 2f;
         float baselineY = (rectY * Scale) + ((rectH * Scale) - textHeight) / 2f - metrics.Ascent;
 
-        DrawRuns(text, textX, baselineY, fontSize, color, null, weight);
+        DrawGlyphs(TextLayer.GlyphsFromChars(Fonts, text, style), textX, baselineY, color);
     }
 
     /// <summary>
-    /// Draws a Lucide-style icon by name (24×24 viewBox, stroke-based) centered in
-    /// the given logical rect, scaled from 24px to <paramref name="size"/>.
+    /// Draws a Lucide-style icon by name (24×24 viewBox, stroke-based), centred
+    /// on (<paramref name="cx"/>, <paramref name="cy"/>) in logical px and scaled
+    /// from 24 px to <paramref name="size"/>: what <c>runtime.Icon</c> draws in
+    /// its box, for a component that draws an icon of its own.
     ///
     /// An unknown or null name draws a fallback glyph — the uppercase first letter,
     /// or "·" if empty — so the layout slot is never silently blank and a shipped
     /// app does not fall over. An unknown name is still a mistake: check one that
-    /// comes from data with <see cref="Icon.IsKnown"/>.
+    /// comes from data with <see cref="Icons.IsKnown"/>.
     /// </summary>
-    internal void DrawIcon(string? iconName, float cx, float cy, float size, Rgba color)
+    public void DrawIcon(string? iconName, float cx, float cy, float size, Rgba color)
     {
         var srcPath = SvgPathParser.Parse(IconRegistry.Get(iconName));
         if (srcPath is null)

@@ -7,18 +7,25 @@ using Bibui.Core.Runtime;
 var runtime = BibuiRuntime.Create();
 using var app = BibuiApp.Open(runtime, new("Counter", 360, 160));
 int count = 0;
+app.Frame = Frame;
 
-while (app.BeginFrame())
+while (app.WaitForFrame()) Frame();
+
+void Frame()
 {
-    runtime.BeginBuild(app.Events);
+    runtime.BeginBuild(app.Window.Frame, app.Events);
+
+    runtime.BeginCenterXY();
     var column = runtime.BeginParent(runtime.Column());
     {
         runtime.Text($"Clicked {count} times");
+        runtime.Gap(12);
         if (runtime.Button("add", "Add one").Clicked)
             count++;
     }
     runtime.EndParent(column);
+    runtime.EndCenterXY();
 
     runtime.EndBuild();
-    app.EndFrame();
+    app.Present();
 }

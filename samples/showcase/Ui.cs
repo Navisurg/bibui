@@ -26,12 +26,7 @@ internal static class Ui
         return rt.Text(s.ToUpperInvariant(), FontSize.Px(11f), UiColor.TextSecondary, weight: FontWeight.Bold);
     }
 
-    public static Icon Icon(BibuiRuntime rt, string name, float size, UiColor color)
-    {
-        var icon = rt.Icon(name, size);
-        icon.Color = color;
-        return icon;
-    }
+    public static Box Icon(BibuiRuntime rt, string name, float size, UiColor color) => rt.Icon(name, size, color);
 
     // ── Surfaces ─────────────────────────────────────────────────────────────
 

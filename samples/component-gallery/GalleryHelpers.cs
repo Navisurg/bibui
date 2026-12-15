@@ -25,6 +25,8 @@ internal static class GalleryHelpers
     "Input"            => "One line of text to type into: runtime.TextField in a framed box.",
     "Textarea"         => "Several lines of text to type into: runtime.MultilineTextField, wrapping and scrolling.",
     "TextField"        => "The text field itself: a buffer and an edit state the caller holds, drawn with its caret and selection.",
+    "StyledTextField"  => "runtime.StyledTextField: a multi-line field with ranges in colours and weights of their own, for syntax in an editor.",
+    "MarkdownEditor"   => "runtime.MarkdownEditor: a Markdown document rendered, the block being edited shown as its source, coloured.",
     "Checkbox"         => "runtime.Checkbox: on, off or mixed, with a label. It reports a click; the caller flips the value.",
     "Switch"           => "runtime.Switch: an on/off setting that slides between its two ends.",
     "RadioGroup"       => "runtime.RadioGroup: exactly one of a few options, all shown at once.",
@@ -79,7 +81,7 @@ internal static class GalleryHelpers
     "InteractiveBox"   => "A box that claims a press: a styled container without button semantics.",
     "Section"          => "Section.Build: an uppercase caption over a column of controls.",
     "Scrollbar"        => "runtime.Scrollbar: a bar beside a scrolling view. Drag the thumb, or press the track to page.",
-    "ScrollList"       => "runtime.BeginScrollList: rows of one height, of which only those in sight are built.",
+    "ScrollList"       => "runtime.BeginRowScrollList and BeginScrollList: rows of one height or of their own, of which only those in sight are built.",
     _                  => "",
 };
 

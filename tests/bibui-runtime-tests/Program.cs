@@ -1,5 +1,8 @@
+// The managed renderer is named here on purpose: the managed renderer is tested while it exists; it is obsolete (#164).
+#pragma warning disable CS0618
 using System.Diagnostics;
 using Bibui.Core;
+using Bibui.Text;
 using Bibui.Core.Theming;
 using Bibui.Platform.Wayland;
 using Bibui.Raster.Managed.Backend;
@@ -79,6 +82,18 @@ void Throws<T>(Action body, string? message = null) where T : Exception
     catch (T) { return; }
     catch (Exception e) { throw new Exception($"{message ?? "Expected " + typeof(T).Name} but got {e.GetType().Name}"); }
     throw new Exception(message ?? $"Expected {typeof(T).Name} but nothing was thrown");
+}
+
+// An unbalanced scope (a Begin left open, or an End with nothing to end) throws
+// in a debug build and is let go in a release build, where the next frame
+// starts with empty stacks.
+void UnbalancedScope(Action body, string message)
+{
+#if DEBUG
+    Throws<InvalidOperationException>(body, message);
+#else
+    body();
+#endif
 }
 
 // A field's frame: a keyless box as wide as its parent and the given height. The field in it
@@ -196,7 +211,7 @@ Run("Create: runtime.Button built while a column is pushed is inserted into it",
             runtime.Button(id: "add", "Add one");
         }
         return column;
-    }, new SurfaceOptions { Width = 400, Height = 200 });
+    }, TestBuild.Window(400, 200));
     runtime.Step();
     var button = runtime.FindById("add");
     IsTrue(button is not null && ReferenceEquals(button.Parent, column), "the button's parent is the column");
@@ -223,7 +238,7 @@ Run("runtime.Column: a box linked where it is made, and built into once begun", 
             runtime.Button(id: "add", "Add one");
         }
         return column;
-    }, new SurfaceOptions { Width = 400, Height = 200 });
+    }, TestBuild.Window(400, 200));
     runtime.Step();
 
     Eq(LayoutAxis.Y, column!.ChildLayoutAxis, "a column lays out along Y");
@@ -251,7 +266,7 @@ Run("runtime.Column: sized by what is pushed, and with nothing pushed by its chi
         using (runtime.SizeY(SemanticSize.Pixels(30f)))
             pushed = runtime.Column();
         return page;
-    }, new SurfaceOptions { Width = 400, Height = 200 });
+    }, TestBuild.Window(400, 200));
     runtime.Step();
     Eq(120f, pushed!.Extent.X, "the pushed width");
     Eq(30f, pushed.Extent.Y, "the pushed height");
@@ -266,7 +281,7 @@ Run("runtime.Column: sized by what is pushed, and with nothing pushed by its chi
         bare.EndParent(fit);
         bare.EndParent(page);
         return page;
-    }, new SurfaceOptions { Width = 400, Height = 200 });
+    }, TestBuild.Window(400, 200));
     bare.Step();
     Eq((70f, 15f), (fit!.Extent.X, fit.Extent.Y), "a Column() with nothing pushed is as large as its children");
 });
@@ -296,7 +311,7 @@ Run("runtime.Row / Column + Sized: the axes given are set, the rest fit", () =>
             Add("RowPx", runtime.Row().Sized(Size.Px(60f), Size.Px(11f)));
         }
         return page;
-    }, new SurfaceOptions { Width = 400, Height = 300 });
+    }, TestBuild.Window(400, 300));
     runtime.Step();
     (float, float) ExtentOf(string n) => (boxes[n].Extent.X, boxes[n].Extent.Y);
     Eq((50f, 10f), ExtentOf("ColumnFit"), "ColumnFit");
@@ -328,7 +343,7 @@ Run("runtime.Row / Column + Sized: fills along Y, in a row with room to fill", (
             boxes["ColumnFill"] = runtime.Column().Sized(Size.Fill, Size.Fill);
         }
         return page;
-    }, new SurfaceOptions { Width = 400, Height = 300 });
+    }, TestBuild.Window(400, 300));
     runtime.Step();
     Eq((50f, 300f), (boxes["ColumnFillY"].Extent.X, boxes["ColumnFillY"].Extent.Y), "ColumnFillY");
     Eq((30f, 300f), (boxes["RowFillY"].Extent.X, boxes["RowFillY"].Extent.Y), "RowFillY");
@@ -365,7 +380,7 @@ Run("runtime.Center / Spacer(Fill): the contents land in the middle, between two
             }
         }
         return page;
-    }, new SurfaceOptions { Width = 400, Height = 200 });
+    }, TestBuild.Window(400, 200));
     runtime.Step();
 
     Eq(400f, across!.Extent.X, "the row is as wide as its parent");
@@ -393,7 +408,7 @@ Run("runtime.CenterAcross: centred across a row of known height, in a cell as wi
         runtime.EndParent(row);
         runtime.EndParent(page);
         return page;
-    }, new SurfaceOptions { Width = 400, Height = 200 });
+    }, TestBuild.Window(400, 200));
     runtime.Step();
     var dot = runtime.FindById("dot")!;
     Eq((40f, 12f), (dot.Rect.X, dot.Rect.Y), "beside the tall box, 12 px down a 40 px row");
@@ -424,7 +439,7 @@ Run("runtime.CenterX / CenterY: along or across, by the parent's axis", () =>
         runtime.EndParent(column);
         runtime.EndParent(page);
         return page;
-    }, new SurfaceOptions { Width = 400, Height = 200 });
+    }, TestBuild.Window(400, 200));
     runtime.Step();
     static bool Near(System.Numerics.Vector2 at, float x, float y) => MathF.Abs(at.X - x) < 0.01f && MathF.Abs(at.Y - y) < 0.01f;
     var both = runtime.FindById("both")!.Rect;
@@ -447,7 +462,7 @@ Run("runtime.Text weight: one text's weight, over the face in scope", () =>
         runtime.EndFontFace();
         runtime.EndParent(page);
         return page;
-    }, new SurfaceOptions { Width = 200, Height = 100 });
+    }, TestBuild.Window(200, 100));
     runtime.Step();
     Eq(FontWeight.Bold, bold!.Weight, "weight: Bold");
     Eq(FontWeight.Regular, plain!.Weight, "no weight: the one in scope");
@@ -465,26 +480,26 @@ Run("runtime.Em: times the font size in scope", () =>
         sm = runtime.Em(2f);
         runtime.EndFontSize();
         return runtime.Column();
-    }, new SurfaceOptions { Width = 100, Height = 100 });
+    }, TestBuild.Window(100, 100));
     runtime.Step();
     Eq(SizeKind.Pixels, md.Kind, "an em is pixels");
     IsTrue(md.Value > sm.Value && sm.Value > 0f, $"2 em at Md ({md.Value}) is more than at Sm ({sm.Value})");
 });
 
-Run("Begin / End: an End with no Begin, or the wrong one, says so", () =>
+Run("Begin / End: an End with no Begin is an error in a debug build only; the wrong one always says so", () =>
 {
     var runtime = BibuiRuntime.Create();
     var other = new Box();
-    runtime.BeginBuild([]);
-    Throws<InvalidOperationException>(() => runtime.EndAxis(), "EndAxis without a BeginAxis");
-    Throws<InvalidOperationException>(() => runtime.EndCenter(), "EndCenter without a BeginCenter");
+    runtime.BeginBuild(TestBuild.DefaultWindow, []);
+    UnbalancedScope(() => runtime.EndAxis(), "EndAxis without a BeginAxis");
+    UnbalancedScope(() => runtime.EndCenter(), "EndCenter without a BeginCenter");
     var row = runtime.BeginParent(runtime.Row());
     Throws<InvalidOperationException>(() => runtime.EndParent(other), "EndParent of a box that is not the innermost");
     runtime.BeginCenter();
     Throws<InvalidOperationException>(() => runtime.EndCenterAcross(), "EndCenterAcross of a BeginCenter");
 });
 
-Run("Begin without End: the build that returns with one open is an error", () =>
+Run("Begin without End: the build that returns with one open is an error in a debug build; a release build goes on", () =>
 {
     var runtime = BibuiRuntime.Create();
     runtime.SetBuild(() =>
@@ -493,8 +508,11 @@ Run("Begin without End: the build that returns with one open is an error", () =>
         runtime.BeginCenter();
         runtime.EndParent(page);
         return page;
-    }, new SurfaceOptions { Width = 100, Height = 100 });
-    Throws<InvalidOperationException>(() => runtime.Step(), "a BeginCenter with no End");
+    }, TestBuild.Window(100, 100));
+    UnbalancedScope(() => runtime.Step(), "a BeginCenter with no End");
+#if !DEBUG
+    runtime.Step();   // a release build goes on: the next frame starts with empty stacks
+#endif
 });
 
 static int CountChildren(UiNode node)
@@ -513,7 +531,7 @@ Run("Create: runtime.Button is a button the caller asks about", () =>
         var add = runtime.Button(id: "add", "Add one");
         if (add.Clicked) clicks++;
         return Layer(null, add.Node).Sized(Size.Px(400f), Size.Px(200f));
-    }, new SurfaceOptions { Width = 400, Height = 200 });
+    }, TestBuild.Window(400, 200));
     runtime.Step();
     runtime.ProcessEvent(new BibUiEvent { Kind = BibUiEventKind.MouseDown, Button = MouseButton.Left, X = 20f, Y = 20f });
     runtime.Step();
@@ -535,8 +553,8 @@ Run("Counter: initial render shows 0", () =>
             runtime.TextFromId("label", $"{count}");
             Btn(runtime, "inc", "+1", () => count++);
         }),
-        surface: new SurfaceOptions { Width = 200, Height = 100 });
-    using var page = BibuiPage.From(runtime, runtime.BuildTree);
+        window: TestBuild.Window(200, 100));
+    using var page = runtime.Page();
 
     Eq("0", page.GetText("label"));
 });
@@ -551,8 +569,8 @@ Run("Counter: click increments", () =>
             runtime.TextFromId("label", $"{count}");
             Btn(runtime, "inc", "+1", () => count++);
         }),
-        surface: new SurfaceOptions { Width = 200, Height = 100 });
-    using var page = BibuiPage.From(runtime, runtime.BuildTree);
+        window: TestBuild.Window(200, 100));
+    using var page = runtime.Page();
 
     page.Click("inc");
     Eq("1", page.GetText("label"));
@@ -570,8 +588,8 @@ Run("Counter: disabled button does not increment", () =>
             runtime.TextFromId("label", $"{count}");
             Btn(runtime, "inc", "+1", () => count++, disabled: true);
         }),
-        surface: new SurfaceOptions { Width = 200, Height = 100 });
-    using var page = BibuiPage.From(runtime, runtime.BuildTree);
+        window: TestBuild.Window(200, 100));
+    using var page = runtime.Page();
 
     page.Click("inc");
     Eq("0", page.GetText("label"), "disabled button should not report a click");
@@ -589,8 +607,8 @@ Run("Counter: disabled button does not increment", () =>
 Run("IsVisible: present node is visible", () =>
 {
     var runtime = BibuiRuntime.Create();
-    runtime.SetBuild(() => Btn(runtime, "btn", "Go"), new SurfaceOptions { Width = 200, Height = 60 });
-    using var page = BibuiPage.From(runtime, runtime.BuildTree);
+    runtime.SetBuild(() => Btn(runtime, "btn", "Go"), TestBuild.Window(200, 60));
+    using var page = runtime.Page();
 
     IsTrue(page.IsVisible("btn"));
     IsFalse(page.IsVisible("nonexistent"));
@@ -601,8 +619,8 @@ Run("IsVisible: present node is visible", () =>
 Run("Screenshot returns non-empty PNG bytes", () =>
 {
     var runtime = BibuiRuntime.Create();
-    runtime.SetBuild(() => Btn(runtime, "btn", "Hello"), new SurfaceOptions { Width = 200, Height = 60 });
-    using var page = BibuiPage.From(runtime, runtime.BuildTree);
+    runtime.SetBuild(() => Btn(runtime, "btn", "Hello"), TestBuild.Window(200, 60));
+    using var page = runtime.Page();
 
     var png = page.Screenshot();
     IsTrue(png.Length > 100, $"PNG should be non-trivial, got {png.Length} bytes");
@@ -616,8 +634,8 @@ Run("Screenshot returns non-empty PNG bytes", () =>
 Run("GetBounds returns non-zero bounds for a rendered button", () =>
 {
     var runtime = BibuiRuntime.Create();
-    runtime.SetBuild(() => Btn(runtime, "btn", "Test").Sized(Size.Px(120f), Size.Px(40f)), new SurfaceOptions { Width = 200, Height = 80 });
-    using var page = BibuiPage.From(runtime, runtime.BuildTree);
+    runtime.SetBuild(() => Btn(runtime, "btn", "Test").Sized(Size.Px(120f), Size.Px(40f)), TestBuild.Window(200, 80));
+    using var page = runtime.Page();
 
     var bounds = page.GetBounds("btn");
     IsTrue(bounds.Width > 0, $"Width should be > 0, got {bounds.Width}");
@@ -646,7 +664,7 @@ Run("Animate: travels to a moved target, then settles and stops asking", () =>
             Id = "anim",
             Draw = (_, ctx) => observed = ctx.Animate(key, target, Ease.Rate(12f, ctx.Dt), epsilon: 0.01f),
         }.Sized(Size.Px(100f), Size.Px(100f)),
-        surface: new SurfaceOptions { Width = 100, Height = 100 });
+        window: TestBuild.Window(100, 100));
 
     // A value asked for the first time arrives at its target, so a frame that
     // only ever sees target 0 is settled from the outset.
@@ -695,7 +713,7 @@ Run("An animation that leaves the screen stops asking for frames", () =>
         () => show
             ? runtime.Spinner()
             : runtime.Text("done".ToArray()),
-        surface: new SurfaceOptions { Width = 400, Height = 120 });
+        window: TestBuild.Window(400, 120));
 
     runtime.Step();
     while (runtime.FramesRequested > 0) runtime.ConsumeFrame();
@@ -717,7 +735,7 @@ Run("A settled UI asks for no further frames", () =>
     var runtime = BibuiRuntime.Create();
     runtime.SetBuild(
         () => Btn(runtime, "btn", "Continue"),
-        surface: new SurfaceOptions { Width = 400, Height = 120 });
+        window: TestBuild.Window(400, 120));
     runtime.Step();
     while (runtime.FramesRequested > 0) runtime.ConsumeFrame();
 
@@ -735,7 +753,7 @@ Run("Shares split a row's free space proportionally (4:1 → 80/20)", () =>
             UiNode.PushIntoParent(row, new Box { Id = "wide",   Style = new Style { BackgroundColor = UiColor.SurfaceRaised } }.Sized(Size.Pct(4f), Size.Fill));
             UiNode.PushIntoParent(row, new Box { Id = "narrow", Style = new Style { BackgroundColor = UiColor.SurfaceRaised } }.Sized(Size.Fill, Size.Fill));
         },
-        surface: new SurfaceOptions { Width = 500, Height = 100 });
+        window: TestBuild.Window(500, 100));
 
     var wide = page.GetBounds("wide");
     var narrow = page.GetBounds("narrow");
@@ -753,7 +771,7 @@ Run("Shares split the space remaining after fixed-size siblings (3:1)", () =>
             UiNode.PushIntoParent(row, new Box { Id = "big",   Style = new Style { BackgroundColor = UiColor.SurfaceRaised } }.Sized(Size.Pct(3f), Size.Fill));
             UiNode.PushIntoParent(row, new Box { Id = "small", Style = new Style { BackgroundColor = UiColor.SurfaceRaised } }.Sized(Size.Fill, Size.Fill));
         },
-        surface: new SurfaceOptions { Width = 500, Height = 100 });
+        window: TestBuild.Window(500, 100));
 
     // Fixed child takes its 100px; the weighted children split the remaining 400 as 3:1.
     var fixedBox = page.GetBounds("fixed");
@@ -773,9 +791,8 @@ Run("Shares split the space remaining after fixed-size siblings (3:1)", () =>
 static BibuiPage LaunchApp()
 {
     var runtime = BibuiRuntime.Create();
-    runtime.Surface = new SurfaceOptions { Width = 720, Height = 1200 };
     var state = new BibuiApp.DemoState();
-    return BibuiPage.From(runtime, () => BibuiApp.Demo.Build(runtime, state));
+    return BibuiPage.From(runtime, () => BibuiApp.Demo.Build(runtime, state), window: TestBuild.Window(720, 1200));
 }
 
 // Whether the checkbox's card holds a text reading exactly `text` in the last
@@ -884,8 +901,8 @@ Run("HitTest A: input bounds fill column width", () =>
 {
     var runtime = BibuiRuntime.Create();
     runtime.SetBuild(() => FormPage(runtime),
-        surface: new SurfaceOptions { Width = (int)FormWidth, Height = (int)FormHeight });
-    using var page = BibuiPage.From(runtime, runtime.BuildTree);
+        window: TestBuild.Window((int)FormWidth, (int)FormHeight));
+    using var page = runtime.Page();
 
     var bounds = page.GetBounds("name");
     IsTrue(MathF.Abs(bounds.Width - ExpectedInputWidth) <= 4f,
@@ -899,7 +916,7 @@ Run("HitTest C: layout is in logical pixels, not physical", () =>
 {
     var runtime = BibuiRuntime.Create();
     runtime.SetBuild(() => runtime.Column().Sized(Size.Fill, Size.Fill),
-        surface: new SurfaceOptions { Width = (int)FormWidth, Height = (int)FormHeight, ScaleFactor = 2f });
+        window: TestBuild.Window((int)FormWidth, (int)FormHeight, 2f));
     runtime.Step();
 
     var root = runtime.LastTree!;
@@ -911,8 +928,8 @@ Run("HitTest D: Next button fills column width", () =>
 {
     var runtime = BibuiRuntime.Create();
     runtime.SetBuild(() => FormPage(runtime),
-        surface: new SurfaceOptions { Width = (int)FormWidth, Height = (int)FormHeight });
-    using var page = BibuiPage.From(runtime, runtime.BuildTree);
+        window: TestBuild.Window((int)FormWidth, (int)FormHeight));
+    using var page = runtime.Page();
 
     var bounds = page.GetBounds("next");
     IsTrue(MathF.Abs(bounds.Width - ExpectedInputWidth) <= 4f,
@@ -935,12 +952,12 @@ Run("HitTest D: Next button fills column width", () =>
 // way a user does: emptying Delete, Home, End, SelectAll, Copy, Cut or Paste
 // left the suite green.
 
-// A TextField with known text, always focused: the page, and the buffer and
+// A TextField with known text, given focus: the page, and the buffer and
 // edit state it edits, which the tests read and set directly.
 (BibuiPage Page, BibuiStr Text, TextEditState Edit) TextFieldPage(string initial = "hello world")
 {
     var (runtime, text, edit) = TextFieldRuntime(initial);
-    return (BibuiPage.From(runtime, runtime.BuildTree), text, edit);
+    return (runtime.Page(), text, edit);
 }
 
 // The same field, for a test that hands the runtime its input itself.
@@ -957,10 +974,11 @@ Run("HitTest D: Next button fills column width", () =>
         using (runtime.Parent(frame))
         {
             var field = FieldFrame(runtime, Bibui.Core.Runtime.TextField.Rows(runtime, 1));
-            using (runtime.Parent(field)) runtime.TextField("txt", text, edit, focused: true);
+            using (runtime.Parent(field)) runtime.TextField("txt", text, edit);
         }
         return frame;
-    }, new SurfaceOptions { Width = 300, Height = 60 });
+    }, TestBuild.Window(300, 60));
+    runtime.Focus("txt");
     runtime.Step();
     return (runtime, text, edit);
 }
@@ -1088,7 +1106,7 @@ Run("InteractiveBox: Box that claims nothing stays as Box kind", () =>
         {
             Id = "plain-box",
         }.Sized(Size.Px(80f), Size.Px(40f)),
-        surface: new SurfaceOptions { Width = 200, Height = 100 });
+        window: TestBuild.Window(200, 100));
 
     var node = page.FindById("plain-box");
     IsTrue(node is Box { Claims: InteractionKinds.None }, "a box that claims nothing is just a box");
@@ -1106,8 +1124,8 @@ Run("Text: keeps single-line metrics when natural width fits the parent", () =>
     var runtime = BibuiRuntime.Create();
     runtime.SetBuild(
         build: () => runtime.Into(runtime.Row(), () => runtime.TextFromId("inline", "Inline label".ToArray())),
-        surface: new SurfaceOptions { Width = 800, Height = 200 });
-    using var page = BibuiPage.From(runtime, runtime.BuildTree);
+        window: TestBuild.Window(800, 200));
+    using var page = runtime.Page();
 
     var texts = Texts(runtime);
     IsTrue(texts.SequenceEqual(new[] { "Inline label" }),
@@ -1137,7 +1155,7 @@ Run("Clip: an oversized child is clipped", () =>
             UiNode.PushIntoParent(card, new Box { Style = new Style { BackgroundColor = "#FF0000" } }.Sized(Size.Px(125f), Size.Px(40f)));
             UiNode.PushIntoParent(card, new Box { Style = new Style { BackgroundColor = "#FF0000" } }.Sized(Size.Px(125f), Size.Px(40f)));
         }),
-        surface: new SurfaceOptions { Width = 300, Height = 200, ScaleFactor = 1f });
+        window: TestBuild.Window(300, 200, 1f));
 
     var frame = runtime.Frame();
     bool IsRed(int x, int y)
@@ -1183,8 +1201,8 @@ Run("Row: a weighted child is measured at its share, not at the whole row", () =
                 runtime.Box().Sized(Size.Fill, Size.Px(20f));
             }
         }),
-        surface: new SurfaceOptions { Width = 700, Height = 400 });
-    using var page = BibuiPage.From(runtime, runtime.BuildTree);
+        window: TestBuild.Window(700, 400));
+    using var page = runtime.Page();
 
     var column = page.FindById("left-column") ?? throw new Exception("left-column missing");
 
@@ -1214,7 +1232,7 @@ Run("Row: a spring in a row sized by its content is an unsolvable ring", () =>
                 runtime.Spacer(Size.Fill);
             }
         },
-        surface: new SurfaceOptions { Width = 900, Height = 80 }).Dispose());
+        window: TestBuild.Window(900, 80)).Dispose());
 });
 
 Run("Row: a built component goes into the argument list as it is, without .Node", () =>
@@ -1229,7 +1247,7 @@ Run("Row: a built component goes into the argument list as it is, without .Node"
         volume.Node.Sized(Size.Px(80f));   // a slider is otherwise as wide as its parent
         (button, slider) = (built.Node, volume.Node);
         return TestNodes.Group(LayoutAxis.X, "row", built, (float)(8f), volume);
-    }, new SurfaceOptions { Width = 400, Height = 80 });
+    }, TestBuild.Window(400, 80));
     runtime.Step();
 
     var row = runtime.FindById("row") ?? throw new Exception("row missing");
@@ -1243,7 +1261,7 @@ Run("Window background: the theme's Background, with no style on the root", () =
     // the tree, so a root that says no background of its own shows that colour,
     // pixel for pixel the same as one styled with UiColor.Background.
     var theme = ThemeLoader.Load("default-light");
-    var surface = new SurfaceOptions { Width = 160, Height = 80, ScaleFactor = 1f };
+    var surface = TestBuild.Window(160, 80, 1f);
     const string hello = "Hello";
 
     var bare = BibuiRuntime.Create();
@@ -1294,8 +1312,8 @@ Run("Clip: a clipping box paints nothing outside itself", () =>
                     Style = new Style { BorderWidth = 0f },
                 }.Sized(Size.Px(160f), Size.Px(30f)));
         }),
-        surface: new SurfaceOptions { Width = 240, Height = 80 });
-    using var page = BibuiPage.From(runtime, runtime.BuildTree);
+        window: TestBuild.Window(240, 80));
+    using var page = runtime.Page();
 
     var png = page.Screenshot();
     var neighbour = page.GetBounds("neighbour");
@@ -1329,8 +1347,8 @@ Run("Text: a label that fits measures its own width", () =>
             runtime.Gap(8f);
             runtime.TextFromId("hash", "194450e3".ToArray(), ComponentSize.Sm);
         }),
-        surface: new SurfaceOptions { Width = 420, Height = 60 });
-    using var page = BibuiPage.From(runtime, runtime.BuildTree);
+        window: TestBuild.Window(420, 60));
+    using var page = runtime.Page();
 
     var hash = page.GetBounds("hash");
     var flexible = page.GetBounds("flexible");
@@ -1352,7 +1370,7 @@ Run("Clip: a floating child is cut to the box that clips, like any other", () =>
         var root = new Box { Style = new Style { BackgroundColor = "#FFFFFF" } }.Sized(Size.Px(200), Size.Px(200));
         UiNode.PushIntoParent(root, clipper);
         return root;
-    }, new SurfaceOptions { Width = 200, Height = 200, ScaleFactor = 1f });
+    }, TestBuild.Window(200, 200, 1f));
     using var shot = SkiaSharp.SKBitmap.Decode(page.Screenshot());
     Eq(new SkiaSharp.SKColor(255, 0, 0), shot.GetPixel(90, 90), "inside the box it paints");
     Eq(new SkiaSharp.SKColor(255, 255, 255), shot.GetPixel(130, 130), "past its edge it does not");
@@ -1367,7 +1385,7 @@ Run("Clip: a box that does not claim it lets its children run past", () =>
         var root = new Box { Style = new Style { BackgroundColor = "#FFFFFF" } }.Sized(Size.Px(200), Size.Px(200));
         UiNode.PushIntoParent(root, open);
         return root;
-    }, new SurfaceOptions { Width = 200, Height = 200, ScaleFactor = 1f });
+    }, TestBuild.Window(200, 200, 1f));
     using var shot = SkiaSharp.SKBitmap.Decode(page.Screenshot());
     Eq(new SkiaSharp.SKColor(255, 0, 0), shot.GetPixel(130, 130), "clipping is asked for, not assumed");
 });
@@ -1395,7 +1413,7 @@ Run("ThemeRegistry: the built-in names are bibui's own, first in Names, and none
 
 Run("ThemeRegistry: every listed name loads and mounts by name", () =>
 {
-    var surface = new SurfaceOptions { Width = 120, Height = 40, ScaleFactor = 1f };
+    var surface = TestBuild.Window(120, 40, 1f);
     foreach (var name in ThemeRegistry.Names)
     {
         IsTrue(ThemeRegistry.Contains(name), $"'{name}' is listed and so contained");
@@ -1423,13 +1441,13 @@ Run("ThemeRegistry: a theme registered outside bibui mounts by name", () =>
 
     var runtime = BibuiRuntime.Create();
     runtime.SetBuild(() => runtime.TextFromId("t", "Theme".ToArray()),
-        new SurfaceOptions { Width = 120, Height = 40, ScaleFactor = 1f }, name);
+        TestBuild.Window(120, 40, 1f), name);
     runtime.Step();
     Eq(name, runtime.Theme.Name);
     Eq("#123456", runtime.Theme.Colors.Accent);
 
     Eq(name, ThemeLoader.Load(name).Name, "ThemeLoader.Load resolves it too");
-    using var page = BibuiPage.Launch(() => new Box().Sized(Size.Fill, Size.Fill), new SurfaceOptions { Width = 120, Height = 40 }, name);
+    using var page = BibuiPage.Launch(() => new Box().Sized(Size.Fill, Size.Fill), TestBuild.Window(120, 40), name);
     IsTrue(made >= 3, "the factory runs on every load");
     IsFalse(ReferenceEquals(ThemeLoader.Load(name), ThemeLoader.Load(name)), "each load is a fresh theme");
 });
@@ -1714,7 +1732,7 @@ Run("Theme.FromSeed: changing only the accent seed restyles accent components, a
                 runtime.Checkbox("cb", on: true, label: "Subscribe");
             }
             return root;
-        }, theme, new SurfaceOptions { Width = 240, Height = 80, ScaleFactor = 1f });
+        }, theme, TestBuild.Window(240, 80, 1f));
         Pixels frame = runtime.Frame();
         for (int f = 0; f < 60; f++) frame = runtime.Frame();   // the knob has crossed
         return frame;
@@ -1797,7 +1815,7 @@ Run("ThemeFile: a file that extends default-light and changes only the accent", 
 
         var runtime = BibuiRuntime.Create();
         runtime.SetBuild(() => runtime.TextFromId("t", "Theme".ToArray()),
-            new SurfaceOptions { Width = 120, Height = 40, ScaleFactor = 1f }, name);
+            TestBuild.Window(120, 40, 1f), name);
         runtime.Step();
         Eq("#0D9488", runtime.Theme.Colors.Accent, "mounts by name");
     }
@@ -1986,7 +2004,7 @@ static void BuildSelect(BibuiRuntime runtime, SelectState state, string id)
 
 static void ClickCentre(BibuiRuntime runtime, string id)
 {
-    var b = BibuiPage.From(runtime, runtime.BuildTree).GetBounds(id);
+    var b = runtime.Page().GetBounds(id);
     ClickAt(runtime, b.X + b.Width / 2f, b.Y + b.Height / 2f);
 }
 
@@ -2013,7 +2031,7 @@ Run("Select: an item of a select nested deep, its list past every container, is 
             }
         }
         return page;
-    }, new SurfaceOptions { Width = 800, Height = 500 });
+    }, TestBuild.Window(800, 500));
     runtime.Step();
     ClickCentre(runtime, "sel");
     IsTrue(runtime.IsDropDownOpen("sel-list"), "the trigger opens it");
@@ -2042,7 +2060,7 @@ Run("Select: its open list takes the press over a button built after it", () =>
             if (content.Clicked) buttonClicks++;
         }
         return page;
-    }, new SurfaceOptions { Width = 400, Height = 300 });
+    }, TestBuild.Window(400, 300));
     runtime.Step();
     ClickCentre(runtime, "sel");
     runtime.Step();
@@ -2065,14 +2083,14 @@ Run("Select: in a dialog, a row is picked by a press and a release in frames of 
             dialog.End();
         }
         return page;
-    }, new SurfaceOptions { Width = 800, Height = 500 });
+    }, TestBuild.Window(800, 500));
     runtime.Step();
     runtime.Step();
     ClickCentre(runtime, "sel");
     IsTrue(runtime.IsDropDownOpen("sel-list"), "the trigger opens it");
     runtime.Step();
 
-    var b = BibuiPage.From(runtime, runtime.BuildTree).GetBounds("sel-option-b");
+    var b = runtime.Page().GetBounds("sel-option-b");
     float x = b.X + b.Width / 2f, y = b.Y + b.Height / 2f;
     runtime.ProcessEvent(new BibUiEvent { Kind = BibUiEventKind.MouseMove, X = x, Y = y });
     runtime.Step();
@@ -2105,9 +2123,9 @@ Run("runtime.RadioGroup: a click on an option's label picks it", () =>
                 if (runtime.RadioGroup("rg", items, value).Picked is { } picked) value = picked;
             return column;
         },
-        new SurfaceOptions { Width = 300, Height = 200 });
+        TestBuild.Window(300, 200));
     runtime.Step();
-    var beta = BibuiPage.From(runtime, runtime.BuildTree).GetBounds("rg-b");
+    var beta = runtime.Page().GetBounds("rg-b");
     Eq(32f, beta.Height, "a row is 32 px tall");
     ClickAt(runtime, beta.X + beta.Width - 5f, beta.Y + beta.Height / 2f);
     Eq("b", value, "the click picks Beta");
@@ -2126,9 +2144,9 @@ Run("runtime.RadioGroup: a disabled option swallows the click", () =>
                 if (runtime.RadioGroup("rg", items, value).Picked is { } picked) value = picked;
             return column;
         },
-        new SurfaceOptions { Width = 300, Height = 200 });
+        TestBuild.Window(300, 200));
     runtime.Step();
-    var gamma = BibuiPage.From(runtime, runtime.BuildTree).GetBounds("rg-c");
+    var gamma = runtime.Page().GetBounds("rg-c");
     ClickAt(runtime, gamma.X + 8f, gamma.Y + gamma.Height / 2f);
     Eq("a", value, "nothing picked");
 });
@@ -2145,9 +2163,9 @@ Run("runtime.Toggle: a click is reported and the caller flips its state", () =>
                 if (runtime.Toggle("tog", on, "Star", icon: "star").Clicked) on = !on;
             return column;
         },
-        new SurfaceOptions { Width = 300, Height = 100 });
+        TestBuild.Window(300, 100));
     runtime.Step();
-    var toggle = BibuiPage.From(runtime, runtime.BuildTree).GetBounds("tog");
+    var toggle = runtime.Page().GetBounds("tog");
     Eq(36f, toggle.Height, "36 px tall");
     ClickAt(runtime, toggle.X + toggle.Width / 2f, toggle.Y + toggle.Height / 2f);
     IsTrue(on, "the click turns it on");
@@ -2167,9 +2185,9 @@ Run("runtime.Toggle: disabled, a click is not reported", () =>
                 clicked |= runtime.Toggle("tog", false, "Off", disabled: true).Clicked;
             return column;
         },
-        new SurfaceOptions { Width = 300, Height = 100 });
+        TestBuild.Window(300, 100));
     runtime.Step();
-    var toggle = BibuiPage.From(runtime, runtime.BuildTree).GetBounds("tog");
+    var toggle = runtime.Page().GetBounds("tog");
     ClickAt(runtime, toggle.X + toggle.Width / 2f, toggle.Y + toggle.Height / 2f);
     IsTrue(!clicked, "no click");
 });
@@ -2183,7 +2201,7 @@ Run("Style.Shadow: paints a shadow behind the fill", () =>
         var runtime = BibuiRuntime.Create();
         runtime.SetBuild(
             () => Layer(null, new Box { Style = new Style { BackgroundColor = "#222228", CornerRadius = 12, Shadow = shadow } }.Sized(Size.Px(120), Size.Px(80)).At(40, 40)),
-            new SurfaceOptions { Width = 300, Height = 200, ScaleFactor = 1f });
+            TestBuild.Window(300, 200, 1f));
         return runtime.Frame();
     }
     // Just below the box, where only a shadow paints.
@@ -2197,10 +2215,10 @@ Run("Style.BackgroundGradient: gradient fill renders and child still lays out", 
         () => runtime.Into(runtime.Column().Sized(Size.Px(200), Size.Px(120))
             .Styled(new Style { CornerRadius = 16, BackgroundGradient = Gradient.Diagonal(new ColorStop(0f, "#2A1B2E"), new ColorStop(1f, "#E8836B")) }),
             () => runtime.TextFromId("grad-child", "On top".ToArray())),
-        new SurfaceOptions { Width = 300, Height = 200, ScaleFactor = 1f });
+        TestBuild.Window(300, 200, 1f));
     var frame = runtime.Frame();
     IsTrue(Pixel(frame, 5, 190) != Pixel(frame, 295, 190), "the fill should run from one colour to the other");
-    using var page = BibuiPage.From(runtime, runtime.BuildTree);
+    using var page = runtime.Page();
     IsTrue(page.IsVisible("grad-child"), "gradient surface should still lay out its child");
 });
 
@@ -2210,7 +2228,7 @@ Run("Gradient.Radial: brightest at its centre, where a linear one runs corner to
     {
         var runtime = BibuiRuntime.Create();
         runtime.SetBuild(() => new Box { Style = new Style { BackgroundGradient = gradient } }.Sized(Size.Px(300), Size.Px(200)),
-            new SurfaceOptions { Width = 300, Height = 200, ScaleFactor = 1f });
+            TestBuild.Window(300, 200, 1f));
         return runtime.Frame();
     }
     var linear = Frame(Gradient.Diagonal(new ColorStop(0f, "#2A1B2E"), new ColorStop(1f, "#E8836B")));
@@ -2225,11 +2243,11 @@ Run("Style.Opacity: fades the subtree over what is behind it", () =>
         runtime.Column().Sized(Size.Px(120), Size.Px(80)).Styled(new Style { Opacity = opacity, BackgroundColor = "#E8836B", CornerRadius = 12 }),
         () => runtime.TextFromId("fade-child", "x".ToArray()));
     var opaqueRuntime = BibuiRuntime.Create();
-    opaqueRuntime.SetBuild(() => Tree(opaqueRuntime, 1.0f), new SurfaceOptions { Width = 300, Height = 200, ScaleFactor = 1f });
-    using var opaque = BibuiPage.From(opaqueRuntime, opaqueRuntime.BuildTree);
+    opaqueRuntime.SetBuild(() => Tree(opaqueRuntime, 1.0f), TestBuild.Window(300, 200, 1f));
+    using var opaque = opaqueRuntime.Page();
     var fadedRuntime = BibuiRuntime.Create();
-    fadedRuntime.SetBuild(() => Tree(fadedRuntime, 0.4f), new SurfaceOptions { Width = 300, Height = 200, ScaleFactor = 1f });
-    using var faded = BibuiPage.From(fadedRuntime, fadedRuntime.BuildTree);
+    fadedRuntime.SetBuild(() => Tree(fadedRuntime, 0.4f), TestBuild.Window(300, 200, 1f));
+    using var faded = fadedRuntime.Page();
     var solid = Pixel(opaqueRuntime.Frame(), 150, 150);
     var dim = Pixel(fadedRuntime.Frame(), 150, 150);
     IsTrue(dim.R < solid.R - 50, $"faded fill should let the background through (opaque={solid}, faded={dim})");
@@ -2240,7 +2258,7 @@ Run("Style.BorderLeft: a left-only nav active-indicator bar draws one edge, not 
 {
     var runtime = BibuiRuntime.Create();
     runtime.SetBuild(() => new Box { Style = new Style { BorderLeft = new EdgeBorder(2f, "#FF9345") } }.Sized(Size.Px(300), Size.Px(200)),
-        new SurfaceOptions { Width = 300, Height = 200, ScaleFactor = 1f });
+        TestBuild.Window(300, 200, 1f));
     var frame = runtime.Frame();
     var background = Rgb(UiColor.Hex(runtime.Theme.Colors.Background), runtime.Theme);
     Eq(((byte)0xFF, (byte)0x93, (byte)0x45), Pixel(frame, 0, 100), "the left edge is the bar");
@@ -2253,7 +2271,7 @@ Run("Style.BorderBottom: a dashed edge is broken into dashes", () =>
 {
     var runtime = BibuiRuntime.Create();
     runtime.SetBuild(() => new Box { Style = new Style { BorderBottom = new EdgeBorder(1f, "#71717A", BorderLineStyle.Dashed) } }.Sized(Size.Px(300), Size.Px(200)),
-        new SurfaceOptions { Width = 300, Height = 200, ScaleFactor = 1f });
+        TestBuild.Window(300, 200, 1f));
     var frame = runtime.Frame();
     var background = Rgb(UiColor.Hex(runtime.Theme.Colors.Background), runtime.Theme);
     int on = Enumerable.Range(0, 300).Count(x => Pixel(frame, x, 199) != background);
@@ -2273,7 +2291,7 @@ Run("Style.BackdropBlur: a glass chip still paints its own fill on top of the bl
                         CornerRadius = 6,
                     },
                 }.Sized(Size.Px(80), Size.Px(24)).At(12, 12)).Sized(Size.Px(300), Size.Px(200)),
-        new SurfaceOptions { Width = 300, Height = 200, ScaleFactor = 1f });
+        TestBuild.Window(300, 200, 1f));
     IsTrue(page.IsVisible("chip"), "the glass chip itself should still render");
     using var shot = SkiaSharp.SKBitmap.Decode(page.Screenshot());
     var inside = shot.GetPixel(50, 24);
@@ -2288,18 +2306,22 @@ Run("Launch(ThemeTokens): custom accent reaches an accent fill (no reflection)",
     using var page = BibuiPage.Launch(
         () => new Box { Id = "primary", Style = new Style { BackgroundColor = UiColor.Accent } }.Sized(Size.Px(80f), Size.Px(36f)),
         theme,
-        new SurfaceOptions { Width = 300, Height = 120, ScaleFactor = 1f });
+        TestBuild.Window(300, 120, 1f));
     using var shot = SkiaSharp.SKBitmap.Decode(page.Screenshot());
     var p = shot.GetPixel(40, 18);
     Eq(((byte)0xE8, (byte)0x83, (byte)0x6B), (p.Red, p.Green, p.Blue), "an accent fill should use the custom theme accent");
 });
 
-Run("Icon: standalone leaf node sizes itself to Size and resolves Color", () =>
+Run("Icon: a box its size on a side, stroking its path in the colour it was given", () =>
 {
-    using var page = BibuiPage.Launch(
-        runtime => UiNode.PushIntoParent(runtime.Row(),
-            new Icon { Id = "glyph", Name = "search", Size = FontSize.Px(24f), Color = "#FF9345" }.Sized(Size.Px(24f), Size.Px(24f))),
-        new SurfaceOptions { Width = 300, Height = 200, ScaleFactor = 1f });
+    using var page = BibuiPage.Launch(runtime =>
+    {
+        // The icon is keyless; a box sized by it gives the test something to find.
+        using var row = runtime.Parent(runtime.Row());
+        var glyph = runtime.BoxFromId("glyph");
+        glyph.SizeX = glyph.SizeY = SemanticSize.ChildrenSum();
+        using (runtime.Parent(glyph)) runtime.Icon("search", 24f, "#FF9345");
+    }, TestBuild.Window(300, 200, 1f));
     var frame = page.GetBounds("glyph");
     IsTrue(Math.Abs(frame.Width - 24f) < 0.5f, $"expected width≈24, got {frame.Width}");
     IsTrue(Math.Abs(frame.Height - 24f) < 0.5f, $"expected height≈24, got {frame.Height}");
@@ -2307,13 +2329,16 @@ Run("Icon: standalone leaf node sizes itself to Size and resolves Color", () =>
     IsTrue(GlyphHas(shot, frame, 0xFF, 0x93, 0x45), "the glyph is stroked in its own colour");
 });
 
-Run("Icon: null Color falls back to the theme's TextPrimary", () =>
+Run("Icon: with no colour, the theme's TextPrimary", () =>
 {
     var theme = new ThemeTokens { Name = "t", Colors = new ColorTokens { TextPrimary = "#ABCDEF" } };
-    using var page = BibuiPage.Launch(
-        () => new Icon { Id = "glyph", Name = "play" }.Sized(Size.Px(24f), Size.Px(24f)),
-        theme,
-        new SurfaceOptions { Width = 300, Height = 200, ScaleFactor = 1f });
+    using var page = BibuiPage.Launch(runtime =>
+    {
+        using var row = runtime.Parent(runtime.Row());
+        var glyph = runtime.BoxFromId("glyph");
+        glyph.SizeX = glyph.SizeY = SemanticSize.ChildrenSum();
+        using (runtime.Parent(glyph)) runtime.Icon("play", 24f);
+    }, TestBuild.Window(300, 200, 1f), theme);
     using var shot = SkiaSharp.SKBitmap.Decode(page.Screenshot());
     IsTrue(GlyphHas(shot, page.GetBounds("glyph"), 0xAB, 0xCD, 0xEF), "the glyph is stroked in the theme's TextPrimary");
 });
@@ -2333,8 +2358,8 @@ Run("Text: a text drawn at its measured width stays on one line", () =>
                 runtime.TextFromId("title", "UTC anchored".ToArray(), ComponentSize.Xl);
             runtime.TextFromId("below", "under it".ToArray());
         }),
-        new SurfaceOptions { Width = 400, Height = 120, ScaleFactor = 1f });
-    using var page = BibuiPage.From(runtime, runtime.BuildTree);
+        TestBuild.Window(400, 120, 1f));
+    using var page = runtime.Page();
     var texts = Texts(runtime);
     IsTrue(texts.SequenceEqual(new[] { "UTC anchored", "under it" }),
         $"expected the title drawn whole on one line, got [{string.Join(" | ", texts)}]");
@@ -2365,8 +2390,8 @@ Run("Text: a label handed back its own measured width, less a padding, is drawn 
                 using (runtime.Parent(runtime.Column().Sized(y: Size.Px(20f))
                     .Padded(EdgeInsets.Symmetric(horizontal: pad, vertical: 0f))))
                     runtime.Text(label, ComponentSize.Sm);
-        }), new SurfaceOptions { Width = 400, Height = 1300, ScaleFactor = scale });
-        using var page = BibuiPage.From(runtime, runtime.BuildTree);
+        }), TestBuild.Window(400, 1300, scale));
+        using var page = runtime.Page();
         var drawn = Texts(runtime).ToHashSet();
         foreach (var label in labels.Where(l => !drawn.Contains(l)))
             broken.Add($"'{label}' at scale {scale}, padding {pad}");
@@ -2395,11 +2420,11 @@ Run("Box: a fixed Width box holds a multi-line field wrapped at that width, not 
             using (runtime.Parent(bubble))
             using (runtime.Parent(FieldFrame(runtime, SemanticSize.ChildrenSum())))
             using (runtime.SizeY(SemanticSize.ChildrenSum()))
-                runtime.MultilineTextField("words", Str(words), new TextEditState(), focused: false, events: 0);
+                runtime.MultilineTextField("words", Str(words), new TextEditState(), events: 0);
         }),
-        new SurfaceOptions { Width = 1000, Height = 300, ScaleFactor = 1f });
+        TestBuild.Window(1000, 300, 1f));
     runtime.Step();   // a field wraps at the width it was laid out at last frame
-    using var page = BibuiPage.From(runtime, runtime.BuildTree);
+    using var page = runtime.Page();
     var bubble = Bounds(page.FindById("bubble")!);
     var text = Bounds(page.FindById("words")!);
     IsTrue(text.Height > 30f, $"the words should wrap inside 212px: text {text.Height} tall");
@@ -2422,15 +2447,15 @@ Run("runtime.MultilineTextField: wrapped by characters, a token longer than the 
             using (runtime.Parent(runtime.Column().Sized(Size.Px(160f))))
             using (runtime.SizeY(SemanticSize.ChildrenSum()))
                 runtime.MultilineTextField("log", BibuiStr.FromStrLit(path), new TextEditState(),
-                    focused: false, events: 0, wrap: wrap);
+                    events: 0, wrap: wrap);
         }),
-        new SurfaceOptions { Width = 400, Height = 400 });
+        TestBuild.Window(400, 400));
 
     List<System.Drawing.RectangleF> Lines()
     {
         runtime.Step();
         runtime.Step();   // wrapped at last frame's width
-        using var page = BibuiPage.From(runtime, runtime.BuildTree);
+        using var page = runtime.Page();
         return Below(page.FindById("log")!).Where(t => TextOf(t)?.Length > 0).Select(Bounds).ToList();
     }
     var byWords = Lines();
@@ -2459,11 +2484,11 @@ Run("runtime.MultilineTextField: a hard line break is laid out as a line, not on
             using (runtime.SizeY(SemanticSize.ChildrenSum()))
                 runtime.MultilineTextField("words",
                 BibuiStr.FromStrLit("Yes, I'll take it.\nI will send it before Friday.\r\nThanks."), new TextEditState(),
-                focused: false, events: 0);
+                events: 0);
         }),
-        new SurfaceOptions { Width = 800, Height = 300, ScaleFactor = 1.25f });
+        TestBuild.Window(800, 300, 1.25f));
     runtime.Step();
-    using var page = BibuiPage.From(runtime, runtime.BuildTree);
+    using var page = runtime.Page();
     var box = Bounds(page.FindById("draft")!);
     var wordsNode = page.FindById("words")!;
     var words = Bounds(wordsNode);
@@ -2474,14 +2499,14 @@ Run("runtime.MultilineTextField: a hard line break is laid out as a line, not on
         $"every line inside the box ({box.Y}+{box.Height}); lines end at {string.Join(", ", lines.Select(l => l.Y + l.Height))}");
 });
 
-Run("Text: with no theme family tokens set, the drawn family stays null", () =>
+Run("Text: with no theme family tokens set, text is set in the built-in Inter", () =>
 {
     var runtime = BibuiRuntime.Create();
     runtime.SetBuild(
         () => runtime.TextFromId("plain", "Hello".ToArray()),
-        new SurfaceOptions { Width = 300, Height = 80, ScaleFactor = 1f });
+        TestBuild.Window(300, 80, 1f));
     runtime.Step();
-    Eq(null, runtime.FontInScope().Family);
+    Eq("", runtime.FontInScope().Face.Family, "the built-in Inter's family is empty");
 });
 
 Run("Text: a mono text is set and laid out in the theme's mono family", () =>
@@ -2494,15 +2519,15 @@ Run("Text: a mono text is set and laid out in the theme's mono family", () =>
             runtime.TextFromId("mono", "194450e3".ToArray(), family: FontSlot.Mono);
         }),
         new ThemeTokens { Name = "mono-family", Typography = new TypographyTokens { FontFamilyMono = "IBM Plex Mono" } },
-        new SurfaceOptions { Width = 300, Height = 80, ScaleFactor = 1f });
-    using var page = BibuiPage.From(runtime, runtime.BuildTree);
+        TestBuild.Window(300, 80, 1f));
+    using var page = runtime.Page();
 
     var mono = runtime.FontInScope(family: FontSlot.Mono);
-    Eq("IBM Plex Mono", mono.Family);
+    Eq("", mono.Face.Family, "the theme's mono family is not registered here: the built-in Inter");
     // Laid out at what the mono family measures. Not compared with the body
     // family's width: where neither family is installed both fall back to the
     // same face, and the two widths agree.
-    Eq(runtime.Fonts.Measure("194450e3", mono), page.GetBounds("mono").Width, "laid out at its mono width");
+    Eq(TextLayer.WidthFromChars(runtime.Fonts, "194450e3", TextLayer.StyleFromFont(runtime.Fonts, mono, mono.Scale), mono.Scale), page.GetBounds("mono").Width, "laid out at its mono font's width");
 });
 
 Run("FontSize: a text in pixels is measured and laid out at that size, between the steps", () =>
@@ -2514,12 +2539,12 @@ Run("FontSize: a text in pixels is measured and laid out at that size, between t
             runtime.TextFromId("sm", "Zoomed".ToArray(), ComponentSize.Sm);
             runtime.TextFromId("px", "Zoomed".ToArray(), FontSize.Px(21f));
         }),
-        new SurfaceOptions { Width = 300, Height = 120, ScaleFactor = 1f });
-    using var page = BibuiPage.From(runtime, runtime.BuildTree);
+        TestBuild.Window(300, 120, 1f));
+    using var page = runtime.Page();
 
     var font = runtime.FontInScope(FontSize.Px(21f));
     Eq(21f, font.Size, "the font is the size asked for");
-    Eq(runtime.Fonts.Measure("Zoomed", font), page.GetBounds("px").Width, "laid out at what it measures");
+    Eq(TextLayer.WidthFromChars(runtime.Fonts, "Zoomed", TextLayer.StyleFromFont(runtime.Fonts, font, font.Scale), font.Scale), page.GetBounds("px").Width, "laid out at that font's width");
     Eq(runtime.Fonts.LineHeight(font), page.GetBounds("px").Height, "and a line of it tall");
     IsTrue(page.GetBounds("px").Width > page.GetBounds("sm").Width, "larger than the small step");
 });
@@ -2537,20 +2562,21 @@ Run("FontSize: a text's size is always said, and can be changed on the text that
         {
             plain = runtime.TextFromId("plain", "Zoomed".ToArray());
             runtime.TextFromId("changed", "Zoomed".ToArray()).Size = FontSize.Px(26f);
+            runtime.TextFromId("reference", "Zoomed".ToArray(), FontSize.Px(26f));
         }
         return root;
-    }, new SurfaceOptions { Width = 300, Height = 120, ScaleFactor = 1f });
-    using var page = BibuiPage.From(runtime, runtime.BuildTree);
+    }, TestBuild.Window(300, 120, 1f));
+    using var page = runtime.Page();
 
     Eq((FontSize)ComponentSize.Md, plain.Size, "nothing passed and nothing pushed is Md");
-    Eq(runtime.Fonts.Measure("Zoomed", runtime.FontInScope(FontSize.Px(26f))), page.GetBounds("changed").Width,
-        "a size set afterwards is the one laid out");
+    Eq(page.GetBounds("reference").Width, page.GetBounds("changed").Width,
+        "a size set afterwards is the one laid out: as wide as the text made at that size");
 });
 
 Run("FontSize: what is built in scope takes the innermost size begun, unless it says its own", () =>
 {
     var runtime = BibuiRuntime.Create();
-    Icon icon = null!;
+    Box icon = null!;
     runtime.SetBuild(() =>
     {
         Box root = runtime.Box();
@@ -2569,28 +2595,33 @@ Run("FontSize: what is built in scope takes the innermost size begun, unless it 
                 runtime.TextFromId("own", "Zoomed".ToArray(), ComponentSize.Sm);
             }
             runtime.TextFromId("after", "Zoomed".ToArray());
+            // The same text at each size asked for itself, out of every scope: what each above should match.
+            runtime.TextFromId("at30", "Zoomed".ToArray(), FontSize.Px(30f));
+            runtime.TextFromId("at18", "Zoomed".ToArray(), FontSize.Px(18f));
+            runtime.TextFromId("atSm", "Zoomed".ToArray(), ComponentSize.Sm);
+            runtime.TextFromId("atMd", "Zoomed".ToArray(), ComponentSize.Md);
         }
         return root;
-    }, new SurfaceOptions { Width = 400, Height = 200, ScaleFactor = 1f });
-    using var page = BibuiPage.From(runtime, runtime.BuildTree);
+    }, TestBuild.Window(400, 200, 1f));
+    using var page = runtime.Page();
 
-    float Wide(FontSize size) => runtime.Fonts.Measure("Zoomed", runtime.FontInScope(size));
-    Eq(Wide(FontSize.Px(30f)), page.GetBounds("outer").Width, "the pushed size");
-    Eq(Wide(FontSize.Px(18f)), page.GetBounds("inner").Width, "the innermost push");
+    float Wide(string id) => page.GetBounds(id).Width;
+    Eq(Wide("at30"), Wide("outer"), "the pushed size");
+    Eq(Wide("at18"), Wide("inner"), "the innermost push");
     Eq(18f, icon.Extent.X, "an icon takes it too");
-    Eq(Wide(ComponentSize.Sm), page.GetBounds("own").Width, "a text's own size wins");
-    Eq(Wide(ComponentSize.Md), page.GetBounds("after").Width, "and past the scope the default is back");
+    Eq(Wide("atSm"), Wide("own"), "a text's own size wins");
+    Eq(Wide("atMd"), Wide("after"), "and past the scope the default is back");
 });
 
-Run("BeginFontSize: a scope left open is an error at the end of the build", () =>
+Run("BeginFontSize: a scope left open is an error at the end of the build in a debug build", () =>
 {
     var runtime = BibuiRuntime.Create();
     runtime.SetBuild(() =>
     {
         runtime.FontSize(FontSize.Px(20f));   // never disposed
         return runtime.Box().Sized(Size.Px(10f), Size.Px(10f));
-    }, new SurfaceOptions { Width = 100, Height = 100 });
-    Throws<InvalidOperationException>(() => runtime.Step());
+    }, TestBuild.Window(100, 100));
+    UnbalancedScope(() => runtime.Step(), "a FontSize scope left open");
 });
 
 Run("BeginFontFace: what is built in scope takes the innermost face, and an unsaid part is the outer one's", () =>
@@ -2619,7 +2650,7 @@ Run("BeginFontFace: what is built in scope takes the innermost face, and an unsa
             seen["after"] = runtime.Text("a".ToArray());
         }
         return root;
-    }, new SurfaceOptions { Width = 200, Height = 200 });
+    }, TestBuild.Window(200, 200));
     runtime.Step();
 
     string Face(Text t) => $"{t.Family} {t.Weight}";
@@ -2629,35 +2660,243 @@ Run("BeginFontFace: what is built in scope takes the innermost face, and an unsa
     Eq("Mono Regular", Face(seen["mono again"]), "the inner scope ends");
     Eq("Body Regular", Face(seen["after"]), "and past them the default is back");
     var regular = runtime.FontInScope(family: FontSlot.Mono);
-    IsTrue(inScope.Family == regular.Family && inScope.Weight > regular.Weight,
+    IsTrue(inScope.Face.Family == regular.Face.Family && inScope.Face.Weight > regular.Face.Weight,
         "FontInScope measures in the face in scope");
 });
 
-Run("BeginFontFace: a scope left open is an error at the end of the build", () =>
+Run("BeginFontFace: a scope left open is an error at the end of the build in a debug build", () =>
 {
     var runtime = BibuiRuntime.Create();
     runtime.SetBuild(() =>
     {
         runtime.FontFace(weight: FontWeight.Bold);   // never disposed
         return runtime.Box().Sized(Size.Px(10f), Size.Px(10f));
-    }, new SurfaceOptions { Width = 100, Height = 100 });
-    Throws<InvalidOperationException>(() => runtime.Step());
+    }, TestBuild.Window(100, 100));
+    UnbalancedScope(() => runtime.Step(), "a FontFace scope left open");
 });
 
-Run("FontRegistry: IsRegistered is keyed per (family, weight), and invalid font bytes are rejected", () =>
+Run("FontRegistry: invalid bytes are refused, and a refused call registers nothing", () =>
 {
     FontRegistry.Clear();
     const string family = "Test Registry Family";
-    IsTrue(!FontRegistry.IsRegistered(family, 400), "should not be registered before Register() is called");
-    IsTrue(!FontRegistry.IsRegistered(family, 700), "a different weight for the same family should be independently unregistered");
+    IsTrue(!FontRegistry.IsRegistered(family), "not registered before Register() is called");
 
     bool threw = false;
-    try { FontRegistry.Register(family, 400, [0x00, 0x01, 0x02]); }
+    try { FontRegistry.Register(family, [0x00, 0x01, 0x02]); }
     catch (ArgumentException) { threw = true; }
-    IsTrue(threw, "Register with bytes Skia can't parse as a font should throw ArgumentException, not silently succeed");
-    IsTrue(!FontRegistry.IsRegistered(family, 400), "a failed Register() call should not leave a partial registration behind");
+    IsTrue(threw, "bytes that are not a font file throw ArgumentException, not silently succeed");
+    IsTrue(!FontRegistry.IsRegistered(family), "a refused call leaves no registration behind");
     FontRegistry.Clear();
 });
+
+Run("Italic: a runtime that sets nothing in italic opens no italic face", () =>
+{
+    var runtime = BibuiRuntime.Create();
+    runtime.SetBuild(() => runtime.Into(runtime.Column(), () => { runtime.Text("upright"); runtime.Text("bold", weight: FontWeight.Bold); }),
+        TestBuild.Window(300, 100));
+    runtime.Step();
+    runtime.Step();
+    var engine = runtime.Fonts.Engine;
+    var opened = typeof(Bibui.Text.FreeType.TextEngine).GetField("_defaultItalic", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+    var openedBold = typeof(Bibui.Text.FreeType.TextEngine).GetField("_defaultSemiBoldItalic", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+    IsTrue(opened.GetValue(engine) is null && openedBold.GetValue(engine) is null, "no italic opened");
+    var plain = BibuiStr.FromStrLit("# A heading\n\nSome **bold** text, `code` and a [link](https://x.dev).");
+    runtime.SetBuild(() => runtime.Into(runtime.Column(), () => runtime.Markdown("md", plain, width: 280f)), TestBuild.Window(300, 300));
+    runtime.Step();
+    runtime.Step();
+    IsTrue(opened.GetValue(engine) is null && openedBold.GetValue(engine) is null, "nor a Markdown document with no emphasis");
+    runtime.SetBuild(() => runtime.Into(runtime.Column(), () => runtime.Text("slanted", weight: FontWeight.Italic)), TestBuild.Window(300, 100));
+    runtime.Step();
+    IsTrue(opened.GetValue(engine) is not null, "the italic, once asked for");
+});
+
+Run("Italic: Italic and BoldItalic are the built-in italics, and a text is laid out and drawn in them", () =>
+{
+    const string words = "Sphinx of black quartz";
+    var runtime = BibuiRuntime.Create();
+    var engine = runtime.Fonts.Engine;
+    Text upright = null!, italic = null!;
+    Font slanted = default, boldSlanted = default;
+    runtime.SetBuild(() => runtime.Into(runtime.Column(), () =>
+    {
+        upright = runtime.Text(words);
+        italic = runtime.Text(words, weight: FontWeight.Italic);
+        using (runtime.FontFace(weight: FontWeight.Italic)) slanted = runtime.FontInScope();
+        using (runtime.FontFace(weight: FontWeight.BoldItalic)) boldSlanted = runtime.FontInScope();
+    }), TestBuild.Window(400, 200));
+    runtime.Step();
+    runtime.Step();
+    IsTrue(slanted.Face.FreeType == engine.DefaultItalic, "Italic is Inter Italic");
+    IsTrue(boldSlanted.Face.FreeType == engine.DefaultSemiBoldItalic, "BoldItalic is Inter SemiBold Italic");
+    IsTrue(MathF.Abs(upright.Extent.X - italic.Extent.X) > 0.5f, $"italic measures as itself: {italic.Extent.X} vs {upright.Extent.X}");
+    float measured = TextLayer.WidthFromChars(runtime.Fonts, words, TextLayer.StyleFromFont(runtime.Fonts, slanted, slanted.Scale), slanted.Scale);
+    IsTrue(MathF.Abs(italic.Extent.X - measured) < 0.01f, $"laid out at the italic face's width: {italic.Extent.X} vs {measured}");
+    var frame = runtime.LastFrame();
+    IsTrue(!Rows(frame, (int)upright.Rect.Y, (int)upright.Extent.Y).SequenceEqual(Rows(frame, (int)italic.Rect.Y, (int)italic.Extent.Y)), "and is drawn differently");
+
+    static byte[] Rows(Pixels frame, int top, int height) =>
+        frame.RawBgraBytes.AsSpan(top * frame.Width * 4, height * frame.Width * 4).ToArray();
+});
+
+Run("Italic: a family with no italic is set in its own upright, not Inter's italic", () =>
+{
+    FontRegistry.Clear();
+    try
+    {
+        FontRegistry.Register("Plain Brand", InterBytes("SemiBold"));
+        var provider = BibuiRuntime.Create().Fonts.Provider;
+        var face = provider.Resolve("Plain Brand", 400, italic: true);
+        IsTrue(face == provider.Resolve("Plain Brand", 400) && face == provider.Resolve("Plain Brand", 600),
+            "its upright, its only file, at Regular and Bold alike");
+        IsTrue(face.FontFile.SequenceEqual(InterBytes("SemiBold")), "from its own bytes");
+    }
+    finally
+    {
+        FontRegistry.Clear();
+    }
+});
+
+Run("FontRegistry: Register(family, files) reads each file's weight and slant from the file", () =>
+{
+    FontRegistry.Clear();
+    try
+    {
+        byte[] italic = InterBytes("Italic"), semiBold = InterBytes("SemiBold");
+        FontRegistry.Register("Files", italic, semiBold);
+        IsTrue(FontRegistry.IsRegistered("Files"), "registered");
+        IsTrue(FontRegistry.TryResolve("Files", 400, italic: true)!.SequenceEqual(italic), "Italic is (400, italic)");
+        IsTrue(FontRegistry.TryResolve("Files", 600, italic: false)!.SequenceEqual(semiBold), "SemiBold is (600, upright)");
+    }
+    finally
+    {
+        FontRegistry.Clear();
+    }
+});
+
+Run("FontRegistry: a family resolves to its file nearest the weight, in the slant asked for, else upright", () =>
+{
+    FontRegistry.Clear();
+    try
+    {
+        byte[] regular = InterBytes("Regular"), semiBold = InterBytes("SemiBold");
+        FontRegistry.Register("Near", regular, semiBold);
+        IsTrue(FontRegistry.TryResolve("Near", 500, false)!.SequenceEqual(semiBold), "500, between 400 and 600: a tie goes to the heavier");
+        IsTrue(FontRegistry.TryResolve("Near", 700, false)!.SequenceEqual(semiBold), "700: the heaviest, 600");
+        IsTrue(FontRegistry.TryResolve("Near", 300, false)!.SequenceEqual(regular), "300: the lightest, 400");
+        IsTrue(FontRegistry.TryResolve("Near", 400, true)!.SequenceEqual(regular), "no italic: the nearest upright");
+        IsTrue(FontRegistry.TryResolve("Unknown", 400, false) is null, "an unknown family is null");
+    }
+    finally
+    {
+        FontRegistry.Clear();
+    }
+});
+
+Run("FontRegistry: Register(family, files) refuses a file with no OS/2 table, and registers none of the call's", () =>
+{
+    FontRegistry.Clear();
+    byte[] noOs2 = [0x00, 0x01, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 0];
+    bool threw = false;
+    try { FontRegistry.Register("Bare", InterBytes("SemiBold"), noOs2); }
+    catch (ArgumentException) { threw = true; }
+    IsTrue(threw, "no OS/2 table: ArgumentException");
+    IsTrue(!FontRegistry.IsRegistered("Bare"), "nothing of the call registered");
+    FontRegistry.Clear();
+});
+
+Run("FontRegistry: RegisterFromEmbeddedResource registers each file at its own weight, and a missing resource throws", () =>
+{
+    FontRegistry.Clear();
+    try
+    {
+        var assembly = typeof(Bibui.Text.FreeType.FontData).Assembly;
+        FontRegistry.RegisterFromEmbeddedResource("Embedded", assembly,
+            "Bibui.Text.Assets.Fonts.Inter-Regular.ttf", "Bibui.Text.Assets.Fonts.Inter-SemiBoldItalic.ttf");
+        IsTrue(FontRegistry.IsRegistered("Embedded"), "registered");
+        IsTrue(FontRegistry.TryResolve("Embedded", 400, false)!.SequenceEqual(InterBytes("Regular")), "Regular is (400, upright)");
+        IsTrue(FontRegistry.TryResolve("Embedded", 600, true)!.SequenceEqual(InterBytes("SemiBoldItalic")), "SemiBold Italic is (600, italic)");
+
+        Throws<ArgumentException>(() => FontRegistry.RegisterFromEmbeddedResource("Missing", assembly,
+            "Bibui.Text.Assets.Fonts.Inter-Regular.ttf", "No.Such.Font.ttf"), "a missing resource throws ArgumentException");
+        IsTrue(!FontRegistry.IsRegistered("Missing"), "nothing of the call registered");
+    }
+    finally
+    {
+        FontRegistry.Clear();
+    }
+});
+
+Run("Slot faces: a second frame under the same theme keeps the italic the first resolved", () =>
+{
+    bool italic = true;
+    var runtime = BibuiRuntime.Create();
+    runtime.SetBuild(() => runtime.Into(runtime.Column(), () =>
+    {
+        runtime.Text("upright");
+        if (italic) runtime.Text("slanted", weight: FontWeight.Italic);
+    }), TestBuild.Window(300, 100));
+    runtime.Step();
+    var resolved = SlotFaces(runtime)[FontResolution.SlotFace(FontSlot.Body, FontWeight.Italic)];
+    IsTrue(resolved is not null, "frame 1 resolved the italic");
+    italic = false;
+    runtime.Step();
+    IsTrue(SlotFaces(runtime)[FontResolution.SlotFace(FontSlot.Body, FontWeight.Italic)] == resolved, "frame 2, with no italic text, did not refill the table");
+});
+
+Run("Slot faces: a theme whose typography changes is in effect from the next frame", () =>
+{
+    FontRegistry.Clear();
+    try
+    {
+        FontRegistry.Register("Swapped Body", InterBytes("SemiBold"));
+        var runtime = BibuiRuntime.Create();
+        runtime.SetBuild(() => runtime.Into(runtime.Column(), () => runtime.Text("slanted", weight: FontWeight.Italic)), TestBuild.Window(300, 100));
+        runtime.Step();
+        var before = SlotFaces(runtime)[FontResolution.SlotFace(FontSlot.Body, FontWeight.Regular)];
+        runtime.SetTheme(runtime.Theme with { Typography = new TypographyTokens { FontFamilyBody = "Swapped Body" } });
+        runtime.Step();
+        var after = SlotFaces(runtime)[FontResolution.SlotFace(FontSlot.Body, FontWeight.Regular)]!;
+        IsTrue(after != before && after.FontFile.SequenceEqual(InterBytes("SemiBold")), "the body is the new family's file");
+        IsTrue(SlotFaces(runtime)[FontResolution.SlotFace(FontSlot.Body, FontWeight.Italic)]!.FontFile.SequenceEqual(InterBytes("SemiBold")),
+            "and the italic, cleared by the refill, is resolved again in it");
+    }
+    finally
+    {
+        FontRegistry.Clear();
+    }
+});
+
+Run("Slot faces: a theme fade, colours only, never refills the table", () =>
+{
+    var runtime = BibuiRuntime.Create();
+    bool italic = true;
+    runtime.SetBuild(() => runtime.Into(runtime.Column(), () =>
+    {
+        if (italic) runtime.Text("slanted", weight: FontWeight.Italic);
+        else runtime.Text("upright");
+    }), TestBuild.Window(300, 100));
+    runtime.Step();
+    var resolved = SlotFaces(runtime)[FontResolution.SlotFace(FontSlot.Body, FontWeight.Italic)];
+    IsTrue(resolved is not null, "the italic resolved");
+    italic = false;
+    runtime.SetTheme(runtime.Theme with { Colors = new ColorTokens { Background = "#FFFFFF" } }, Transition.Timed(0.1f, Easing.Linear));
+    for (int i = 0; i < 10; i++)
+    {
+        runtime.Step();
+        IsTrue(SlotFaces(runtime)[FontResolution.SlotFace(FontSlot.Body, FontWeight.Italic)] == resolved, $"frame {i} of the fade kept the table");
+    }
+});
+
+static FontFace?[] SlotFaces(BibuiRuntime runtime) => (FontFace?[])typeof(BibuiRuntime)
+    .GetField("_slotFaces", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(runtime)!;
+
+static byte[] InterBytes(string face)
+{
+    using var stream = typeof(Bibui.Text.FreeType.FontData).Assembly.GetManifestResourceStream($"Bibui.Text.Assets.Fonts.Inter-{face}.ttf")!;
+    using var ms = new MemoryStream();
+    stream.CopyTo(ms);
+    return ms.ToArray();
+}
 
 // ── Renderers ─────────────────────────────────────────────────────────────
 
@@ -2674,7 +2913,7 @@ void StrideContract(string name, Bibui.Core.Draw.DrawToPixels draw)
     {
         runtime.TextFromId("title", "Straight into shared memory");
         Btn(runtime, "ok", "OK");
-    }), new SurfaceOptions { Width = w, Height = h, ScaleFactor = 1f });
+    }), TestBuild.Window(w, h, 1f));
     var packed = runtime.Frame(draw);
 
     var memory = GC.AllocateArray<byte>(stride * h, pinned: true);
@@ -2696,18 +2935,24 @@ Run("Renderers: the managed rasterizer draws into memory with its own stride wha
 
 Run("Raster: glyphs bibui shapes draw the same pixels as Skia drawing the string", () =>
 {
-    // The canvas is handed glyphs FreeType shaped, never a string. On Skia they
+    // The canvas is handed glyphs layout's walk set, never a string. On Skia they
     // must land exactly where Skia's own string drawing puts them, with the
     // paint bibui draws text with, so the move to glyphs moved no pixel.
     using var fonts = new Fonts();
-    var face = fonts.Face();
+    var face = TextLayer.FaceBuiltIn(fonts, 400);
     IsTrue(face.HasGlyph('A') && !face.HasGlyph(0x10FFFD), "glyph coverage is the face's own");
 
     const float size = 17.5f;
     const string text = "Shaped runs, glyph by glyph — 0.5 ffi";
-    var shaped = fonts.Shape(text, face, size);
-    Eq(text.Length, shaped.Glyphs.Length, "one glyph per char for this text (no ligatures)");
-    Eq(face.Strike(size).Measure(text), shaped.Width, "the shaped run is as wide as measuring says");
+    TextLayer.GlyphsBegin(fonts);
+    var style = TextLayer.StyleFromFaceSize(fonts, face, size);
+    var walked = TextLayer.GlyphsFromChars(fonts, text, style);
+    var glyphs = TextLayer.GlyphsOf(fonts, walked).ToArray();
+    IsTrue(glyphs.All(g => g.Strike == style.Strike.Node!.Id), "every glyph in the face's strike");
+    int count = glyphs.Length;
+    float width = TextLayer.WidthOfGlyphs(walked, 1f);
+    Eq(text.Length, count, "one glyph per char for this text (no ligatures)");
+    Eq(TextLayer.WidthFromChars(fonts, text, style, 1f), width, "the walked glyphs are as wide as WidthFromChars says");
 
     var info = new SkiaSharp.SKImageInfo(360, 48, SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Premul);
     static byte[] Read(SkiaSharp.SKSurface surface)
@@ -2733,15 +2978,22 @@ Run("Raster: glyphs bibui shapes draw the same pixels as Skia drawing the string
         surface.Canvas.Clear(SkiaSharp.SKColors.White);
         surface.Canvas.DrawText(text, 6.25f, 32f, SkiaSharp.SKTextAlign.Left, font, paint);
         fromString = Read(surface);
-        Eq(font.MeasureText(text), shaped.Width, $"Skia measures the string as FreeType does (Skia {font.MeasureText(text)}, FreeType {shaped.Width})");
+        Eq(font.MeasureText(text), width, $"Skia measures the string as FreeType does (Skia {font.MeasureText(text)}, FreeType {width})");
     }
 
-    var list = new Bibui.Core.Draw.DrawList();
+    // Recorded as the painter records a text: an entry per glyph, its node of
+    // the pen's quarter pixel, at its pen.
+    var list = new Bibui.Core.Draw.DrawList { Fonts = fonts };
     list.Push(Bibui.Core.Draw.DrawOpKind.Clear).Color = Rgba.White;
-    ref var glyphs = ref list.Push(Bibui.Core.Draw.DrawOpKind.Glyphs);
-    (glyphs.Resource, glyphs.C, glyphs.A, glyphs.B, glyphs.Color) = (list.AddFace(face), size, 6.25f, 32f, Rgba.Black);
-    (glyphs.Start, glyphs.Count) = (list.AddGlyphs(shaped.Glyphs), shaped.Glyphs.Length);
-    glyphs.Start2 = list.AddPoints(shaped.Positions);
+    var entries = list.GlyphsReserve(count, out int start);
+    int used = 0;
+    foreach (var g in glyphs)
+    {
+        float x = 6.25f + g.PenX, biased = x + 0.125f;
+        var glyph = TextLayer.GlyphFromStrike(fonts, TextLayer.StrikeFromId(fonts, g.Strike), g.Glyph, (int)((biased - MathF.Floor(biased)) * 4f) & 3, GlyphHinting.Light);
+        entries[used++] = new Bibui.Core.Draw.GlyphEntry { Glyph = glyph, Position = new(x, 32f + g.PenY), Color = Rgba.Black };
+    }
+    list.GlyphsCommit(start, used);
     var fromGlyphs = Pixels.Of(list, 360, 48, Frames.Skia.Draw).RawBgraBytes;
 
     IsTrue(fromString.AsSpan().SequenceEqual(fromGlyphs), "glyph pixels must equal Skia's string pixels");
@@ -2859,20 +3111,24 @@ Run("DrawList: recording a frame after the first allocates nothing", () =>
             drawn.Draw = (_, ctx) => ctx.DrawCheckMark(0f, 0f, 20f, 20f, new Rgba(34, 197, 94), 2f);
         }
         return tree = page;
-    }, new SurfaceOptions { Width = 400, Height = 300 });
+    }, TestBuild.Window(400, 300));
     runtime.Step();
 
     var caches = new Bibui.Core.Draw.RenderCaches();
     using var fonts = new Fonts();
-    var painter = new Bibui.Core.Draw.Painter(caches, fonts);
-    var list = new Bibui.Core.Draw.DrawList();
-    var surface = new SurfaceOptions { Width = 400, Height = 300 };
     var theme = runtime.Theme;
+    var slotFaces = new FontFace?[FontResolution.SlotFaceCount];
+    FontResolution.SlotFacesFill(slotFaces, fonts, theme.Typography);
+    IsTrue(slotFaces.Length == 16 && slotFaces.Select((f, i) => (f is null) == ((i & 2) != 0)).All(x => x),
+        "16 entries: the uprights filled, the italics left for their first ask");
+    var painter = new Bibui.Core.Draw.Painter(caches, fonts, slotFaces);
+    var list = new Bibui.Core.Draw.DrawList();
+    var surface = TestBuild.Window(400, 300);
     for (int i = 0; i < 3; i++)
     {
         painter.Record(list, tree!, surface, theme, FrameInput.None);
         caches.EndFrame();
-        fonts.EndFrame();
+        TextLayer.FontsEndFrame(fonts);
     }
 
     long before = GC.GetAllocatedBytesForCurrentThread();
@@ -3184,7 +3440,7 @@ Run("Box.Draw: a callback draws in its box's space, clipped to the box, and its 
     var root = new Box { SizeX = SemanticSize.ChildrenSum(), SizeY = SemanticSize.ChildrenSum() }.Padded(new EdgeInsets(20f, 0f, 0f, 30f));
     UiNode.PushIntoParent(root, drawn);
     UiNode.PushIntoParent(root, after);
-    var px = Frames.Frame(root, new SurfaceOptions { Width = 160, Height = 100, ScaleFactor = 1f }, ThemeLoader.NeutralDark()).RawBgraBytes;
+    var px = Frames.Frame(root, TestBuild.Window(160, 100, 1f), ThemeLoader.NeutralDark()).RawBgraBytes;
     bool Is(int x, int y, Rgba c) { int i = (y * 160 + x) * 4; return px[i] == c.B && px[i + 1] == c.G && px[i + 2] == c.R; }
 
     IsTrue(ReferenceEquals(drawn, handed), "the callback is handed its box");
@@ -3212,7 +3468,7 @@ Run("Box.Draw: Unclipped lets the callback's ink reach past the box, and a clipp
         UiNode.PushIntoParent(clipper, Drawn(unclipped));
         var root = new Box { SizeX = SemanticSize.ChildrenSum(), SizeY = SemanticSize.ChildrenSum() };
         UiNode.PushIntoParent(root, clipper);
-        return Frames.Frame(root, new SurfaceOptions { Width = 160, Height = 120, ScaleFactor = 1f }, ThemeLoader.NeutralDark()).RawBgraBytes;
+        return Frames.Frame(root, TestBuild.Window(160, 120, 1f), ThemeLoader.NeutralDark()).RawBgraBytes;
     }
     static bool Red(byte[] px, int x, int y) { int i = (y * 160 + x) * 4; return px[i] == 0 && px[i + 1] == 0 && px[i + 2] == 255; }
 
@@ -3245,7 +3501,7 @@ Run("Raster: DrawContext primitives draw with backend-neutral paints, paths and 
                 ctx.DrawPath(tri, new Paint { Stroke = Rgba.White, StrokeWidth = 2f, Dash = new Bibui.Core.Draw.DashPattern(4f, 2f) });
             },
     }.Sized(Size.Px(120f), Size.Px(60f));
-    var output = Frames.Frame(root, new SurfaceOptions { Width = 120, Height = 60, ScaleFactor = 1f }, ThemeLoader.NeutralDark());
+    var output = Frames.Frame(root, TestBuild.Window(120, 60, 1f), ThemeLoader.NeutralDark());
     var px = output.RawBgraBytes;
     // BGRA: left edge red-ish, right edge blue-ish, from the gradient.
     int Px(int x, int y) => (y * 120 + x) * 4;
@@ -3276,7 +3532,7 @@ Run("Box.Draw: a retained box draws while its build says so, and acquiring it ag
         }
         retained = box;
         return box;
-    }, new SurfaceOptions { Width = 60, Height = 60 });
+    }, TestBuild.Window(60, 60));
 
     runtime.Step();
     Eq(1, retainedCalls, "the retained box's callback runs at paint");
@@ -3313,7 +3569,7 @@ Run("DrawContext.Resolve: follows a theme changed between the build and the pain
         },
     }.Sized(Size.Px(40f), Size.Px(40f));
     var runtime = BibuiRuntime.Create();
-    runtime.SetBuild(() => root, light, new SurfaceOptions { Width = 40, Height = 40, ScaleFactor = 1f });
+    runtime.SetBuild(() => root, light, TestBuild.Window(40, 40, 1f));
     runtime.Step();                // a frame in one theme
     runtime.SetTheme(dark);            // then the theme changes
     var output = runtime.Frame();      // and the next frame is painted in it
@@ -3343,7 +3599,7 @@ Run("A box is told which gesture it was", () =>
         canvas = runtime.BoxFromId("canvas", InteractionKinds.All);
         canvas.Sized(Size.Px(100f), Size.Px(100f));
         return canvas;
-    }, new SurfaceOptions { Width = 120, Height = 120, ScaleFactor = 1f });
+    }, TestBuild.Window(120, 120, 1f));
     runtime.Step();
 
     runtime.ProcessEvent(new BibUiEvent
@@ -3371,7 +3627,7 @@ Run("A box hears the right button", () =>
         canvas = runtime.BoxFromId("canvas", InteractionKinds.All);
         canvas.Sized(Size.Px(100f), Size.Px(100f));
         return canvas;
-    }, new SurfaceOptions { Width = 120, Height = 120, ScaleFactor = 1f });
+    }, TestBuild.Window(120, 120, 1f));
     runtime.Step();
 
     runtime.ProcessEvent(new BibUiEvent
@@ -3436,7 +3692,7 @@ void WithKeyboardServer(Action<Func<object, string>, List<BibUiEvent>> body)
         // Copies: an event lives until the frame ends, and the pool hands it out again.
         foreach (var ev in runtime.UnconsumedEvents) { var copy = new BibUiEvent(); copy.CopyFrom(ev); seen.Add(copy); }
         return new Box { Id = "canvas" }.Sized(Size.Px(100f), Size.Px(100f));
-    }, new SurfaceOptions { Width = 120, Height = 120, ScaleFactor = 1f });
+    }, TestBuild.Window(120, 120, 1f));
     runtime.Step();
     seen.Clear();
 
@@ -3556,7 +3812,7 @@ void WithLabelServer(Action<int> body)
         var canvas = runtime.BoxFromId("canvas", InteractionKinds.Disabled).Sized(Size.Px(100f), Size.Px(40f));
         UiNode.PushIntoParent(canvas, runtime.Text("Tæst <&> \"q\"".ToArray()).Sized(Size.Px(90f), Size.Px(20f)));
         return canvas;
-    }, new SurfaceOptions { Width = 120, Height = 60, ScaleFactor = 1f });
+    }, TestBuild.Window(120, 60, 1f));
     runtime.Step();
 
     var port = nextTestPort++;
@@ -3686,7 +3942,7 @@ BibuiRuntime SecurityRuntime()
 {
     var runtime = BibuiRuntime.Create();
     runtime.SetBuild(() => new Box { Id = "canvas" }.Sized(Size.Px(40f), Size.Px(40f)),
-        new SurfaceOptions { Width = 60, Height = 60, ScaleFactor = 1f });
+        TestBuild.Window(60, 60, 1f));
     runtime.Step();
     return runtime;
 }
@@ -3912,7 +4168,7 @@ Run("TestServer gives ffmpeg one argument per element, so a quote in a name adds
 
             return Layer(null, under, over).Sized(Size.Px(400f), Size.Px(200f));
         },
-        new SurfaceOptions { Width = 400, Height = 200 });
+        TestBuild.Window(400, 200));
     runtime.Step();   // the scene these ask against
     return (runtime, under, over);
 }
@@ -3979,7 +4235,7 @@ Run("InteractionsFor: a press a child took is not left for its parent", () =>
             UiNode.PushIntoParent(outer, inner);
             return outer;
         },
-        new SurfaceOptions { Width = 400, Height = 200 });
+        TestBuild.Window(400, 200));
     runtime.Step();
     Press(runtime, 50f, 25f);
 
@@ -4052,7 +4308,7 @@ Run("Separator.Build: one pixel thick, as long as its parent", () =>
             }
             return column;
         },
-        new SurfaceOptions { Width = 300, Height = 100 });
+        TestBuild.Window(300, 100));
     runtime.Step();
     Eq(300f, across.Extent.X, "a horizontal one is its parent's width");
     Eq(1f, across.Extent.Y, "and 1 px tall");
@@ -4072,7 +4328,7 @@ Run("Progress.Build: the fill is the given share of the track", () =>
                 bar = Bibui.Core.Runtime.Progress.Build(runtime, 65f, 100f).Sized(Size.Px(400f));
             return column;
         },
-        new SurfaceOptions { Width = 400, Height = 100 });
+        TestBuild.Window(400, 100));
     runtime.Step();
     var fill = (Box)bar.FirstChild!;
     Eq(400f, bar.Extent.X, "the track is as wide as it was sized");
@@ -4097,7 +4353,7 @@ Run("Progress.Build: a label above, and nothing filled at zero or past the end c
                 column = Bibui.Core.Runtime.Progress.Build(runtime, 0f, 100f, "Upload").Sized(Size.Px(300f));
             return page;
         },
-        new SurfaceOptions { Width = 400, Height = 100 });
+        TestBuild.Window(400, 100));
     runtime.Step();
     var label = (Text)column.FirstChild!;
     var track = (Box)column.LastChild!;
@@ -4118,7 +4374,7 @@ Run("Avatar.Build: a circle of the given size with the initials centred", () =>
                 circle = Bibui.Core.Runtime.Avatar.Build(runtime, "JD", 56f);
             return row;
         },
-        new SurfaceOptions { Width = 200, Height = 100 });
+        TestBuild.Window(200, 100));
     runtime.Step();
     Eq(56f, circle.Extent.X);
     Eq(56f, circle.Extent.Y);
@@ -4145,7 +4401,7 @@ Run("KeyboardShortcut.Build: a keycap per key, 24 px tall, 4 px apart", () =>
                 row = Bibui.Core.Runtime.KeyboardShortcut.Build(runtime, "Ctrl", "K");
             return page;
         },
-        new SurfaceOptions { Width = 300, Height = 60 });
+        TestBuild.Window(300, 60));
     runtime.Step();
     var first = (Box)row.FirstChild!;
     var last = (Box)row.LastChild!;
@@ -4241,7 +4497,7 @@ Run("InteractionsFor: a node that has never been painted is not interactive", ()
         b = runtime.BoxFromId("b", InteractionKinds.LeftPress);
         b.Sized(Size.Px(100f), Size.Px(100f));
         return b;
-    }, new SurfaceOptions { Width = 200, Height = 200 });
+    }, TestBuild.Window(200, 200));
     runtime.ProcessEvent(
         new BibUiEvent { Kind = BibUiEventKind.MouseDown, Button = MouseButton.Left, X = 50f, Y = 50f });
 
@@ -4263,7 +4519,7 @@ Run("A box that claims the wheel is handed it", () =>
             UiNode.PushIntoParent(scroller, Layer(null).Sized(Size.Px(200f), Size.Px(800f)));
             return scroller;
         },
-        new SurfaceOptions { Width = 200, Height = 200 });
+        TestBuild.Window(200, 200));
     runtime.Step();
 
     runtime.ProcessEvent(new BibUiEvent
@@ -4295,7 +4551,7 @@ Run("Claims: a box takes the wheel only along the axis it claimed", () =>
             UiNode.PushIntoParent(strip, list);
             return strip;
         },
-        new SurfaceOptions { Width = 200, Height = 200 });
+        TestBuild.Window(200, 200));
     runtime.Step();
 
     runtime.ProcessEvent(new BibUiEvent
@@ -4331,7 +4587,7 @@ Run($"Claims: {claim} takes a wheel of ({sx}, {sy}) as {want}", () =>
             strip.Sized(Size.Px(200f), Size.Px(200f));
             return strip;
         },
-        new SurfaceOptions { Width = 200, Height = 200 });
+        TestBuild.Window(200, 200));
     runtime.Step();
     runtime.ProcessEvent(new BibUiEvent { Kind = BibUiEventKind.Scroll, X = 100f, Y = 100f, ScrollX = sx, ScrollY = sy });
     runtime.Step();
@@ -4357,7 +4613,7 @@ Run("Claims: Scroll reports the wheel, takes it, and leaves the view alone", () 
             UiNode.PushIntoParent(under, canvas);
             return under;
         },
-        new SurfaceOptions { Width = 200, Height = 200 });
+        TestBuild.Window(200, 200));
     runtime.Step();
     runtime.ProcessEvent(new BibUiEvent { Kind = BibUiEventKind.Scroll, X = 100f, Y = 100f, ScrollX = 10f, ScrollY = 40f });
     runtime.Step();
@@ -4382,7 +4638,7 @@ Run("runtime.Text: linked under the parent in scope and sized by its own text", 
                 text = runtime.Text("Sync".ToArray());
             return row;
         },
-        new SurfaceOptions { Width = 200, Height = 100 });
+        TestBuild.Window(200, 100));
     runtime.Step();
     var row = runtime.BoxFromId("row");
     IsTrue(text.Parent is not null && text.Parent.Id == "row", "the text is linked under the row");
@@ -4404,7 +4660,7 @@ Run("runtime.Text: a pushed size wins over its own text", () =>
                 text = runtime.Text("Sync".ToArray());
             return column;
         },
-        new SurfaceOptions { Width = 200, Height = 100 });
+        TestBuild.Window(200, 100));
     runtime.Step();
     Eq(200f, text.Extent.X, "the pushed share of the column");
     Eq(SizeKind.Text, text.SizeY.Kind, "nothing pushed along Y");
@@ -4431,7 +4687,7 @@ Run("runtime.Text: keyless texts are reused frame to frame, cleared each time", 
             frame++;
             return column;
         },
-        new SurfaceOptions { Width = 200, Height = 100 });
+        TestBuild.Window(200, 100));
     runtime.Step();
     runtime.Step();
     IsTrue(ReferenceEquals(seen[0], seen[2]) && ReferenceEquals(seen[1], seen[3]), "the n-th call gets the n-th instance");
@@ -4440,11 +4696,12 @@ Run("runtime.Text: keyless texts are reused frame to frame, cleared each time", 
         && seen[2].Size == ComponentSize.Md, "what one frame set does not reach the next");
 });
 
-Run("runtime.Icon and runtime.Spinner: linked, sized by their call, and reused", () =>
+Run("runtime.Icon and runtime.Spinner: boxes, linked, sized by their call, drawing themselves, and reused", () =>
 {
     var runtime = BibuiRuntime.Create();
-    var icons = new List<Icon>();
-    Spinner spinner = null!;
+    var icons = new List<Box>();
+    var draws = new List<DrawCallback?>();
+    Box spinner = null!;
     runtime.SetBuild(
         () =>
         {
@@ -4454,16 +4711,42 @@ Run("runtime.Icon and runtime.Spinner: linked, sized by their call, and reused",
                 var icon = runtime.Icon("plus", size: 20f);
                 icons.Add(icon);
                 spinner = runtime.Spinner();
+                draws.Add(spinner.Draw);
             }
             return row;
         },
-        new SurfaceOptions { Width = 300, Height = 60 });
+        TestBuild.Window(300, 60));
     runtime.Step();
     runtime.Step();
     Eq(new System.Numerics.Vector2(20f, 20f), icons[0].Extent, "the icon is its size");
     IsTrue(ReferenceEquals(icons[0], icons[1]), "and the same instance next frame");
     Eq(new System.Numerics.Vector2(24f, 24f), spinner.Extent, "the spinner is its default diameter");
     IsTrue(ReferenceEquals(spinner.Parent, icons[1].Parent), "both linked under the row");
+    IsTrue(icons[1].Draw is not null && spinner.Draw is not null, "each draws in its box's Draw");
+    IsTrue(ReferenceEquals(draws[0], draws[1]), "a plain spinner's is the same delegate each frame: none is made per frame");
+    IsTrue(icons[0].FirstChild is null && spinner.FirstChild is null, "and holds no node of its own");
+});
+
+Run("runtime.Spinner: a turning spinner's frame allocates no more than the same frame without it", () =>
+{
+    // The plain spinner's Draw is one delegate, made once, and its arc one kept
+    // path turned by a transform: nothing per frame (M1).
+    long FrameBytes(bool spinner)
+    {
+        var runtime = BibuiRuntime.Create();
+        runtime.SetBuild(() =>
+        {
+            var row = runtime.Row().Sized(Size.Px(300f), Size.Px(60f));
+            using (runtime.Parent(row)) if (spinner) runtime.Spinner();
+            return row;
+        }, TestBuild.Window(300, 60));
+        for (int i = 0; i < 200; i++) runtime.Step();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 100; i++) runtime.Step();
+        return GC.GetAllocatedBytesForCurrentThread() - before;
+    }
+    long without = FrameBytes(false), with = FrameBytes(true);
+    Eq(without, with, $"100 frames without a spinner allocated {without} bytes, with one {with}");
 });
 
 Run("Badge.Build: a pill as large as its label plus padding, linked under the parent", () =>
@@ -4478,7 +4761,7 @@ Run("Badge.Build: a pill as large as its label plus padding, linked under the pa
                 pill = Bibui.Core.Runtime.Badge.Build(runtime, "Outline", BadgeVariant.Outline);
             return row;
         },
-        new SurfaceOptions { Width = 300, Height = 60 });
+        TestBuild.Window(300, 60));
     runtime.Step();
     var label = (Text)pill.FirstChild!;
     Eq("Outline", new string(label.Content));
@@ -4499,9 +4782,9 @@ Run("runtime.Checkbox: the row takes the press and reports it", () =>
                 if (runtime.Checkbox("cb", on, "Subscribe").Clicked) on = !on;
             return column;
         },
-        new SurfaceOptions { Width = 300, Height = 100 });
+        TestBuild.Window(300, 100));
     runtime.Step();
-    var row = BibuiPage.From(runtime, runtime.BuildTree).GetBounds("cb");
+    var row = runtime.Page().GetBounds("cb");
     Eq(18f, row.Height, "as tall as its square");
     IsTrue(row.Width > 18f + 12f + 40f, $"square, gap and label: {row.Width}");
     // Pressing the label, not the square, counts.
@@ -4526,9 +4809,9 @@ Run("runtime.ToggleGroup: an item's press is reported as the value picked", () =
                 if (runtime.ToggleGroup("tg", items, value).Picked is { } picked) value = picked;
             return column;
         },
-        new SurfaceOptions { Width = 300, Height = 100 });
+        TestBuild.Window(300, 100));
     runtime.Step();
-    var beta = BibuiPage.From(runtime, runtime.BuildTree).GetBounds("tg-b");
+    var beta = runtime.Page().GetBounds("tg-b");
     Eq(34f, beta.Height, "the item fills the group inside its outline");
     float x = beta.X + beta.Width / 2f, y = beta.Y + beta.Height / 2f;
     runtime.ProcessEvent(new BibUiEvent { Kind = BibUiEventKind.MouseMove, X = x, Y = y });
@@ -4579,7 +4862,7 @@ static (BibuiRuntime Runtime, Func<(int Under, int Item)> Counts, Action<bool> S
             }
             return tree = page;
         },
-        new SurfaceOptions { Width = 300, Height = 300 });
+        TestBuild.Window(300, 300));
     return (runtime, () => (under, item), v => open = v, () => tree);
 }
 
@@ -4717,7 +5000,7 @@ Run("PushIntoParent: Row(runtime.Text(...)) inside a BeginParent scope moves the
             }
             return page;
         },
-        new SurfaceOptions { Width = 300, Height = 300 });
+        TestBuild.Window(300, 300));
 
     for (int frame = 0; frame < 3; frame++)
     {
@@ -4766,7 +5049,7 @@ Run("PushIntoParent: in a dropdown, a control built in expression form asks whil
             }
             return page;
         },
-        new SurfaceOptions { Width = 300, Height = 300 });
+        TestBuild.Window(300, 300));
     runtime.Step();
     runtime.Step();
 
@@ -4813,7 +5096,7 @@ Run("PushIntoParent: in a Select, rows built in expression form are picked by a 
             }
             return page;
         },
-        new SurfaceOptions { Width = 300, Height = 300 });
+        TestBuild.Window(300, 300));
     runtime.Step();
     runtime.Step();
     ClickCentre(runtime, "pick-b");
@@ -4847,7 +5130,7 @@ Run("OpenToolTip: one tooltip a frame, last in the tree, placed by its default o
             }
             return tree = page;
         },
-        new SurfaceOptions { Width = 300, Height = 300 });
+        TestBuild.Window(300, 300));
     runtime.ProcessEvent(new BibUiEvent { Kind = BibUiEventKind.MouseMove, X = 40f, Y = 30f });
     runtime.Step();
     runtime.Step();
@@ -4872,7 +5155,7 @@ Run("OpenToolTip: with nothing built into it, it is not in the tree", () =>
             using (runtime.Parent(page)) runtime.Box().Sized(Size.Px(10f), Size.Px(10f));
             return tree = page;
         },
-        new SurfaceOptions { Width = 100, Height = 100 });
+        TestBuild.Window(100, 100));
     runtime.Step();
     Eq(null, runtime.OpenToolTip().Parent, "not linked");
     IsTrue(tree.LastChild is Box { Id: null }, "the page ends with its own box");
@@ -4898,7 +5181,7 @@ Run("runtime.TextFromId: retained under its id", () =>
                 seen.Add(runtime.TextFromId("title", "Cases".ToArray()));
             return column;
         },
-        new SurfaceOptions { Width = 200, Height = 100 });
+        TestBuild.Window(200, 100));
     runtime.Step();
     runtime.Step();
     IsTrue(ReferenceEquals(seen[0], seen[1]), "the same text both frames");
@@ -4977,7 +5260,7 @@ Run("Box links: a scope disposed out of order throws", () =>
     x.Dispose();
 });
 
-Run("Box links: a scope left open throws when the frame ends", () =>
+Run("Box links: a scope left open throws when the frame ends, in a debug build", () =>
 {
     var runtime = BibuiRuntime.Create();
     runtime.SetBuild(
@@ -4987,10 +5270,8 @@ Run("Box links: a scope left open throws when the frame ends", () =>
             runtime.Parent(parent);   // never disposed
             return parent;
         },
-        new SurfaceOptions { Width = 100, Height = 100 });
-    bool threw = false;
-    try { runtime.Step(); } catch (InvalidOperationException) { threw = true; }
-    IsTrue(threw, "rendering it throws");
+        TestBuild.Window(100, 100));
+    UnbalancedScope(() => runtime.Step(), "rendering it throws in a debug build");
 });
 
 // Linked boxes rendered: the legacy renderer hands a linked tree to the solver.
@@ -5014,7 +5295,7 @@ Run($"Box links: children acquired under a parent are laid out along {axis}", ()
             (b.SizeX, b.SizeY) = (SemanticSize.Pixels(40), SemanticSize.Pixels(10));
             return column;
         },
-        new SurfaceOptions { Width = 200, Height = 200 });
+        TestBuild.Window(200, 200));
     runtime.Step();
 
     Eq(new System.Numerics.Vector2(5f, 5f), a.Rect, "the first child starts inside the padding");
@@ -5036,7 +5317,7 @@ Run("Box links: a box acquired twice under itself does not hang", () =>
             runtime.InteractionsFor(parent);
             return runtime.Into(runtime.Column(), () => runtime.Box().Sized(Size.Px(10f), Size.Px(10f)));
         },
-        new SurfaceOptions { Width = 100, Height = 100 });
+        TestBuild.Window(100, 100));
     var task = Task.Run(() => { runtime.Step(); runtime.Step(); });
     IsTrue(task.Wait(TimeSpan.FromSeconds(10)), "rendering and asking finish");
 });
@@ -5062,7 +5343,7 @@ Run("Scrollbar: the thumb follows the view, and moves it", () =>
             (panel.SizeX, panel.SizeY) = (SemanticSize.Pixels(200f), SemanticSize.Pixels(200f));
             return panel;
         },
-        new SurfaceOptions { Width = 200, Height = 200 });
+        TestBuild.Window(200, 200));
     void Settle() { for (int i = 0; i < 60; i++) { runtime.ConsumeFrame(); runtime.Step(); } }
     Settle();
 
@@ -5128,7 +5409,7 @@ Run($"Claims: a child scrolled out of {(clip ? "a clipping" : "a non-clipping")}
             view.AllowOverflowY = true;
             return column;
         },
-        new SurfaceOptions { Width = 200, Height = 200 });
+        TestBuild.Window(200, 200));
     runtime.Step();
 
     // Scroll the content 40px up: the 60px button now spans y 10..70, and the
@@ -5172,7 +5453,7 @@ Run("Claims: a clamped box cannot be scrolled past its content", () =>
             UiNode.PushIntoParent(list, Layer(null).Sized(Size.Px(200f), Size.Px(800f)));
             return list;
         },
-        new SurfaceOptions { Width = 200, Height = 200 });
+        TestBuild.Window(200, 200));
     runtime.Step();
 
     void Notch(float dx, float dy)
@@ -5206,7 +5487,7 @@ Run("A wheel claimant inside an overflowing ancestor still gets the wheel", () =
                 runtime.Box().Sized(Size.Px(200f), Size.Px(900f));
             }
         }),
-        new SurfaceOptions { Width = 400, Height = 200 });
+        TestBuild.Window(400, 200));
     runtime.Step();
 
     runtime.ProcessEvent(new BibUiEvent
@@ -5236,7 +5517,7 @@ Run("Claims: a container does not take the press its card already took", () =>
             UiNode.PushIntoParent(canvas, card);
             return canvas;
         },
-        new SurfaceOptions { Width = 400, Height = 400 });
+        TestBuild.Window(400, 400));
     runtime.Step();
 
     runtime.ProcessEvent(new BibUiEvent
@@ -5269,7 +5550,7 @@ Run("Claims: a box that takes a press is told where the pointer is; one that tak
 
             return Layer(null, takesAPress, wheelOnly).Sized(Size.Px(400f), Size.Px(200f));
         },
-        new SurfaceOptions { Width = 400, Height = 200 });
+        TestBuild.Window(400, 200));
     runtime.Step();
 
     // Hovering follows the press claim rather than a claim of its own: a box
@@ -5301,7 +5582,7 @@ Run("Claims: the wheel over a card is still the canvas's", () =>
             UiNode.PushIntoParent(canvas, card);
             return canvas;
         },
-        new SurfaceOptions { Width = 400, Height = 400 });
+        TestBuild.Window(400, 400));
     runtime.Step();
 
     runtime.ProcessEvent(new BibUiEvent
@@ -5325,7 +5606,7 @@ Run("Claims: a release off the node still ends the drag that owns it", () =>
             card.Sized(Size.Px(100f), Size.Px(100f)).At(0f, 0f);
             return Layer(null, card).Sized(Size.Px(400f), Size.Px(400f));
         },
-        new SurfaceOptions { Width = 400, Height = 400 });
+        TestBuild.Window(400, 400));
     runtime.Step();
 
     runtime.ProcessEvent(new BibUiEvent
@@ -5362,7 +5643,7 @@ Run("Claims: a drag pressed and released in one frame still says where it began"
             card.Sized(Size.Px(100f), Size.Px(100f)).At(0f, 0f);
             return Layer(null, card).Sized(Size.Px(400f), Size.Px(400f));
         },
-        new SurfaceOptions { Width = 400, Height = 400 });
+        TestBuild.Window(400, 400));
     runtime.Step();
 
     // The whole gesture at once, with no render between the moves.
@@ -5402,7 +5683,7 @@ Run("Claims: a drag let go over nothing in particular still reaches its owner", 
                     // backdrop, not a control, and nothing anyone could ask about.
                     new Box {  }.Sized(Size.Px(250f), Size.Px(250f)).At(100f, 100f)).Sized(Size.Px(400f), Size.Px(400f));
         },
-        new SurfaceOptions { Width = 400, Height = 400 });
+        TestBuild.Window(400, 400));
     runtime.Step();
 
     // Press on the card, let go well inside the anonymous box.
@@ -5440,7 +5721,7 @@ Run("Claims: a box that asks rather than calls back is still clickable by name",
             card.Sized(Size.Px(100f), Size.Px(60f)).At(40f, 20f);
             return Layer(null, card).Sized(Size.Px(400f), Size.Px(400f));
         },
-        new SurfaceOptions { Width = 400, Height = 400 });
+        TestBuild.Window(400, 400));
     runtime.Step();   // the frame that gives the box a rect to aim at
 
     runtime.DispatchClick("card");
@@ -5475,7 +5756,7 @@ Run("Claims: a click by name goes to the box named, not to a child under the poi
             UiNode.PushIntoParent(card, Layer(null, inner).Sized(Size.Fill, Size.Fill));
             return Layer(null, card).Sized(Size.Px(300f), Size.Px(300f));
         },
-        new SurfaceOptions { Width = 300, Height = 300 });
+        TestBuild.Window(300, 300));
     runtime.Step();
 
     runtime.DispatchClick("card");
@@ -5513,7 +5794,7 @@ Run("Claims: clicking an unknown name, or a box with no rect yet, does nothing",
             card.Sized(Size.Px(100f), Size.Px(60f));
             return Layer(null, card).Sized(Size.Px(400f), Size.Px(400f));
         },
-        new SurfaceOptions { Width = 400, Height = 400 });
+        TestBuild.Window(400, 400));
 
     // Never painted: there is no centre to aim at, and no exception either.
     runtime.DispatchClick("card");
@@ -5561,9 +5842,9 @@ Run("runtime.Tabs: clicking a tab reports its value", () =>
                 if (runtime.Tabs("tabs", items, value).Picked is { } picked) value = picked;
             return column;
         },
-        new SurfaceOptions { Width = 300, Height = 100 });
+        TestBuild.Window(300, 100));
     runtime.Step();
-    var beta = BibuiPage.From(runtime, runtime.BuildTree).GetBounds("tabs-b");
+    var beta = runtime.Page().GetBounds("tabs-b");
     Eq(Bibui.Core.Runtime.Tabs.Height - 4f, beta.Height, "the tab fills the strip inside its inset");
     float x = beta.X + beta.Width / 2f, y = beta.Y + beta.Height / 2f;
     runtime.ProcessEvent(new BibUiEvent { Kind = BibUiEventKind.MouseMove, X = x, Y = y });
@@ -5591,7 +5872,7 @@ Run("A transparent theme background clears the frame to transparent; the active 
             }
             return column;
         },
-        theme, new SurfaceOptions { Width = 300, Height = 200 });
+        theme, TestBuild.Window(300, 200));
     runtime.Step();
     var frame = runtime.Frame();
     byte Alpha(float x, float y) => frame.RawBgraBytes[((int)y * frame.Width + (int)x) * 4 + 3];
@@ -5599,7 +5880,7 @@ Run("A transparent theme background clears the frame to transparent; the active 
 
     Eq(default(Rgba), runtime.DrawList.Ops[0].Color, "the frame opens with a transparent clear");
     Eq((byte)0, Alpha(290f, 190f), "where nothing is drawn, the frame is transparent");
-    var alpha = BibuiPage.From(runtime, runtime.BuildTree).GetBounds("tabs-a");
+    var alpha = runtime.Page().GetBounds("tabs-a");
     float tabY = alpha.Y + alpha.Height / 2f;
     IsTrue(Bgra(alpha.X + 2f, tabY) != Bgra(strip!.Rect.X + 1f, tabY), "the active tab has a fill of its own, not the strip showing through");
 
@@ -5637,10 +5918,10 @@ Run("runtime.Expander: a click on the header reports a toggle, and the body is t
             }
             return column;
         },
-        new SurfaceOptions { Width = 300, Height = 200 });
+        TestBuild.Window(300, 200));
     runtime.Step();
     IsTrue(!hadBody, "closed, there is no body to build into");
-    var header = BibuiPage.From(runtime, runtime.BuildTree).GetBounds("coll");
+    var header = runtime.Page().GetBounds("coll");
     Eq(Bibui.Core.Runtime.Expander.HeaderHeight, header.Height, "the header is its own height");
     float x = header.X + header.Width / 2f, y = header.Y + header.Height / 2f;
     runtime.ProcessEvent(new BibUiEvent { Kind = BibUiEventKind.MouseMove, X = x, Y = y });
@@ -5698,7 +5979,7 @@ BibuiRuntime Retained(Func<bool>? wantsSecond = null)
             if (wantsSecond?.Invoke() ?? false) children.Add(runtime.BoxFromId("second").Sized(Size.Px(10f), Size.Px(10f)));
             return Layer(null, [.. children]).Sized(Size.Px(400f), Size.Px(200f));
         },
-        new SurfaceOptions { Width = 400, Height = 200 });
+        TestBuild.Window(400, 200));
     runtime.Step();
     return runtime;
 }
@@ -5861,7 +6142,7 @@ BibuiRuntime Hoverable()
 
             return Layer(null, box).Sized(Size.Px(400f), Size.Px(200f));
         },
-        new SurfaceOptions { Width = 400, Height = 200 });
+        TestBuild.Window(400, 200));
     runtime.Step();
     return runtime;
 }
@@ -5936,7 +6217,7 @@ BibuiRuntime Animated(Func<float> target)
             runtime.Animate("thing", "x", target());
             return Layer(null).Sized(Size.Px(400f), Size.Px(200f));
         },
-        new SurfaceOptions { Width = 400, Height = 200 });
+        TestBuild.Window(400, 200));
     return runtime;
 }
 
@@ -5994,7 +6275,7 @@ Run("Animate: an infinite speed closes the whole gap in one step", () =>
             runtime.Animate("thing", "x", target, rate: 1f);
             return Layer(null).Sized(Size.Px(400f), Size.Px(200f));
         },
-        new SurfaceOptions { Width = 400, Height = 200 });
+        TestBuild.Window(400, 200));
     runtime.Step();
 
     target = 1f;
@@ -6016,7 +6297,7 @@ Run("Animate: separate properties of one id are separate values", () =>
             runtime.Animate("thing", "y", 0f);
             return Layer(null).Sized(Size.Px(400f), Size.Px(200f));
         },
-        new SurfaceOptions { Width = 400, Height = 200 });
+        TestBuild.Window(400, 200));
     runtime.Step();
 
     Eq(1f, runtime.Animate("thing", "x", 1f), "x is x");
@@ -6042,7 +6323,7 @@ Run("Claims: a disabled box is in the way, not absent", () =>
             UiNode.PushIntoParent(panel, declines);
             return panel;
         },
-        new SurfaceOptions { Width = 400, Height = 200 });
+        TestBuild.Window(400, 200));
     runtime.Step();
 
     runtime.ProcessEvent(new BibUiEvent
@@ -6071,7 +6352,7 @@ Run("Claims: a disabled box does not swallow someone else's release", () =>
 
             return Layer(null, handle, declines).Sized(Size.Px(400f), Size.Px(200f));
         },
-        new SurfaceOptions { Width = 400, Height = 200 });
+        TestBuild.Window(400, 200));
     runtime.Step();
 
     runtime.ProcessEvent(new BibUiEvent
@@ -6106,7 +6387,7 @@ Run("Claims: a disabled box does not stop the wheel beneath it", () =>
             UiNode.PushIntoParent(canvas, declines);
             return canvas;
         },
-        new SurfaceOptions { Width = 400, Height = 200 });
+        TestBuild.Window(400, 200));
     runtime.Step();
 
     runtime.ProcessEvent(new BibUiEvent
@@ -6126,7 +6407,7 @@ Run("Claims: a disabled box does not stop the wheel beneath it", () =>
         var slider = runtime.Slider("s", value, 0f, 100f, step, disabled: disabled);
         slider.Node.Sized(Size.Px(200f));
         value = slider.Value;
-    }), new SurfaceOptions { Width = 400, Height = 100 });
+    }), TestBuild.Window(400, 100));
     runtime.Step();
     runtime.Step();
     return (runtime, () => value);
@@ -6175,7 +6456,7 @@ Run("Switch: every size scales with the height it is given", () =>
             using (runtime.Parent(root))
                 runtime.Switch("sw", on: true, height: twice ? 48f : 24f);
             return root;
-        }, new SurfaceOptions { Width = 200, Height = 100, ScaleFactor = 1f });
+        }, TestBuild.Window(200, 100, 1f));
         for (int f = 0; f < 60; f++) runtime.Step();   // the knob has crossed
 
         float k = twice ? 2f : 1f;
@@ -6201,7 +6482,7 @@ Run("Switch: a disabled switch does not flip when it is clicked", () =>
         // own size says, so a bare switch mounted as the root would report the
         // whole window as its bounds.
         return Layer(null, sw.Node).Sized(Size.Px(200f), Size.Px(80f));
-    }, new SurfaceOptions { Width = 200, Height = 80 });
+    }, TestBuild.Window(200, 80));
     runtime.Step();
     runtime.ProcessEvent(new BibUiEvent { Kind = BibUiEventKind.MouseMove, X = 22f, Y = 12f });
     runtime.ProcessEvent(new BibUiEvent { Kind = BibUiEventKind.MouseDown, Button = MouseButton.Left, X = 22f, Y = 12f });
@@ -6230,7 +6511,7 @@ Run("Claims: saying nothing takes nothing, and Disabled says it out loud", () =>
 
             return Layer(null, silent, declines).Sized(Size.Px(400f), Size.Px(200f));
         },
-        new SurfaceOptions { Width = 400, Height = 200 });
+        TestBuild.Window(400, 200));
     runtime.Step();
 
     runtime.ProcessEvent(new BibUiEvent { Kind = BibUiEventKind.MouseDown, Button = MouseButton.Left, X = 50f, Y = 50f });
@@ -6262,7 +6543,7 @@ Run("Claims: saying nothing takes nothing, and Disabled says it out loud", () =>
             b.Sized(Size.Px(100f), Size.Px(100f));
             return Layer(null, b).Sized(Size.Px(400f), Size.Px(200f));
         },
-        new SurfaceOptions { Width = 400, Height = 200 });
+        TestBuild.Window(400, 200));
     runtime.Step();
     return (runtime, b);
 }
@@ -6349,7 +6630,7 @@ Run("Clicked: pressed on it, wandered off and back, released on it, is a click",
             runtime.InteractionsFor(card);
             return Layer(null, card).Sized(Size.Px(400f), Size.Px(200f));
         },
-        new SurfaceOptions { Width = 400, Height = 200 });
+        TestBuild.Window(400, 200));
     runtime.Step();
     return (runtime, card);
 }
@@ -6513,7 +6794,7 @@ Run("Text.Color: a role, a token and a literal all reach the painter", () =>
         rt.TextFromId("token", "x".ToArray(), textColor: UiColor.TextSecondary);
         rt.TextFromId("literal", "x".ToArray(), textColor: UiColor.Rgba(161, 161, 170));
         rt.TextFromId("default", "x".ToArray());
-    }), new SurfaceOptions { Width = 200, Height = 200 }, "neutral-dark");
+    }), TestBuild.Window(200, 200), "neutral-dark");
     rt.Step();
 
     Eq(theme.Colors.TextSecondary, ColorOf(rt, "role"), "the enum still names the token it always did");
@@ -6535,7 +6816,7 @@ Run("Interaction.PressCount: which press of a streak it was", () =>
         if (i.Pressed) counts.Add(i.PressCount);
         b.Sized(Size.Px(100f), Size.Px(100f));
         return b;
-    }, new SurfaceOptions { Width = 200, Height = 200 });
+    }, TestBuild.Window(200, 200));
     runtime.Step();
 
     foreach (int streak in new[] { 1, 2, 3 })
@@ -6559,7 +6840,7 @@ Run("Interaction.PressCount: held, a double press is still a double press", () =
         seen.Add($"{(i.Pressed ? "P" : i.Dragging ? "D" : "-")}{i.PressCount}");
         b.Sized(Size.Px(100f), Size.Px(100f));
         return b;
-    }, new SurfaceOptions { Width = 200, Height = 200 });
+    }, TestBuild.Window(200, 200));
     runtime.Step();
     seen.Clear();
 
@@ -6599,7 +6880,7 @@ Run("Menu: an item clicked in an open menu reports it, and the caller closes it"
             }
         }
         return page;
-    }, new SurfaceOptions { Width = 400, Height = 300 });
+    }, TestBuild.Window(400, 300));
     runtime.Step();
     ClickCentre(runtime, "menu-trigger");
     IsTrue(runtime.IsDropDownOpen("menu"), "the trigger opens it");
@@ -6629,7 +6910,7 @@ Run("Menu: Escape closes the open menu and is eaten", () =>
             escapesLeft += runtime.UnconsumedEvents.Count(h => h is { IsKeyDown: true, Key: Bibui.Core.Key.Escape });
         }
         return page;
-    }, new SurfaceOptions { Width = 200, Height = 200 });
+    }, TestBuild.Window(200, 200));
     runtime.OpenDropDown("menu");
     runtime.Step();
     runtime.ProcessEvent(BibUiEvent.FromKey(Bibui.Core.Key.Escape, ctrl: false, shift: false));
@@ -6686,7 +6967,7 @@ Run("Menu: Escape closes the open menu and is eaten", () =>
             }
         }
         return page;
-    }, new SurfaceOptions { Width = 600, Height = 500 });
+    }, TestBuild.Window(600, 500));
     runtime.Step();
     runtime.Step();
     return (runtime, () => beneath, () => menuFor);
@@ -6704,7 +6985,7 @@ static void PressAndRelease(BibuiRuntime runtime, float x, float y, MouseButton 
 
 static (float X, float Y) Centre(BibuiRuntime runtime, string id)
 {
-    var b = BibuiPage.From(runtime, runtime.BuildTree).GetBounds(id);
+    var b = runtime.Page().GetBounds(id);
     return (b.X + b.Width / 2f, b.Y + b.Height / 2f);
 }
 
@@ -6733,7 +7014,7 @@ Run("Dismiss: a right press on another row moves an open context menu there", ()
     PressAndRelease(runtime, 300f, y2, MouseButton.Right);
     Eq("row-2", menuFor(), "a right press on the other row");
     IsTrue(runtime.IsDropDownOpen("ctx"), "closes the menu and opens it there, which stands");
-    var ctx = BibuiPage.From(runtime, runtime.BuildTree).GetBounds("ctx");
+    var ctx = runtime.Page().GetBounds("ctx");
     IsTrue(ctx.X == 300f && ctx.Y == y2, "and it is drawn where that press went down");
 });
 
@@ -6769,7 +7050,7 @@ Run("Dismiss: a press inside, on an item or on the padding, does not", () =>
     var (ix, iy) = Centre(runtime, "menu-copy");
     PressAndRelease(runtime, ix, iy);
     IsTrue(runtime.IsDropDownOpen("menu"), "an item's press leaves it open");
-    var list = BibuiPage.From(runtime, runtime.BuildTree).GetBounds("menu");
+    var list = runtime.Page().GetBounds("menu");
     PressAndRelease(runtime, list.X + 1f, list.Y + 1f);
     IsTrue(runtime.IsDropDownOpen("menu"), "so does a press on its padding");
     Eq(0, beneath(), "and neither reaches the button beneath");
@@ -6791,7 +7072,7 @@ Run("Dismiss: a dropdown opened in every frame it is built is never dismissed", 
             runtime.BeginDropDown("toast")!.Sized(Size.Px(100f), Size.Px(40f)).At(250f, 250f);
         }
         return page;
-    }, new SurfaceOptions { Width = 400, Height = 300 });
+    }, TestBuild.Window(400, 300));
     runtime.Step();
     runtime.Step();
     PressAndRelease(runtime, 20f, 20f);
@@ -6804,7 +7085,7 @@ Run("Dismiss: opening a dropdown after it was begun asks for the frame it shows 
     var runtime = BibuiRuntime.Create();
     int wakes = 0;
     bool openLate = false;
-    runtime.WakeUp = () => wakes++;
+    runtime.OS.Wake = () => wakes++;
     runtime.SetBuild(() =>
     {
         var page = runtime.Column().Sized(Size.Fill, Size.Fill);
@@ -6816,7 +7097,7 @@ Run("Dismiss: opening a dropdown after it was begun asks for the frame it shows 
             runtime.BeginDropDown("always")!.Sized(Size.Px(50f), Size.Px(50f)).At(100f, 100f);
         }
         return page;
-    }, new SurfaceOptions { Width = 200, Height = 200 });
+    }, TestBuild.Window(200, 200));
     runtime.Step();
     runtime.Step();
     wakes = 0;
@@ -6838,7 +7119,7 @@ Run("Dismiss: a dropdown its caller stops building closes", () =>
         using (runtime.Parent(page))
             if (build) runtime.BeginDropDown("pop")?.Sized(Size.Px(50f), Size.Px(50f));
         return page;
-    }, new SurfaceOptions { Width = 200, Height = 200 });
+    }, TestBuild.Window(200, 200));
     runtime.OpenDropDown("pop");
     runtime.Step();
     IsTrue(runtime.IsDropDownOpen("pop"), "open while it is begun");
@@ -6870,7 +7151,7 @@ Run("BibUiEvent.IsKeyDown: a shortcut handler sees arrows and Enter that reach t
         foreach (var ev in runtime.UnconsumedEvents)
             if (ev.IsKeyDown) { seen.Add(ev.Key); ev.Eat(); }
         return runtime.Box().Sized(Size.Px(10f), Size.Px(10f));
-    }, new SurfaceOptions { Width = 100, Height = 100 });
+    }, TestBuild.Window(100, 100));
     runtime.Step();
     foreach (var key in new[] { Bibui.Core.Key.Down, Bibui.Core.Key.Enter, Bibui.Core.Key.G })
         runtime.ProcessEvent(BibUiEvent.FromKey(key, ctrl: false, shift: false));
@@ -6903,7 +7184,7 @@ Run("Popover: its open panel blocks the box beneath it, and only there", () =>
             }
         }
         return page;
-    }, new SurfaceOptions { Width = 400, Height = 300 });
+    }, TestBuild.Window(400, 300));
     runtime.Step();
     runtime.Step();
     IsTrue(panel!.Extent.X > 0f && panel.Extent.Y > 0f, "the panel was drawn");
@@ -6930,39 +7211,13 @@ Run("Tooltip: claims nothing, so a press on it reaches what is beneath", () =>
             pill.Parent!.At(150f, 120f);   // over the middle of the button
         }
         return page;
-    }, new SurfaceOptions { Width = 400, Height = 300 });
+    }, TestBuild.Window(400, 300));
     runtime.Step();
     runtime.Step();
     IsTrue(pill!.Extent.X > 0f, "the tooltip was drawn");
     IsTrue(pill.Claims == InteractionKinds.None, "and claims nothing");
     ClickAt(runtime, pill.Rect.X + pill.Extent.X / 2f, pill.Rect.Y + pill.Extent.Y / 2f);
     Eq(1, clicks, "the button beneath the tooltip has the click");
-});
-
-Run("Fonts.OffsetAt: the boundary nearer x, either side of every glyph", () =>
-{
-    var runtime = BibuiRuntime.Create();
-    var font = runtime.FontInScope();
-    const string text = "Hello";
-    for (int k = 1; k <= text.Length; k++)
-    {
-        float before = runtime.Fonts.Measure(text.AsSpan(0, k - 1), font);
-        float after = runtime.Fonts.Measure(text.AsSpan(0, k), font);
-        Eq(k, runtime.Fonts.OffsetAt(text, font, after - 0.5f), $"just left of glyph {k}'s right edge");
-        Eq(k - 1, runtime.Fonts.OffsetAt(text, font, before + 0.5f), $"just right of glyph {k}'s left edge");
-    }
-    Eq(0, runtime.Fonts.OffsetAt(text, font, -10f), "before the start");
-    Eq(text.Length, runtime.Fonts.OffsetAt(text, font, 1000f), "past the end");
-});
-
-Run("Fonts.OffsetAt: only ever a text element boundary", () =>
-{
-    var runtime = BibuiRuntime.Create();
-    var font = runtime.FontInScope();
-    const string text = "a👍🏽b";   // a | 👍🏽 (two code points, four chars) | b — boundaries 0, 1, 5, 6
-    float a = runtime.Fonts.Measure("a", font), at = runtime.Fonts.Measure("a👍🏽", font);
-    Eq(5, runtime.Fonts.OffsetAt(text, font, at - 0.5f), "after the 👍🏽, not inside it");
-    Eq(1, runtime.Fonts.OffsetAt(text, font, a + 0.5f), "before the 👍🏽");
 });
 
 Run("Fonts.LineHeight and LineAdvance: what layout gives one line, and the next", () =>
@@ -6984,10 +7239,10 @@ Run("Fonts.LineHeight and LineAdvance: what layout gives one line, and the next"
             using (runtime.Parent(field))
             using (runtime.SizeY(SemanticSize.ChildrenSum()))
                 runtime.MultilineTextField("three", BibuiStr.FromStrLit("A line\nanother\nand a third"),
-                new TextEditState(), focused: false, events: 0);
+                new TextEditState(), events: 0);
         }
         return column;
-    }, new SurfaceOptions { Width = 400, Height = 300 });
+    }, TestBuild.Window(400, 300));
     runtime.Step();
     runtime.Step();
 
@@ -6995,83 +7250,76 @@ Run("Fonts.LineHeight and LineAdvance: what layout gives one line, and the next"
     float height = runtime.Fonts.LineHeight(font), advance = runtime.Fonts.LineAdvance(font);
     IsTrue(advance >= height, $"the advance {advance} includes the line {height}");
     Eq(height, one.Extent.Y, "one line");
-    using var page = BibuiPage.From(runtime, runtime.BuildTree);
+    using var page = runtime.Page();
     float three = page.FindById("three")!.Extent.Y;
     IsTrue(MathF.Abs(height + 2f * advance - three) < 0.01f,
         $"three lines: {height} + 2 x {advance}, laid out {three}");
 });
 
-Run("Fonts.Wrap: lines at a width, the space between them in neither", () =>
+// The lines a text breaks into at a width in the font in scope: TextLayer.LinesFromText.
+TextLine[] LinesAt(BibuiRuntime runtime, string text, Font font, float width, TextWrap wrap = TextWrap.Words)
+    => TextLayer.LinesFromText(runtime.Fonts, text, TextLayer.StyleFromFont(runtime.Fonts, font, font.Scale), font.Scale, width, wrap).ToArray();
+
+Run("LinesFromText: lines at a width, the space between them in neither", () =>
 {
     var runtime = BibuiRuntime.Create();
     var font = runtime.FontInScope();
     var text = "one two three";
     // Room for "one two" but not "one two three".
-    float width = runtime.Fonts.Measure("one two", font) + 1f;
-    var lines = new List<string>();
-    for (var line = runtime.Fonts.Wrap(text, font, width); line is not null; line = line.Next)
-        lines.Add($"{line.Start}..{line.End}");
-    Eq("0..7,8..13", string.Join(",", lines), "one two | three, the space at 7 in neither");
-    IsTrue(runtime.Fonts.Wrap("", font, width) is null, "nothing is no lines");
+    float width = TextLayer.WidthFromChars(runtime.Fonts, "one two", TextLayer.StyleFromFont(runtime.Fonts, font, font.Scale), font.Scale) + 1f;
+    var lines = LinesAt(runtime, text, font, width);
+    Eq("0..7,8..13", string.Join(",", lines.Select(l => $"{l.Start}..{l.End}")), "one two | three, the space at 7 in neither");
+    Eq(8, lines[0].Next, "the second line starts past the space");
+    var nothing = LinesAt(runtime, "", font, width);
+    IsTrue(nothing.Length == 1 && nothing[0] == new TextLine(0, 0, 0), "nothing is one empty line");
 });
 
-Run("Fonts.Wrap: offsets are chars, and a line break starts a line", () =>
+Run("LinesFromText: offsets are chars, and a line break starts a line", () =>
 {
     var runtime = BibuiRuntime.Create();
     var font = runtime.FontInScope();
     var text = "grüße\nw👍🏽rld";   // ü and ß are a char each; 👍🏽 is four
-    var first = runtime.Fonts.Wrap(text, font, 1000f)!;
-    var second = first.Next!;
-    Eq(0, first.Start); Eq(5, first.End, "grüße is 5 chars");
-    Eq(6, second.Start, "after the \\n"); Eq(14, second.End, "w👍🏽rld is 8 chars");
-    IsTrue(second.Next is null && second.Prev == first, "two lines, linked both ways");
+    var lines = LinesAt(runtime, text, font, 1000f);
+    Eq(2, lines.Length, "two lines");
+    Eq(0, lines[0].Start); Eq(5, lines[0].End, "grüße is 5 chars");
+    Eq(6, lines[0].Next, "the next starts after the \\n");
+    Eq(6, lines[1].Start, "after the \\n"); Eq(14, lines[1].End, "w👍🏽rld is 8 chars");
+    Eq(lines[1].End, lines[1].Next, "the last line's Next is its End");
 });
 
-Run("Fonts.Wrap: by characters, a line holds what fits and the next starts where it ends", () =>
+Run("LinesFromText: by characters, a line holds what fits and the next starts where it ends", () =>
 {
     var runtime = BibuiRuntime.Create();
     var font = runtime.FontInScope();
     const string text = "/home/ada/grüße/a-path-longer-than-the-line.txt\nok";
-    float width = runtime.Fonts.Measure("/home/ada/", font) + 0.5f;
+    float width = TextLayer.WidthFromChars(runtime.Fonts, "/home/ada/", TextLayer.StyleFromFont(runtime.Fonts, font, font.Scale), font.Scale) + 0.5f;
 
-    var lines = new List<TextLine>();
-    for (var line = runtime.Fonts.Wrap(text, font, width, TextWrap.Characters); line is not null; line = line.Next)
-        lines.Add(line);
-    IsTrue(lines.Count > 3, $"the path is cut into several lines, got {lines.Count}");
+    var lines = LinesAt(runtime, text, font, width, TextWrap.Characters);
+    IsTrue(lines.Length > 3, $"the path is cut into several lines, got {lines.Length}");
     Eq(0, lines[0].Start);
     Eq(10, lines[0].End, "as many characters as fit: /home/ada/");
-    for (int i = 1; i < lines.Count - 1; i++)
+    for (int i = 1; i < lines.Length - 1; i++)
         Eq(lines[i - 1].End, lines[i].Start, "nothing between one line and the next");
-    IsTrue(lines.All(l => runtime.Fonts.Measure(text.AsSpan(l.Start..l.End), font) <= width), "every line fits");
+    IsTrue(lines.All(l => TextLayer.WidthFromChars(runtime.Fonts, text.AsSpan(l.Start..l.End), TextLayer.StyleFromFont(runtime.Fonts, font, font.Scale), font.Scale) <= width), "every line fits");
     IsTrue(lines.All(l => l.Start == l.End || !char.IsLowSurrogate(text[l.Start])), "a line starts on a character, not inside one");
     Eq("ok", text[lines[^1].Start..lines[^1].End], "a line break still starts a line");
 
-    var byWords = runtime.Fonts.Wrap(text, font, width)!;
-    Eq(text.IndexOf('\n'), byWords.End, "by words the path is one line, wider than the width");
+    var byWords = LinesAt(runtime, text, font, width);
+    Eq(text.IndexOf('\n'), byWords[0].End, "by words the path is one line, wider than the width");
 
-    var narrow = runtime.Fonts.Wrap("ab", font, 0.5f, TextWrap.Characters)!;
-    IsTrue(narrow.End == 1 && narrow.Next!.Start == 1, "a line too narrow for anything still holds one character");
-});
-
-Run("Fonts.Measure: a longer text is wider, and nothing has no width", () =>
-{
-    var runtime = BibuiRuntime.Create();
-    using var bold = runtime.FontFace(weight: FontWeight.Bold);
-    var font = runtime.FontInScope(ComponentSize.Lg);
-    float word = runtime.Fonts.Measure("Grüße", font);
-    IsTrue(word > 0f && runtime.Fonts.Measure("Grüße, wörld", font) > word, "measured over its code points");
-    Eq(0f, runtime.Fonts.Measure("", font), "nothing is no width");
+    var narrow = LinesAt(runtime, "ab", font, 0.5f, TextWrap.Characters);
+    IsTrue(narrow[0].End == 1 && narrow[0].Next == 1 && narrow[1].Start == 1, "a line too narrow for anything still holds one character");
 });
 
 // ── TextField ────────────────────────────────────────────────────────────────
 
-// A field in a 300 px parent with no padding, which a press focuses, as an app
-// would; it also notes whether a Submit was left for the caller after the field.
-(BibuiRuntime Runtime, Func<bool> Focused, Func<bool> SubmitLeft) MountField(BibuiStr text, TextEditState edit, bool multiline = false,
+// A field in a 300 px parent with no padding, which a press focuses; with
+// whether it has focus, and what it reported in the last frame.
+(BibuiRuntime Runtime, Func<bool> Focused, Func<Interaction> Last) MountField(BibuiStr text, TextEditState edit, bool multiline = false,
     uint events = uint.MaxValue)
 {
     var runtime = BibuiRuntime.Create();
-    bool focused = false, submitLeft = false;
+    Interaction last = default;
     runtime.SetBuild(() =>
     {
         var parent = runtime.BoxFromId("parent");
@@ -7086,23 +7334,22 @@ Run("Fonts.Measure: a longer text is wider, and nothing has no width", () =>
                 var field = FieldFrame(runtime, SemanticSize.ChildrenSum());
                 using (runtime.Parent(field))
                 using (runtime.SizeY(Bibui.Core.Runtime.TextField.Rows(runtime, 3)))
-                    line = runtime.MultilineTextField("field", text, edit, focused,
+                    line = runtime.MultilineTextField("field", text, edit,
                         events == uint.MaxValue ? Bibui.Core.Runtime.TextField.MultiLineEvents : events);
             }
             else
             {
                 var field = FieldFrame(runtime, Bibui.Core.Runtime.TextField.Rows(runtime, 1));
-                using (runtime.Parent(field)) line = runtime.TextField("field", text, edit, focused,
+                using (runtime.Parent(field)) line = runtime.TextField("field", text, edit,
                     events == uint.MaxValue ? Bibui.Core.Runtime.TextField.SingleLineEvents : events);
             }
-            if (line.Pressed) focused = true;
-            submitLeft |= runtime.UnconsumedEvents.Any(h => h.Kind == BibUiEventKind.Submit);
+            last = line.Interaction;
         }
         return parent;
-    }, new SurfaceOptions { Width = 400, Height = 300 });
+    }, TestBuild.Window(400, 300));
     runtime.Step();
     runtime.Step();   // a second frame: the multi-line field wraps at its width from the first
-    return (runtime, () => focused, () => submitLeft);
+    return (runtime, () => runtime.IsFocused("field"), () => last);
 }
 
 void TypeInto(BibuiRuntime runtime, string chars)
@@ -7124,10 +7371,10 @@ Run("runtime.TextField: a press puts the caret at the byte under it, and focuses
     var edit = new TextEditState();
     var (runtime, focused, _) = MountField(text, edit);
     var font = runtime.FontInScope();
-    float afterHe = runtime.Fonts.Measure("He", font);
+    float afterHe = TextLayer.WidthFromChars(runtime.Fonts, "He", TextLayer.StyleFromFont(runtime.Fonts, font, font.Scale), font.Scale);
     ClickAt(runtime, afterHe + 0.5f, 5f);
     runtime.Step();
-    IsTrue(focused(), "the press is reported, and the caller focuses");
+    IsTrue(focused(), "the press gives it focus");
     Eq(2, edit.Cursor, "after He"); Eq(2, edit.Mark);
 });
 
@@ -7148,13 +7395,14 @@ Run("runtime.TextField: in a padded box, a press is measured from where the text
         {
             field = FieldFrame(runtime, SemanticSize.Pixels(40f));
             field.Style.Padding = new EdgeInsets(10f, 20f, 10f, 20f);
-            using (runtime.Parent(field)) runtime.TextField("field", text, edit, focused: true);
+            using (runtime.Parent(field)) runtime.TextField("field", text, edit);
         }
         return parent;
-    }, new SurfaceOptions { Width = 400, Height = 300 });
+    }, TestBuild.Window(400, 300));
+    runtime.Focus("field");
     runtime.Step();
     var font = runtime.FontInScope();
-    float afterHe = runtime.Fonts.Measure("He", font);
+    float afterHe = TextLayer.WidthFromChars(runtime.Fonts, "He", TextLayer.StyleFromFont(runtime.Fonts, font, font.Scale), font.Scale);
     ClickAt(runtime, 20f + afterHe + 0.5f, 15f);
     runtime.Step();
     Eq(2, edit.Cursor, "after He, counted from inside the padding");
@@ -7170,18 +7418,15 @@ Run("runtime.EllipsisTextField: a press is the field's, and being edited it scro
 {
     var text = BibuiStr.FromStrLit("A label far too long for a box this narrow");
     var edit = new TextEditState();
-    bool focused = false;
     var runtime = BibuiRuntime.Create();
     runtime.SetBuild(() => runtime.Into(runtime.Column(), () =>
     {
         var box = runtime.Box();
         box.SizeX = SemanticSize.Pixels(120f);
         box.SizeY = SemanticSize.ChildrenSum();
-        BibuiWidget line;
         using (runtime.Parent(box))
-            line = runtime.EllipsisTextField("label", text, edit, focused, events: Bibui.Core.Runtime.TextField.SingleLineEvents);
-        if (line.Pressed) focused = true;
-    }), new SurfaceOptions { Width = 400, Height = 100 });
+            runtime.EllipsisTextField("label", text, edit, events: Bibui.Core.Runtime.TextField.SingleLineEvents);
+    }), TestBuild.Window(400, 100));
     runtime.Step();
     runtime.Step();
     bool Dots() => Texts(runtime).Contains("\u2026");
@@ -7189,7 +7434,7 @@ Run("runtime.EllipsisTextField: a press is the field's, and being edited it scro
 
     runtime.DispatchClick("label");
     runtime.Step();
-    IsTrue(focused, "the press is the field's, by its id");
+    IsTrue(runtime.IsFocused("label"), "the press is the field's, by its id, and gives it focus");
     runtime.Step();
     IsTrue(!Dots(), "being edited, it has no \"…\"");
 });
@@ -7212,15 +7457,18 @@ Run("runtime.Gap: pixels along the parent's axis, nothing across it", () =>
             using (runtime.Parent(row)) rowGap = runtime.Gap(8f);
         }
         return column;
-    }, new SurfaceOptions { Width = 300, Height = 300 });
+    }, TestBuild.Window(300, 300));
     runtime.Step();
     Eq(new System.Numerics.Vector2(0f, 12f), columnGap.Extent, "down a column");
     Eq(new System.Numerics.Vector2(8f, 0f), rowGap.Extent, "along a row");
 });
 
-Run("runtime.EllipsisTextField: \"…\" only when the line is wider than its box, and the line gives it room", () =>
+Run("runtime.EllipsisTextField: \"…\" only when the line is wider than its box, after the last whole word that fits, or letter when no word does", () =>
 {
-    foreach (var (words, cut) in new[] { ("Fits", false), ("A label far too long for a box this narrow", true) })
+    const string Long = "A label far too long for a box this narrow";
+    // What it shows, and the next step the cut could not take: a word, or a letter when no word fits.
+    foreach (var (words, shown, more) in new[] { ("Fits", "Fits", ""), (Long, "A label far too", " long"),
+                 ("Supercalifragilisticexpialidocious", "Supercalifragili", "s") })
     {
         var runtime = BibuiRuntime.Create();
         Box box = null!;
@@ -7229,16 +7477,26 @@ Run("runtime.EllipsisTextField: \"…\" only when the line is wider than its box
             box = runtime.BoxFromId("label");
             box.SizeX = SemanticSize.Pixels(120f);
             box.SizeY = SemanticSize.ChildrenSum();
-            using (runtime.Parent(box)) runtime.EllipsisTextField("line", Str(words), new TextEditState(), focused: false);
-        }), new SurfaceOptions { Width = 400, Height = 100 });
+            using (runtime.Parent(box)) runtime.EllipsisTextField("line", Str(words), new TextEditState());
+        }), TestBuild.Window(400, 100));
         runtime.Step();
         runtime.Step();   // whether it fits is told by last frame's width
-        using var page = BibuiPage.From(runtime, runtime.BuildTree);
-        bool dots = Texts(runtime).Contains("\u2026");
-        Eq(cut, dots, $"\"{words}\" ends in \"…\"");
+        var texts = Texts(runtime);
+        using var page = runtime.Page();
+        var font = runtime.FontInScope();
+        var style = TextLayer.StyleFromFont(runtime.Fonts, font, font.Scale);
+        float Width(string chars) => TextLayer.WidthFromChars(runtime.Fonts, chars, style, font.Scale);
+        bool cut = shown != words;
+        Eq(cut, texts.Contains("\u2026"), $"\"{words}\" ends in \"…\"");
+        Eq(shown, texts[0], $"\"{words}\" shows its words up to the cut");
         var line = box.FirstChild!;   // the line's own box, inside the label
-        float dotsWidth = runtime.Fonts.Measure("\u2026", runtime.FontInScope());
-        Eq(cut ? 120f - 2f - dotsWidth : 120f, line.Extent.X, "the line takes what the gap and the \"…\" leave");
+        if (!cut) { Eq(120f, line.Extent.X, "a line that fits takes the box"); continue; }
+        IsTrue(Width(shown) + 2f + Width("\u2026") <= 120f && Width(shown + more) + 2f + Width("\u2026") > 120f,
+            $"\"{shown}\" fits beside the \"…\", and \"{shown + more}\" would not");
+        Eq(Width(shown), line.Extent.X, "a cut line is as wide as what it shows, so the \"…\" follows it");
+        var dots = line.Next!.Next!;   // after the gap
+        IsTrue(MathF.Abs(line.Rect.X + line.Extent.X + 2f - dots.Rect.X) < 0.01f, "the \"…\" two pixels after the last letter");
+        IsTrue(dots.Rect.X + dots.Extent.X <= box.Rect.X + box.Extent.X + 0.01f, "inside the box");
     }
 });
 
@@ -7258,16 +7516,17 @@ Run("runtime.TextField: a line wider than its box scrolls to the caret, and back
             field = FieldFrame(runtime, Bibui.Core.Runtime.TextField.Rows(runtime, 1));
             field.SizeX = SemanticSize.Pixels(100f);
             using (runtime.Parent(field))
-                runtime.TextField("field", text, edit, focused: true);
+                runtime.TextField("field", text, edit);
         }
         return parent;
-    }, new SurfaceOptions { Width = 400, Height = 300 });
+    }, TestBuild.Window(400, 300));
+    runtime.Focus("field");
     for (int i = 0; i < 3; i++) runtime.Step();   // laid out, then scrolled
     PressKey(runtime, Bibui.Core.Key.End);      // an edit-free move: the view eases rather than jumps
     for (int i = 0; i < 60; i++) runtime.Step();
 
     var font = runtime.FontInScope();
-    float width = runtime.Fonts.Measure(text.Str, font);
+    float width = TextLayer.WidthFromChars(runtime.Fonts, text.Str, TextLayer.StyleFromFont(runtime.Fonts, font, font.Scale), font.Scale);
     var view = field.FirstChild!;   // the line's own view, inside the field
     IsTrue(MathF.Abs(width - 100f - view.TargetViewOffset.X) < 0.01f,
         $"at the end, the view is the line's width less the box's: {view.TargetViewOffset.X} vs {width - 100f}");
@@ -7284,7 +7543,6 @@ Run("runtime.MultilineTextField: moving the caret past the last row scrolls its 
 {
     var text = BibuiStr.FromStrLit("one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten");
     var edit = new TextEditState();
-    bool focused = false;
     var runtime = BibuiRuntime.Create();
     Box view = null!;
     runtime.SetBuild(() =>
@@ -7296,17 +7554,16 @@ Run("runtime.MultilineTextField: moving the caret past the last row scrolls its 
         using (runtime.Parent(FieldFrame(runtime, SemanticSize.ChildrenSum())))
         using (runtime.SizeY(Bibui.Core.Runtime.TextField.Rows(runtime, 3)))
         {
-            var field = runtime.MultilineTextField("field", text, edit, focused);
+            var field = runtime.MultilineTextField("field", text, edit);
             view = (Box)field.Node;
-            if (field.Pressed) focused = true;
         }
         return parent;
-    }, new SurfaceOptions { Width = 400, Height = 300 });
+    }, TestBuild.Window(400, 300));
     runtime.Step();
     runtime.Step();
     ClickAt(runtime, 10f, 5f);
     runtime.Step();
-    IsTrue(focused, "a press focuses it");
+    IsTrue(runtime.IsFocused("field"), "a press focuses it");
     Eq(0f, view.TargetViewOffset.Y, "on the first line, nothing to scroll");
 
     for (int i = 0; i < 6; i++) { PressKey(runtime, Bibui.Core.Key.Down); runtime.Step(); }
@@ -7324,18 +7581,137 @@ Run("runtime.MultilineTextField: moving the caret past the last row scrolls its 
         $"the wheel moved it, and the caret did not pull it back: {view.TargetViewOffset.Y} after {scrolled}");
 });
 
-Run("runtime.TextField: typing edits the caller's buffer; Enter is left to the caller", () =>
+// A focused multi-line field of 50 lines ("line 01", ...), `rows` rows tall and
+// 300 px wide; and whether a Page key was left after it.
+(BibuiRuntime Runtime, Box View, BibuiStr Text, Func<bool> PageLeft) MountPages(TextEditState edit, int rows = 10)
+{
+    var text = BibuiStr.FromStrLit(string.Join("\n", Enumerable.Range(1, 50).Select(i => $"line {i:00}")));
+    var runtime = BibuiRuntime.Create();
+    Box view = null!;
+    bool pageLeft = false;
+    runtime.SetBuild(() =>
+    {
+        var parent = runtime.BoxFromId("parent");
+        parent.ChildLayoutAxis = LayoutAxis.Y;
+        parent.Sized(Size.Px(300f), Size.Px(600f));
+        using (runtime.Parent(parent))
+        using (runtime.Parent(FieldFrame(runtime, SemanticSize.ChildrenSum())))
+        using (runtime.SizeY(Bibui.Core.Runtime.TextField.Rows(runtime, rows)))
+        {
+            runtime.Focus("field");
+            view = (Box)runtime.MultilineTextField("field", text, edit).Node;
+        }
+        pageLeft |= runtime.UnconsumedEvents.Any(e => e.Key is Bibui.Core.Key.PageUp or Bibui.Core.Key.PageDown);
+        return parent;
+    }, TestBuild.Window(400, 700));
+    runtime.Step();
+    runtime.Step();
+    return (runtime, view, text, () => { bool left = pageLeft; pageLeft = false; return left; });
+}
+
+int LineOfOffset(BibuiStr text, int offset) => text.Str[..offset].Count('\n');
+
+Run("runtime.MultilineTextField: Page Down and Page Up move a page of lines at the caret's column, and the view with them", () =>
+{
+    var edit = new TextEditState { Cursor = 5, Mark = 5 };   // after "line "
+    var (runtime, view, text, _) = MountPages(edit);
+    float advance = runtime.Fonts.LineAdvance(runtime.FontInScope());
+
+    PressKey(runtime, Bibui.Core.Key.PageDown);
+    Eq(9, LineOfOffset(text, edit.Cursor), "ten rows shown: a page of nine, one kept");
+    Eq(9 * 8 + 5, edit.Cursor, "at the same column");
+    Eq(edit.Cursor, edit.Mark, "nothing selected");
+    IsTrue(MathF.Abs(view.TargetViewOffset.Y - 9 * advance) < 0.01f, $"the view a page down too: {view.TargetViewOffset.Y}");
+
+    PressKey(runtime, Bibui.Core.Key.PageDown, shift: true);
+    Eq(18, LineOfOffset(text, edit.Cursor), "a second page");
+    Eq(9, LineOfOffset(text, edit.Mark), "Shift keeps the mark");
+
+    PressKey(runtime, Bibui.Core.Key.PageUp);
+    PressKey(runtime, Bibui.Core.Key.PageUp);
+    Eq(5, edit.Cursor, "two pages up, on the first line at the column");
+    Eq(0f, view.TargetViewOffset.Y, "and the view at the top");
+    PressKey(runtime, Bibui.Core.Key.PageUp);
+    Eq(0, edit.Cursor, "on the first line, Page Up goes to the start");
+
+    var oneRow = new TextEditState();
+    var (single, _, singleText, _) = MountPages(oneRow, rows: 1);
+    PressKey(single, Bibui.Core.Key.PageDown);
+    Eq(1, LineOfOffset(singleText, oneRow.Cursor), "a field one row tall pages a line, not none");
+});
+
+Run("runtime.MultilineTextField: past the last page, Page Down stops on the last line, then goes to the end", () =>
+{
+    var edit = new TextEditState { Cursor = 45 * 8 + 5, Mark = 45 * 8 + 5 };   // line 46
+    var (runtime, view, text, _) = MountPages(edit);
+    var font = runtime.FontInScope();
+    float bottom = runtime.Fonts.LineHeight(font) + 49 * runtime.Fonts.LineAdvance(font) - view.Extent.Y;
+    PressKey(runtime, Bibui.Core.Key.PageDown);
+    Eq(49 * 8 + 5, edit.Cursor, "the last line, at the column");
+    IsTrue(MathF.Abs(view.TargetViewOffset.Y - bottom) < 0.01f, $"the view on its last page: {view.TargetViewOffset.Y}, not {bottom}");
+    PressKey(runtime, Bibui.Core.Key.PageDown);
+    Eq((int)text.Length, edit.Cursor, "then the end");
+});
+
+Run("runtime.MultilineTextField: two Page Downs in one frame go two pages, the view with them", () =>
+{
+    var edit = new TextEditState();
+    var (runtime, view, text, _) = MountPages(edit);
+    float advance = runtime.Fonts.LineAdvance(runtime.FontInScope());
+    runtime.ProcessEvent(BibUiEvent.FromKey(Bibui.Core.Key.PageDown, false, false));
+    runtime.ProcessEvent(BibUiEvent.FromKey(Bibui.Core.Key.PageDown, false, false));
+    runtime.Step();
+    Eq(18, LineOfOffset(text, edit.Cursor), "two pages");
+    IsTrue(MathF.Abs(view.TargetViewOffset.Y - 18 * advance) < 0.01f, $"the view moved by both: {view.TargetViewOffset.Y}");
+});
+
+Run("runtime.MultilineTextField: Alt+Page Down and Ctrl+Page Down, as the window sends them, are left to the app", () =>
+{
+    var edit = new TextEditState();
+    var (runtime, _, _, pageLeft) = MountPages(edit);
+    runtime.Step([WindowEvent.KeyPress(Bibui.Core.Key.PageDown, KeyModifiers.Alt)]);
+    Eq(0, edit.Cursor, "Alt: the caret stays");
+    IsTrue(pageLeft(), "Alt: the key is the app's");
+    runtime.Step([WindowEvent.KeyPress(Bibui.Core.Key.PageDown, KeyModifiers.Ctrl)]);
+    Eq(0, edit.Cursor, "Ctrl: the caret stays");
+    IsTrue(pageLeft(), "Ctrl: the key is the app's");
+    runtime.Step([WindowEvent.KeyPress(Bibui.Core.Key.PageDown)]);
+    Eq(9 * 8, edit.Cursor, "without either, the window's Page Down pages");
+});
+
+Run("runtime.TextField: a single line leaves Page Up and Page Down to the app", () =>
+{
+    var text = BibuiStr.FromStrLit("Hello, world");
+    var edit = new TextEditState { Cursor = 3, Mark = 3 };
+    var runtime = BibuiRuntime.Create();
+    bool pageLeft = false;
+    runtime.SetBuild(() =>
+    {
+        var parent = runtime.BoxFromId("parent");
+        parent.Sized(Size.Px(300f), Size.Px(100f));
+        runtime.Focus("line");
+        using (runtime.Parent(parent)) runtime.TextField("line", text, edit);
+        pageLeft |= runtime.UnconsumedEvents.Any(e => e.Key == Bibui.Core.Key.PageDown);
+        return parent;
+    }, TestBuild.Window(400, 200));
+    runtime.Step();
+    PressKey(runtime, Bibui.Core.Key.PageDown);
+    IsTrue(edit.Cursor == 3 && pageLeft, "the caret stays, and the key is left");
+});
+
+Run("runtime.TextField: typing edits the caller's buffer; Enter submits and gives focus up", () =>
 {
     var text = BibuiStr.FromStrLit("Hello");
     var edit = new TextEditState();
-    var (runtime, _, submitLeft) = MountField(text, edit);
+    var (runtime, focused, last) = MountField(text, edit);
     ClickAt(runtime, 200f, 5f);   // past the end
     runtime.Step();
     TypeInto(runtime, ", world");
     Eq("Hello, world", text.ToString());
     PressKey(runtime, Bibui.Core.Key.Enter);
     Eq("Hello, world", text.ToString(), "a single line takes no line break");
-    IsTrue(submitLeft(), "Submit is still the caller's");
+    IsTrue(last().Submitted, "Enter is reported as Submitted");
+    IsTrue(!focused(), "and the field no longer has focus");
 });
 
 Run("runtime.MultilineTextField: Enter ends the line, and Up goes back to it", () =>
@@ -7352,13 +7728,61 @@ Run("runtime.MultilineTextField: Enter ends the line, and Up goes back to it", (
     Eq(3, edit.Cursor, "the end of line one, at about the same x");
 });
 
+// A field with "hello" selected, single-line or multi-line, focused or not:
+// the highlights drawn behind its text, and whether a caret is drawn.
+(List<UiColor> Highlights, bool Caret) SelectionDrawn(bool multiline, bool focus)
+{
+    var text = BibuiStr.FromStrLit("hello world");
+    var edit = new TextEditState { Cursor = 5, Mark = 0 };
+    var runtime = BibuiRuntime.Create();
+    runtime.SetBuild(() =>
+    {
+        var parent = runtime.BoxFromId("parent");
+        parent.ChildLayoutAxis = LayoutAxis.Y;
+        parent.Sized(Size.Px(300f), Size.Px(200f));
+        using (runtime.Parent(parent))
+        {
+            if (multiline)
+                using (runtime.SizeY(Bibui.Core.Runtime.TextField.Rows(runtime, 3)))
+                    runtime.MultilineTextField("field", text, edit);
+            else
+                runtime.TextField("field", text, edit);
+        }
+        return parent;
+    }, TestBuild.Window(400, 300));
+    if (focus) runtime.Focus("field");
+    runtime.Step();
+    runtime.Step();
+    Eq(focus, runtime.IsFocused("field"), "focused as asked");
+    var colors = Below(runtime.FindById("field")!).OfType<Box>()
+        .Select(b => b.Style.BackgroundColor).OfType<UiColor>().ToList();
+    var highlight = Bibui.Core.Runtime.TextField.Highlight;
+    var dimmer = highlight.WithAlpha(55 / 255f);
+    return (colors.Where(c => c.Equals(highlight) || c.Equals(dimmer)).ToList(),
+        colors.Any(c => c.Equals(UiColor.TextPrimary)));
+}
+
+foreach (bool multiline in new[] { false, true })
+    Run($"runtime.{(multiline ? "MultilineTextField" : "TextField")}: without focus, the selection is drawn dimmer and no caret; with it, the usual highlight and a caret", () =>
+    {
+        var highlight = Bibui.Core.Runtime.TextField.Highlight;
+        var (unfocused, unfocusedCaret) = SelectionDrawn(multiline, focus: false);
+        Eq(1, unfocused.Count, "unfocused: the selection is drawn");
+        IsTrue(unfocused[0].Equals(highlight.WithAlpha(55 / 255f)), "in the dimmer blue");
+        IsTrue(!unfocusedCaret, "unfocused: no caret");
+        var (focused, focusedCaret) = SelectionDrawn(multiline, focus: true);
+        Eq(1, focused.Count, "focused: the selection is drawn");
+        IsTrue(focused[0].Equals(highlight), "in the usual blue");
+        IsTrue(focusedCaret, "focused: a caret");
+    });
+
 Run("TextField read-only: moves and copies, never edits", () =>
 {
     var text = BibuiStr.FromStrLit("hello world");
     var edit = new TextEditState();
     var (runtime, _, _) = MountField(text, edit, events: Bibui.Core.Runtime.TextField.SingleLineReadOnlyEvents);
     string copied = "";
-    runtime.ClipboardSet = t => copied = t;
+    runtime.OS.SetClipboardText = t => copied = new string(t);
     ClickAt(runtime, 1f, 5f);   // the start
     runtime.Step();
     TypeInto(runtime, "x");
@@ -7378,9 +7802,131 @@ Run("runtime.MultilineTextField: a press on the second row lands on the second l
     var (runtime, _, _) = MountField(text, edit, multiline: true);
     var font = runtime.FontInScope();
     float secondRowY = runtime.Fonts.LineAdvance(font) + 2f;
-    ClickAt(runtime, runtime.Fonts.Measure("sec", font) + 0.5f, secondRowY);
+    ClickAt(runtime, TextLayer.WidthFromChars(runtime.Fonts, "sec", TextLayer.StyleFromFont(runtime.Fonts, font, font.Scale), font.Scale) + 0.5f, secondRowY);
     runtime.Step();
     Eq(11 + 3, edit.Cursor, "after \"sec\" on the second line");
+});
+
+// ── Focus ──────────────────────────────────────────────────────────────────
+
+// Two fields, a over b, and under them a box that takes presses but not focus;
+// what each reported in the last frame, by id. a is built while ShowA says.
+(BibuiRuntime Runtime, Dictionary<string, Interaction> Last, Action<bool> ShowA) MountFocus()
+{
+    var runtime = BibuiRuntime.Create();
+    var last = new Dictionary<string, Interaction>();
+    bool showA = true;
+    BibuiStr a = BibuiStr.FromStrLit("a"), b = BibuiStr.FromStrLit("b");
+    TextEditState aEdit = new(), bEdit = new();
+    runtime.SetBuild(() =>
+    {
+        var column = runtime.BoxFromId("column");
+        column.ChildLayoutAxis = LayoutAxis.Y;
+        column.Sized(Size.Px(300f), Size.Px(200f));
+        using (runtime.Parent(column))
+        {
+            using (runtime.Parent(runtime.Box().Sized(Size.Fill, Size.Px(30f))))
+                if (showA) last["a"] = runtime.TextField("a", a, aEdit).Interaction;
+            using (runtime.Parent(runtime.Box().Sized(Size.Fill, Size.Px(30f))))
+                last["b"] = runtime.TextField("b", b, bEdit).Interaction;
+            var plain = runtime.BoxFromId("plain", InteractionKinds.LeftPress);
+            plain.Sized(Size.Fill, Size.Px(30f));
+            last["plain"] = runtime.InteractionsFor(plain);
+        }
+        return column;
+    }, TestBuild.Window(400, 300));
+    runtime.Step();
+    runtime.Step();
+    return (runtime, last, v => showA = v);
+}
+
+Run("Focus: a press on a field gives it focus from the next frame, gained once", () =>
+{
+    var (runtime, last, _) = MountFocus();
+    ClickAt(runtime, 10f, 5f);
+    IsTrue(!last["a"].Focused, "not in the frame of the press");
+    runtime.Step();
+    IsTrue(last["a"].Focused && last["a"].FocusGained, "focused, and gained, the next frame");
+    runtime.Step();
+    IsTrue(last["a"].Focused && !last["a"].FocusGained, "still focused, not gained again");
+});
+
+Run("Focus: Enter submits a single line and gives focus up", () =>
+{
+    var (runtime, last, _) = MountFocus();
+    ClickAt(runtime, 10f, 5f);
+    PressKey(runtime, Bibui.Core.Key.Enter);
+    IsTrue(last["a"].Submitted, "submitted");
+    IsTrue(!runtime.IsFocused("a"), "no longer focused");
+});
+
+Run("Focus: Escape cancels and gives focus up", () =>
+{
+    var (runtime, last, _) = MountFocus();
+    ClickAt(runtime, 10f, 5f);
+    PressKey(runtime, Bibui.Core.Key.Escape);
+    IsTrue(last["a"].Cancelled, "cancelled");
+    IsTrue(!runtime.IsFocused("a"), "no longer focused");
+});
+
+Run("Focus: a press on another field moves focus, and is no cancel", () =>
+{
+    var (runtime, last, _) = MountFocus();
+    ClickAt(runtime, 10f, 5f);
+    ClickAt(runtime, 10f, 35f);
+    IsTrue(runtime.IsFocused("b") && !runtime.IsFocused("a"), "b has it, a does not");
+    runtime.Step();
+    IsTrue(!last["a"].Cancelled, "a was not cancelled");
+});
+
+Run("Focus: a press on nothing ends it", () =>
+{
+    var (runtime, _, _) = MountFocus();
+    ClickAt(runtime, 10f, 5f);
+    ClickAt(runtime, 350f, 250f);
+    IsTrue(!runtime.IsFocused("a"), "no longer focused");
+});
+
+Run("Focus: a field not built for a frame loses it", () =>
+{
+    var (runtime, _, showA) = MountFocus();
+    ClickAt(runtime, 10f, 5f);
+    showA(false);
+    runtime.Step();
+    showA(true);
+    runtime.Step();
+    IsTrue(!runtime.IsFocused("a"), "not focused when built again");
+});
+
+Run("Focus: runtime.Focus gives it from the next frame", () =>
+{
+    var (runtime, last, _) = MountFocus();
+    runtime.Focus("b");
+    runtime.Step();
+    runtime.Step();
+    IsTrue(last["b"].Focused && last["b"].FocusGained, "focused, and gained");
+});
+
+Run("Focus: a box that does not claim the keyboard never takes it", () =>
+{
+    var (runtime, last, _) = MountFocus();
+    ClickAt(runtime, 10f, 65f);
+    IsTrue(last["plain"].Clicked, "the press was its");
+    runtime.Step();
+    IsTrue(!last["plain"].Focused && !runtime.IsFocused("plain"), "but not focus");
+});
+
+Run("Focus: a field named \"\" never has it", () =>
+{
+    var runtime = BibuiRuntime.Create();
+    Interaction last = default;
+    var text = BibuiStr.FromStrLit("x");
+    var edit = new TextEditState();
+    runtime.SetBuild(() => { var line = runtime.TextField("", text, edit); last = line.Interaction; return line.Node; },
+        TestBuild.Window(300, 60));
+    runtime.Step();
+    runtime.Step();
+    IsTrue(!last.Focused, "not focused, though no box is");
 });
 
 Run("BibuiPage.Fill types into a TextField as a person would", () =>
@@ -7388,7 +7934,7 @@ Run("BibuiPage.Fill types into a TextField as a person would", () =>
     var text = BibuiStr.FromStrLit("old value");
     var edit = new TextEditState();
     var (runtime, focused, _) = MountField(text, edit);
-    var page = BibuiPage.From(runtime, runtime.BuildTree);
+    var page = runtime.Page();
     page.Fill("field", "grüße");
     IsTrue(focused(), "the press focused it");
     Eq("grüße", text.ToString(), "the old text replaced");
@@ -7409,7 +7955,7 @@ Run("BibuiPage.Fill types into a TextField as a person would", () =>
             if (button.Clicked) clicks++;
             return Layer(null, button.Node).Sized(Size.Px(400f), Size.Px(200f));
         },
-        new SurfaceOptions { Width = 400, Height = 200 });
+        TestBuild.Window(400, 200));
     runtime.Step();
     return (runtime, () => clicks);
 }
@@ -7474,7 +8020,7 @@ Run("BeginBuild: a press and release a window reports are one click on the butto
 // What a key-down carried, read in the frame its events went into.
 KeyModifiers ModifiersOfPress(BibuiRuntime rt, List<WindowEvent> events)
 {
-    rt.BeginBuild(events);
+    rt.BeginBuild(rt.WindowOf(), events);
     var seen = KeyModifiers.None;
     foreach (var ev in rt.UnconsumedEvents)
         if (ev.Kind == BibUiEventKind.Press) seen = ev.Modifiers;
@@ -7504,7 +8050,7 @@ Run("BeginBuild: moves in a frame are one move, where the pointer ended up", () 
 {
     var (rt, _) = MountButton();
     rt.Step();
-    rt.BeginBuild([
+    rt.BeginBuild(rt.WindowOf(), [
         WindowEvent.Mouse(WindowEventKind.MouseMove, 1f, 1f, MouseButton.Unknown),
         WindowEvent.Mouse(WindowEventKind.MouseMove, 5f, 6f, MouseButton.Unknown),
         WindowEvent.Mouse(WindowEventKind.MouseMove, 9f, 7f, MouseButton.Unknown)]);
@@ -7546,33 +8092,82 @@ Run("Frames owed: a frame that handled input owes one more, and an idle runtime 
     IsTrue(rt.FramesRequested > 0, "the frame that handled input owes the one that shows what it did");
 });
 
-Run("Window clipboard: the runtime's clipboard is the window's unless the app set its own", () =>
+Run("OSWindow: Ctrl+C and Ctrl+X, as the window sends them, hand the selection to SetClipboardText", () =>
 {
-    var bare = BibuiRuntime.Create();
-    IsNull(bare.ClipboardGet(), "a runtime with no window has no clipboard");
-    bare.ClipboardSet("nowhere"); // and writing to it is harmless
+    var text = BibuiStr.FromStrLit("hello world");
+    var edit = new TextEditState();
+    var (runtime, _, _) = MountField(text, edit);
+    var copies = new List<string>();
+    runtime.OS.SetClipboardText = t => copies.Add(new string(t));
+    ClickAt(runtime, 1f, 5f);   // the start
+    runtime.Step();
+    PressKey(runtime, Bibui.Core.Key.Right, shift: true);
+    PressKey(runtime, Bibui.Core.Key.Right, shift: true);
+    runtime.Step([WindowEvent.KeyPress(Bibui.Core.Key.C, KeyModifiers.Ctrl)]);
+    Eq(1, copies.Count, "Ctrl+C copies once");
+    Eq("he", copies[0], "the selection");
+    Eq("hello world", text.ToString(), "and changes nothing");
+    runtime.Step([WindowEvent.KeyPress(Bibui.Core.Key.X, KeyModifiers.Ctrl)]);
+    Eq(2, copies.Count, "Ctrl+X copies once");
+    Eq("he", copies[1], "the selection, as it was before the cut");
+    Eq("llo world", text.ToString(), "and deletes it");
+});
 
-    string? system = null;
+Run("OSWindow: Ctrl+V, as the window sends it, reads GetClipboardText", () =>
+{
+    var text = BibuiStr.FromStrLit("");
+    var edit = new TextEditState();
+    var (runtime, _, _) = MountField(text, edit);
+    int reads = 0;
+    runtime.OS.GetClipboardText = () => { reads++; return "pasted"; };
+    ClickAt(runtime, 1f, 5f);
+    runtime.Step();
+    Eq(0, reads, "nothing reads the clipboard before a paste");
+    runtime.Step([WindowEvent.KeyPress(Bibui.Core.Key.V, KeyModifiers.Ctrl)]);
+    Eq(1, reads, "a paste reads it once");
+    Eq("pasted", text.ToString(), "and inserts what it held");
+});
+
+Run("OSWindow: a runtime with no hooks copies nothing and pastes nothing, without failing", () =>
+{
+    var text = BibuiStr.FromStrLit("hello world");
+    var edit = new TextEditState();
+    var (runtime, _, _) = MountField(text, edit);
+    IsTrue(runtime.OS.GetClipboardText is null && runtime.OS.SetClipboardText is null
+        && runtime.OS.SetCursor is null && runtime.OS.Wake is null, "a runtime with no window has no hooks");
+    ClickAt(runtime, 1f, 5f);
+    runtime.Step();
+    PressKey(runtime, Bibui.Core.Key.Right, shift: true);
+    PressKey(runtime, Bibui.Core.Key.Right, shift: true);
+    runtime.Step([WindowEvent.KeyPress(Bibui.Core.Key.C, KeyModifiers.Ctrl)]);
+    runtime.Step([WindowEvent.KeyPress(Bibui.Core.Key.X, KeyModifiers.Ctrl)]);
+    Eq("llo world", text.ToString(), "a cut still deletes");
+    runtime.Step([WindowEvent.KeyPress(Bibui.Core.Key.V, KeyModifiers.Ctrl)]);
+    Eq("llo world", text.ToString(), "a paste inserts nothing");
+    runtime.RequestFrame(); // and wakes nothing
+});
+
+Run("OSWindow: RequestFrame calls Wake, from any thread", () =>
+{
     var rt = BibuiRuntime.Create();
-    rt.WindowClipboard = (() => system, text => system = text);
-    rt.ClipboardSet("copied");
-    Eq("copied", system, "a copy reaches the window's clipboard");
-    system = "pasted";
-    Eq("pasted", rt.ClipboardGet(), "a paste reads it");
-
-    string? own = "app's";
-    var app = BibuiRuntime.Create();
-    app.ClipboardGet = () => own;
-    app.WindowClipboard = (() => "window's", _ => { });
-    Eq("app's", app.ClipboardGet(), "a clipboard the app set survives the window");
+    int wakes = 0;
+    rt.OS.Wake = () => Interlocked.Increment(ref wakes);
+    rt.RequestFrame();
+    Eq(1, Volatile.Read(ref wakes), "RequestFrame wakes the window");
+    var other = new Thread(rt.RequestFrame);
+    other.Start();
+    other.Join();
+    Eq(2, Volatile.Read(ref wakes), "a request from another thread wakes it too");
 });
 
 // The system clipboard is the window's, so the key translation reaches for
-// none of its own.
-Run("Window clipboard: a paste with no clipboard given pastes nothing", () =>
+// none of its own: it decides Ctrl+V is a paste, and the runtime, which holds
+// OS.GetClipboardText, fetches the text.
+Run("Window clipboard: FromKey decides a paste and reads no clipboard", () =>
 {
-    IsNull(BibUiEvent.FromKey(Key.V, ctrl: true, shift: false).PasteData,
-        "with no clipboard given, a paste pastes nothing (no system clipboard behind the window's back)");
+    var ev = BibUiEvent.FromKey(Key.V, ctrl: true, shift: false);
+    IsTrue((ev.Flags & TextActionFlags.Paste) != 0, "Ctrl+V is a paste");
+    IsNull(ev.PasteData, "with nothing in it (no system clipboard behind the window's back)");
 });
 
 // Silk.NET finds the bundled GLFW only where its own RID guess lands, and
@@ -7864,7 +8459,7 @@ BibuiRuntime Themed(ThemeTokens theme, Action<BibuiRuntime> build)
         root.Sized(Size.Px(400f), Size.Px(300f));
         using (runtime.Parent(root)) build(runtime);
         return root;
-    }, theme, new SurfaceOptions { Width = 400, Height = 300, ScaleFactor = 1f });
+    }, theme, TestBuild.Window(400, 300, 1f));
     runtime.Step();
     return runtime;
 }
@@ -7980,7 +8575,7 @@ Run("Tokens: a theme's toggle speed is how fast a switch's knob crosses", () =>
             using (runtime.Parent(root)) runtime.Switch("sw", on);
             return root;
         }, new ThemeTokens { Motion = new MotionTokens { Toggle = speed } },
-           new SurfaceOptions { Width = 200, Height = 100, ScaleFactor = 1f });
+           TestBuild.Window(200, 100, 1f));
         runtime.Step();
         on = true;
         for (int f = 0; f < 4; f++) runtime.Step();
@@ -8000,7 +8595,7 @@ Run("Tokens: Animate with no rate takes the theme's default", () =>
         {
             runtime.Animate("thing", "x", target);
             return Layer(null).Sized(Size.Px(100f), Size.Px(100f));
-        }, new ThemeTokens { Motion = new MotionTokens { Default = speed } }, new SurfaceOptions { Width = 100, Height = 100 });
+        }, new ThemeTokens { Motion = new MotionTokens { Default = speed } }, TestBuild.Window(100, 100));
         runtime.Step();
         target = 1f;
         runtime.Step();
@@ -8022,7 +8617,7 @@ Run("Tokens: MotionEasing.None closes every gap in one step", () =>
         runtime.InteractionsFor(b);
         b.Sized(Size.Px(50f), Size.Px(50f)).At(0f, 0f);
         return Layer(null, b).Sized(Size.Px(100f), Size.Px(100f));
-    }, new ThemeTokens { Motion = new MotionTokens { Easing = MotionEasing.None } }, new SurfaceOptions { Width = 100, Height = 100 });
+    }, new ThemeTokens { Motion = new MotionTokens { Easing = MotionEasing.None } }, TestBuild.Window(100, 100));
     runtime.Step();
     target = 1f;
     runtime.ProcessEvent(new BibUiEvent { Kind = BibUiEventKind.MouseMove, X = 10f, Y = 10f });
@@ -8034,17 +8629,58 @@ Console.WriteLine();
 Console.WriteLine("Markdown");
 MarkdownTests.Register(Run);
 Console.WriteLine();
+Console.WriteLine("Style runs");
+StyleRunTests.Register(Run);
+Console.WriteLine();
+Console.WriteLine("Styled text field");
+StyledTextFieldTests.Register(Run);
+Console.WriteLine();
+Console.WriteLine("Markdown editor");
+MarkdownEditorTests.Register(Run);
+Console.WriteLine();
 Console.WriteLine("Icon names");
 IconNameTests.Register(Run);
 Console.WriteLine();
 Console.WriteLine("App icons");
 AppIconTests.Register(Run);
 Console.WriteLine();
+Console.WriteLine("Cluster face");
+ClusterFaceTests.Register(Run);
+Console.WriteLine();
+Console.WriteLine("Strikes and the text layer's tables");
+StrikeTests.Register(Run);
+Console.WriteLine();
+Console.WriteLine("Glyph nodes and the managed atlas");
+GlyphTests.Register(Run);
+Console.WriteLine();
+Console.WriteLine("Path geometry: paths and strokes as polygons");
+PathGeometryTests.Register(Run);
+Console.WriteLine();
+Console.WriteLine("The GPU frame, with no GL context");
+GpuFrameTests.Register(Run);
+GpuFrameTests.RegisterLayers(Run);
+Console.WriteLine();
+Console.WriteLine("The GL renderer, with no window");
+GlRendererTests.Register(Run);
+GlRendererTests.RegisterLayers(Run);
+Console.WriteLine();
+Console.WriteLine("The GL renderer's paths, with no window");
+GlPathTests.Register(Run);
+Console.WriteLine();
+Console.WriteLine("Hairlines: where they land, on both renderers");
+HairlineTests.Register(Run);
+Console.WriteLine();
+Console.WriteLine("The text policy");
+TextPolicyTests.Register(Run);
+Console.WriteLine();
 Console.WriteLine("Motion");
 MotionTests.Register(Run);
 Console.WriteLine();
 Console.WriteLine("Scroll list");
 ScrollListTests.Register(Run);
+Console.WriteLine();
+Console.WriteLine("The pointer's shape");
+CursorTests.Register(Run);
 
 // ── Key repeat ──────────────────────────────────────────────────────────────
 
@@ -8054,7 +8690,7 @@ Run("BeginBuild: a key the window repeats is a key down marked Repeat; a press i
     rt.Step();
     bool? Repeated(List<WindowEvent> events)
     {
-        rt.BeginBuild(events);
+        rt.BeginBuild(rt.WindowOf(), events);
         bool? seen = null;
         foreach (var ev in rt.UnconsumedEvents)
             if (ev.IsKeyDown) seen = ev.Repeat;
@@ -8072,7 +8708,8 @@ Run("A held Backspace keeps deleting in a text field", () =>
     var rt = BibuiRuntime.Create();
     var text = BibuiStr.FromStrLit("abcd");
     var edit = new TextEditState { Cursor = 4, Mark = 4 };
-    rt.SetBuild(() => rt.TextField("field", text, edit, focused: true).Node, new SurfaceOptions { Width = 300, Height = 60 });
+    rt.SetBuild(() => rt.TextField("field", text, edit).Node, TestBuild.Window(300, 60));
+    rt.Focus("field");
     rt.Step();
     rt.Step([WindowEvent.KeyPress(Key.Backspace)]);
     rt.Step([WindowEvent.KeyRepeat(Key.Backspace)]);

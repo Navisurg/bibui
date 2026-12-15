@@ -40,7 +40,7 @@ internal static class DemoDisplay
         box.Style.Padding = EdgeInsets.All(8);
         runtime.BeginParent(box);
         runtime.BeginSizeY(rows is { } r ? TextField.Rows(runtime, r) : SemanticSize.ChildrenSum());
-        runtime.MultilineTextField(id, GalleryHelpers.Held(id, text), NoEdit, focused: false, events: 0);
+        runtime.MultilineTextField(id, GalleryHelpers.Held(id, text), NoEdit, events: 0);
         runtime.EndSizeY();
         runtime.EndParent(box);
     }
@@ -49,7 +49,6 @@ internal static class DemoDisplay
     private static readonly BibuiStr EllipsisText = BibuiStr.FromStrLit(
         "This is a very long label that gets truncated with an ellipsis character");
     private static readonly Bibui.Core.TextEdit.TextEditState EllipsisEdit = new();
-    private static bool EllipsisFocused;
 
     // A line in a dark box of the given width, ending in "…" when it is wider
     // than the box. A press edits it, and then it scrolls rather than ending
@@ -63,18 +62,10 @@ internal static class DemoDisplay
         box.Style.CornerRadius = 6f;
         box.Style.Padding = EdgeInsets.All(8);
         box.Style.BorderWidth = 1f;
-        box.Style.BorderColor = EllipsisFocused ? UiColor.BorderFocus : UiColor.Border;
+        box.Style.BorderColor = runtime.IsFocused(id) ? UiColor.BorderFocus : UiColor.Border;
         runtime.BeginParent(box);
-        BibuiWidget line = runtime.EllipsisTextField(id, EllipsisText, EllipsisEdit, EllipsisFocused, events: TextField.SingleLineEvents);
+        runtime.EllipsisTextField(id, EllipsisText, EllipsisEdit, events: TextField.SingleLineEvents);
         runtime.EndParent(box);
-        if (line.Pressed) EllipsisFocused = true;
-        if (EllipsisFocused)
-            foreach (var ev in runtime.UnconsumedEvents)
-                if (ev is { IsKeyDown: true, Key: Bibui.Core.Key.Escape } or { Kind: Bibui.Core.TextEdit.BibUiEventKind.Submit })
-                {
-                    EllipsisFocused = false;
-                    ev.Eat();
-                }
     }
 
     internal static void Build(BibuiRuntime runtime, string route, DisplayState state, Action<DisplayState> set)
@@ -293,12 +284,14 @@ internal static class DemoDisplay
 
     // A spinner at one of the size steps, `diameter` across: drawn with the
     // step's stroke, not the one a diameter of its own would give it.
-    private static Spinner StepSpinner(BibuiRuntime runtime, ComponentSize size, float diameter)
-    {
-        var spinner = runtime.Spinner(diameter);
-        (spinner.Size, spinner.Diameter) = (size, null);
-        return spinner;
-    }
+    private static Box StepSpinner(BibuiRuntime runtime, ComponentSize size, float diameter) =>
+        runtime.Spinner(diameter, strokeWidth: size switch
+        {
+            ComponentSize.Sm => 2f,
+            ComponentSize.Lg => 3f,
+            ComponentSize.Xl => 4f,
+            _ => 2.5f,
+        });
 
     // ── Avatar ──────────────────────────────────────────────────────────────
 
@@ -341,7 +334,7 @@ internal static class DemoDisplay
             lines.SizeY = SemanticSize.ChildrenSum();
             runtime.BeginParent(lines);
             runtime.BeginSizeY(SemanticSize.ChildrenSum());
-            runtime.MultilineTextField(id, GalleryHelpers.Held(id, body), NoEdit, focused: false, events: 0);
+            runtime.MultilineTextField(id, GalleryHelpers.Held(id, body), NoEdit, events: 0);
             runtime.EndSizeY();
             runtime.EndParent(lines);
         }
@@ -372,7 +365,7 @@ internal static class DemoDisplay
         alert.Style.Padding = new EdgeInsets(0f, 12f, 0f, 12f);
         runtime.BeginParent(alert);
         runtime.BeginCenterAcross();
-        runtime.Icon(icon, 20f).Color = accent;
+        runtime.Icon(icon, 20f, accent);
         runtime.EndCenterAcross();
         runtime.Gap(8f);
         var text = runtime.BeginParent(runtime.Column());
@@ -690,7 +683,7 @@ internal static class DemoDisplay
         UiColor ink = disabled ? TextColor.Disabled : TextColor.Primary;
         runtime.BeginParent(row);
         runtime.BeginCenterAcross();
-        runtime.Icon(icon, 16f).Color = ink;
+        runtime.Icon(icon, 16f, ink);
         runtime.EndCenterAcross();
         runtime.Gap(8f);
         runtime.BeginCenterAcross();
@@ -732,7 +725,7 @@ internal static class DemoDisplay
         var empty = runtime.BeginParent(runtime.Column().Sized(Size.Px(400f), Size.Px(160f)));
         runtime.Spacer(Size.Fill);
         runtime.BeginCenterAcross();
-        runtime.Icon("folder", 48f).Color = TextColor.Disabled;
+        runtime.Icon("folder", 48f, TextColor.Disabled);
         runtime.EndCenterAcross();
         runtime.Gap(12f);
         runtime.BeginCenterAcross();
@@ -804,7 +797,7 @@ internal static class DemoDisplay
         CentredIcon(runtime, close, "x", 14f, TextColor.Secondary);
 
         runtime.BeginCenterAcross();
-        runtime.Icon("bell", 18f).Color = UiColor.Border;
+        runtime.Icon("bell", 18f, UiColor.Border);
         runtime.EndCenterAcross();
         runtime.Gap(8f);
 
@@ -827,7 +820,7 @@ internal static class DemoDisplay
         box.ChildLayoutAxis = LayoutAxis.X;
         runtime.BeginParent(box);
         runtime.BeginCenterXY();
-        runtime.Icon(name, size).Color = color;
+        runtime.Icon(name, size, color);
         runtime.EndCenterXY();
         runtime.EndParent(box);
     }

@@ -1,5 +1,6 @@
 using Bibui.Core.Runtime;
 using Bibui.Core.Runtime.Platform;
+using Bibui.Text;
 
 namespace Bibui.App;
 
@@ -20,21 +21,31 @@ public sealed record BibuiAppOptions
 
     /// <summary>The application id a Wayland compositor groups and themes the window by; the Silk window has none.</summary>
     public string AppId { get; init; } = "bibui";
+
+    /// <summary>The smallest logical width a Wayland compositor may give the window; the Silk window has none.</summary>
+    public int MinWidth { get; init; } = 240;
+
+    /// <summary>The smallest logical height a Wayland compositor may give the window; the Silk window has none.</summary>
+    public int MinHeight { get; init; } = 160;
 }
 
 /// <summary>
-/// A window and a renderer for a <see cref="BibuiRuntime"/>, and its loop in two
+/// A window and a renderer for a <see cref="BibuiRuntime"/>, and what its loop
 /// calls. Each Bibui.App package is one combination of window and renderer,
 /// with this same type and the same calls, so changing the package changes how
-/// the app is drawn and nothing in its code:
+/// the app is drawn and nothing in its code. The app owns the loop; its frame
+/// builds and presents, and the window calls it too (during a resize):
 /// <code>
 /// using var app = BibuiApp.Open(runtime, new("App", 800, 600));
-/// while (app.BeginFrame())
+/// app.Frame = Frame;
+/// while (app.WaitForFrame()) Frame();
+///
+/// void Frame()
 /// {
-///     runtime.BeginBuild(app.Events);
+///     runtime.BeginBuild(app.Window.Frame, app.Events);
 ///     Build();
 ///     runtime.EndBuild();
-///     app.EndFrame();
+///     app.Present();
 /// }
 /// </code>
 /// The parts it is made of (the window, the renderer) are packages of their
@@ -53,16 +64,39 @@ public sealed partial class BibuiApp : IDisposable
     /// (<c>CreateTexture</c>, <c>UpdateTexture</c>, <c>ReleaseTexture</c>, the same
     /// calls in every renderer).
     /// </summary>
+#pragma warning disable CS0618 // AppRenderer is the obsolete managed renderer in the managed app packages (#164), named while they use it
     public readonly AppRenderer Renderer;
+#pragma warning restore CS0618
 
     /// <summary>The test server, when it was started (<see cref="BibuiAppOptions.TestServer"/>); null otherwise.</summary>
     public readonly BibuiTestServer? TestServer;
 
     /// <summary>
     /// This frame's input, for <c>runtime.BeginBuild</c>: the window's events, or,
-    /// while a test-server command runs, the server's. Set by <see cref="BeginFrame"/>.
+    /// while a test-server command runs, the server's. Set by <see cref="WaitForFrame"/>.
     /// </summary>
     public List<WindowEvent> Events { get; private set; } = [];
+
+    /// <summary>
+    /// The app's frame, the loop's body: the window calls it when it must be
+    /// drawn and the loop cannot (a resize, which on Windows and macOS holds the
+    /// loop). It builds and presents (<see cref="Present"/>), and does not wait
+    /// (<see cref="WaitForFrame"/>). Without one, the window asks the loop for a
+    /// frame instead, drawn once the loop runs again. A window that paces its
+    /// own frames (<c>PacesFrames</c>, Wayland) never holds the loop, so it is
+    /// never handed the frame: it always asks the loop, which draws once the
+    /// window is ready.
+    /// </summary>
+    public Action? Frame
+    {
+        get => _frame;
+        set
+        {
+            _frame = value;
+            Window.OnRefresh = Window.PacesFrames ? Runtime.RequestFrame : value ?? Runtime.RequestFrame;
+        }
+    }
+    private Action? _frame;
 
     private BibuiApp(BibuiRuntime runtime, AppWindow window, BibuiAppOptions options)
     {
@@ -70,6 +104,7 @@ public sealed partial class BibuiApp : IDisposable
         Window = window;
         Renderer = MakeRenderer();
         if (options.TestServer || BibuiTestServer.IsEnabled) TestServer = StartTestServer(runtime, options.TestServerPort);
+        Window.OnRefresh = runtime.RequestFrame;
     }
 
     /// <summary>Opens the window and makes the renderer on it.</summary>
@@ -77,25 +112,44 @@ public sealed partial class BibuiApp : IDisposable
     {
         ArgumentNullException.ThrowIfNull(runtime);
         options ??= new BibuiAppOptions();
+        // Before the first frame: what of text is the system's (its colour emoji font).
+        SetUpText(runtime.Fonts);
         return new BibuiApp(runtime, OpenWindow(runtime, window, options), options);
     }
 
     /// <summary>
-    /// Waits until a frame is wanted, collects its input into <see cref="Events"/>,
-    /// and returns true; false once the window is closing.
+    /// Waits until there is a frame to draw, and returns true; false once the
+    /// window is closing. With nothing owed and no input it waits on the OS and
+    /// uses nothing. With a frame owed (<c>runtime.RequestFrame</c>) it sleeps
+    /// until it is due, at the window's refresh rate, and takes the input that
+    /// came meanwhile. The frame's input is then in <see cref="Events"/>, and one
+    /// owed frame is taken. On a window that paces its frames (Wayland) a frame
+    /// is drawn only when there is a reason and the window is ready: its wait
+    /// without waiting returns once the compositor has answered the last swap,
+    /// and answers the OS meanwhile.
     /// </summary>
-    public bool BeginFrame()
+    public bool WaitForFrame()
     {
-        if (!BeginWindowFrame()) return false;
-        Events = TestServer?.Step(Window.Events) ?? Window.Events;
-        return true;
-    }
-
-    /// <summary>Draws the runtime's <c>DrawList</c>, presents it, and paces the loop to the runtime's rate.</summary>
-    public void EndFrame()
-    {
-        Present();
-        EndWindowFrame();
+        while (!Window.IsClosing)
+        {
+            bool idle = Runtime.FramesRequested == 0 && Window.Events.Count == 0;
+            // A window whose wait paces the loop (a compositor's frame callback) needs no sleep.
+            if (!idle && !Window.PacesFrames) Runtime.SleepUntilNextFrame();
+            Window.GetEvents(wait: idle);
+            if (Window.IsClosing) break;
+            // Awake is not the same as having something to draw: a focus change or
+            // a wake with nothing owed draws nothing, and waits again.
+            if (Runtime.FramesRequested == 0 && Window.Events.Count == 0) continue;
+            // A reason that came while the window waited idle: on a window that
+            // paces its frames, the next round's wait (not idle) returns only
+            // once it is ready, so the frame is drawn then, with this input.
+            if (idle && Window.PacesFrames) continue;
+            Events = TestServer?.Step(Window.Events) ?? Window.Events;
+            // Taken before the frame is built, so what the build asks for is still owed after it.
+            Runtime.ConsumeFrame();
+            return true;
+        }
+        return false;
     }
 
     // The server, with screenshots drawn as this combination can draw into memory.
@@ -117,13 +171,16 @@ public sealed partial class BibuiApp : IDisposable
         Window.Dispose();
     }
 
-    // What each combination says: how its window opens, its renderer is made and
-    // a frame is drawn into it, and what draws a test-server screenshot.
+    // What each combination says: how its platform sets up the text layer, how
+    // its window opens, its renderer is made and a frame is drawn into it, and
+    // what draws a test-server screenshot.
+    private static partial void SetUpText(Fonts fonts);
     private static partial AppWindow OpenWindow(BibuiRuntime runtime, PlatformWindowOptions window, BibuiAppOptions options);
+#pragma warning disable CS0618 // AppRenderer is the obsolete managed renderer in the managed app packages (#164), named while they use it
     private partial AppRenderer MakeRenderer();
-    private partial bool BeginWindowFrame();
-    private partial void Present();
-    private partial void EndWindowFrame();
+#pragma warning restore CS0618
+    /// <summary>Draws the runtime's <c>DrawList</c> into the window and shows it: the end of the app's frame.</summary>
+    public partial void Present();
     private partial Bibui.Core.Draw.DrawToPixels ScreenshotDraw();
     private partial void DisposeRenderer();
 }

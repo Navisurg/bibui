@@ -15,27 +15,28 @@ the targets, the numbers) is made up.
 
 ## Run it
 
-Two setups, one app:
+One app, on any `Bibui.App` package, chosen when it is built (`-p:App=...`,
+[`samples/BibuiApp.props`](../BibuiApp.props)):
 
 ```bash
-# Cross-platform: GLFW window, OpenGL when it can, Skia raster
+# Cross-platform: GLFW window, OpenGL, Skia raster (Bibui.App.SilkSkiaGl)
 dotnet run --project samples/showcase -c Release
 
-# Linux, pure managed: raw Wayland, managed raster with FreeType/HarfBuzz text
-dotnet run --project samples/showcase -c Release -- --host wayland --raster managed
+# Linux: raw Wayland, bibui's GL renderer with FreeType/HarfBuzz text
+dotnet run --project samples/showcase -c Release -p:App=Wayland
 ```
 
-The Wayland + managed route publishes as one Native AOT executable, with Silk
-and Skia left out of it:
+On Wayland it publishes as one Native AOT executable, with no Silk or Skia in
+it:
 
 ```bash
 dotnet publish samples/showcase -c Release -r linux-x64 \
-  -p:PublishAot=true -p:ShowcaseRoute=wayland -o out/showcase
+  -p:PublishAot=true -p:App=Wayland -o out/showcase
 out/showcase/showcase
 ```
 
-That binary is about 5.2 MB, and reaches its first rendered 1440×900 frame
-about 30 ms after it is spawned.
+That binary is about 7.0 MB, and renders its first 1440×900 frame (headless,
+`--first-frame`) about 26 ms after it starts.
 
 Without a window:
 
@@ -93,5 +94,5 @@ Each is worked around in the open where the code says so:
   corners and the blur shows square.
 - **Scrim and token groups.** The dialog scrim is a fixed near-black, heavy in light mode; token
   groups are not records, so reduced motion copies `MotionTokens` field by field.
-- **Faces.** No italic face, no embedded monospace face, so code
-  blocks are set in the body face.
+- **Faces.** No embedded monospace face, so code blocks are set in the body
+  face.

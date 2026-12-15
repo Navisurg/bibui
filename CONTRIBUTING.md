@@ -3,7 +3,9 @@
 Thank you for wanting to help. bibui lives at
 <https://github.com/Navisurg/bibui>; issues and pull requests go there. This
 guide takes you from a clone to a pull request: how to build, how changes
-are tested, the few rules the code keeps, and what we look for in review.
+are tested, and what we look for in review. What bibui is, and the rules a
+change follows, are in [docs/architecture.md](docs/architecture.md) and
+[docs/rules.md](docs/rules.md); read them before you start.
 
 bibui is licensed under the Apache License 2.0 (see `LICENSE`). By sending a
 contribution you agree that it is licensed under the same terms, as section 5
@@ -18,11 +20,14 @@ describes.
 
 ## Building
 
-You need the .NET 10 SDK. On Linux, bibui's text and the Wayland host load
-system libraries at run time:
+You need the .NET 10 SDK. On Linux, bibui's text, its picture decoders and
+the Wayland host load system libraries at run time:
 
 - FreeType and HarfBuzz (`libfreetype6`, `libharfbuzz0b` on Debian/Ubuntu)
-  for `Bibui.Core`, which measures and shapes all text with them;
+  for `Bibui.Text`, the text layer `Bibui.Core` measures and shapes all text with;
+- libjpeg-turbo and libwebp (`libturbojpeg`, `libwebp7`) for JPEG and WebP
+  decode in `Bibui.Imaging`, loaded only when a picture of that kind is
+  decoded (`tests/image-tests` needs them);
 - `libwayland-client` and `libxkbcommon` for `Bibui.Platform.Wayland`.
 
 Each library is its own project: `bibui` holds the core, the runtime
@@ -43,8 +48,8 @@ listed in `.github/workflows/`; a pull request should build all of them with
 To see components running, start the gallery, a page per component:
 
 ```bash
-dotnet run --project samples/component-gallery                    # GLFW + OpenGL window, Skia
-dotnet run --project samples/component-gallery -- --host wayland --raster managed
+dotnet run --project samples/component-gallery                       # GLFW + OpenGL window, Skia
+dotnet run --project samples/component-gallery -p:App=Wayland         # raw Wayland through EGL, the GL renderer
 ```
 
 ## Tests
@@ -53,13 +58,15 @@ Behaviour and layout are tested in ordinary C# test programs. Each is a
 console app; it prints what failed and exits non-zero:
 
 ```bash
+dotnet run --project tests/stdlib-tests -c Release              # the arena, scratch scopes, intrusive lists, the shelf packer
 dotnet run --project tests/bibui-runtime-tests -c Release       # runtime, components, layout, themes
 dotnet run --project tests/text-tests -c Release
 dotnet run --project tests/png-tests -c Release
+dotnet run --project tests/image-tests -c Release               # JPEG and WebP, through the system's libraries
 dotnet run --project tests/wayland-tests -c Release             # headless; skips what needs a compositor
+dotnet run --project tests/portal-tests -c Release              # the file chooser against a fake bus; opens no dialog
 dotnet run --project tests/browser-tests -c Release             # the browser host's logic, no browser
 dotnet run --project bibui-raster-managed/tests -c Release
-dotnet run --project bibui-raster-managed/damage-tests -c Release  # damage tracking, byte for byte
 ```
 
 The browser route (`bibui-platform-browser`, `samples/counter-browser`)
@@ -76,6 +83,13 @@ node tests/browser-smoke/smoke.mjs out/counter-browser/wwwroot
 Layout is asserted over the laid-out nodes, not over pixels: build the tree,
 then check bounds with `runtime.FindById(...)` or `BibuiPage.GetBounds(...)`
 (`Bibui.Testing`). Add a test beside the change it covers.
+
+Tests are deterministic. Do not assert on wall-clock time; a timing ratio
+fails under CI load. Show that something is fast by how it is built, and
+that it does not allocate with `GC.GetAllocatedBytesForCurrentThread`.
+Check a result against an independent one rather than a recorded fixture: a
+text given as one style run must break exactly as the plain function breaks
+it.
 
 ### Pixel verification
 
@@ -97,79 +111,21 @@ backend), a maintainer runs the pixel check on it and posts what it found:
 Tests in this repository are where you show that a change works; the pixel
 check is how the maintainers make sure nothing else moved.
 
+## Before you change bibui
+
+A change to bibui is a last resort (rule N2). Before opening an issue or a pull
+request, make sure the problem cannot be solved in your app, by composing
+bibui's API or with your own functions and data structures. bibui and apps use
+the same primitives, so most needs are met on top of bibui rather than inside
+it.
+
 ## How bibui code is written
 
-A frame is three passes that never mix: your code **builds** a tree of boxes,
-the layout solver **lays it out**, and the painter **paints** it. The painter
-lays nothing out, and the solver draws nothing.
-
-### Components are functions that compose boxes
-
-A component is a plain static function, not a renderer or a class with
-state, written as an extension method on the runtime so it is called as
-`runtime.Switch(...)`. `SwitchExtensions.Switch` (`bibui-core/src/Runtime/Switch.cs`)
-is the pattern:
-
-```csharp
-public static BibuiWidget Switch(this BibuiRuntime runtime, string id, bool on, ReadOnlySpan<char> label = default, bool disabled = false)
-```
-
-- Compose it from `runtime.Box()` (pooled, keyless), `runtime.BoxFromId(id,
-  claims)` (retained, for anything you ask about), `runtime.Text`,
-  `runtime.Icon`, `runtime.Gap` and `runtime.BeginParent`.
-- Every node states its size on both axes (`.Sized(Size.Px(…), Size.Fill)`,
-  a share of its parent, or the sum of its children). A box from
-  `runtime.Box()` has no default size; `runtime.Row()` and `runtime.Column()`
-  are as large as their children unless told otherwise.
-- Build each node where it goes in the tree; don't build a control early and
-  move it into place.
-- Text is UTF-16. A read-only label is a `ReadOnlySpan<char>` (a `string` converts to it);
-  a `BibuiStr` is only for text the user edits, such as a `TextField`'s buffer.
-- Colours are theme tokens (`UiColor.Accent`, `UiColor.Border`) resolved at
-  paint time, so a component takes no theme parameter. Line widths, focus
-  ring, shadows, density and motion are read from `runtime.Theme`; do not
-  write a literal for one.
-- The component owns no state and does not write the caller's. It takes the
-  value to draw and returns a `BibuiWidget`, the node plus what happened
-  (`Clicked`, `Pressed`, ...), and the caller updates its own state. Where a
-  component animates, take the eased 0..1 value rather than a bool.
-- Anything that must survive a frame lives on a retained box or in
-  `runtime.Animate`.
-
-### No callbacks: boxes are asked what happened
-
-A box says what it takes when it is acquired, and the code that holds it asks
-what happened:
-
-```csharp
-Box track = runtime.BoxFromId(id, InteractionKinds.LeftPress);
-Interaction i = runtime.InteractionsFor(track);
-```
-
-- A box with no claims takes nothing. Hover follows from a press claim; there
-  is no separate hover claim.
-- A disabled control claims `InteractionKinds.Disabled`: it reports nothing
-  and swallows the press, so the press does not fall through to what is
-  beneath it.
-
-### Ask order is z-order
-
-There is no hit test. `InteractionsFor` tests the pointer against the rect
-the box had last frame, and **asking consumes**: the first box to ask for a
-point gets it, and boxes beneath get nothing. So:
-
-- a container that claims an area asks **after** the controls inside it;
-- an overlay asks **before** the content beneath it.
-
-Acquiring, asking and describing are separate steps, and only asking has an
-order that matters. Acquire boxes, ask them innermost first, then set sizes
-and push children in whatever order is convenient.
-
-Dropdowns (`runtime.OpenDropDown(id, anchor)`, built with
-`runtime.BeginDropDown(id)`) are the one exception: they are drawn last, over
-everything, and while open they own the rect they were drawn at, whatever
-order the rest of the frame asks in. A press that a box outside one and its
-anchor takes closes it, and so does a press nothing takes.
+The rules a change follows are in [docs/rules.md](docs/rules.md), each with a
+link to its explanation in [docs/architecture.md](docs/architecture.md). How to
+write components, boxes, claims and ask order is in
+[docs/concepts.md](docs/concepts.md). The rest of this section covers what the
+rules do not.
 
 ### When a layout is wrong, fix the layout code
 
@@ -213,12 +169,34 @@ JIT-only for now, because Silk.NET itself is not AOT-clean.
 A performance change must not alter pixels. Measure before and after on the
 same machine and put the numbers in the pull request.
 
+### No magic numbers
+
+A count, size or index comes from what it counts. An enum that sizes a
+table has a `Count` value, the index is computed in one helper, and a flag
+is tested by its name, not as `& 1`. A public value that could index past a
+table, such as `Count` itself, is checked with `Debug.Assert` where it
+enters, so a release build pays nothing; a rule checked in more than one
+place is one helper that each check calls.
+
+A number chosen by feel, such as how far a wheel notch scrolls, is a change
+of its own with the reason behind it, not part of another change.
+
 ## Pull requests
 
 - **One change per pull request**, with a title that says what it does.
-- **Describe** what changed and why, anything a reviewer must decide, and
-  any change to the public API or to pixels. If pixels changed on purpose,
+  A layer and a feature built on it are two changes: the text layer's
+  measuring first, then the component that uses it.
+- **Fill in the pull request template.** It asks for what changed and why,
+  why the change belongs in bibui (rules N1, N2), any rule the change departs
+  from and why, anything a reviewer must decide, and any change to the public
+  API or to pixels. If pixels changed on purpose,
   list the gallery pages affected and add before/after screenshots.
+- **Size**: for a change to `bibui-core` or `bibui-text`, put
+  `git diff --stat main` (without tests and font files) in the description.
+  A rework after review should come out smaller.
+- **A new component's design is agreed first.** Open it as a draft pull
+  request with its API and the open questions, one per bullet, under what a
+  reviewer must decide.
 - **Checks**, with numbers: every project in CI's build list builds in
   Release with 0 warnings, and the test programs your change affects pass.
   Say which you ran.

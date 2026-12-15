@@ -5,7 +5,7 @@ namespace Bibui.Raster.Managed;
 /// <summary>
 /// Premultiplied 32-bit pixels: either memory the surface owns (pinned, so a
 /// pointer to it stays valid) or memory the caller owns, such as a
-/// <c>wl_shm</c> buffer, which must stay valid and pinned while the surface
+/// <c>GlCpuFramebuffer</c>'s, which must stay valid and pinned while the surface
 /// is used.
 /// </summary>
 public sealed unsafe class Surface

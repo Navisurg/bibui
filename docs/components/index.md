@@ -75,6 +75,7 @@ change. Each page names the fixture it shows.
 | [Slider](slider.md) | A value on a track | `SliderWidget` |
 | [Select](select.md) | A trigger that opens a list | `SelectScope` → `Box` |
 | [TextField](text-field.md) | Single-line, ellipsis and multi-line text, and the input look | `BibuiWidget` |
+| [StyledTextField](styled-text-field.md) | A multi-line field with ranges in colours and weights of their own | `BibuiWidget` |
 | [Tabs](tabs.md) | A strip of tabs and the panel under it | `TabsWidget`, `Box` |
 | [Expander](expander.md) | An outlined frame whose header opens a body | `ExpanderWidget` |
 | [Section](section.md) | A caption over a group | `Box` |
@@ -83,13 +84,15 @@ change. Each page names the fixture it shows.
 | [Popover](popover.md) | A raised panel under a trigger | `PopoverScope` → `BibuiWidget` |
 | [Tooltip](tooltip.md) | One line of text over a trigger | `Box` |
 | [Scrollbar](scrollbar.md) | A bar beside a view that scrolls | `BibuiWidget` |
+| [RowScrollList and ScrollList](scroll-list.md) | Lists that build only the rows in sight, of one height or of their own, and their bar | `(int, int)`, `ScrollRows` |
 | [Badge](badge.md) | A pill with a short label | `Box` |
 | [Avatar](avatar.md) | Initials on a circle | `Box` |
 | [KeyboardShortcut](keyboard-shortcut.md) | Keycaps for a keyboard shortcut | `Box` |
 | [Progress](progress.md) | A filled share of a track | `Box` |
 | [Separator](separator.md) | A line between things | `Box` |
 | [Markdown](markdown.md) | A read-only Markdown viewer | `MarkdownWidget` |
-| [Text, Icon and Spinner](text-icon-spinner.md) | The runtime's own leaves | `Text`, `Icon`, `Spinner` |
+| [MarkdownEditor](markdown-editor.md) | A Markdown document rendered, the block being edited shown as its source | `MarkdownEditorWidget` |
+| [Text, Icon and Spinner](text-icon-spinner.md) | A text, an icon and a turning ring | `Text`, `Box`, `Box` |
 
 [Fixtures by component](fixtures.md) lists every fixture of every component and
 is generated from the code, so a component without a fixture shows up there. Three

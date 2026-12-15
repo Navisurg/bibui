@@ -15,6 +15,8 @@ its dependencies are:
 | `Bibui.Core` | the core, the runtime (`BibuiRuntime`) and the components |
 | `Bibui.Platform.Silk` | a window through GLFW and OpenGL |
 | `Bibui.Platform.Wayland` | a window on raw Wayland, drawn on the CPU; Native AOT |
+| `Bibui.Platform.Portal` | the desktop's own file chooser, through xdg-desktop-portal |
+| `Bibui.Imaging` | JPEG and WebP decode, through the system's libjpeg-turbo and libwebp |
 | `Bibui.Platform.Browser` | a `<canvas>` in a .NET WebAssembly app |
 | `Bibui.Raster.Skia`, `Bibui.Gl` | drawing with SkiaSharp, on the GPU or the CPU |
 | `Bibui.Raster.Managed.Backend` | drawing with a managed rasterizer and FreeType text, no SkiaSharp |
@@ -29,10 +31,13 @@ using Bibui.Core.Runtime;
 var runtime = BibuiRuntime.Create();
 using var app = BibuiApp.Open(runtime, new("Counter", 360, 160));
 int count = 0;
+app.Frame = Frame;   // the window draws it too, during a resize
 
-while (app.BeginFrame())
+while (app.WaitForFrame()) Frame();
+
+void Frame()
 {
-    runtime.BeginBuild(app.Events);
+    runtime.BeginBuild(app.Window.Frame, app.Events);
     var column = runtime.BeginParent(runtime.Column());
     {
         runtime.Text($"Clicked {count} times");
@@ -42,7 +47,7 @@ while (app.BeginFrame())
     runtime.EndParent(column);
 
     runtime.EndBuild();
-    app.EndFrame();
+    app.Present();
 }
 ```
 
@@ -51,8 +56,9 @@ while (app.BeginFrame())
 `BibuiApp` comes from one `Bibui.App` package, and an app references only one
 of them (each defines `BibuiApp`). For an app on another window or renderer,
 or one that ships only what it uses, reference that `Bibui.App` package
-instead of `Bibui`: `Bibui.App.WaylandManaged` (raw Wayland and the managed
-rasterizer: no third-party NuGet dependencies, and Native AOT), for example.
+instead of `Bibui`: `Bibui.App.Wayland` (raw Wayland, drawn on the GPU by
+bibui's GL renderer through EGL: no third-party NuGet dependencies, and Native
+AOT), for example.
 The `Bibui.App` packages are described at
 <https://github.com/Navisurg/bibui/blob/main/docs/app-packages.md>.
 

@@ -1,7 +1,10 @@
+using System.Diagnostics;
+using Bibui.Core.Runtime.Platform;
+
 namespace Bibui.Core.Runtime;
 
 // Each stack is pushed by a Begin and popped by its End; the scope form,
-// named without the Begin (Parent, Center, FontFace, ...), is the Begin
+// named without the Begin (Parent, Center, FontFace, Cursor, ...), is the Begin
 // handing back a scope whose Dispose is the End, for a build that says them
 // with `using`. Either way they pair up before the build returns (SweepFrame).
 public sealed partial class BibuiRuntime
@@ -12,6 +15,9 @@ public sealed partial class BibuiRuntime
     private readonly List<SemanticSize> _sizeYStack = [];
     private readonly List<FontSize> _fontSizeStack = [];
     private readonly List<(FontSlot Family, FontWeight Weight)> _faceStack = [];
+    // The pointer's shape each box takes when it is made; with nothing
+    // begun, Default (CursorInScope).
+    private readonly List<CursorShape> _cursorStack = [];
     // One entry per centre begun: the cell BeginCenterAcross made and pushed,
     // or null for one along the parent that made none.
     private readonly List<UiNode?> _centerStack = [];
@@ -131,7 +137,8 @@ public sealed partial class BibuiRuntime
     /// <summary>Ends the innermost <see cref="BeginCenter"/>.</summary>
     public void EndCenter()
     {
-        if (PopCenter("EndCenter") is not null)
+        if (!PopCenter("EndCenter", out var cell)) return;
+        if (cell is not null)
             throw new InvalidOperationException("EndCenter ends a BeginCenterAcross; end it with EndCenterAcross.");
         Spacer(Size.Fill);
     }
@@ -157,7 +164,8 @@ public sealed partial class BibuiRuntime
     /// <summary>Ends the innermost <see cref="BeginCenterAcross"/>.</summary>
     public void EndCenterAcross()
     {
-        if (PopCenter("EndCenterAcross") is not { } cell)
+        if (!PopCenter("EndCenterAcross", out var cell)) return;
+        if (cell is null)
             throw new InvalidOperationException("EndCenterAcross ends a BeginCenter; end it with EndCenter.");
         Spacer(Size.Fill);
         EndParent(cell);
@@ -231,7 +239,8 @@ public sealed partial class BibuiRuntime
     // X and Y chose along or across when they began; the entry says which.
     private void EndCenterEither(string end)
     {
-        if (PopCenter(end) is { } cell)
+        if (!PopCenter(end, out var cell)) return;
+        if (cell is not null)
         {
             Spacer(Size.Fill);
             EndParent(cell);
@@ -239,12 +248,22 @@ public sealed partial class BibuiRuntime
         else Spacer(Size.Fill);
     }
 
-    private UiNode? PopCenter(string end)
+    // False when there was nothing to end, so the caller ends nothing.
+    private bool PopCenter(string end, out UiNode? cell)
     {
-        if (_centerStack.Count == 0) throw new InvalidOperationException($"{end} without a BeginCenter.");
-        var cell = _centerStack[^1];
+        cell = null;
+        if (_centerStack.Count == 0)
+        {
+#if DEBUG
+            throw new InvalidOperationException($"{end} without a BeginCenter.");
+#else
+            _ = end;
+            return false;
+#endif
+        }
+        cell = _centerStack[^1];
         _centerStack.RemoveAt(_centerStack.Count - 1);
-        return cell;
+        return true;
     }
 
     // ── Axis ─────────────────────────────────────────────────────────────────
@@ -319,13 +338,17 @@ public sealed partial class BibuiRuntime
     /// Texts built until <see cref="EndFontFace"/> are set in <paramref name="family"/>
     /// at <paramref name="weight"/>. Either left out is the one already in scope,
     /// so <c>BeginFontFace(weight: FontWeight.Bold)</c> makes what is inside bold
-    /// in whatever family it was. A text's own family and weight still win
-    /// (<see cref="Text"/>).
+    /// in whatever family it was. A weight begun replaces the one in scope, slant
+    /// included: <c>FontWeight.Bold</c> inside an italic is upright bold, and
+    /// <c>FontWeight.BoldItalic</c> is both. A text's own family and weight still
+    /// win (<see cref="Text"/>).
     /// </summary>
     public void BeginFontFace(FontSlot? family = null, FontWeight? weight = null)
     {
         var outer = FaceInScope();
         _faceStack.Add((family ?? outer.Family, weight ?? outer.Weight));
+        Debug.Assert((uint)_faceStack[^1].Weight < (uint)FontWeight.Count && (uint)_faceStack[^1].Family < (uint)FontSlot.Count,
+            "FontWeight.Count and FontSlot.Count are counts, not a face or a family.");
     }
 
     /// <summary>Ends the innermost <see cref="BeginFontFace"/>.</summary>
@@ -338,9 +361,41 @@ public sealed partial class BibuiRuntime
         return new Scope(this, ScopeKind.FontFace, _faceStack.Count);
     }
 
+    // ── The pointer's shape ──────────────────────────────────────────────────
+
+    /// <summary>
+    /// Boxes made until <see cref="EndCursor"/> take <paramref name="shape"/> as
+    /// their <see cref="Box.Cursor"/>: the pointer's shape while one of them
+    /// is the active box, or else the hot one. Nested ones stack: the innermost
+    /// is the one in force. Setting a box's <c>Cursor</c> after it is made
+    /// overrides it; with nothing begun, a box takes <see cref="CursorShape.Default"/>.
+    /// </summary>
+    public void BeginCursor(CursorShape shape) => _cursorStack.Add(shape);
+
+    /// <summary>Ends the innermost <see cref="BeginCursor"/>.</summary>
+    public void EndCursor() => Pop(_cursorStack, "EndCursor without a BeginCursor.");
+
+    /// <summary><see cref="BeginCursor"/>, ended when the scope is disposed.</summary>
+    public Scope Cursor(CursorShape shape)
+    {
+        BeginCursor(shape);
+        return new Scope(this, ScopeKind.Cursor, _cursorStack.Count);
+    }
+
+    // The shape begun with BeginCursor, or Default.
+    private CursorShape CursorInScope() => _cursorStack.Count > 0 ? _cursorStack[^1] : CursorShape.Default;
+
     private static void Pop<T>(List<T> stack, string unmatched)
     {
-        if (stack.Count == 0) throw new InvalidOperationException(unmatched);
+        if (stack.Count == 0)
+        {
+#if DEBUG
+            throw new InvalidOperationException(unmatched);
+#else
+            _ = unmatched;
+            return;
+#endif
+        }
         stack.RemoveAt(stack.Count - 1);
     }
 
@@ -349,12 +404,12 @@ public sealed partial class BibuiRuntime
     // that it is the innermost of its stack, so one disposed out of order
     // says so instead of ending another's (EndParent checks that itself).
 
-    internal enum ScopeKind { Parent, Axis, SizeX, SizeY, FontSize, FontFace, Center, CenterXY }
+    internal enum ScopeKind { Parent, Axis, SizeX, SizeY, FontSize, FontFace, Cursor, Center, CenterXY }
 
     /// <summary>
     /// Ends the Begin that handed it back when disposed: <see cref="Parent"/>,
     /// <see cref="Axis"/>, <see cref="SizeX"/>, <see cref="SizeY"/>,
-    /// <see cref="FontSize"/>, <see cref="FontFace"/> or a centre. A
+    /// <see cref="FontSize"/>, <see cref="FontFace"/>, <see cref="Cursor"/> or a centre. A
     /// <c>default</c> scope began nothing and ends nothing, for a parent that is
     /// only sometimes there.
     /// </summary>
@@ -386,6 +441,7 @@ public sealed partial class BibuiRuntime
             ScopeKind.SizeY => _sizeYStack.Count,
             ScopeKind.FontSize => _fontSizeStack.Count,
             ScopeKind.FontFace => _faceStack.Count,
+            ScopeKind.Cursor => _cursorStack.Count,
             _ => _centerStack.Count,
         };
         if (count != depth) throw new InvalidOperationException($"A {kind} scope was disposed out of order.");
@@ -396,6 +452,7 @@ public sealed partial class BibuiRuntime
             case ScopeKind.SizeY: EndSizeY(); break;
             case ScopeKind.FontSize: EndFontSize(); break;
             case ScopeKind.FontFace: EndFontFace(); break;
+            case ScopeKind.Cursor: EndCursor(); break;
             case ScopeKind.CenterXY: EndCenterXY(); break;
             default: EndCenterEither("A centre scope"); break;
         }

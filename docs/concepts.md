@@ -40,11 +40,10 @@ A whole frame, drawn headless to a PNG with Skia (`Bibui.Raster.Skia`):
 
 ```csharp
 var runtime = BibuiRuntime.Create();
-runtime.Surface = new SurfaceOptions { Width = 320, Height = 160, ScaleFactor = 1f };
 const string hello = "Hello, bibui";
 const string ok = "OK";
 
-runtime.BeginBuild();
+runtime.BeginBuild(new WindowFrame(320, 160, 1f, 60f));   // a 320 × 160 px window at 1×, 60 Hz
 var page = runtime.BeginParent(runtime.Column().Sized(Size.Fill, Size.Fill));
 page.Style.Padding = EdgeInsets.All(24f);
 runtime.Text(hello);
@@ -57,9 +56,13 @@ using var skia = new SkiaCpuRenderer();
 File.WriteAllBytes("hello.png", FramePixels.Png(runtime, skia.Draw));
 ```
 
-This one also needs `using Bibui.Raster.Skia;`.
+This one also needs `using Bibui.Raster.Skia;` and `using Bibui.Core.Runtime.Platform;`.
 
-`BeginBuild()` opens a frame and `EndBuild()` closes it. What is built between
+`BeginBuild(window)` opens a frame and `EndBuild()` closes it. The frame is laid
+out on `window`, a `WindowFrame`: the framebuffer's size in physical pixels,
+its scale (physical pixels per logical pixel; layout is in logical pixels) and
+the display's refresh rate. A window hands the runtime one each frame
+(`window.Frame`); a headless caller makes its own. What is built between
 them is the frame: the runtime owns its root, and what is built with no parent
 begun lands under it. `EndBuild()` lays the tree
 out and records it into `runtime.DrawList`, and draws nothing. The app's state
@@ -67,9 +70,9 @@ is its own fields: the build reads them, a click writes them, and the next
 frame sees the change. `FramePixels.Png` has the renderer you name draw the
 list into a new buffer and encodes it (`FramePixels.Bgra` gives the raw
 pixels). There is no screenshot method on the runtime. In a window, the app's
-own loop runs the same frame each time the platform's `BeginFrame` returns
-(input arrived, or something asked for a frame) and has its renderer draw it
-(see [Hosts and renderers](#hosts-and-renderers)).
+own loop runs the same frame each time there is one to draw (input arrived, or
+something asked for a frame) and has its renderer draw it (see
+[Hosts and renderers](#hosts-and-renderers)).
 Every frame starts cleared to the theme's `Background`, so the root needs no
 background of its own.
 
@@ -91,7 +94,7 @@ size depends on:
 | Size | Short name | Depends on |
 |---|---|---|
 | `SemanticSize.Pixels(n)` | `Size.Px(n)` | nothing: exactly *n* logical pixels |
-| `SemanticSize.Text()` | `Size.Text` (what `runtime.Text` and `runtime.Icon` set) | what the node holds: a text's measured lines, an icon's side |
+| `SemanticSize.Text()` | `Size.Text` (what `runtime.Text` sets) | what the node holds: a text's measured line |
 | `SemanticSize.ParentPct(f)` | `Size.Fill`, `Size.Pct(f)` | the parent: a share of the space inside its padding |
 | `SemanticSize.ChildrenSum()` | `Size.Fit` (what `Row` and `Column` start with) | the children: summed along the layout axis, the largest across it, plus padding |
 
@@ -131,7 +134,9 @@ How the solver uses those sizes:
   A floating `Size.Fill` or `Size.Pct` is a share of the parent's final size,
   after the parent has given up room to its siblings or been cut to its own
   parent.
-- **The root** is always the size of the surface, whatever it asks for. Its
+  A floating box's percent of its parent is taken from the parent's final
+  size, after constraints.
+- **The root** is always the size of the window (`WindowFrame`, in logical pixels), whatever it asks for. Its
   children can fill it.
 
 ### No default size, no answer for a ring
@@ -359,11 +364,12 @@ a build. Pushing a node into the parent it is already in moves it to the end.
 Pushing a node into one of its own descendants throws.
 
 Every `Begin…` has its `End…`: `BeginParent`/`EndParent`, `BeginAxis`,
-`BeginSizeX`/`Y`, `BeginFontSize`, `BeginFontFace` and the centres. Each has a
-scope form named without the `Begin` (`Parent(box)`, `Axis`, `SizeX`, `SizeY`,
-`FontSize`, `FontFace`, `Center`, `CenterAcross`, `CenterX`, `CenterY`,
-`CenterXY`): the `Begin` handing back a scope whose `Dispose` is the `End`,
-for a build that would rather say it with `using`:
+`BeginSizeX`/`Y`, `BeginFontSize`, `BeginFontFace`, `BeginCursor` and the
+centres. Each has a scope form named without the `Begin` (`Parent(box)`,
+`Axis`, `SizeX`, `SizeY`, `FontSize`, `FontFace`, `Cursor`, `Center`,
+`CenterAcross`, `CenterX`, `CenterY`, `CenterXY`): the `Begin` handing back
+a scope whose `Dispose` is the `End`, for a build that would rather say it
+with `using`:
 
 ```csharp
 using (runtime.Parent(card))
@@ -372,9 +378,13 @@ using (runtime.CenterXY())
 ```
 
 A scope hands back the scope, not the cell a centre makes; take the cell from
-`BeginCenterAcross` or `BeginCenterXY`. If a scope is still open when
-the build returns, the runtime throws rather than linking next frame's boxes
-under this frame's parent.
+`BeginCenterAcross` or `BeginCenterXY`. When the build returns, the runtime
+empties every stack, so a scope left open never links next frame's boxes
+under this frame's parent. An unbalanced scope, a `Begin` still open there or
+an `End` with nothing to end, throws in a debug build; a release build empties
+the stacks or ignores the `End`, and goes on. An `End` of the wrong `Begin`
+(`EndParent` of another box, `EndCenter` of a `BeginCenterAcross`) and
+`EndBuild` without its `BeginBuild` throw in every build.
 
 ## Claims and asks
 
@@ -452,6 +462,35 @@ by accident. The only way to hold a box is `BoxFromId`, which clears it and
 sets its claims in the same call, so holding a box proves it was described
 this frame.
 
+### The pointer's shape
+
+A box's `Cursor` (`CursorShape`) is the pointer's shape over it. At the end
+of every build the runtime takes the active box's (the one holding the left
+button, else the right, else the middle), or else the hot box's, or else
+`Default`, and hands it to `runtime.OS.SetCursor`. So a drag that leaves its
+box keeps the box's shape until the release. Only a box that claims a press
+can be hot or active, so only such a box's shape shows.
+
+A box takes its `Cursor` from the cursor scope when it is made:
+`BeginCursor(shape)` … `EndCursor()`, or `using (runtime.Cursor(shape))`.
+Nested scopes stack, and the innermost wins; with none begun, a box takes
+`Default`. Setting `Cursor` on a box after it is made overrides the scope:
+
+```csharp
+using (runtime.Cursor(CursorShape.ResizeHorizontal))
+{
+    var splitter = runtime.BoxFromId("splitter", InteractionKinds.LeftPress);
+    runtime.InteractionsFor(splitter);
+}
+var link = runtime.BoxFromId("link", InteractionKinds.LeftPress);
+link.Cursor = CursorShape.Pointer;
+```
+
+The text fields build inside a `Text` scope; buttons stay `Default`. The
+runtime keeps no last shape to compare: it calls `SetCursor` every build, and
+the platform skips repeats. With no hook (no window, or a host that cannot),
+the pointer keeps its shape.
+
 ### Dropdowns are the exception
 
 A dropdown is open from `runtime.OpenDropDown(id, anchor)` until
@@ -528,9 +567,20 @@ Keys are not claimed or asked for. They are the frame's events, read from
 it sees it. A focused text field eats the keys it takes; what is left is the
 app's.
 
+**Focus** is the runtime's: one box at a time, by id. A box that claims
+`InteractionKinds.Keyboard` (a text field that takes events) takes it with a
+left press, from the next frame; `Interaction.Focused` says so, the same for
+every ask in a frame, and `FocusGained` marks the first frame of it. The box
+keeps it while it is built and no press lands elsewhere: a press on another
+such box moves it, a press anywhere else ends it, and so does the box not being
+built. A component that ends an edit itself gives it up: a text field on
+Escape (`Cancelled`) and, on a single line, Enter (`Submitted`).
+`runtime.Focus(id)` gives it from code, `""` to none, and `runtime.IsFocused(id)`
+reads it before the box is built, for a look such as an input's outline.
+
 The window translates each key down into an intent for the text fields, so
-its `Kind` depends on the key: `Navigate` for the arrows, Home and End (and
-Ctrl+A), `Submit` for Enter, `Edit` for Backspace, Delete, Ctrl+X and Ctrl+V,
+its `Kind` depends on the key: `Navigate` for the arrows, Home and End, Page
+Up and Page Down without Ctrl or Alt (and Ctrl+A), `Submit` for Enter, `Edit` for Backspace, Delete, Ctrl+X and Ctrl+V,
 `Copy` for Ctrl+C, and `Press` for everything else. A shortcut handler
 filters on **`BibUiEvent.IsKeyDown`**, true for all of them, and then reads
 `Key`; filtering on `Press` alone never sees ↑, ↓ or Enter.
@@ -552,10 +602,10 @@ bool focusedNow = false;
 foreach (var ev in runtime.UnconsumedEvents)
 {
     if (ev is { Kind: BibUiEventKind.Text, Char: '/' } && focusedNow) { ev.Eat(); continue; }
-    if (!ev.IsKeyDown || searchFocused) continue;
+    if (!ev.IsKeyDown || runtime.IsFocused("search")) continue;
     switch (ev.Key)
     {
-        case Key.Slash: searchFocused = focusedNow = true; ev.Eat(); break;
+        case Key.Slash: runtime.Focus("search"); focusedNow = true; ev.Eat(); break;
         case Key.Down:  MoveSelection(+1); ev.Eat(); break;
         case Key.Enter: Open(); ev.Eat(); break;
     }
@@ -602,7 +652,9 @@ Box sidebar = runtime.Box().Sized(Size.Px(48f + 192f * open), Size.Fill);
   `theme.Motion.Default`, and a theme with `Motion.Easing = MotionEasing.None`
   (reduced motion) makes every value arrive in one step.
 - While anything is still moving, the runtime keeps asking for frames, and
-  the window's `BeginFrame` keeps returning. When everything has arrived, the loop goes idle.
+  the loop keeps drawing them, one a refresh of the window's display: each
+  steps animations by `runtime.Dt`, one frame at that refresh rate. When
+  everything has arrived, the loop goes idle.
 - A value nobody asks for in a frame stops moving, and is forgotten soon after.
 
 ### Transitions, presence and transforms
@@ -660,7 +712,16 @@ and the renderer's own eased values included, arrive in one step.
 
 If your own state changes outside a build (a timer, a network reply), call
 `runtime.RequestFrame()`. It is safe from any thread, and it wakes a window
-that is waiting for input.
+that is waiting for input, through the `Wake` hook of the window's `OSWindow`.
+Call `RequestFrame`, never `Wake` itself: `Wake` is the one `OSWindow` hook
+that may be called from any thread, and only `RequestFrame` calls it.
+
+`runtime.OS` is that `OSWindow`: the window's OS layer, its clipboard, pointer
+shape and wake as hooks the platform filled in when it opened the window
+(`runtime.OS = window.OS`, which a `Bibui.App` package does for you). Your
+code may call it too, to copy text from a button
+(`runtime.OS.SetClipboardText?.Invoke(text)`). A hook a host cannot provide is
+null, and a runtime with no window has none.
 
 ## Components are functions
 
@@ -765,7 +826,7 @@ It resolves colour tokens against the current theme as it goes.
 
 The painter only reads nodes. It never sizes or moves one, and it writes
 nothing back for the next frame. So the picture is a pure function of the tree
-and the theme. Given the same tree, theme, surface size and scale factor, a
+and the theme. Given the same tree, theme, window size and scale, a
 frame is the same image, byte for byte, every time.
 
 ### Custom drawing
@@ -801,7 +862,7 @@ building. `ctx.Theme` is the theme the frame is painted in, the same one the
 painter resolves every built-in node against, so a callback follows a theme
 that changed between build and paint, and `WithAlpha` applies as it does to a
 `Style` colour. Everything a callback draws is recorded into the same
-`DrawList` as the built-in nodes, so damage tracking sees it like any other
+`DrawList` as the built-in nodes, so a renderer draws it like any other
 paint.
 
 The draw context knows textures, not renderers. A callback that draws an image
@@ -823,95 +884,86 @@ callback draws the handle with `ctx.DrawTexture`.
   `rowBytes`.
 - Textures are made, updated and released on the thread that draws.
 
+### Pictures
+
+A picture from a file or the clipboard becomes a texture in two steps: decode it
+to an `RgbaImage` (`Bibui.Core.Imaging`: straight 8-bit RGBA, rows `Stride`
+apart), then make an `RGBA8` texture of its pixels. PNG is in `Bibui.Core`;
+JPEG, WebP and `Images.Decode` are in the `Bibui.Imaging` package.
+
+```csharp
+using Bibui.Core.Imaging;   // RgbaImage, Png
+using Bibui.Imaging;        // Images, Jpeg, WebP
+
+RgbaImage? image = Images.Decode(bytes);          // PNG, JPEG or WebP; null if not
+if (image is not null)
+    picture = renderer.CreateTexture(TextureFormat.RGBA8, TextureKind.Static,
+        image.Width, image.Height, image.Pixels, image.Stride);
+// in a Draw callback: ctx.DrawTexture(picture, ctx.Logical);
+```
+
+`Images.Decode` reads the format from the first bytes and answers null for
+anything it cannot decode (an unknown format, a corrupt or truncated file, a
+missing library) rather than throwing, so bytes a person pasted or attached can
+go straight to it. `Images.FormatOf` says which format the bytes are, and each
+format's own class decodes it alone and throws to say why it could not:
+
+- **`Png`** decodes and encodes in managed code, every form PNG defines.
+- **`Jpeg`** decodes through the system's libjpeg-turbo (`libturbojpeg.so.0`):
+  baseline and progressive, grey and CMYK. It honours the EXIF orientation, so a
+  phone photo comes back upright, at its upright size.
+- **`WebP`** decodes through the system's libwebp (`libwebp.so.7`): lossy,
+  lossless, and either with alpha. An animated WebP is refused.
+
+The two libraries are on every desktop Linux, and are loaded the first time a
+picture of their kind is decoded, not at start-up: without one, an app runs, PNG
+still decodes, and `Jpeg.IsAvailable` or `WebP.IsAvailable` is false. None of
+the decoders applies colour management: an ICC profile or `gAMA` is ignored, as
+the Skia backend's decode ignores it, so a picture draws the same on either.
+
 ## Hosts and renderers
 
 The runtime is independent of the window and of the rasterizer. It holds no
 raster backend: each frame it records a `DrawList`, and a renderer that the
 owner of the loop chose draws that list. Two pieces connect it to the outside:
 
-- A **window** (`SilkWindow`, `WaylandWindow`, `BrowserWindow`) owns the native window, the
-  event pump, the framebuffer, presenting, the clipboard and the cursor. It
-  knows nothing of any renderer. The app owns the loop:
-  `while (SilkWindow.BeginFrame(window, runtime)) { runtime.BeginBuild(window.Events); build; runtime.EndBuild(); SilkWindow.BeginDraw(window); draw; SilkWindow.EndDraw(window); SilkWindow.EndFrame(window, runtime); }`.
-  `BeginFrame` sleeps while nothing is happening and returns when there is a
-  frame to draw, with what the keyboard and mouse did in `window.Events`;
-  `BeginBuild` turns that into the frame's events. `BeginDraw` readies the
-  window to be drawn into (its GL context current; on Wayland, a free buffer
-  in `window.Cpu`), `EndDraw` puts what was drawn on screen (a swap; a
-  commit), and `EndFrame` paces the loop. A window offers two targets:
-  `window.Gl`, a `GlTarget` (the GL framebuffer, Silk only; `Bibui.Gl`), and `window.Cpu`,
-  a `CpuTarget` (memory the window presents: a `wl_shm` buffer on Wayland,
-  the canvas's frame in the browser).
-  CPU memory on a Silk window is `GlCpuFramebuffer`'s, below. bibui does no discovery and no
-  reflection. The browser is the one host whose loop the app does not own,
-  below.
+- A **window** (`SilkWindow`, `WaylandWindow`, `BrowserWindow`) owns the native
+  window, the event pump, the framebuffer, presenting, the clipboard and the
+  cursor. It knows nothing of any renderer, and nothing of the runtime: each
+  frame it hands the runtime data, `window.Frame` (a `WindowFrame`: size,
+  scale, refresh rate) and its events, and waits for input when there is
+  nothing to draw. The runtime paces the loop to the window's refresh rate (on
+  Wayland the compositor's frame callback does). A window offers a target to
+  draw into: on Silk, `SilkGl.Target(window)`, the GL framebuffer of a window
+  opened with `SilkGl.Options`; on Wayland, `window.Gl`, the window's GL
+  framebuffer on its EGL context; in the browser, `window.Cpu`, memory the
+  window presents. On a GL target, a renderer that draws on the CPU draws
+  into a `GlCpuFramebuffer`'s memory, shown on the framebuffer as one texture.
 - A **renderer** draws a `DrawList`: clipping, transforms, shapes, paths,
   textures and glyphs. Bound to a window's target, `renderer.Draw(runtime.DrawList)`
-  draws there: `new SkiaGlRenderer(window.Gl)`, `new SkiaCpuRenderer(window.Cpu)`
-  or `new ManagedRenderer(window.Cpu)`. Unbound, `SkiaCpuRenderer` draws into an
+  draws there: `new SkiaGlRenderer(gl)`, `new SkiaCpuRenderer(shown.Cpu)`
+  or `new ManagedRenderer(shown.Cpu)`. Unbound, `SkiaCpuRenderer` draws into an
   `SKSurface` or into `RasterPixels` (BGRA8888 premultiplied memory the caller
   owns), and `ManagedRenderer` into `RasterPixels`. Each also makes the
   textures its lists draw. There is no default: you construct the one you
-  want. Code that draws into memory it owns (`FramePixels`, `BibuiPage`, the
-  test server) takes a `DrawToPixels`, a
-  `void (DrawList list, RasterPixels target)` delegate, and a renderer's `Draw`
-  method group converts to it.
+  want, and bibui does no discovery and no reflection. Code that draws into
+  memory it owns (`FramePixels`, `BibuiPage`, the test server) takes a
+  `DrawToPixels`, a `void (DrawList list, RasterPixels target)` delegate, and
+  a renderer's `Draw` method group converts to it.
 
-There are three complete combinations.
-
-[`samples/counter`](../samples/counter/Program.cs) is the first, in full.
-
-**Cross-platform: Silk window and Skia raster.** `SilkWindow` (package
-`Bibui.Platform.Silk`) opens a window through GLFW and presents with OpenGL. It
-references no renderer; the app adds `Bibui.Raster.Skia` and binds a
-`SkiaGlRenderer` to the window's GL framebuffer:
-
-```csharp
-using Bibui.Raster.Skia;
-using Bibui.Core.Runtime.Platform;
-
-var runtime = BibuiRuntime.Create();
-using var window = SilkWindow.Open(runtime, new PlatformWindowOptions("My app", 960, 640));
-using var skia = new SkiaGlRenderer(window.Gl);
-while (SilkWindow.BeginFrame(window, runtime))
-{
-    runtime.BeginBuild(window.Events);
-    BuildUi(runtime);
-    runtime.EndBuild();
-    SilkWindow.BeginDraw(window);
-    skia.Draw(runtime.DrawList);
-    SilkWindow.EndDraw(window);
-    SilkWindow.EndFrame(window, runtime);
-}
-```
+A `Bibui.App` package is one window and one renderer put together, with the
+loop's calls (`app.WaitForFrame()`, `app.Present()`): what an app normally
+runs on. [Bibui.App packages](app-packages.md) lists them, and shows the loop
+written out by hand for an app that combines the pieces itself. The browser is
+the one host whose loop the app does not own: see [bibui in the
+browser](browser.md).
 
 A Silk window only ever shows what is drawn into its GL framebuffer. A renderer
 that draws on the CPU draws into memory that `GlCpuFramebuffer` (package
 `Bibui.Gl`) shows there: each frame it uploads the memory into a texture and
-blits it onto the framebuffer. It takes a GPU renderer's place in the loop: a
-frame is drawn into the framebuffer by one or the other, never both.
-[`samples/counter-cpu`](../samples/counter-cpu/counter-cpu.csproj) is the counter drawn
-this way, with `SkiaCpuRenderer`.
-
-```csharp
-using var shown = new GlCpuFramebuffer(window.Gl);       // Bibui.Gl: memory shown on the GL framebuffer
-using var managed = new ManagedRenderer(shown.Cpu);       // or new SkiaCpuRenderer(shown.Cpu)
-while (SilkWindow.BeginFrame(window, runtime))
-{
-    runtime.BeginBuild(window.Events);
-    BuildUi(runtime);
-    runtime.EndBuild();
-    SilkWindow.BeginDraw(window);                         // the window's GL context current
-    shown.BeginDraw();                                    // the memory at the framebuffer's size now
-    managed.Draw(runtime.DrawList);
-    shown.EndDraw();                                      // upload, blit onto the framebuffer
-    SilkWindow.EndDraw(window);                           // swap
-    SilkWindow.EndFrame(window, runtime);                 // pace
-}
-```
-
-`SkiaGlRenderer.ForGl` answers null where Skia cannot drive the GL context;
-falling back to the CPU, as above, is the app's choice.
+blits it onto the framebuffer, in a GPU renderer's place. `Bibui.App.SilkSkiaCpu`
+and `SilkManaged` draw this way. `SkiaGlRenderer.ForGl` answers null where
+Skia cannot drive the GL context; falling back to the CPU is the app's choice.
 
 Every renderer has the same texture and draw calls (`CreateTexture`,
 `UpdateTexture`, `ReleaseTexture`, `Draw`), and build code never sees the
@@ -925,90 +977,16 @@ global using Renderer = Bibui.Raster.Skia.SkiaGlRenderer;   // or Bibui.Raster.M
 Textures belong to the renderer that made them: a renderer swapped while the
 app runs makes its textures again.
 
-**Linux, pure managed: Wayland window and managed raster.** `WaylandWindow`
-(package `Bibui.Platform.Wayland`) talks to the compositor directly through
-libwayland-client. It uses no GLFW and no GL, and presents shared-memory
-buffers. `ManagedRenderer` (package `Bibui.Raster.Managed.Backend`) is a
-rasterizer written in C#, with FreeType and HarfBuzz for text, so this
-combination ships no Skia. Bind it to the window's `Cpu`:
+**Whole frames.** Every renderer draws each frame whole. The managed
+rasterizer's damage tracking, which rasterised only what changed, was removed
+with the managed renderer marked obsolete (#164); damage tracking is to be
+redone for the GL renderer.
 
-```csharp
-using Bibui.Platform.Wayland;
-using Bibui.Raster.Managed.Backend;
-using Bibui.Core.Runtime.Platform;
+A headless program (tests, a command-line tool that writes PNGs) needs no window
+at all. It builds between `runtime.BeginBuild(window)`, on a `WindowFrame` of its
+own, and `runtime.EndBuild()`, and draws `runtime.DrawList` into its own buffer,
+as in [The frame](#the-frame-build-layout-paint).
 
-var runtime = BibuiRuntime.Create();
-if (!WaylandWindow.IsSupported) return;
-using var window = WaylandWindow.Open(runtime, new PlatformWindowOptions("My app", 960, 640),
-    new WaylandHostOptions { AppId = "my-app" });
-using var managed = new ManagedRenderer(window.Cpu);
-while (WaylandWindow.BeginFrame(window, runtime))
-{
-    runtime.BeginBuild(window.Events);
-    BuildUi(runtime);
-    runtime.EndBuild();
-    WaylandWindow.BeginDraw(window);
-    managed.Draw(runtime.DrawList);
-    WaylandWindow.EndDraw(window);
-    WaylandWindow.EndFrame(window, runtime);
-}
-```
-
-**In the browser: a canvas and managed raster.** `BrowserWindow` (package
-`Bibui.Platform.Browser`) is a `<canvas>` in a .NET WebAssembly app, drawn on
-the CPU by `ManagedRenderer` and shown with `putImageData`. A page may not
-block, so the browser owns the loop: the app hands the frame's body to
-`BrowserWindow.Run`, which returns at once, and the browser calls it on
-`requestAnimationFrame` whenever the window has input, owes frames or was
-resized, and its canvas is in view. Several windows on one page share one
-loop. [bibui in the browser](browser.md) has the details.
-
-```csharp
-using Bibui.Platform.Browser;
-using Bibui.Raster.Managed.Backend;
-
-var runtime = BibuiRuntime.Create();
-var window = await BrowserWindow.OpenAsync(runtime, "app");   // <canvas id="app">
-var managed = new ManagedRenderer(window.Cpu);
-BrowserWindow.Run(window, runtime, () =>
-{
-    runtime.BeginBuild(window.Events);
-    BuildUi(runtime);
-    runtime.EndBuild();
-    BrowserWindow.BeginDraw(window);
-    managed.Draw(runtime.DrawList);
-    BrowserWindow.EndDraw(window);
-});
-```
-
-**Damage tracking.** The managed rasterizer can rasterise only what changed.
-With `new ManagedRenderer { DamageTracking = true }` (or `BIBUI_DAMAGE=1`),
-the renderer compares each `DrawList` draw by draw with the one before, and rasterises only the
-rectangles that differ onto a surface that still holds an earlier frame, such
-as the Wayland window's shared-memory buffers. Nothing above the rasterizer
-changes: every frame is still built, laid out and recorded whole, and the window
-still tells the compositor the whole surface changed. The result is
-byte-identical to a full repaint, and past half the surface the whole frame is
-drawn. Skia always draws whole frames. See [Performance](performance.md) for
-measurements.
-
-A Wayland window can also draw with Skia (`new SkiaCpuRenderer(window.Cpu)`), and
-a headless program (tests, a command-line tool that writes PNGs) needs no window
-at all. It builds between `runtime.BeginBuild()` and `runtime.EndBuild()` and
-draws `runtime.DrawList` into its own buffer, as in [The frame](#the-frame-build-layout-paint).
-
-**Native AOT.** Every bibui library is Native AOT compatible: there is no
-reflection-based serialization, no runtime code generation and no discovery.
-Theme files are read with `System.Text.Json`'s DOM, and renderers and windows are
-constructed by the app, not looked up. An app on the raw Wayland window and the managed
-rasterizer publishes as a single native executable:
-
-```bash
-dotnet publish -c Release -r linux-x64 -p:PublishAot=true
-```
-
-The Silk + Skia route is JIT-only for now: Silk.NET itself warns under AOT,
-so Native AOT is promised for the Wayland + managed route only.
-
-An AOT app chooses its renderer like any other, for example
-`new ManagedRenderer()`. Nothing is loaded by name.
+Every bibui library is Native AOT compatible: no reflection-based
+serialization, no runtime code generation, no discovery. Which windows and
+renderers publish with it is in [Publishing with Native AOT](aot.md).

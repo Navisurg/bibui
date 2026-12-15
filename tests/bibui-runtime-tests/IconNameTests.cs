@@ -13,13 +13,13 @@ static partial class IconNameTests
 {
     public static void Register(Action<string, Action> run)
     {
-        run("Icon.IsKnown: a registered name in any case; not an unknown one, an empty one or null", () =>
+        run("Icons.IsKnown: a registered name in any case; not an unknown one, an empty one or null", () =>
         {
-            Check(Icon.IsKnown("folder"), "folder is registered");
-            Check(Icon.IsKnown("Chevron-Down"), "case does not matter");
-            Check(!Icon.IsKnown("folder-open"), "folder-open is not");
-            Check(!Icon.IsKnown(""), "nor is an empty name");
-            Check(!Icon.IsKnown(null), "nor null");
+            Check(Icons.IsKnown("folder"), "folder is registered");
+            Check(Icons.IsKnown("Chevron-Down"), "case does not matter");
+            Check(!Icons.IsKnown("folder-open"), "folder-open is not");
+            Check(!Icons.IsKnown(""), "nor is an empty name");
+            Check(!Icons.IsKnown(null), "nor null");
         });
 
         run("runtime.Icon: an unknown name throws in a debug build and draws a letter in release", () =>
@@ -37,7 +37,7 @@ static partial class IconNameTests
                     }
                     return row;
                 },
-                new SurfaceOptions { Width = 100, Height = 40 });
+                TestBuild.Window(100, 40));
             runtime.Step();
 #if DEBUG
             Check(thrown is not null && thrown.Message.Contains("folder-open"), "a debug build names the icon it does not have");
@@ -100,7 +100,7 @@ static partial class IconNameTests
                 foreach (var (name, offset) in Scan(text))
                 {
                     found++;
-                    if (!Icon.IsKnown(name) && !registered.Contains(name))
+                    if (!Icons.IsKnown(name) && !registered.Contains(name))
                         unknown.Add($"{Path.GetRelativePath(root, file)}:{LineOf(text, offset)} \"{name}\"");
                 }
             }

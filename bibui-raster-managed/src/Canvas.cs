@@ -528,40 +528,129 @@ public sealed unsafe partial class Canvas // strokes and dashes in Stroke/Canvas
     /// <summary>
     /// Composites an 8-bit coverage mask whose top-left pixel is device
     /// (<paramref name="x"/>, <paramref name="y"/>) — a glyph — in a solid colour,
-    /// through the clip, into the current layer. The transform is not applied:
-    /// the caller places the mask. Each coverage is first mapped through
-    /// <paramref name="coverageMap"/> (256 entries, e.g. a text gamma table) if
-    /// given, then blended:
-    /// <c>l = pm·(k+1)/256</c>, <c>d = l + d·(256 − l.a)/256</c>.
+    /// through the clip, into the current layer, blending in linear light
+    /// (#144's text policy), as an sRGB framebuffer blends: over an opaque
+    /// pixel, each channel is decoded from sRGB, blended with the colour at
+    /// <c>a</c> = the colour's alpha times the coverage, and encoded again,
+    /// <c>c = srgb(lin(src)·a + lin(dst)·(1 − a))</c>. So text has the weight its
+    /// coverage says on a dark ground and a light one alike. Over a pixel that is
+    /// not opaque it blends in sRGB values, <c>l = pm·(k+1)/256</c>,
+    /// <c>d = l + d·(256 − l.a)/256</c>: that layer is composited again later in
+    /// sRGB values, where a linear blend's channels would come out too bright.
+    /// The transform is not applied: the caller places the mask.
     /// </summary>
-    public void DrawA8(ReadOnlySpan<byte> coverage, int width, int height, int x, int y, uint argb, ReadOnlySpan<byte> coverageMap = default)
+    public void DrawA8(ReadOnlySpan<byte> coverage, int width, int height, int x, int y, uint argb)
+        => DrawA8(coverage, width, height, width, x, y, argb);
+
+    /// <summary>
+    /// <see cref="DrawA8(ReadOnlySpan{byte}, int, int, int, int, uint)"/>
+    /// for a mask whose rows are <paramref name="stride"/> bytes apart: a cell
+    /// of an atlas page, its rows the page's.
+    /// </summary>
+    public void DrawA8(ReadOnlySpan<byte> coverage, int width, int height, int stride, int x, int y, uint argb)
     {
         if (width <= 0 || height <= 0) return;
-        if (coverage.Length < width * height) throw new ArgumentException("Too few coverage bytes.", nameof(coverage));
-        if (!coverageMap.IsEmpty && coverageMap.Length < 256) throw new ArgumentException("A coverage map has 256 entries.", nameof(coverageMap));
+        if (stride < width || coverage.Length < (long)(height - 1) * stride + width) throw new ArgumentException("Too few coverage bytes.", nameof(coverage));
         var b = new IRect(x, y, x + width, y + height).Intersect(_s.Clip);
         if (b.IsEmpty) return;
         _s.Layer?.Touch(b);
         uint pm = PmFor(argb);
         if (pm == 0) return;
+        var ink = LinearInk.For(ColorFor(argb));
         var t = Target();
         var mask = _s.Mask;
-        bool mapped = !coverageMap.IsEmpty;
         for (int yy = b.Top; yy < b.Bottom; yy++)
         {
-            var src = coverage.Slice((yy - y) * width, width);
+            var src = coverage.Slice((yy - y) * stride, width);
             uint* d = t.Origin + (long)yy * t.Stride;
             byte* m = mask is null ? null : mask.Origin + (long)yy * mask.Stride;
             for (int xx = b.Left; xx < b.Right; xx++)
             {
                 uint k = src[xx - x];
                 if (k == 0) continue;
-                if (mapped) k = coverageMap[(int)k];
                 if (m != null) k = PixelMath.MulDiv255Round(k, m[xx]);
                 if (k == 0) continue;
+                uint px = d[xx];
+                if (px >> 24 == 255)
+                {
+                    d[xx] = ink.Over(px, k);
+                    continue;
+                }
                 uint left = PixelMath.MulQ(pm, k + 1);
-                d[xx] = left + PixelMath.MulQ(d[xx], 256 - (left >> 24));
+                d[xx] = left + PixelMath.MulQ(px, 256 - (left >> 24));
             }
+        }
+    }
+
+    /// <summary>
+    /// A text colour made ready to blend in linear light over opaque pixels
+    /// (<see cref="Over"/>): its alpha, its channels' linear light in the
+    /// surface's byte order, the pixel it is when it covers one wholly, and the
+    /// last pixel it was blended over, decoded. Glyphs are drawn over grounds of
+    /// one colour, so most pixels decode nothing and blend with a multiply-add
+    /// a channel. Made per mask, on the stack: the drawing thread's.
+    /// </summary>
+    private struct LinearInk
+    {
+        private readonly uint _a, _hi, _g, _lo;   // alpha 0..255; the channels in bits 16..23, 8..15 and 0..7, linear (0..Srgb.LinearMax)
+        private readonly uint _opaque;            // the colour as an opaque pixel: what a full coverage of an opaque colour writes
+        private uint _ground;                     // the opaque pixel the terms below are of; 0, which no opaque pixel is, for none yet
+        private int _baseHi, _baseG, _baseLo;     // the ground's channels, linear, times 255
+        private int _stepHi, _stepG, _stepLo;     // the ink's channel less the ground's, linear: what a unit of coverage adds, times 255
+
+        private LinearInk(uint a, uint hi, uint g, uint lo, uint opaque)
+        {
+            (_a, _hi, _g, _lo, _opaque) = (a, hi, g, lo, opaque);
+            (_ground, _baseHi, _baseG, _baseLo, _stepHi, _stepG, _stepLo) = (0, 0, 0, 0, 0, 0, 0);
+        }
+
+        /// <summary>The ink of <paramref name="color"/>, straight alpha in the surface's byte order.</summary>
+        public static LinearInk For(uint color)
+        {
+            var lin = Srgb.ToLinear;
+            return new LinearInk(color >> 24, lin[color >> 16 & 0xFF], lin[color >> 8 & 0xFF], lin[color & 0xFF], color | 0xFF000000);
+        }
+
+        /// <summary>
+        /// The ink over the opaque pixel <paramref name="px"/> at coverage
+        /// <paramref name="k"/> (0..255): decoded, blended in linear light,
+        /// encoded. The result is opaque.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public uint Over(uint px, uint k)
+        {
+            if (_a != 255) return OverTranslucent(px, k);
+            if (k == 255) return _opaque;
+            if (px != _ground) Ground(px);
+            ref byte fromLinear = ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(Srgb.FromLinear);
+            // A channel blended is ground·(255 − k) + ink·k = base + step·k, in [0, 255 · LinearMax].
+            return 0xFF000000u
+                | (uint)Unsafe.Add(ref fromLinear, (_baseHi + _stepHi * (int)k + 128) >> 8) << 16
+                | (uint)Unsafe.Add(ref fromLinear, (_baseG + _stepG * (int)k + 128) >> 8) << 8
+                | Unsafe.Add(ref fromLinear, (_baseLo + _stepLo * (int)k + 128) >> 8);
+        }
+
+        private void Ground(uint px)
+        {
+            var lin = Srgb.ToLinear;
+            int hi = lin[px >> 16 & 0xFF], g = lin[px >> 8 & 0xFF], lo = lin[px & 0xFF];
+            (_ground, _baseHi, _baseG, _baseLo) = (px, hi * 255, g * 255, lo * 255);
+            (_stepHi, _stepG, _stepLo) = ((int)_hi - hi, (int)_g - g, (int)_lo - lo);
+        }
+
+        // A colour that is not opaque: its weight is alpha times coverage, out of
+        // 255², kept whole, so a faint colour at a low coverage keeps its weight.
+        private readonly uint OverTranslucent(uint px, uint k)
+        {
+            var lin = Srgb.ToLinear;
+            var from = Srgb.FromLinear;
+            return 0xFF000000u
+                | (uint)from[Mix(_hi, lin[px >> 16 & 0xFF], _a * k)] << 16
+                | (uint)from[Mix(_g, lin[px >> 8 & 0xFF], _a * k)] << 8
+                | from[Mix(_lo, lin[px & 0xFF], _a * k)];
+
+            // ink·w + ground·(1 − w), w out of 255², as Srgb.FromLinear is indexed.
+            static int Mix(uint ink, uint ground, uint w) => (int)(((ink * w + ground * (255 * 255 - w) + 127) / 255 + 128) >> 8);
         }
     }
 
@@ -1146,6 +1235,9 @@ public sealed unsafe partial class Canvas // strokes and dashes in Stroke/Canvas
         uint pm = PixelMath.Premul(argb);
         return _surface.Order == PixelOrder.Rgba8888 ? PixelMath.SwapRB(pm) : pm;
     }
+
+    // The colour, straight alpha, in the surface's byte order.
+    private uint ColorFor(uint argb) => _surface.Order == PixelOrder.Rgba8888 ? PixelMath.SwapRB(argb) : argb;
 
     private readonly struct DrawTarget(uint* origin, int stride)
     {

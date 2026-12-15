@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using Bibui.Core;
 using Bibui.Core.TextEdit;
@@ -23,6 +24,14 @@ public readonly record struct MarkdownWidget(Box Node, string? ClickedLink, int 
     /// <summary>So it goes straight into <c>Row(...)</c> or <c>Column(...)</c>.</summary>
 }
 
+// A document and the source it was parsed from: parsed again only when the text changed.
+internal sealed class MarkdownParse
+{
+    // Refilled in place when the source changes: allocates only when the source outgrows it.
+    internal readonly BibuiStr Source = new(0);
+    internal MarkdownDocument? Document;
+}
+
 /// <summary>
 /// A read-only Markdown viewer, described as boxes and texts: no renderer of its
 /// own, and nothing the painter does not already draw.
@@ -40,8 +49,8 @@ public readonly record struct MarkdownWidget(Box Node, string? ClickedLink, int 
 /// character between its brackets, for the caller to rewrite with
 /// <see cref="ToggleTask"/> if it wants to.</para>
 ///
-/// <para>Italics: the type system has no oblique face yet, so <c>*emphasis*</c>
-/// is set in the body face. Strong, code, strikethrough and links are shown.</para>
+/// <para>Emphasis is set in the italic, strong in the semibold, and the two
+/// together in the semibold italic. Code, strikethrough and links are shown.</para>
 /// </summary>
 public static class Markdown
 {
@@ -60,9 +69,6 @@ public static class Markdown
 
     internal static readonly ConditionalWeakTable<BibuiRuntime, Cache> Caches = new();
 
-    // Whether a run fits its room, with the hundredth of a pixel the layout's own fit test allows.
-    internal static bool Fits(float width, float room) => width <= room + 0.01f;
-
 
 
     /// <summary>
@@ -79,8 +85,78 @@ public static class Markdown
         source.ReplaceRange((offset, offset + 1), mark == ' ' ? "x" : " ");
     }
 
+    // The space the viewer leaves above top-level block `block` of `document`:
+    // 0 above the first. For an editor that draws its own content between two
+    // ranges, spaced as the block it stands for. Called while building: it reads
+    // the font in scope at the theme's sizes.
+    internal static float GapAbove(BibuiRuntime runtime, MarkdownDocument document, int block,
+        ComponentSize textSize = ComponentSize.Md)
+    {
+        ArgumentNullException.ThrowIfNull(runtime);
+        ArgumentNullException.ThrowIfNull(document);
+        var blocks = document.Root.Children;
+        ArgumentOutOfRangeException.ThrowIfNegative(block);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(block, Math.Max(1, blocks.Count));
+        if (block == 0) return 0f;
+        using (runtime.FontFace(FontSlot.Body, FontWeight.Regular))
+            return Gap(blocks, block, runtime.FontInScope(textSize).Size, tight: false);
+    }
+
+    // Part of a document: the top-level blocks in `blocks`, spaced as in the
+    // whole document, gap above the first included. Each block is a retained
+    // box, `{blockScope}/b{index}`, with the boxes inside it named after it, so
+    // an editor drawing the blocks before and after its own as two ranges of
+    // one scope keeps a block's boxes (a wide table its scroll) as it moves
+    // between them. Without a scope they are named under `id`. Two ranges of
+    // one scope holding the same block in a frame throw. The names follow the
+    // block's index, so a block inserted or removed before it hands its boxes
+    // to the block that has its index now. `pressedBlock` is the block pressed
+    // this frame, or -1: a press its links and task boxes leave, at
+    // `pressedAt` from the top-left corner of the block, `pressedSize` big as
+    // last laid out.
+    internal static MarkdownWidget DrawRange(BibuiRuntime runtime, string id, MarkdownDocument document, Range blocks,
+        float? width, ComponentSize textSize, string? blockScope, out int pressedBlock, out Vector2 pressedAt,
+        out Vector2 pressedSize)
+    {
+        ArgumentNullException.ThrowIfNull(runtime);
+        ArgumentNullException.ThrowIfNull(id);
+        ArgumentNullException.ThrowIfNull(document);
+        var (first, count) = blocks.GetOffsetAndLength(document.Root.Children.Count);
+        var cache = Caches.GetValue(runtime, static _ => new Cache());
+        var entry = cache.Entry(id);
+        entry.Document = document;
+        entry.BlockScope = blockScope ?? id;
+        cache.Claim(entry.BlockScope, runtime.FrameCount, first, count);
+        var result = Build(runtime, id, cache, entry, width, textSize, ranged: true, first, count);
+        pressedBlock = cache.Writer.PressedBlock;
+        pressedAt = cache.Writer.PressedAt;
+        pressedSize = cache.Writer.PressedSize;
+        return result;
+    }
+
+    // The document `source` parses to, kept in `parse`.
+    internal static MarkdownDocument DocumentFor(MarkdownParse parse, BibuiStr source)
+    {
+        if (parse.Document is null || !source.Str.SequenceEqual(parse.Source.Str))
+        {
+            parse.Source.ReplaceRange((0, (int)parse.Source.Length), source.Str);
+            parse.Document = MarkdownDocument.Parse(parse.Source.Str);
+        }
+        return parse.Document;
+    }
+
+    // The space above blocks[i], i > 0, in a container whose text is `px` high.
+    internal static float Gap(IReadOnlyList<MarkdownBlock> blocks, int i, float px, bool tight)
+    {
+        if (blocks[i].Kind == MarkdownBlockKind.Heading) return MathF.Round(px * 1.4f);
+        if (blocks[i - 1].Kind == MarkdownBlockKind.Heading) return MathF.Round(px * 0.6f);
+        return tight ? TightGap : MathF.Round(px * 0.85f);
+    }
+
+    // `count` top-level blocks from `first`, or with `ranged` false all of them,
+    // drawn as they are and not each in a box of its own.
     internal static MarkdownWidget Build(BibuiRuntime runtime, string id, Cache cache, Entry entry, float? width,
-        ComponentSize textSize)
+        ComponentSize textSize, bool ranged = false, int first = 0, int count = 0)
     {
         Box root = runtime.BoxFromId(id);
         root.ChildLayoutAxis = LayoutAxis.Y;
@@ -96,7 +172,10 @@ public static class Markdown
         using (runtime.FontFace(FontSlot.Body, FontWeight.Regular))
         using (runtime.SizeX(SemanticSize.Text()))
         using (runtime.SizeY(SemanticSize.Text()))
-            writer.Blocks(entry.Document!.Root.Children, room, writer.Body, tight: false);
+        {
+            if (ranged) writer.Range(entry.Document!.Root.Children, first, count, room, writer.Body);
+            else writer.Blocks(entry.Document!.Root.Children, room, writer.Body, tight: false);
+        }
         var result = new MarkdownWidget(root, writer.ClickedLink, writer.ToggledTask);
         writer.End();
         return result;
@@ -111,6 +190,33 @@ public static class Markdown
         private long _clock;
 
         public readonly Writer Writer = new();
+
+        // The blocks each block scope has drawn this frame, so two ranges that
+        // would name one block's boxes alike are refused rather than one losing
+        // them to the other.
+        private readonly Dictionary<string, ScopeDraws> _scopes = new(StringComparer.Ordinal);
+
+        private sealed class ScopeDraws
+        {
+            public long Frame = -1;
+            public readonly List<(int First, int End)> Ranges = [];
+        }
+
+        public void Claim(string scope, long frame, int first, int count)
+        {
+            if (count == 0) return;
+            if (!_scopes.TryGetValue(scope, out var drawn)) _scopes[scope] = drawn = new ScopeDraws();
+            if (drawn.Frame != frame)
+            {
+                drawn.Frame = frame;
+                drawn.Ranges.Clear();
+            }
+            foreach (var (start, end) in drawn.Ranges)
+                if (first < end && start < first + count)
+                    throw new InvalidOperationException(
+                        $"Blocks {first}..{first + count} under block scope '{scope}' overlap blocks {start}..{end} drawn under it this frame: two ranges of one scope must not hold the same block.");
+            drawn.Ranges.Add((first, first + count));
+        }
 
         public Entry Entry(string id)
         {
@@ -137,12 +243,12 @@ public static class Markdown
     internal sealed class Entry(string id)
     {
         private readonly List<string> _ids = [];
+        private readonly List<string> _blockIds = [];
+        private readonly List<List<string>?> _idsInBlock = [];
 
-        // The source last parsed, refilled in place when it changes: an edit
-        // copies into it, and allocates only when the source outgrows it.
-        public readonly BibuiStr Source = new(0);
-        // Whether Document was parsed from Source, not handed in by the caller.
-        public bool Parsed;
+        // The source last parsed and its document; Document is what is drawn,
+        // that one or the caller's.
+        public readonly MarkdownParse Parse = new();
         public MarkdownDocument? Document;
         public long Used;
 
@@ -152,6 +258,40 @@ public static class Markdown
         {
             while (_ids.Count <= n) _ids.Add($"{id}/{_ids.Count}");
             return _ids[n];
+        }
+
+        // What a range's block boxes are named under: the viewer's id, or the
+        // name the ranges of one document share. Set before a range is drawn;
+        // a new one names them afresh.
+        public string BlockScope
+        {
+            get => _blockScope ?? id;
+            set
+            {
+                if (value == BlockScope) return;
+                _blockScope = value;
+                _blockIds.Clear();
+                _idsInBlock.Clear();
+            }
+        }
+
+        private string? _blockScope;
+
+        // A top-level block's own box when a range is drawn, and the n-th
+        // retained box inside it: numbered per block, so a block keeps its
+        // names wherever the range around it starts.
+        public string BlockId(int block)
+        {
+            while (_blockIds.Count <= block) _blockIds.Add($"{BlockScope}/b{_blockIds.Count}");
+            return _blockIds[block];
+        }
+
+        public string IdAt(int block, int n)
+        {
+            while (_idsInBlock.Count <= block) _idsInBlock.Add(null);
+            var ids = _idsInBlock[block] ??= [];
+            while (ids.Count <= n) ids.Add($"{BlockId(block)}/{ids.Count}");
+            return ids[n];
         }
     }
 
@@ -179,12 +319,14 @@ public static class Markdown
         private readonly List<Frag> _frags = [];
         private readonly List<Frag> _placed = [];
         private readonly List<Line> _lines = [];
-        private readonly Font[] _fonts = new Font[4];   // body, body bold, mono, mono bold
+        // One block of weights for the body or heading family, one for mono (FontAt).
+        private readonly Font?[] _fonts = new Font?[2 * (int)FontWeight.Count];
         private BibuiRuntime _runtime = null!;
         private Entry _entry = null!;
         private MarkdownDocument _doc = null!;
         private ComponentSize _textSize;
         private int _nextId, _listDepth;
+        private int _block = -1;     // the top-level block being drawn in a range, or -1
         private float _breakSlack;   // how far a word may run into a cell's padding before it is broken
 
         // Line widths and vertical padding are the theme's (Borders, Density), never literals:
@@ -196,6 +338,8 @@ public static class Markdown
 
         public string? ClickedLink;
         public int ToggledTask = -1;
+        public int PressedBlock = -1;
+        public Vector2 PressedAt, PressedSize;
 
         public Look Body => new(_textSize, FontSlot.Body, false, UiColor.TextPrimary);
 
@@ -210,6 +354,9 @@ public static class Markdown
             _breakSlack = 0f;
             ClickedLink = null;
             ToggledTask = -1;
+            PressedBlock = -1;
+            PressedAt = PressedSize = default;
+            _block = -1;
         }
 
         public void End()
@@ -219,7 +366,7 @@ public static class Markdown
             _doc = null!;
         }
 
-        private string NextId() => _entry.IdAt(_nextId++);
+        private string NextId() => _block < 0 ? _entry.IdAt(_nextId++) : _entry.IdAt(_block, _nextId++);
 
         private float Px(Look look) => _runtime.FontInScope(look.Size).Size;
 
@@ -230,15 +377,42 @@ public static class Markdown
             float px = Px(look);
             for (int i = 0; i < blocks.Count; i++)
             {
-                var block = blocks[i];
-                if (i > 0)
+                if (i > 0) _runtime.Gap(Gap(blocks, i, px, tight));
+                Block(blocks[i], room, look, tight);
+            }
+        }
+
+        // Top-level blocks first..first+count, each in a box of its own that
+        // takes a press after its links and task boxes have asked, so a press
+        // they leave reports which block it fell on. The range opens with the
+        // gap the whole document has above its first block, so ranges drawn
+        // one after another stand exactly where the whole document would.
+        public void Range(IReadOnlyList<MarkdownBlock> blocks, int first, int count, float room, Look look)
+        {
+            float px = Px(look);
+            for (int i = first; i < first + count; i++)
+            {
+                if (i > 0) _runtime.Gap(Gap(blocks, i, px, tight: false));
+                Box box = _runtime.BoxFromId(_entry.BlockId(i), InteractionKinds.LeftPress);
+                box.ChildLayoutAxis = LayoutAxis.Y;
+                box.SizeX = SemanticSize.ParentPct(1f);
+                box.SizeY = SemanticSize.ChildrenSum();
+
+                _block = i;
+                _nextId = 0;
+                using (_runtime.Parent(box))
+                    Block(blocks[i], room, look, tight: false);
+                _block = -1;
+
+                // On the press, not the click, as a text field puts its caret: an
+                // editor swaps the block for its own as the button goes down.
+                var press = _runtime.InteractionsFor(box);
+                if (press.Pressed)
                 {
-                    float gap = tight ? TightGap : MathF.Round(px * 0.85f);
-                    if (block.Kind == MarkdownBlockKind.Heading) gap = MathF.Round(px * 1.4f);
-                    else if (blocks[i - 1].Kind == MarkdownBlockKind.Heading) gap = MathF.Round(px * 0.6f);
-                    _runtime.Gap(gap);
+                    PressedBlock = i;
+                    PressedAt = new Vector2(press.X - box.Rect.X, press.Y - box.Rect.Y);
+                    PressedSize = box.Extent;
                 }
-                Block(block, room, look, tight);
             }
         }
 
@@ -361,7 +535,7 @@ public static class Markdown
             float numberWidth = 0f;
             Span<char> number = stackalloc char[12];
             if (list.Ordered)
-                numberWidth = _runtime.Fonts.Measure(Number(list.Level + count - 1, number), font);
+                numberWidth = TextLayer.WidthFromChars(_runtime.Fonts, Number(list.Level + count - 1, number), TextLayer.StyleFromFont(_runtime.Fonts, font, font.Scale), font.Scale);
             bool tasks = false;
             for (int k = 0; k < count; k++) tasks |= list.Children[k].Task != MarkdownTask.None;
             float markerWidth = MathF.Ceiling(MathF.Max(px * 1.5f,
@@ -393,7 +567,7 @@ public static class Markdown
                     else if (list.Ordered)
                     {
                         var text = Number(list.Level + k, number);
-                        _runtime.Gap(markerWidth - px * 0.5f - _runtime.Fonts.Measure(text, font));
+                        _runtime.Gap(markerWidth - px * 0.5f - TextLayer.WidthFromChars(_runtime.Fonts, text, TextLayer.StyleFromFont(_runtime.Fonts, font, font.Scale), font.Scale));
                         _runtime.Text(text, look.Size, look.Color, look.Family);
                     }
                     else Bullet(lineHeight, look.Color);
@@ -451,7 +625,7 @@ public static class Markdown
             box.Style.Padding = EdgeInsets.All(LineWidth);
             if (!ticked) return;
             using (_runtime.Parent(box))
-                _runtime.Icon("check", size: TaskBox - 2f).Color = UiColor.AccentForeground;
+                _runtime.Icon("check", TaskBox - 2f, UiColor.AccentForeground);
         }
 
         // Columns sized from their content: each at its widest line when they
@@ -593,26 +767,40 @@ public static class Markdown
 
         // ── Inline text ─────────────────────────────────────────────────────
 
-        private Font FontOf(Look look) => FontOf(look.Size, look.Family, look.Bold);
+        private Font FontOf(Look look) => FontOf(look.Size, look.Family, look.Bold ? FontWeight.Bold : FontWeight.Regular);
 
-        private Font FontOf(FontSize size, FontSlot family, bool bold)
+        private Font FontOf(FontSize size, FontSlot family, FontWeight weight)
         {
-            using (_runtime.FontFace(family, bold ? FontWeight.Bold : FontWeight.Regular))
+            using (_runtime.FontFace(family, weight))
                 return _runtime.FontInScope(size, family);
         }
 
+        // The italics are resolved the first time a run asks (RunFont), so a block
+        // with no emphasis opens no italic face.
         private void PrepareFonts(Look look)
         {
-            _fonts[0] = FontOf(look.Size, look.Family, look.Bold);
-            _fonts[1] = FontOf(look.Size, look.Family, true);
-            _fonts[2] = FontOf(look.Size, FontSlot.Mono, look.Bold);
-            _fonts[3] = FontOf(look.Size, FontSlot.Mono, true);
+            var bold = look.Bold ? FontWeight.Bold : FontWeight.Regular;
+            _fonts[FontAt(false, FontWeight.Regular)] = FontOf(look.Size, look.Family, bold);
+            _fonts[FontAt(false, FontWeight.Bold)] = FontOf(look.Size, look.Family, FontWeight.Bold);
+            _fonts[FontAt(true, FontWeight.Regular)] = FontOf(look.Size, FontSlot.Mono, bold);
+            _fonts[FontAt(true, FontWeight.Bold)] = FontOf(look.Size, FontSlot.Mono, FontWeight.Bold);
+            _fonts[FontAt(false, FontWeight.Italic)] = _fonts[FontAt(false, FontWeight.BoldItalic)] = null;
+            _fonts[FontAt(true, FontWeight.Italic)] = _fonts[FontAt(true, FontWeight.BoldItalic)] = null;
         }
 
-        private static int FontIndex(MarkdownStyle style, Look look)
-            => ((style & MarkdownStyle.Code) != 0 ? 2 : 0) + (look.Bold || (style & MarkdownStyle.Strong) != 0 ? 1 : 0);
+        private static int FontAt(bool code, FontWeight weight) => (code ? (int)FontWeight.Count : 0) + (int)weight;
 
-        private Font RunFont(in MarkdownRun run, Look look) => _fonts[FontIndex(run.Style, look)];
+        // Italic for emphasis, bold for strong or a bold look (a heading's), BoldItalic for both.
+        private static FontWeight WeightOf(MarkdownStyle style, Look look)
+            => (look.Bold || (style & MarkdownStyle.Strong) != 0 ? FontWeight.Bold : FontWeight.Regular)
+             | ((style & MarkdownStyle.Emphasis) != 0 ? FontWeight.Italic : FontWeight.Regular);
+
+        private Font RunFont(in MarkdownRun run, Look look)
+        {
+            bool code = (run.Style & MarkdownStyle.Code) != 0;
+            var weight = WeightOf(run.Style, look);
+            return _fonts[FontAt(code, weight)] ??= FontOf(look.Size, code ? FontSlot.Mono : look.Family, weight);
+        }
 
         // The block's runs as words and spaces, each measured in its run's font.
         private void Fragments(ReadOnlySpan<MarkdownRun> runs, Look look)
@@ -628,16 +816,18 @@ public static class Markdown
                     continue;
                 }
                 Font font = RunFont(run, look);
+                var style = TextLayer.StyleFromFont(_runtime.Fonts, font, font.Scale);
                 int i = run.Start, end = run.Start + run.Length;
                 while (i < end)
                 {
                     bool space = text[i] == ' ';
                     int j = i;
                     while (j < end && (text[j] == ' ') == space) j++;
+                    // Measured as layout's walk sets the word.
                     _frags.Add(new Frag
                     {
                         Run = r, Start = i, Len = j - i, Space = space,
-                        Width = _runtime.Fonts.Measure(text[i..j], font),
+                        Width = TextLayer.WidthFromChars(_runtime.Fonts, text[i..j], style, font.Scale),
                     });
                     i = j;
                 }
@@ -687,8 +877,8 @@ public static class Markdown
 
         private (float LineHeight, float Advance) LineMetrics()
         {
-            float lineHeight = MathF.Max(_runtime.Fonts.LineHeight(_fonts[0]), _runtime.Fonts.LineHeight(_fonts[2]));
-            float advance = MathF.Max(lineHeight, _runtime.Fonts.LineAdvance(_fonts[0]));
+            float lineHeight = MathF.Max(_runtime.Fonts.LineHeight(_fonts[FontAt(false, FontWeight.Regular)]!.Value), _runtime.Fonts.LineHeight(_fonts[FontAt(true, FontWeight.Regular)]!.Value));
+            float advance = MathF.Max(lineHeight, _runtime.Fonts.LineAdvance(_fonts[FontAt(false, FontWeight.Regular)]!.Value));
             return (lineHeight, advance);
         }
 
@@ -726,7 +916,7 @@ public static class Markdown
                 }
                 if (group == i) continue;   // spaces before a break or the end
 
-                if (content && Fits(x + spaceWidth + groupWidth, room))
+                if (content && TextLayer.Fits(x + spaceWidth + groupWidth, room))
                 {
                     for (int k = spaces; k < group; k++) _placed.Add(_frags[k]);
                     for (int k = group; k < i; k++) _placed.Add(_frags[k]);
@@ -734,7 +924,7 @@ public static class Markdown
                     continue;
                 }
                 if (content) EndLine(ref lineStart, ref x, ref content);
-                if (Fits(groupWidth, room + _breakSlack))
+                if (TextLayer.Fits(groupWidth, room + _breakSlack))
                 {
                     for (int k = group; k < i; k++) _placed.Add(_frags[k]);
                     x = groupWidth;
@@ -767,7 +957,7 @@ public static class Markdown
                 while (true)
                 {
                     float pad = code && (x == 0f || k == from) ? 2f * CodePadX : 0f;
-                    if (Fits(x + pad + f.Width, room))
+                    if (TextLayer.Fits(x + pad + f.Width, room))
                     {
                         _placed.Add(f);
                         x += pad + f.Width;
@@ -776,22 +966,29 @@ public static class Markdown
                     }
                     var chars = text.Slice(f.Start, f.Len);
                     float avail = room - x - pad;
-                    // Cut between text elements, so a word too wide for the line never splits 👨‍👩‍👧.
-                    int cut = avail > 0f ? _runtime.Fonts.OffsetAt(chars, font, avail) : 0;
-                    while (cut > 0 && !Fits(_runtime.Fonts.Measure(chars[..cut], font), avail))
-                        cut += TextOp.ScanTextElement(chars, cut, -1);
+                    // Cut between clusters, so a word too wide for the line never splits 🧑‍🚀:
+                    // as many as fit in avail, measured as the walk sets them (physical px).
+                    var style = TextLayer.StyleFromFont(_runtime.Fonts, font, font.Scale);
+                    int cut = 0;
+                    float cutWidth = 0f;
+                    while (cut < chars.Length)
+                    {
+                        int end = TextLayer.ScanCluster(_runtime.Fonts, style, chars, cut, +1, out float width);
+                        if (!TextLayer.Fits((cutWidth + width) / font.Scale, avail)) break;
+                        (cut, cutWidth) = (end, cutWidth + width);
+                    }
                     if (cut == 0)
                     {
                         if (content) { EndLine(ref lineStart, ref x, ref content); continue; }
-                        cut = TextOp.ScanTextElement(chars, 0, +1);   // one character, whatever its width
+                        cut = TextLayer.ScanCluster(_runtime.Fonts, style, chars, 0, +1, out cutWidth);   // one cluster, whatever its width
                     }
                     if (cut >= f.Len) { _placed.Add(f); x += pad + f.Width; content = true; break; }
-                    float head = _runtime.Fonts.Measure(chars[..cut], font);
+                    float head = cutWidth / font.Scale;
                     _placed.Add(f with { Len = cut, Width = head });
                     x += pad + head;
                     content = true;
                     EndLine(ref lineStart, ref x, ref content);
-                    f = f with { Start = f.Start + cut, Len = f.Len - cut, Width = _runtime.Fonts.Measure(chars[cut..], font) };
+                    f = f with { Start = f.Start + cut, Len = f.Len - cut, Width = TextLayer.WidthFromChars(_runtime.Fonts, chars[cut..], style, font.Scale) };
                 }
             }
         }
@@ -820,27 +1017,30 @@ public static class Markdown
                 {
                     var first = _placed[p];
                     int q = p + 1, end = first.Start + first.Len;
+                    float width = first.Width;
                     while (q < line.End && _placed[q].Run == first.Run && _placed[q].Start == end)
                     {
                         end += _placed[q].Len;
+                        width += _placed[q].Width;
                         q++;
                     }
-                    Piece(runs[first.Run], first.Start, end - first.Start, look, lineHeight);
+                    Piece(runs[first.Run], first.Start, end - first.Start, width, look, lineHeight);
                     p = q;
                 }
             }
         }
 
         // One stretch of a run on a line: a text, in a box when it needs one —
-        // a code span's background, a link's press and underline, a strike.
-        private void Piece(in MarkdownRun run, int start, int length, Look look, float lineHeight)
+        // a code span's background, a link's press and underline, a strike. Its
+        // width is its words', as line breaking measured them: what a line through it spans.
+        private void Piece(in MarkdownRun run, int start, int length, float width, Look look, float lineHeight)
         {
             var style = run.Style;
             Font font = RunFont(run, look);
             bool code = (style & MarkdownStyle.Code) != 0;
             bool link = run.Link >= 0;
             bool strike = (style & MarkdownStyle.Strike) != 0;
-            bool bold = look.Bold || (style & MarkdownStyle.Strong) != 0;
+            var weight = WeightOf(style, look);
             FontSlot family = code ? FontSlot.Mono : look.Family;
             UiColor color = link ? UiColor.Accent : look.Color;
             var chars = _doc.Text.Span.Slice(start, length);
@@ -849,7 +1049,7 @@ public static class Markdown
 
             if (!code && !link && !strike && top <= 0f)
             {
-                using (_runtime.FontFace(family, bold ? FontWeight.Bold : FontWeight.Regular))
+                using (_runtime.FontFace(family, weight))
                     _runtime.Text(chars, look.Size, color, family);
                 return;
             }
@@ -877,9 +1077,8 @@ public static class Markdown
 
             using (_runtime.Parent(box))
             {
-                using (_runtime.FontFace(family, bold ? FontWeight.Bold : FontWeight.Regular))
+                using (_runtime.FontFace(family, weight))
                     _runtime.Text(chars, look.Size, color, family);
-                float width = _runtime.Fonts.Measure(chars, font);
                 if (link) Overlay(padX, top + MathF.Round(textHeight * UnderlineAt), width, hovering ? StrongLine : LineWidth, color);
                 if (strike) Overlay(padX, top + MathF.Round(textHeight * StrikeAt), width, LineWidth, color);
             }
@@ -925,12 +1124,7 @@ public static class MarkdownExtensions
         ArgumentNullException.ThrowIfNull(source);
         var cache = Caches.GetValue(runtime, static _ => new Cache());
         var entry = cache.Entry(id);
-        if (!entry.Parsed || !source.Str.SequenceEqual(entry.Source.Str))
-        {
-            entry.Source.ReplaceRange((0, (int)entry.Source.Length), source.Str);
-            entry.Document = MarkdownDocument.Parse(entry.Source.Str);
-            entry.Parsed = true;
-        }
+        entry.Document = DocumentFor(entry.Parse, source);
         return Build(runtime, id, cache, entry, width, textSize);
     }
 
@@ -946,7 +1140,6 @@ public static class MarkdownExtensions
         ArgumentNullException.ThrowIfNull(document);
         var cache = Caches.GetValue(runtime, static _ => new Cache());
         var entry = cache.Entry(id);
-        entry.Parsed = false;
         entry.Document = document;
         return Build(runtime, id, cache, entry, width, textSize);
     }

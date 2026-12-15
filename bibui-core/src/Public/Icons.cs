@@ -11,7 +11,7 @@ public static class Icons
 {
     /// <summary>
     /// Adds an icon of the app's own under <paramref name="name"/>, so that
-    /// <c>runtime.Icon(name)</c> draws it and <see cref="Icon.IsKnown"/> knows it.
+    /// <c>runtime.Icon(name)</c> draws it and <see cref="IsKnown"/> knows it.
     /// Call it at start-up, before the first frame: registration is not meant to
     /// race with drawing (reads stay safe while it happens, but a frame already
     /// built with an unknown name has already failed).
@@ -60,6 +60,14 @@ public static class Icons
 
         IconRegistry.Register(name, svgPathData);
     }
+
+    /// <summary>
+    /// True when bibui's icon set, or the app's registered icons, have an icon
+    /// called <paramref name="name"/> (ignoring case). Check a name that comes
+    /// from data before drawing it: <c>runtime.Icon</c> throws on an unknown
+    /// name in a debug build, and a release build draws its first letter.
+    /// </summary>
+    public static bool IsKnown(string? name) => IconRegistry.Has(name);
 
     /// <summary>True when <paramref name="name"/> is one of bibui's own icons (ignoring case).</summary>
     public static bool IsBuiltIn(string? name) => IconRegistry.IsBuiltIn(name);

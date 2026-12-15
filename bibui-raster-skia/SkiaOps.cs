@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
 using Bibui.Core;
+using Bibui.Text;
 using Bibui.Core.Draw;
 using SkiaSharp;
 
@@ -9,8 +10,9 @@ namespace Bibui.Raster.Skia;
 /// <summary>
 /// What both Skia renderers draw with: a <see cref="DrawList"/> onto an
 /// <see cref="SKSurface"/>, op by op, and what that keeps — paints by content,
-/// text paints and fonts per face and size, a typeface per bibui face, a native
-/// path per kept <see cref="VectorPath"/>, each touch-evicted when frames stop
+/// text paints and fonts per face and size, a text blob per run of glyphs, a typeface
+/// per bibui face, a native path per kept <see cref="VectorPath"/>, each
+/// touch-evicted when frames stop
 /// drawing it — and the renderer's textures by handle, which the renderer that
 /// owns this makes. Not thread-safe: one thread draws at a time.
 /// </summary>
@@ -22,9 +24,11 @@ internal sealed class SkiaOps : IDisposable
     // A paint owns the Skia children it was built with (shader, filters, dash),
     // so a child can never be evicted from under a live paint: they go together.
     private readonly ResourceCache<CacheKey, SkiaPaintEntry> _paints = new();
-    private readonly ResourceCache<TextPaintKey, SKPaint> _textPaints = new();
-    // The font each text paint draws a text blob with.
-    private readonly ResourceCache<TextPaintKey, SKFont> _textFonts = new();
+    // A run of glyphs' paint, by its colour alone: that is all a text paint holds.
+    private readonly ResourceCache<uint, SKPaint> _textPaints = new();
+    // A run of glyphs' font, by its face and size alone (FontKey), never its
+    // colour: one SKFont, and its typeface, for every colour a face is drawn in.
+    private readonly ResourceCache<ulong, SKFont> _textFonts = new();
     // The native path each kept VectorPath was built into, by its Id.
     private readonly ResourceCache<int, SKPath> _paths = new();
     // A path the list carries in its payload, by its content: a callback that
@@ -32,8 +36,32 @@ internal sealed class SkiaOps : IDisposable
     private readonly ResourceCache<UInt128, SKPath> _payloadPaths = new();
     // What every native path is built with; Skia's paths are made, not edited.
     private readonly SKPathBuilder _builder = new();
-    // What every glyph run's blob is built with: Build() leaves it empty again.
+    // What every run's blob is built with: Build() leaves it empty again.
     private readonly SKTextBlobBuilder _blobBuilder = new();
+    // A run's glyph ids and positions, gathered from its entries: grown, never shrunk.
+    private ushort[] _runGlyphs = new ushort[256];
+    private Vector2[] _runPoints = new Vector2[256];
+
+    // The fonts and paints a Glyphs op's runs were drawn with, by their strike
+    // and their colour, for the op's life: a page of text uses a few of each,
+    // and a run asks for its own only when it is not one of the last few. A
+    // strike index names one strike within a frame. Emptied as each op starts.
+    private const int RunMemo = 8;
+    private readonly int[] _memoStrikes = new int[RunMemo];
+    private readonly ulong[] _memoFontKeys = new ulong[RunMemo];
+    private readonly SKFont?[] _memoFonts = new SKFont?[RunMemo];
+    private readonly uint[] _memoColors = new uint[RunMemo];
+    private readonly SKPaint?[] _memoPaints = new SKPaint?[RunMemo];
+    private int _memoStrikeNext, _memoColorNext;
+
+    // Each run's blob, kept across frames under a 64-bit hash of what it holds
+    // (face, size, glyph count, glyphs, positions), so a run drawn again reuses
+    // the blob, and Skia its own work for it: Skia keeps a blob's glyph lookups
+    // and, on the GPU, its vertex data under the blob's identity, so a new blob
+    // per run per frame was work redone every frame. Positions are from the
+    // run's first glyph and colour is the paint's, so one blob draws anywhere
+    // in any colour. Touch-evicted.
+    private readonly ResourceCache<ulong, SKTextBlob> _blobs = new();
 
     // Skia's face for each of bibui's, made from its font file once: the glyph
     // ids FreeType resolves belong to that file, so Skia draws the same glyphs.
@@ -79,16 +107,14 @@ internal sealed class SkiaOps : IDisposable
                     if (Textures.Get(op.Texture) is { } texture) Texture(canvas, texture, op, list);
                     break;
                 case DrawOpKind.BackdropBlur: BackdropBlur(surface, op.Region, op.Rect, op.A); break;
-                case DrawOpKind.Glyphs:
-                    Glyphs(canvas, list.FaceAt(op.Resource), op.C, list.Glyphs.Slice(op.Start, op.Count),
-                        list.Points.Slice(op.Start2, op.Count), op.A, op.B, op.Color);
-                    break;
+                case DrawOpKind.Glyphs: Glyphs(canvas, in op, list); break;
             }
         }
 
         _paints.EndFrame();
         _textPaints.EndFrame();
         _textFonts.EndFrame();
+        _blobs.EndFrame();
         _paths.EndFrame();
         _payloadPaths.EndFrame();
         _lookupShaders.EndFrame();
@@ -269,27 +295,117 @@ internal sealed class SkiaOps : IDisposable
         canvas.Restore();
     }
 
-    // There is one rendering mode: glyphs at subpixel positions, outlines
-    // autohinted at full strength, grayscale antialiasing.
-    private void Glyphs(SKCanvas canvas, FontFace face, float sizePx, ReadOnlySpan<ushort> glyphs, ReadOnlySpan<Vector2> positions,
-        float x, float baselineY, Rgba color)
+    // Glyphs at subpixel positions, outlines autohinted at full strength,
+    // grayscale antialiasing. The entries' pens are device px, so they are drawn
+    // with no transform, through the clip in force. Skia renders its own
+    // glyphs: from each entry's node it takes the face, the size and the
+    // glyph id, and groups consecutive entries of one strike and one colour
+    // into a positioned run, a blob. An entry whose node has been freed since
+    // it was recorded names nothing, and is not drawn.
+    private void Glyphs(SKCanvas canvas, in DrawOp op, DrawList list)
     {
-        if (glyphs.IsEmpty) return;
-        var sk = color.ToSk();
-        var tf = Typeface(face);
-        var key = TextPaintKey.For(sizePx, sk, face.Id);
-        var paint = _textPaints.FromKey(key, sk, static c => new SKPaint { Color = c, IsAntialias = true });
-        var font = _textFonts.FromKey(key, (Size: sizePx, tf), static p => new SKFont(p.tf, p.Size)
+        var entries = list.GlyphEntries.Slice(op.Start, op.Count);
+        if (entries.IsEmpty || list.Fonts is not { } fonts) return;
+        if (_runGlyphs.Length < entries.Length)
         {
-            Subpixel = true,
-            Edging = SKFontEdging.Antialias,   // grayscale, never LCD
-            ForceAutoHinting = true,
-            Hinting = SKFontHinting.Full,
-        });
-        _blobBuilder.AddPositionedRun(glyphs, font, positions.AsSk());
-        using var blob = _blobBuilder.Build();
-        if (blob is not null) canvas.DrawText(blob, x, baselineY, paint);
+            _runGlyphs = new ushort[Math.Max(entries.Length, _runGlyphs.Length * 2)];
+            _runPoints = new Vector2[_runGlyphs.Length];
+        }
+        canvas.Save();
+        canvas.ResetMatrix();
+        Array.Clear(_memoStrikes);
+        Array.Clear(_memoPaints);
+        // One pass: each live entry's glyph id and pen gathered into the run
+        // being made, which is drawn when the strike or the colour changes.
+        int n = 0, strike = 0;
+        GlyphEntry first = default;
+        foreach (ref readonly var e in entries)
+        {
+            var node = TextLayer.GlyphNodeOf(fonts, e.Glyph);
+            if (node.Gen == 0) continue;
+            if (n > 0 && (node.Strike != strike || e.Color != first.Color))
+            {
+                GlyphRun(canvas, fonts, first, strike, n);
+                n = 0;
+            }
+            if (n == 0) (first, strike) = (e, node.Strike);
+            _runGlyphs[n] = node.Glyph;
+            _runPoints[n++] = e.Position;
+        }
+        if (n > 0) GlyphRun(canvas, fonts, first, strike, n);
+        canvas.Restore();
     }
+
+    // The run gathered (its first n glyphs and pens, all of strike's and of one
+    // colour, the first's entry first), as one blob drawn at the first's pen:
+    // per run, its font and paint (from the op's memo, or two lookups by
+    // integers) and one hash of its glyphs and positions. A text with emoji, or
+    // a colour per character, is several runs.
+    private void GlyphRun(SKCanvas canvas, Fonts fonts, in GlyphEntry first, int strike, int n)
+    {
+        int s = Array.IndexOf(_memoStrikes, strike);
+        if (s < 0)
+        {
+            var face = TextLayer.FaceOfGlyph(fonts, first.Glyph)!;
+            float sizePx = TextLayer.StrikeOfGlyph(fonts, first.Glyph).Size;
+            ulong faceKey = FontKey(face.Id, sizePx);
+            s = _memoStrikeNext;
+            _memoStrikeNext = (s + 1) % RunMemo;
+            (_memoStrikes[s], _memoFontKeys[s]) = (strike, faceKey);
+            _memoFonts[s] = _textFonts.FromKey(faceKey, (Ops: this, Face: face, Size: sizePx), static p => new SKFont(p.Ops.Typeface(p.Face), p.Size)
+            {
+                Subpixel = true,
+                Edging = SKFontEdging.Antialias,   // grayscale, never LCD
+                ForceAutoHinting = true,
+                Hinting = SKFontHinting.Full,
+            });
+        }
+        var font = _memoFonts[s]!;
+        ulong fontKey = _memoFontKeys[s];
+        uint argb = first.Color.Argb;
+        int c = Array.IndexOf(_memoColors, argb);
+        if (c < 0)
+        {
+            c = _memoColorNext;
+            _memoColorNext = (c + 1) % RunMemo;
+            (_memoColors[c], _memoPaints[c]) = (argb, null);
+        }
+        if (_memoPaints[c] is null)
+        {
+            var sk = first.Color.ToSk();
+            _memoPaints[c] = _textPaints.FromKey((uint)sk, sk, static color => new SKPaint { Color = color, IsAntialias = true });
+        }
+        var paint = _memoPaints[c]!;
+        var glyphs = _runGlyphs.AsSpan(0, n);
+        var points = _runPoints.AsSpan(0, n);
+        for (int k = 0; k < n; k++) points[k] -= first.Position;
+        ulong key = RunKey(fontKey, glyphs, points);
+        if (!_blobs.TryGet(key, out var blob))
+        {
+            _blobBuilder.AddPositionedRun(glyphs, font, ((ReadOnlySpan<Vector2>)points).AsSk());
+            blob = _blobBuilder.Build();
+            if (blob is null) return;
+            _blobs.Add(key, blob);
+        }
+        canvas.DrawText(blob, first.Position.X, first.Position.Y, paint);
+    }
+
+    // A run's glyphs and positions from its first, hashed in one call seeded
+    // with the face and size (FontKey) and the count. A collision would draw
+    // another run's glyphs until it is evicted: 64 bits put that around
+    // n / 2^64 per new run with n kept, and the glyph count in the seed rules
+    // out the likeliest.
+    private static ulong RunKey(ulong fontKey, ReadOnlySpan<ushort> glyphs, ReadOnlySpan<Vector2> points)
+    {
+        long seed = unchecked((long)(fontKey ^ (ulong)glyphs.Length * 0x9E3779B97F4A7C15UL));
+        ulong ids = System.IO.Hashing.XxHash3.HashToUInt64(MemoryMarshal.AsBytes(glyphs), seed);
+        return System.IO.Hashing.XxHash3.HashToUInt64(MemoryMarshal.AsBytes(points), unchecked((long)ids));
+    }
+
+    // A face at a size, as one integer: its id and the size's bits, the same
+    // key the core's styles use. What a font, and a run's blob, are kept under.
+    private static ulong FontKey(int faceId, float sizePx)
+        => (ulong)(uint)faceId << 32 | (uint)BitConverter.SingleToInt32Bits(sizePx);
 
     private SKTypeface Typeface(FontFace face)
     {
@@ -435,6 +551,7 @@ internal sealed class SkiaOps : IDisposable
         _payloadPaths.Dispose();
         _builder.Dispose();
         _blobBuilder.Dispose();
+        _blobs.Dispose();
         _lookupShaders.Dispose();
         _matrixPaints.Dispose();
         foreach (var paint in _blendPaints) paint?.Dispose();
@@ -508,24 +625,5 @@ internal sealed class SkiaPaintEntry : IDisposable
         _mask?.Dispose();
         _image?.Dispose();
         _dash?.Dispose();
-    }
-}
-
-/// <summary>
-/// Text paint key: size, colour and the face the run resolved to. Keyed by the
-/// face's id rather than the (family, weight) asked for, because a run is one
-/// face, whatever was asked for.
-/// </summary>
-internal readonly record struct TextPaintKey(UInt128 Hash)
-{
-    public static TextPaintKey For(float sizePhysical, SKColor color, int typefaceId)
-    {
-        Span<int> parts =
-        [
-            BitConverter.SingleToInt32Bits(sizePhysical),
-            (int)(uint)color,
-            typefaceId,
-        ];
-        return new(System.IO.Hashing.XxHash128.HashToUInt128(MemoryMarshal.AsBytes(parts)));
     }
 }

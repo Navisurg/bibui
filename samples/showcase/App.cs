@@ -32,7 +32,6 @@ internal sealed partial class App
     public bool SortDescending;
     public readonly BibuiStr Search = new(64);
     public readonly TextEditState SearchEdit = new();
-    public bool SearchFocused;
     public string? MenuFor;                         // the target the context menu, row-menu, was opened on
     public float MenuX, MenuY;
     public bool SettingsOpen;
@@ -127,19 +126,25 @@ internal sealed partial class App
         rt.EndParent(frame);
     }
 
-    /// <summary>One whole frame: BeginBuild with the frame's input (none, headless), the app, EndBuild.</summary>
-    public void Frame(BibuiRuntime rt, List<Bibui.Core.Runtime.Platform.WindowEvent>? events = null)
+    /// <summary>One whole frame on <paramref name="window"/>: BeginBuild with the frame's input, the app, EndBuild.</summary>
+    public void Frame(BibuiRuntime rt, Bibui.Core.Runtime.Platform.WindowFrame window, List<Bibui.Core.Runtime.Platform.WindowEvent>? events = null)
     {
-        rt.BeginBuild(events);
+        rt.BeginBuild(window, events);
         Build(rt);
         rt.EndBuild();
     }
 
-    /// <summary>A runtime for this app, headless, on a <paramref name="w"/> × <paramref name="h"/> surface in its theme.</summary>
+    /// <summary>One whole frame headless, on the window <see cref="Headless"/> gave the app, with no input.</summary>
+    public void Frame(BibuiRuntime rt) => Frame(rt, _headless);
+
+    // The window a headless runtime's frames are built on.
+    private Bibui.Core.Runtime.Platform.WindowFrame _headless = new(1440, 900, 1f, 60f);
+
+    /// <summary>A runtime for this app, headless, in its theme; its frames are <paramref name="w"/> × <paramref name="h"/> at 1×, 60 Hz.</summary>
     public BibuiRuntime Headless(int w, int h)
     {
         var rt = BibuiRuntime.Create();
-        rt.Surface = new SurfaceOptions { Width = w, Height = h, ScaleFactor = 1f };
+        _headless = new(w, h, 1f, 60f);
         rt.SetTheme(Theme());
         return rt;
     }
@@ -151,31 +156,25 @@ internal sealed partial class App
     private void Keyboard(BibuiRuntime rt)
     {
         bool focusedNow = false;
+        bool fieldHasKeys = rt.IsFocused("search") || rt.IsFocused("note");
         foreach (var ev in rt.UnconsumedEvents)
         {
             // The slash that gives the search field the keyboard is not typed into it.
-            if (ev is { Kind: BibUiEventKind.Text, Char: '/' } && (focusedNow || !SearchFocused && !NoteFocused))
+            if (ev is { Kind: BibUiEventKind.Text, Char: '/' } && (focusedNow || !fieldHasKeys))
             {
                 ev.Eat();
                 continue;
             }
-            if (SearchFocused || NoteFocused)
-            {
-                // A field has the keyboard: only Escape (and Enter, in the one-line search) takes it back.
-                if (ev is { IsKeyDown: true, Key: Key.Escape } || SearchFocused && ev.Kind == BibUiEventKind.Submit)
-                {
-                    SearchFocused = NoteFocused = false;
-                    ev.Eat();
-                }
-                continue;
-            }
+            // A field has the keyboard: its keys are its own, Escape (and Enter, in the one-line search) included.
+            if (fieldHasKeys) continue;
             // Any key that went down, arrows (Navigate) and Enter (Submit) included.
             if (!ev.IsKeyDown) continue;
             bool used = true;
             switch (ev.Key)
             {
                 case Key.Slash:
-                    SearchFocused = focusedNow = true;
+                    rt.Focus("search");
+                    focusedNow = true;
                     if (Page is Page.Telemetry or Page.Journal) Page = Page.Overview;
                     break;
                 case Key.Escape:

@@ -62,8 +62,7 @@ public static class Select
         {
             runtime.Text(text, textColor: disabled ? TextColor.Disabled : TextColor.Primary);
             runtime.Spacer(Size.Fill);
-            Icon chevron = runtime.Icon(open ? "chevron-up" : "chevron-down", size: 16f);
-            chevron.Color = UiColor.TextSecondary;
+            runtime.Icon(open ? "chevron-up" : "chevron-down", 16f, UiColor.TextSecondary);
         }
 
         if (runtime.BeginDropDown(listId) is not { } list) return new SelectScope(runtime, trigger, listId, list: null);

@@ -1,3 +1,4 @@
+using Bibui.Core.Runtime.Platform;
 
 namespace Bibui.Core.TextEdit;
 
@@ -10,7 +11,7 @@ public enum BibUiEventKind
     Null,       // unset / sentinel — also the default for events not yet tagged
     Press,      // any other key down. A shortcut filters on BibUiEvent.IsKeyDown, not on this
     Text,       // typed character (layout-resolved, IME-composed); CodePoint is set
-    Navigate,   // cursor movement intent (arrows / home / end); Delta is set
+    Navigate,   // cursor movement intent (arrows / home / end / page up and down); Delta or DeltaY is set
     Edit,       // mutating intent (delete / backspace / cut / paste); Flags carry the action
 
     // Mouse. These carry X/Y of their own rather than reading the pointer,
@@ -69,7 +70,8 @@ public sealed class BibUiEvent
     /// <summary>
     /// A key went down, whatever kind the text fields' translation gave it:
     /// <see cref="BibUiEventKind.Press"/>, <see cref="BibUiEventKind.Navigate"/>
-    /// (arrows, Home, End, Ctrl+A), <see cref="BibUiEventKind.Submit"/> (Enter),
+    /// (arrows, Home, End, Page Up and Page Down without Ctrl or Alt, Ctrl+A),
+    /// <see cref="BibUiEventKind.Submit"/> (Enter),
     /// <see cref="BibUiEventKind.Edit"/> (Backspace, Delete, Ctrl+X, Ctrl+V) or
     /// <see cref="BibUiEventKind.Copy"/> (Ctrl+C). What an app's shortcut handler
     /// filters on before it reads <see cref="Key"/>: filtering on Press alone never
@@ -154,7 +156,8 @@ public sealed class BibUiEvent
 
     /// <summary>
     /// For a <see cref="BibUiEventKind.Navigate"/>: how many lines to move, up
-    /// when negative. Only a text with lines can say what that means, so
+    /// when negative, or with <see cref="TextActionFlags.PageScan"/> how many
+    /// pages. Only a text with lines can say what that means, so
     /// <see cref="TextOp"/> leaves a vertical move alone.
     /// </summary>
     public int DeltaY { get; set; }
@@ -230,18 +233,19 @@ public sealed class BibUiEvent
     /// than read from a keyboard. Every caller has it to hand already — the window pump captures
     /// it with the event, and <see cref="BibuiTestServer"/> synthesises presses over a socket
     /// with no keyboard at all — so both produce identical events. Duplicating this switch is
-    /// how the two would drift. <paramref name="clipboard"/> is read on Ctrl+V; null means
-    /// there is no clipboard, and the paste is empty.
+    /// how the two would drift. Ctrl+V is only decided to be a paste, with nothing in it: the
+    /// caller that holds the clipboard reads it and fills the paste in (the runtime calls
+    /// <c>Paste(OS.GetClipboardText?.Invoke())</c>), so this reaches for no clipboard of its own.
     /// </summary>
-    public static BibUiEvent FromKey(Key key, bool ctrl, bool shift, Func<string?>? clipboard = null)
+    public static BibUiEvent FromKey(Key key, bool ctrl, bool shift)
     {
         var ev = new BibUiEvent();
-        FillFromKey(ev, key, ctrl, shift, clipboard);
+        FillFromKey(ev, key, ctrl, shift);
         return ev;
     }
 
     // FromKey into an event the caller has: the runtime's, from its pool.
-    internal static void FillFromKey(BibUiEvent ev, Key key, bool ctrl, bool shift, Func<string?>? clipboard)
+    internal static void FillFromKey(BibUiEvent ev, Key key, bool ctrl, bool shift)
     {
         ev.Key   = key;
         ev.Ctrl  = ctrl;
@@ -311,6 +315,19 @@ public sealed class BibUiEvent
                 ev.Kind   = BibUiEventKind.Navigate;
                 ev.DeltaY = 1;
                 break;
+            // With Ctrl they are the app's, as Ctrl+Page Up and Down commonly
+            // switch tabs, so they stay a Press; with Alt too, which the runtime
+            // knows only once it stamps the modifiers held (BeginBuild).
+            case Key.PageUp when !ev.Ctrl:
+                ev.Kind   = BibUiEventKind.Navigate;
+                ev.DeltaY = -1;
+                ev.Flags |= TextActionFlags.PageScan;
+                break;
+            case Key.PageDown when !ev.Ctrl:
+                ev.Kind   = BibUiEventKind.Navigate;
+                ev.DeltaY = 1;
+                ev.Flags |= TextActionFlags.PageScan;
+                break;
             case Key.X when ev.Ctrl:
                 // Cut = Copy + Delete; the Copy block fills CopyString first,
                 // then Delete clears the range and collapses the cursor. Said as
@@ -320,12 +337,11 @@ public sealed class BibUiEvent
                 ev.Kind = BibUiEventKind.Edit;   // it deletes, so it is an edit
                 break;
             case Key.V when ev.Ctrl:
-                // Read the clipboard at the WM boundary so the event stays
-                // I/O-free (and so the splice is testable without touching the
-                // system clipboard).
-                // No clipboard (null) pastes nothing: the host's clipboard
-                // arrives through the argument, as the runtime's ClipboardGet.
-                ev.Paste(clipboard?.Invoke());
+                // Decide, then fetch: this only says the key is a paste. The
+                // caller that holds the clipboard hook reads it and calls Paste
+                // with the text, so the translation stays I/O-free and a paste
+                // with no clipboard behind it pastes nothing.
+                ev.Paste(null);
                 break;
             default:
                 ev.Kind = BibUiEventKind.Press;

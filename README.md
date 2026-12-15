@@ -48,22 +48,35 @@ using Bibui.Core.Runtime;
 var runtime = BibuiRuntime.Create();
 using var app = BibuiApp.Open(runtime, new("Counter", 360, 160));
 int count = 0;
+app.Frame = Frame;   // the window draws it too, during a resize
 
-while (app.BeginFrame())
+while (app.WaitForFrame()) Frame();
+
+void Frame()
 {
-    runtime.BeginBuild(app.Events);
+    runtime.BeginBuild(app.Window.Frame, app.Events);
+
+    runtime.BeginCenterXY();
     var column = runtime.BeginParent(runtime.Column());
     {
         runtime.Text($"Clicked {count} times");
+        runtime.Gap(12);
         if (runtime.Button("add", "Add one").Clicked)
             count++;
     }
     runtime.EndParent(column);
+    runtime.EndCenterXY();
 
     runtime.EndBuild();
-    app.EndFrame();
+    app.Present();
 }
 ```
+
+The app owns the loop. `app.WaitForFrame()` waits until there is a frame to
+draw (input, or one the runtime owes) and returns false once the window
+closes; an app with nothing happening waits on the OS and uses no CPU.
+`Frame` builds the frame on the window as it is now (`app.Window.Frame`: its
+size, scale and refresh rate) and presents it.
 
 You can run the app using the Skia+OpenGL backend with
 
@@ -78,7 +91,7 @@ dotnet run --project samples/counter-gl
 
 bibui consists of a core part, [bibui-core](bibui-core), that defines
 how you build user interfaces with bibui through layout constraints
-and the builtin UI node typestypes.
+and the builtin UI node types.
 By itself it has no idea how to talk to the OS to get window and
 input events, or do any type of rendering of the UI.
 
@@ -92,11 +105,10 @@ but you may reference any of the below builtin app packages instead of
 | `Bibui.App.SilkSkiaGl` | Silk (GLFW) | Skia on the GPU (OpenGL) | No, JIT only for now |
 | `Bibui.App.SilkSkiaCpu` | Silk (GLFW) | Skia on the CPU | No, JIT only for now |
 | `Bibui.App.SilkManaged` | Silk (GLFW) | managed rasterizer, on the CPU | No, JIT only for now |
-| `Bibui.App.WaylandManaged` | Wayland | managed rasterizer, on the CPU | Yes |
-| `Bibui.App.WaylandSkiaCpu` | Wayland | Skia on the CPU | Yes, beside `libSkiaSharp.so` |
+| `Bibui.App.Wayland` | Wayland, EGL and OpenGL ES 3.0 | bibui's GL renderer, on the GPU | Yes |
 
 ```bash
-dotnet add package Bibui.App.WaylandManaged   # no third-party NuGet dependencies, and Native AOT
+dotnet add package Bibui.App.Wayland   # no third-party NuGet dependencies, and Native AOT
 ```
 
 An app that publishes with Native AOT references a Wayland app package this
@@ -135,40 +147,26 @@ with a `Text` inside. `button.Clicked` reports an [Interaction](bibui-core/src/P
 
 ## bibui app from scratch
 
-A `Bibui.App` package is a fast path for gluing together a window package and a renderer package.
+A `Bibui.App` package is a window package and a renderer package put together,
+with the loop's calls. You may instead reference `Bibui.Core`, a window
+(`Bibui.Platform.Silk`, `Bibui.Platform.Wayland`) and a renderer
+(`Bibui.Raster.Skia`, `Bibui.Raster.Managed.Backend`) directly, and write the
+loop yourself: [Writing the loop yourself](docs/app-packages.md#writing-the-loop-yourself)
+shows it.
 
-You may instead reference directly `Bibui.Core`, `Bibui.Platform.Silk`,
-`Bibui.Raster.Skia`, and then you will have to write the main app loop as:
-
-```csharp
-using var window = SilkWindow.Open(runtime, new("Counter", 360, 160));
-using var skia = new SkiaGlRenderer(window.Gl);
-
-while (SilkWindow.BeginFrame(window, runtime))  // window:   wait for a frame; Silk input → window.Events
-{
-    runtime.BeginBuild(window.Events);          // runtime:  WindowEvent → BibUiEvent; start a new tree
-    Build();                                    // your app: build boxes and text, read interactions
-    runtime.EndBuild();                         // runtime:  lay the tree out, record runtime.DrawList
-    SilkWindow.BeginDraw(window);               // renderer: draw the DrawList into the GL framebuffer
-    skia.Draw(runtime.DrawList);
-    SilkWindow.EndDraw(window);                 // window:   swap; the frame is on screen
-    SilkWindow.EndFrame(window, runtime);       // window:   sleep until the next frame is due
-}
-```
-
-Each layer sends data only to layers below it, and each layer is free to interpret that data however it likes.
-With this design, you may target a new platform, by writing a new platform layer that produces `WindowEvent`s.
-You may be able to reuse any of the renderers, or write a new one for the platform that renders using the draw operations issued to a `DrawList`.
-
-[Bibui.Platform.Wayland](bibui-platform-wayland/) and the managed rasterizer are both built this way.
-
-This design enables us to have different combinations of platform layers for handling input and renderers, for rendering the bibui `DrawList`.
+Each layer sends data only to the layer below it. The window knows no runtime:
+each frame it hands the runtime a `WindowFrame` (its size, scale and refresh
+rate) and its `WindowEvent`s. The runtime lays the frame out, paces the loop,
+and records a `DrawList`, which a renderer draws. A new platform is a new
+window that produces those; any renderer can draw for it, or a new one can be
+written against the `DrawList`. [Bibui.Platform.Wayland](bibui-platform-wayland/)
+and the managed rasterizer are both built this way.
 
 ## The test server
 
 The test server lets a test or an agent drive a running app: click, type,
 read the tree, take a screenshot. A `BibuiApp` starts it when asked,
-`BibuiApp.Open(runtime, window, new BibuiAppOptions { TestServer = true })`,
+`BibuiApp.Open(runtime, new("App", 800, 600), new BibuiAppOptions { TestServer = true })`,
 or when the environment variable `BIBUI_TEST_SERVER=1` is set. Otherwise it is
 off.
 
@@ -192,13 +190,16 @@ decides which other dependencies it needs. In every case the dependency tree is 
 |---|---|---|
 | `Bibui.Core` | `System.IO.Hashing` | `libfreetype6`, `libharfbuzz0b` (text) |
 | `Bibui.Raster.Skia` | `SkiaSharp` (with its Linux native assets), `Bibui.Gl` | `libfontconfig1` |
-| `Bibui.Gl` | `Silk.NET.OpenGL` (the GL binding only) | an OpenGL driver |
+| `Bibui.Gl` | none (`Bibui.Core`, `Bibui.Text`, `Bibui.Stdlib`): its GL bindings are its own, written from Khronos' `glcorearb.h`; the GL renderer is in it | an OpenGL driver |
 | `Bibui.Platform.Silk` | `Silk.NET` windowing, input and OpenGL (GLFW), `Bibui.Gl`, `TextCopy` | an OpenGL driver; GLFW itself ships with Silk.NET |
-| `Bibui.Platform.Wayland` | none | `libwayland-client`, `libwayland-cursor`, `libxkbcommon` |
+| `Bibui.Platform.Wayland` | none (`Bibui.Stdlib`, `Bibui.Gl`) | `libwayland-client`, `libwayland-egl`, `libEGL` (EGL 1.5 and OpenGL ES 3.0, as Mesa has), `libwayland-cursor`, `libxkbcommon` |
+| `Bibui.Platform.Portal` | none | none: it speaks D-Bus to the session bus itself; the file chooser needs `xdg-desktop-portal` and a backend |
+| `Bibui.Imaging` | none | `libturbojpeg`, `libwebp7`, loaded on the first JPEG or WebP decode; without them an app still starts and PNG still decodes |
 | `Bibui.Platform.Browser` | none | none: FreeType and HarfBuzz ship inside it, built for the browser; building an app needs the `wasm-tools` workload |
 | `Bibui.Raster.Managed.Backend` | none (`Bibui.Raster.Managed`) | none beyond `Bibui.Core`'s |
 
-The Wayland + managed route has no third-party NuGet dependencies at all, and
+The Wayland route (`Bibui.App.Wayland`: the Wayland window and the GL
+renderer) has no third-party NuGet dependencies at all, and
 it is the route that publishes with Native AOT; Silk.NET keeps the others on the
 JIT for now.
 
@@ -216,6 +217,8 @@ repository:
 - [Components](docs/components/index.md): every component, with pictures.
 - [Native AOT](docs/aot.md): publishing one native binary, and the trimming
   rules for app code.
+- [The file chooser](docs/file-chooser.md): the desktop's own dialogs for
+  opening files and folders and saving a file, through xdg-desktop-portal.
 - Samples: [`samples/showcase`](samples/showcase) is an observatory console
   that uses most of bibui, [`samples/bibui-app`](samples/bibui-app) is a short
   interactive app, and [`samples/component-gallery`](samples/component-gallery)
