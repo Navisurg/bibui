@@ -84,6 +84,18 @@ void Throws<T>(Action body, string? message = null) where T : Exception
     throw new Exception(message ?? $"Expected {typeof(T).Name} but nothing was thrown");
 }
 
+// An unbalanced scope (a Begin left open, or an End with nothing to end) throws
+// in a debug build and is let go in a release build, where the next frame
+// starts with empty stacks.
+void UnbalancedScope(Action body, string message)
+{
+#if DEBUG
+    Throws<InvalidOperationException>(body, message);
+#else
+    body();
+#endif
+}
+
 // A field's frame: a keyless box as wide as its parent and the given height. The field in it
 // takes its presses under its own id.
 static Box FieldFrame(BibuiRuntime runtime, SemanticSize height)
@@ -474,20 +486,20 @@ Run("runtime.Em: times the font size in scope", () =>
     IsTrue(md.Value > sm.Value && sm.Value > 0f, $"2 em at Md ({md.Value}) is more than at Sm ({sm.Value})");
 });
 
-Run("Begin / End: an End with no Begin, or the wrong one, says so", () =>
+Run("Begin / End: an End with no Begin is an error in a debug build only; the wrong one always says so", () =>
 {
     var runtime = BibuiRuntime.Create();
     var other = new Box();
     runtime.BeginBuild(TestBuild.DefaultWindow, []);
-    Throws<InvalidOperationException>(() => runtime.EndAxis(), "EndAxis without a BeginAxis");
-    Throws<InvalidOperationException>(() => runtime.EndCenter(), "EndCenter without a BeginCenter");
+    UnbalancedScope(() => runtime.EndAxis(), "EndAxis without a BeginAxis");
+    UnbalancedScope(() => runtime.EndCenter(), "EndCenter without a BeginCenter");
     var row = runtime.BeginParent(runtime.Row());
     Throws<InvalidOperationException>(() => runtime.EndParent(other), "EndParent of a box that is not the innermost");
     runtime.BeginCenter();
     Throws<InvalidOperationException>(() => runtime.EndCenterAcross(), "EndCenterAcross of a BeginCenter");
 });
 
-Run("Begin without End: the build that returns with one open is an error", () =>
+Run("Begin without End: the build that returns with one open is an error in a debug build; a release build goes on", () =>
 {
     var runtime = BibuiRuntime.Create();
     runtime.SetBuild(() =>
@@ -497,7 +509,10 @@ Run("Begin without End: the build that returns with one open is an error", () =>
         runtime.EndParent(page);
         return page;
     }, TestBuild.Window(100, 100));
-    Throws<InvalidOperationException>(() => runtime.Step(), "a BeginCenter with no End");
+    UnbalancedScope(() => runtime.Step(), "a BeginCenter with no End");
+#if !DEBUG
+    runtime.Step();   // a release build goes on: the next frame starts with empty stacks
+#endif
 });
 
 static int CountChildren(UiNode node)
@@ -2598,7 +2613,7 @@ Run("FontSize: what is built in scope takes the innermost size begun, unless it 
     Eq(Wide("atMd"), Wide("after"), "and past the scope the default is back");
 });
 
-Run("BeginFontSize: a scope left open is an error at the end of the build", () =>
+Run("BeginFontSize: a scope left open is an error at the end of the build in a debug build", () =>
 {
     var runtime = BibuiRuntime.Create();
     runtime.SetBuild(() =>
@@ -2606,7 +2621,7 @@ Run("BeginFontSize: a scope left open is an error at the end of the build", () =
         runtime.FontSize(FontSize.Px(20f));   // never disposed
         return runtime.Box().Sized(Size.Px(10f), Size.Px(10f));
     }, TestBuild.Window(100, 100));
-    Throws<InvalidOperationException>(() => runtime.Step());
+    UnbalancedScope(() => runtime.Step(), "a FontSize scope left open");
 });
 
 Run("BeginFontFace: what is built in scope takes the innermost face, and an unsaid part is the outer one's", () =>
@@ -2649,7 +2664,7 @@ Run("BeginFontFace: what is built in scope takes the innermost face, and an unsa
         "FontInScope measures in the face in scope");
 });
 
-Run("BeginFontFace: a scope left open is an error at the end of the build", () =>
+Run("BeginFontFace: a scope left open is an error at the end of the build in a debug build", () =>
 {
     var runtime = BibuiRuntime.Create();
     runtime.SetBuild(() =>
@@ -2657,7 +2672,7 @@ Run("BeginFontFace: a scope left open is an error at the end of the build", () =
         runtime.FontFace(weight: FontWeight.Bold);   // never disposed
         return runtime.Box().Sized(Size.Px(10f), Size.Px(10f));
     }, TestBuild.Window(100, 100));
-    Throws<InvalidOperationException>(() => runtime.Step());
+    UnbalancedScope(() => runtime.Step(), "a FontFace scope left open");
 });
 
 Run("FontRegistry: invalid bytes are refused, and a refused call registers nothing", () =>
@@ -5245,7 +5260,7 @@ Run("Box links: a scope disposed out of order throws", () =>
     x.Dispose();
 });
 
-Run("Box links: a scope left open throws when the frame ends", () =>
+Run("Box links: a scope left open throws when the frame ends, in a debug build", () =>
 {
     var runtime = BibuiRuntime.Create();
     runtime.SetBuild(
@@ -5256,9 +5271,7 @@ Run("Box links: a scope left open throws when the frame ends", () =>
             return parent;
         },
         TestBuild.Window(100, 100));
-    bool threw = false;
-    try { runtime.Step(); } catch (InvalidOperationException) { threw = true; }
-    IsTrue(threw, "rendering it throws");
+    UnbalancedScope(() => runtime.Step(), "rendering it throws in a debug build");
 });
 
 // Linked boxes rendered: the legacy renderer hands a linked tree to the solver.
@@ -8647,6 +8660,9 @@ MotionTests.Register(Run);
 Console.WriteLine();
 Console.WriteLine("Scroll list");
 ScrollListTests.Register(Run);
+Console.WriteLine();
+Console.WriteLine("The pointer's shape");
+CursorTests.Register(Run);
 
 // ── Key repeat ──────────────────────────────────────────────────────────────
 

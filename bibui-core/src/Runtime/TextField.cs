@@ -2,6 +2,7 @@ using System.Numerics;
 using Bibui.Core;
 using Bibui.Core.TextEdit;
 using Bibui.Core.Theming;
+using Bibui.Core.Runtime.Platform;
 using static Bibui.Core.Runtime.TextField;
 
 namespace Bibui.Core.Runtime;
@@ -323,6 +324,7 @@ public static class TextFieldExtensions
     private static BibuiWidget SingleLine(this BibuiRuntime runtime, string id, BibuiStr text,
         TextEditState edit, uint events, TextColor textColor, ReadOnlySpan<char> placeholder, int cut)
     {
+        using var pointer = runtime.Cursor(CursorShape.Text);
         Font font = runtime.FontInScope();
         float lineHeight = runtime.Fonts.LineHeight(font);
 
@@ -389,6 +391,7 @@ public static class TextFieldExtensions
         TextEditState edit, uint events = global::Bibui.Core.Runtime.TextField.MultiLineEvents,
         TextColor textColor = TextColor.Primary, ReadOnlySpan<char> placeholder = default, TextWrap wrap = TextWrap.Words)
     {
+        using var pointer = runtime.Cursor(CursorShape.Text);
         Font font = runtime.FontInScope();
         var style = TextLayer.StyleFromFont(runtime.Fonts, font, font.Scale);
 

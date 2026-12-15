@@ -359,11 +359,12 @@ a build. Pushing a node into the parent it is already in moves it to the end.
 Pushing a node into one of its own descendants throws.
 
 Every `Begin…` has its `End…`: `BeginParent`/`EndParent`, `BeginAxis`,
-`BeginSizeX`/`Y`, `BeginFontSize`, `BeginFontFace` and the centres. Each has a
-scope form named without the `Begin` (`Parent(box)`, `Axis`, `SizeX`, `SizeY`,
-`FontSize`, `FontFace`, `Center`, `CenterAcross`, `CenterX`, `CenterY`,
-`CenterXY`): the `Begin` handing back a scope whose `Dispose` is the `End`,
-for a build that would rather say it with `using`:
+`BeginSizeX`/`Y`, `BeginFontSize`, `BeginFontFace`, `BeginCursor` and the
+centres. Each has a scope form named without the `Begin` (`Parent(box)`,
+`Axis`, `SizeX`, `SizeY`, `FontSize`, `FontFace`, `Cursor`, `Center`,
+`CenterAcross`, `CenterX`, `CenterY`, `CenterXY`): the `Begin` handing back
+a scope whose `Dispose` is the `End`, for a build that would rather say it
+with `using`:
 
 ```csharp
 using (runtime.Parent(card))
@@ -372,9 +373,13 @@ using (runtime.CenterXY())
 ```
 
 A scope hands back the scope, not the cell a centre makes; take the cell from
-`BeginCenterAcross` or `BeginCenterXY`. If a scope is still open when
-the build returns, the runtime throws rather than linking next frame's boxes
-under this frame's parent.
+`BeginCenterAcross` or `BeginCenterXY`. When the build returns, the runtime
+empties every stack, so a scope left open never links next frame's boxes
+under this frame's parent. An unbalanced scope, a `Begin` still open there or
+an `End` with nothing to end, throws in a debug build; a release build empties
+the stacks or ignores the `End`, and goes on. An `End` of the wrong `Begin`
+(`EndParent` of another box, `EndCenter` of a `BeginCenterAcross`) and
+`EndBuild` without its `BeginBuild` throw in every build.
 
 ## Claims and asks
 
@@ -451,6 +456,35 @@ it.
 by accident. The only way to hold a box is `BoxFromId`, which clears it and
 sets its claims in the same call, so holding a box proves it was described
 this frame.
+
+### The pointer's shape
+
+A box's `Cursor` (`CursorShape`) is the pointer's shape over it. At the end
+of every build the runtime takes the active box's (the one holding the left
+button, else the right, else the middle), or else the hot box's, or else
+`Default`, and hands it to `runtime.OS.SetCursor`. So a drag that leaves its
+box keeps the box's shape until the release. Only a box that claims a press
+can be hot or active, so only such a box's shape shows.
+
+A box takes its `Cursor` from the cursor scope when it is made:
+`BeginCursor(shape)` … `EndCursor()`, or `using (runtime.Cursor(shape))`.
+Nested scopes stack, and the innermost wins; with none begun, a box takes
+`Default`. Setting `Cursor` on a box after it is made overrides the scope:
+
+```csharp
+using (runtime.Cursor(CursorShape.ResizeHorizontal))
+{
+    var splitter = runtime.BoxFromId("splitter", InteractionKinds.LeftPress);
+    runtime.InteractionsFor(splitter);
+}
+var link = runtime.BoxFromId("link", InteractionKinds.LeftPress);
+link.Cursor = CursorShape.Pointer;
+```
+
+The text fields build inside a `Text` scope; buttons stay `Default`. The
+runtime keeps no last shape to compare: it calls `SetCursor` every build, and
+the platform skips repeats. With no hook (no window, or a host that cannot),
+the pointer keeps its shape.
 
 ### Dropdowns are the exception
 
