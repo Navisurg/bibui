@@ -24,7 +24,7 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
   changes the text itself. At most `TextEditState.UndoMaxRecords` (512)
   steps are kept. `TextOp.FromStateAndEvent` now keeps the history, so the
   op it returns is expected to be applied. New: `TextUndo`
-  (`UndoRecordFromEditState`, `TextOpFromUndoRecord`), `UndoRecord`,
+  (`UndoRecordFromEditState`, `UpdateUndoRecord`, `TextOpFromUndoRecord`), `UndoRecord`,
   `UndoKind`, `TextEditState.ZeroEditState()` and the history's two stacks
   (`UndoStack`, `RedoStack`, `UndoCount`). The component gallery's live text
   fields have undo.
