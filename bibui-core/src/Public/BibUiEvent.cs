@@ -34,9 +34,9 @@ public enum BibUiEventKind
     Copy,
 
     // Undo and redo the last edit in a text, or whatever the app undoes when no
-    // field takes them. A field takes them only when its edit state has undo
-    // memory (TextEditState.UndoArena); otherwise they reach the app
-    // unconsumed. After Copy, so no kind before them changes number.
+    // field takes them. A focused field that edits always takes them, and with
+    // no history (TextEditState.UndoArena) they change nothing; otherwise they
+    // reach the app unconsumed. After Copy, so no kind before them changes number.
     Undo,       // Ctrl+Z
     Redo,       // Ctrl+Shift+Z, Ctrl+Y
 }

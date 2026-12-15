@@ -197,7 +197,7 @@ public enum TextActionFlags : UInt32
 /// (TextLayer.ScanCluster).</para>
 ///
 /// <para><see cref="ZeroEditState"/>, as <c>new TextEditState()</c>, has no undo
-/// memory: undo and redo do nothing, and a field leaves Ctrl+Z to the app. To
+/// memory: undo and redo do nothing, as they do with no history. To
 /// give a field undo, the app attaches an arena of its own for the history's
 /// text (<c>edit.UndoArena = Arena.Create(capacity)</c>), and releases it when
 /// it is done with the edit state.</para>
@@ -218,9 +218,9 @@ public sealed class TextEditState
     /// The arena the undo history's text goes on: the app's, and the history's
     /// alone, since clearing rewinds it to its start. The app creates it,
     /// keeps it as long as the edit state lives, and releases it; bibui never
-    /// allocates undo memory and never frees it. The zero arena means no undo,
-    /// and a field then leaves Undo and Redo to the app; an attached arena with
-    /// nothing on it means no history yet. Only text goes on it: the records
+    /// allocates undo memory and never frees it. The zero arena, and an
+    /// attached arena with nothing on it, mean no history: undo and redo
+    /// change nothing. Only text goes on it: the records
     /// are nodes (<see cref="UndoRecord"/>) that refer to their text by slice.
     /// </summary>
     public Arena UndoArena;

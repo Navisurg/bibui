@@ -34,23 +34,15 @@ public static class TextField
     public const uint SingleLineReadOnlyEvents = 1u << (int)BibUiEventKind.Navigate
                                                | 1u << (int)BibUiEventKind.Copy;
     public const uint MultiLineReadOnlyEvents = SingleLineReadOnlyEvents;
+    // A field that edits takes undo and redo whether or not its edit state has
+    // undo memory: with none, they are an op that changes nothing.
     public const uint SingleLineEvents = SingleLineReadOnlyEvents
                                        | 1u << (int)BibUiEventKind.Text
-                                       | 1u << (int)BibUiEventKind.Edit;
+                                       | 1u << (int)BibUiEventKind.Edit
+                                       | 1u << (int)BibUiEventKind.Undo
+                                       | 1u << (int)BibUiEventKind.Redo;
     public const uint MultiLineEvents = SingleLineEvents | 1u << (int)BibUiEventKind.Submit;
 
-    // Undo and redo are the edit state's to grant, not the mask's: a field that
-    // edits takes them when its edit state has undo memory, and otherwise
-    // never, so Ctrl+Z reaches the app.
-    internal const uint UndoEvents = 1u << (int)BibUiEventKind.Undo | 1u << (int)BibUiEventKind.Redo;
-
-    internal static uint EventsWithUndo(uint kinds, TextEditState edit)
-    {
-        bool edits = (kinds & 1u << (int)BibUiEventKind.Edit) != 0;
-        kinds &= ~UndoEvents;
-        if (edits && edit.UndoArena.Capacity > 0) kinds |= UndoEvents;
-        return kinds;
-    }
 
 
 
@@ -239,7 +231,6 @@ public static class TextField
     {
         pagedLines = 0;
         bool edited = false;
-        kinds = EventsWithUndo(kinds, edit);
         Span<char> charBuf = stackalloc char[TextOp.MaxCharsPerCodePoint];
         foreach (var ev in runtime.UnconsumedEvents)
         {
@@ -327,8 +318,8 @@ public static class TextFieldExtensions
     /// <paramref name="events"/>: <see cref="SingleLineEvents"/> to edit,
     /// <see cref="SingleLineReadOnlyEvents"/> to select, none to only show it
     /// (it never takes focus). Enter, when it edits, reports
-    /// <see cref="Interaction.Submitted"/>. Undo and redo it takes when it edits
-    /// and <paramref name="edit"/> has undo memory (<see cref="TextEditState.UndoArena"/>).
+    /// <see cref="Interaction.Submitted"/>. Undo and redo it takes when it edits;
+    /// with no history in <paramref name="edit"/> they change nothing.
     /// </summary>
     public static BibuiWidget TextField(this BibuiRuntime runtime, string id, BibuiStr text,
         TextEditState edit, uint events = global::Bibui.Core.Runtime.TextField.SingleLineEvents,

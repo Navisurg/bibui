@@ -264,7 +264,6 @@ public static class StyledTextFieldExtensions
     {
         pagedLines = 0;
         bool edited = false;
-        kinds = EventsWithUndo(kinds, edit);
         Span<char> charBuf = stackalloc char[TextOp.MaxCharsPerCodePoint];
         foreach (var ev in runtime.UnconsumedEvents)
         {

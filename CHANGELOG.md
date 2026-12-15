@@ -12,10 +12,11 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
 - **Undo and redo events, first step of text undo** (#177):
   `BibUiEventKind.Undo` (Ctrl+Z) and `BibUiEventKind.Redo` (Ctrl+Shift+Z,
   Ctrl+Y; Super reads as Ctrl), key-downs both. Before, these keys arrived as
-  `Press`. A text field that edits takes them only when its `TextEditState`
-  has an undo arena the app attached (`UndoArena`); otherwise they reach the
-  app unconsumed. Nothing records history yet, so a field that takes them
-  changes nothing. A history lasts one editing session: a field clears it
+  `Press`. A focused text field that edits takes them (they are in
+  `SingleLineEvents` and `MultiLineEvents`); with no history, which a zero or
+  empty `TextEditState.UndoArena` means, they change nothing. Read-only
+  fields and unfocused ones leave them to the app. Nothing records history
+  yet, so a field that takes them always changes nothing. A history lasts one editing session: a field clears it
   when it does not have focus, and the app clears it with
   `TextEditState.ClearUndo(edit)`. Also `TextEditState.ZeroEditState()`,
   `TextEditState.UndoMaxRecords` (512), and the undo record node,

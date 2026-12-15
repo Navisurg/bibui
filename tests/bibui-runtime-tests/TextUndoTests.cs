@@ -25,43 +25,48 @@ static class TextUndoTests
 
     public static void Register(Action<string, Action> run)
     {
-        run("Undo: a field with no undo memory leaves Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y to the app, as Undo and Redo, and changes nothing", () =>
+        run("Undo: a focused field that edits takes Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y, with no undo memory or an empty arena, and changes nothing", () =>
         {
+            foreach (bool attached in new[] { false, true })
             foreach (var field in Fields)
             {
-                var edit = TextEditState.ZeroEditState();
-                var (runtime, text, left, _) = Mount(field, edit);
-                Type(runtime, "abc");
-                Expect(field, "abc", 3, 3, text, edit);
-                foreach (var (key, held, kind) in UndoKeys)
-                {
-                    runtime.Step([WindowEvent.KeyPress(key, held)]);
-                    Expect($"{field}, {held}+{key}", "abc", 3, 3, text, edit);
-                    if (left.Count != 1 || left[0] != kind)
-                        throw new Exception($"{field}, {held}+{key}: expected {kind} left to the app, but {string.Join(",", left)}");
-                }
-            }
-        });
-
-        run("Undo: a field with an empty undo arena takes Undo and Redo, and changes nothing", () =>
-        {
-            foreach (var field in Fields)
-            {
-                var arena = Arena.Create(64 * 1024);
+                var arena = attached ? Arena.Create(64 * 1024) : default;
                 var edit = TextEditState.ZeroEditState();
                 edit.UndoArena = arena;
                 var (runtime, text, left, _) = Mount(field, edit);
                 Type(runtime, "abc");
                 runtime.Step([WindowEvent.KeyPress(Key.Left, KeyModifiers.Shift)]);   // a selection, to keep
-                Expect(field, "abc", 2, 3, text, edit);
+                string what = attached ? $"{field}, empty arena" : $"{field}, ZeroEditState";
+                Expect(what, "abc", 2, 3, text, edit);
                 foreach (var (key, held, _) in UndoKeys)
                 {
                     runtime.Step([WindowEvent.KeyPress(key, held)]);
-                    Expect($"{field}, {held}+{key}", "abc", 2, 3, text, edit);
+                    Expect($"{what}, {held}+{key}", "abc", 2, 3, text, edit);
                     if (left.Count != 0)
-                        throw new Exception($"{field}, {held}+{key}: expected the field to take it, but {string.Join(",", left)} left");
+                        throw new Exception($"{what}, {held}+{key}: expected the field to take it, but {string.Join(",", left)} left");
                 }
                 arena.Release();
+            }
+        });
+
+        run("Undo: a read-only field, or one without focus, leaves Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y to the app as Undo and Redo", () =>
+        {
+            foreach (bool readOnly in new[] { true, false })
+            foreach (var field in Fields)
+            {
+                var edit = TextEditState.ZeroEditState();
+                var (runtime, text, left, focus) = Mount(field, edit, readOnly, "abc");
+                focus.Value = readOnly;   // the read-only field focused; the editable one not
+                runtime.Step();
+                runtime.Step();
+                string what = readOnly ? $"{field}, read-only" : $"{field}, unfocused";
+                foreach (var (key, held, kind) in UndoKeys)
+                {
+                    runtime.Step([WindowEvent.KeyPress(key, held)]);
+                    Expect($"{what}, {held}+{key}", "abc", 0, 0, text, edit);
+                    if (left.Count != 1 || left[0] != kind)
+                        throw new Exception($"{what}, {held}+{key}: expected {kind} left to the app, but {string.Join(",", left)}");
+                }
             }
         });
 
@@ -101,11 +106,16 @@ static class TextUndoTests
 
     // A field of the given kind on the edit state, focused while `focus` is
     // set; `left` is what the last frame's key-downs left to the app after it.
-    private static (BibuiRuntime, BibuiStr, List<BibUiEventKind>, StrongBox<bool>) Mount(string field, TextEditState edit)
+    // A read-only field takes the read-only events; `initial` is its text.
+    private static (BibuiRuntime, BibuiStr, List<BibUiEventKind>, StrongBox<bool>) Mount(string field, TextEditState edit,
+        bool readOnly = false, string initial = "")
     {
         var runtime = BibuiRuntime.Create();
         var focus = new StrongBox<bool>(true);
         var text = new BibuiStr(64);
+        text.ReplaceRange((0, 0), initial);
+        uint single = readOnly ? Bibui.Core.Runtime.TextField.SingleLineReadOnlyEvents : Bibui.Core.Runtime.TextField.SingleLineEvents;
+        uint multi = readOnly ? Bibui.Core.Runtime.TextField.MultiLineReadOnlyEvents : Bibui.Core.Runtime.TextField.MultiLineEvents;
         var styled = new StyledTextState { Edit = edit };
         var left = new List<BibUiEventKind>();
         runtime.SetBuild(() =>
@@ -115,9 +125,9 @@ static class TextUndoTests
             using (runtime.Parent(parent))
             using (runtime.SizeY(Bibui.Core.Runtime.TextField.Rows(runtime, 3)))
             {
-                if (field == "line") runtime.TextField("field", text, edit);
-                else if (field == "lines") runtime.MultilineTextField("field", text, edit);
-                else runtime.StyledTextField("field", text, styled, []);
+                if (field == "line") runtime.TextField("field", text, edit, single);
+                else if (field == "lines") runtime.MultilineTextField("field", text, edit, multi);
+                else runtime.StyledTextField("field", text, styled, [], multi);
             }
             left.Clear();
             foreach (var ev in runtime.UnconsumedEvents)
