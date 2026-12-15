@@ -79,8 +79,7 @@ public static class ExpanderExtensions
                 runtime.EndCenterAcross();
                 runtime.Spacer(Size.Fill);
                 runtime.BeginCenterAcross();
-                Icon chevron = runtime.Icon(open ? "chevron-up" : "chevron-down", ChevronSize);
-                chevron.Color = UiColor.TextSecondary;
+                runtime.Icon(open ? "chevron-up" : "chevron-down", ChevronSize, UiColor.TextSecondary);
                 runtime.EndCenterAcross();
             }
 

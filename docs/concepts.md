@@ -94,7 +94,7 @@ size depends on:
 | Size | Short name | Depends on |
 |---|---|---|
 | `SemanticSize.Pixels(n)` | `Size.Px(n)` | nothing: exactly *n* logical pixels |
-| `SemanticSize.Text()` | `Size.Text` (what `runtime.Text` and `runtime.Icon` set) | what the node holds: a text's measured lines, an icon's side |
+| `SemanticSize.Text()` | `Size.Text` (what `runtime.Text` sets) | what the node holds: a text's measured line |
 | `SemanticSize.ParentPct(f)` | `Size.Fill`, `Size.Pct(f)` | the parent: a share of the space inside its padding |
 | `SemanticSize.ChildrenSum()` | `Size.Fit` (what `Row` and `Column` start with) | the children: summed along the layout axis, the largest across it, plus padding |
 
@@ -359,11 +359,12 @@ a build. Pushing a node into the parent it is already in moves it to the end.
 Pushing a node into one of its own descendants throws.
 
 Every `Begin…` has its `End…`: `BeginParent`/`EndParent`, `BeginAxis`,
-`BeginSizeX`/`Y`, `BeginFontSize`, `BeginFontFace` and the centres. Each has a
-scope form named without the `Begin` (`Parent(box)`, `Axis`, `SizeX`, `SizeY`,
-`FontSize`, `FontFace`, `Center`, `CenterAcross`, `CenterX`, `CenterY`,
-`CenterXY`): the `Begin` handing back a scope whose `Dispose` is the `End`,
-for a build that would rather say it with `using`:
+`BeginSizeX`/`Y`, `BeginFontSize`, `BeginFontFace`, `BeginCursor` and the
+centres. Each has a scope form named without the `Begin` (`Parent(box)`,
+`Axis`, `SizeX`, `SizeY`, `FontSize`, `FontFace`, `Cursor`, `Center`,
+`CenterAcross`, `CenterX`, `CenterY`, `CenterXY`): the `Begin` handing back
+a scope whose `Dispose` is the `End`, for a build that would rather say it
+with `using`:
 
 ```csharp
 using (runtime.Parent(card))
@@ -372,9 +373,13 @@ using (runtime.CenterXY())
 ```
 
 A scope hands back the scope, not the cell a centre makes; take the cell from
-`BeginCenterAcross` or `BeginCenterXY`. If a scope is still open when
-the build returns, the runtime throws rather than linking next frame's boxes
-under this frame's parent.
+`BeginCenterAcross` or `BeginCenterXY`. When the build returns, the runtime
+empties every stack, so a scope left open never links next frame's boxes
+under this frame's parent. An unbalanced scope, a `Begin` still open there or
+an `End` with nothing to end, throws in a debug build; a release build empties
+the stacks or ignores the `End`, and goes on. An `End` of the wrong `Begin`
+(`EndParent` of another box, `EndCenter` of a `BeginCenterAcross`) and
+`EndBuild` without its `BeginBuild` throw in every build.
 
 ## Claims and asks
 
@@ -451,6 +456,35 @@ it.
 by accident. The only way to hold a box is `BoxFromId`, which clears it and
 sets its claims in the same call, so holding a box proves it was described
 this frame.
+
+### The pointer's shape
+
+A box's `Cursor` (`CursorShape`) is the pointer's shape over it. At the end
+of every build the runtime takes the active box's (the one holding the left
+button, else the right, else the middle), or else the hot box's, or else
+`Default`, and hands it to `runtime.OS.SetCursor`. So a drag that leaves its
+box keeps the box's shape until the release. Only a box that claims a press
+can be hot or active, so only such a box's shape shows.
+
+A box takes its `Cursor` from the cursor scope when it is made:
+`BeginCursor(shape)` … `EndCursor()`, or `using (runtime.Cursor(shape))`.
+Nested scopes stack, and the innermost wins; with none begun, a box takes
+`Default`. Setting `Cursor` on a box after it is made overrides the scope:
+
+```csharp
+using (runtime.Cursor(CursorShape.ResizeHorizontal))
+{
+    var splitter = runtime.BoxFromId("splitter", InteractionKinds.LeftPress);
+    runtime.InteractionsFor(splitter);
+}
+var link = runtime.BoxFromId("link", InteractionKinds.LeftPress);
+link.Cursor = CursorShape.Pointer;
+```
+
+The text fields build inside a `Text` scope; buttons stay `Default`. The
+runtime keeps no last shape to compare: it calls `SetCursor` every build, and
+the platform skips repeats. With no hook (no window, or a host that cannot),
+the pointer keeps its shape.
 
 ### Dropdowns are the exception
 
@@ -673,7 +707,16 @@ and the renderer's own eased values included, arrive in one step.
 
 If your own state changes outside a build (a timer, a network reply), call
 `runtime.RequestFrame()`. It is safe from any thread, and it wakes a window
-that is waiting for input.
+that is waiting for input, through the `Wake` hook of the window's `OSWindow`.
+Call `RequestFrame`, never `Wake` itself: `Wake` is the one `OSWindow` hook
+that may be called from any thread, and only `RequestFrame` calls it.
+
+`runtime.OS` is that `OSWindow`: the window's OS layer, its clipboard, pointer
+shape and wake as hooks the platform filled in when it opened the window
+(`runtime.OS = window.OS`, which a `Bibui.App` package does for you). Your
+code may call it too, to copy text from a button
+(`runtime.OS.SetClipboardText?.Invoke(text)`). A hook a host cannot provide is
+null, and a runtime with no window has none.
 
 ## Components are functions
 
@@ -814,7 +857,7 @@ building. `ctx.Theme` is the theme the frame is painted in, the same one the
 painter resolves every built-in node against, so a callback follows a theme
 that changed between build and paint, and `WithAlpha` applies as it does to a
 `Style` colour. Everything a callback draws is recorded into the same
-`DrawList` as the built-in nodes, so damage tracking sees it like any other
+`DrawList` as the built-in nodes, so a renderer draws it like any other
 paint.
 
 The draw context knows textures, not renderers. A callback that draws an image
@@ -836,6 +879,43 @@ callback draws the handle with `ctx.DrawTexture`.
   `rowBytes`.
 - Textures are made, updated and released on the thread that draws.
 
+### Pictures
+
+A picture from a file or the clipboard becomes a texture in two steps: decode it
+to an `RgbaImage` (`Bibui.Core.Imaging`: straight 8-bit RGBA, rows `Stride`
+apart), then make an `RGBA8` texture of its pixels. PNG is in `Bibui.Core`;
+JPEG, WebP and `Images.Decode` are in the `Bibui.Imaging` package.
+
+```csharp
+using Bibui.Core.Imaging;   // RgbaImage, Png
+using Bibui.Imaging;        // Images, Jpeg, WebP
+
+RgbaImage? image = Images.Decode(bytes);          // PNG, JPEG or WebP; null if not
+if (image is not null)
+    picture = renderer.CreateTexture(TextureFormat.RGBA8, TextureKind.Static,
+        image.Width, image.Height, image.Pixels, image.Stride);
+// in a Draw callback: ctx.DrawTexture(picture, ctx.Logical);
+```
+
+`Images.Decode` reads the format from the first bytes and answers null for
+anything it cannot decode (an unknown format, a corrupt or truncated file, a
+missing library) rather than throwing, so bytes a person pasted or attached can
+go straight to it. `Images.FormatOf` says which format the bytes are, and each
+format's own class decodes it alone and throws to say why it could not:
+
+- **`Png`** decodes and encodes in managed code, every form PNG defines.
+- **`Jpeg`** decodes through the system's libjpeg-turbo (`libturbojpeg.so.0`):
+  baseline and progressive, grey and CMYK. It honours the EXIF orientation, so a
+  phone photo comes back upright, at its upright size.
+- **`WebP`** decodes through the system's libwebp (`libwebp.so.7`): lossy,
+  lossless, and either with alpha. An animated WebP is refused.
+
+The two libraries are on every desktop Linux, and are loaded the first time a
+picture of their kind is decoded, not at start-up: without one, an app runs, PNG
+still decodes, and `Jpeg.IsAvailable` or `WebP.IsAvailable` is false. None of
+the decoders applies colour management: an ICC profile or `gAMA` is ignored, as
+the Skia backend's decode ignores it, so a picture draws the same on either.
+
 ## Hosts and renderers
 
 The runtime is independent of the window and of the rasterizer. It holds no
@@ -850,12 +930,14 @@ owner of the loop chose draws that list. Two pieces connect it to the outside:
   nothing to draw. The runtime paces the loop to the window's refresh rate (on
   Wayland the compositor's frame callback does). A window offers a target to
   draw into: on Silk, `SilkGl.Target(window)`, the GL framebuffer of a window
-  opened with `SilkGl.Options`; on Wayland and in the browser, `window.Cpu`,
-  memory the window presents.
+  opened with `SilkGl.Options`; on Wayland, `window.Gl`, the window's GL
+  framebuffer on its EGL context; in the browser, `window.Cpu`, memory the
+  window presents. On a GL target, a renderer that draws on the CPU draws
+  into a `GlCpuFramebuffer`'s memory, shown on the framebuffer as one texture.
 - A **renderer** draws a `DrawList`: clipping, transforms, shapes, paths,
   textures and glyphs. Bound to a window's target, `renderer.Draw(runtime.DrawList)`
-  draws there: `new SkiaGlRenderer(gl)`, `new SkiaCpuRenderer(window.Cpu)`
-  or `new ManagedRenderer(window.Cpu)`. Unbound, `SkiaCpuRenderer` draws into an
+  draws there: `new SkiaGlRenderer(gl)`, `new SkiaCpuRenderer(shown.Cpu)`
+  or `new ManagedRenderer(shown.Cpu)`. Unbound, `SkiaCpuRenderer` draws into an
   `SKSurface` or into `RasterPixels` (BGRA8888 premultiplied memory the caller
   owns), and `ManagedRenderer` into `RasterPixels`. Each also makes the
   textures its lists draw. There is no default: you construct the one you
@@ -890,15 +972,10 @@ global using Renderer = Bibui.Raster.Skia.SkiaGlRenderer;   // or Bibui.Raster.M
 Textures belong to the renderer that made them: a renderer swapped while the
 app runs makes its textures again.
 
-**Damage tracking.** The managed rasterizer can rasterise only what changed.
-With `new ManagedRenderer { DamageTracking = true }` (or `BIBUI_DAMAGE=1`),
-the renderer compares each `DrawList` draw by draw with the one before, and rasterises only the
-rectangles that differ onto a surface that still holds an earlier frame, such
-as the Wayland window's shared-memory buffers. Nothing above the rasterizer
-changes: every frame is still built, laid out and recorded whole. The result is
-byte-identical to a full repaint, and past half the surface the whole frame is
-drawn. Skia always draws whole frames. See [Performance](performance.md) for
-measurements.
+**Whole frames.** Every renderer draws each frame whole. The managed
+rasterizer's damage tracking, which rasterised only what changed, was removed
+with the managed renderer marked obsolete (#164); damage tracking is to be
+redone for the GL renderer.
 
 A headless program (tests, a command-line tool that writes PNGs) needs no window
 at all. It builds between `runtime.BeginBuild(window)`, on a `WindowFrame` of its

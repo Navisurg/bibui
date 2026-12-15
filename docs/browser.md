@@ -70,8 +70,7 @@ using Bibui.Core.Runtime;
 
 var runtime = BibuiRuntime.Create();
 var window = await BrowserWindow.OpenAsync("app");   // <canvas id="app">
-runtime.WakeUp = window.Wake;
-runtime.WindowClipboard = (window.GetClipboardText, window.SetClipboardText);
+runtime.OS = window.OS;
 var managed = new ManagedRenderer(window.Cpu);
 int count = 0;
 
@@ -141,9 +140,8 @@ size it had when the window opened.
 
 The renderer draws BGRA with premultiplied alpha into `window.Cpu`, the
 canvas takes RGBA with straight alpha, and `EndDraw` converts one to the
-other and puts the frame on the canvas with `putImageData`. The memory is kept
-from frame to frame, so the managed rasterizer's damage tracking
-(`new ManagedRenderer { DamageTracking = true }`) repaints only what changed.
+other and puts the frame on the canvas with `putImageData`. The managed
+renderer draws each frame whole.
 `SkiaCpuRenderer` draws into `window.Cpu` as well, with SkiaSharp's own
 WebAssembly assets (`SkiaSharp.NativeAssets.WebAssembly`).
 
@@ -189,7 +187,7 @@ public static partial class Embed
     {
         var runtime = BibuiRuntime.Create();
         var window = await BrowserWindow.OpenAsync(canvas);
-        runtime.WakeUp = window.Wake;
+        runtime.OS = window.OS;
         var managed = new ManagedRenderer(window.Cpu);
         BrowserWindow.Run(window, () => runtime.FramesRequested > 0, () => { /* the frame */ });
     }

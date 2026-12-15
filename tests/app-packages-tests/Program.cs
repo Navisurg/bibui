@@ -1,8 +1,9 @@
+// The managed renderer is named here on purpose: the app packages on the managed renderer are tested while they exist; the renderer is obsolete (#164).
+#pragma warning disable CS0618
 extern alias SilkSkiaGl;
 extern alias SilkSkiaCpu;
 extern alias SilkManaged;
-extern alias WaylandManaged;
-extern alias WaylandSkiaCpu;
+extern alias Wayland;
 
 using System.Reflection;
 
@@ -15,8 +16,7 @@ var packages = new (string Name, Type App, Type Options)[]
     ("SilkSkiaGl", typeof(SilkSkiaGl::Bibui.App.BibuiApp), typeof(SilkSkiaGl::Bibui.App.BibuiAppOptions)),
     ("SilkSkiaCpu", typeof(SilkSkiaCpu::Bibui.App.BibuiApp), typeof(SilkSkiaCpu::Bibui.App.BibuiAppOptions)),
     ("SilkManaged", typeof(SilkManaged::Bibui.App.BibuiApp), typeof(SilkManaged::Bibui.App.BibuiAppOptions)),
-    ("WaylandManaged", typeof(WaylandManaged::Bibui.App.BibuiApp), typeof(WaylandManaged::Bibui.App.BibuiAppOptions)),
-    ("WaylandSkiaCpu", typeof(WaylandSkiaCpu::Bibui.App.BibuiApp), typeof(WaylandSkiaCpu::Bibui.App.BibuiAppOptions)),
+    ("Wayland", typeof(Wayland::Bibui.App.BibuiApp), typeof(Wayland::Bibui.App.BibuiAppOptions)),
 };
 
 static string TypeName(Type t) =>
@@ -91,7 +91,7 @@ foreach (var (name, app, options) in packages.Skip(1))
 }
 
 // The renderer and window really are the package's: what the name promises.
-string[] expected = ["SkiaGlRenderer/SilkWindow", "SkiaCpuRenderer/SilkWindow", "ManagedRenderer/SilkWindow", "ManagedRenderer/WaylandWindow", "SkiaCpuRenderer/WaylandWindow"];
+string[] expected = ["SkiaGlRenderer/SilkWindow", "SkiaCpuRenderer/SilkWindow", "ManagedRenderer/SilkWindow", "GlRenderer/WaylandWindow"];
 for (int i = 0; i < packages.Length; i++)
 {
     var got = $"{packages[i].App.GetField("Renderer")!.FieldType.Name}/{packages[i].App.GetField("Window")!.FieldType.Name}";

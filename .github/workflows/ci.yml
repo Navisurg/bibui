@@ -43,14 +43,19 @@ jobs:
           dotnet-version: "10.0.x"
 
       # FreeType and HarfBuzz: the managed raster backend's text engine.
+      # libjpeg-turbo and libwebp: JPEG and WebP decode (tests/image-tests).
       # clang and zlib: Native AOT links with them.
+      # libEGL and Mesa's EGL and drivers: tests/wayland-tests makes a
+      # surfaceless EGL display (software GL) to exercise the EGL and GL bindings,
+      # and tests/bibui-runtime-tests draws the GL renderer on one (OpenGL ES 3.0).
       - name: Install system packages
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libfreetype6 libharfbuzz0b clang zlib1g-dev
+            libfreetype6 libharfbuzz0b libturbojpeg libwebp7 clang zlib1g-dev \
+            libegl1 libegl-mesa0 libgl1-mesa-dri
 
       # Every project in the repository. Each sets TreatWarningsAsErrors; it is
       # passed here too, so a project that forgets it still fails on a warning.
@@ -59,9 +64,10 @@ jobs:
         run: |
           set -euo pipefail
           for proj in \
+            bibui-stdlib/bibui-stdlib.csproj \
             bibui-text/bibui-text.csproj \
-            bibui-glyphs/bibui-glyphs.csproj \
             bibui-core/bibui-core.csproj \
+            bibui-imaging/bibui-imaging.csproj \
             bibui-gl/bibui-gl.csproj \
             bibui-testing/bibui-testing.csproj \
             bibui-raster-skia/bibui-raster-skia.csproj \
@@ -69,23 +75,26 @@ jobs:
             bibui-raster-managed/backend/Bibui.Raster.Managed.Backend.csproj \
             bibui-platform-silk/bibui-platform-silk.csproj \
             bibui-platform-wayland/bibui-platform-wayland.csproj \
+            bibui-platform-portal/bibui-platform-portal.csproj \
             bibui-platform-browser/bibui-platform-browser.csproj \
             bibui-apps/silk-skia-gl/bibui-app-silk-skia-gl.csproj \
             bibui-apps/silk-skia-cpu/bibui-app-silk-skia-cpu.csproj \
             bibui-apps/silk-managed/bibui-app-silk-managed.csproj \
-            bibui-apps/wayland-managed/bibui-app-wayland-managed.csproj \
-            bibui-apps/wayland-skia-cpu/bibui-app-wayland-skia-cpu.csproj \
+            bibui-apps/wayland/bibui-app-wayland.csproj \
             bibui-all/bibui-all.csproj \
             tools/wayland-scanner/wayland-scanner.csproj \
             bibui-raster-managed/tests/Bibui.Raster.Managed.Tests.csproj \
-            bibui-raster-managed/damage-tests/Bibui.Raster.Managed.DamageTests.csproj \
+            tests/stdlib-tests/stdlib-tests.csproj \
             tests/bibui-runtime-tests/bibui-runtime-tests.csproj \
             tests/text-tests/text-tests.csproj \
             tests/png-tests/png-tests.csproj \
+            tests/image-tests/image-tests.csproj \
             tests/wayland-tests/wayland-tests.csproj \
             tests/wayland-hello/wayland-hello.csproj \
+            tests/portal-tests/portal-tests.csproj \
             tests/app-packages-tests/app-packages-tests.csproj \
             tests/browser-tests/browser-tests.csproj \
+            tests/bibui-bench/bibui-bench.csproj \
             samples/component-gallery/component-gallery.csproj \
             samples/bibui-app/bibui-app.csproj \
             samples/counter-gl/counter-gl.csproj \
@@ -104,12 +113,14 @@ jobs:
         run: |
           set -euo pipefail
           for proj in \
+            tests/stdlib-tests/stdlib-tests.csproj \
             tests/bibui-runtime-tests/bibui-runtime-tests.csproj \
             tests/text-tests/text-tests.csproj \
             tests/png-tests/png-tests.csproj \
+            tests/image-tests/image-tests.csproj \
             tests/wayland-tests/wayland-tests.csproj \
+            tests/portal-tests/portal-tests.csproj \
             bibui-raster-managed/tests/Bibui.Raster.Managed.Tests.csproj \
-            bibui-raster-managed/damage-tests/Bibui.Raster.Managed.DamageTests.csproj \
             tests/app-packages-tests/app-packages-tests.csproj \
             tests/browser-tests/browser-tests.csproj
           do
@@ -132,13 +143,13 @@ jobs:
           first_frame samples/component-gallery/component-gallery.csproj
           # The gallery on another Bibui.App package, chosen at build time.
           dotnet run --project samples/component-gallery/component-gallery.csproj --configuration Release \
-            -p:App=WaylandManaged -- --first-frame
+            -p:App=Wayland -- --first-frame
           first_frame tests/wayland-hello/wayland-hello.csproj
 
-      # An app on the raw Wayland host and the managed rasterizer publishes with
-      # Native AOT. Trim and AOT analysis (IL2xxx, IL3xxx) runs only on a
-      # publish, so the build above cannot catch a regression; this does, with
-      # every warning an error. Then the binary renders its first frame.
+      # An app on the raw Wayland host publishes with Native AOT. Trim and AOT
+      # analysis (IL2xxx, IL3xxx) runs only on a publish, so the build above
+      # cannot catch a regression; this does, with every warning an error. Then
+      # the binary renders its first frame.
       - name: Native AOT publish of wayland-hello
         shell: bash
         run: |
@@ -151,9 +162,9 @@ jobs:
           aot/wayland-hello/wayland-hello --first-frame
 
       # The same for an app on a Bibui.App package: what docs/app-packages.md
-      # promises of Bibui.App.WaylandManaged. It opens a window to run, so CI
+      # promises of Bibui.App.Wayland. It opens a window to run, so CI
       # only publishes it.
-      - name: Native AOT publish of counter-wayland (Bibui.App.WaylandManaged)
+      - name: Native AOT publish of counter-wayland (Bibui.App.Wayland)
         shell: bash
         run: |
           set -euo pipefail

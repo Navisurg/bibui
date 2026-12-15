@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Numerics;
 using Bibui.Core;
 using Bibui.Core.TextEdit;
+using Bibui.Core.Runtime.Platform;
 using static Bibui.Core.Runtime.TextField;
 
 namespace Bibui.Core.Runtime;
@@ -39,9 +40,7 @@ public sealed class StyledTextState
     // field's, or none; Runs and Faces grown to hold them.
     internal int Room(ReadOnlySpan<TextStyleRange> ranges)
     {
-        int faced = 0;
-        foreach (ref readonly var range in ranges) if (range.Weight is not null) faced++;
-        int count = faced == 0 ? 0 : 2 * faced + 1;
+        int count = StyledTextFieldExtensions.StyleRunRoomFromRanges(ranges);
         if (count > Runs.Length)
         {
             int size = (int)BitOperations.RoundUpToPowerOf2((uint)count);
@@ -55,6 +54,76 @@ public sealed class StyledTextState
 /// <summary>The StyledTextField component, called on the runtime that builds it.</summary>
 public static class StyledTextFieldExtensions
 {
+    /// <summary>
+    /// How many <see cref="StyleRun"/>s <see cref="StyleRunsFromRanges"/> may
+    /// write for <paramref name="ranges"/>: two for each range that sets a
+    /// weight, and one more; 0 when none does.
+    /// </summary>
+    public static int StyleRunRoomFromRanges(ReadOnlySpan<TextStyleRange> ranges)
+    {
+        int faced = 0;
+        foreach (ref readonly var range in ranges) if (range.Weight is not null) faced++;
+        return faced == 0 ? 0 : 2 * faced + 1;
+    }
+
+    /// <summary>
+    /// The text layer's <see cref="StyleRun"/>s for <paramref name="ranges"/>,
+    /// as <see cref="StyledTextField"/> breaks and measures its text: the
+    /// <paramref name="font"/>'s style from 0, a run where each range that sets
+    /// a weight starts, and back to <paramref name="font"/>'s where it ends.
+    /// <paramref name="faces"/> gets the font of each run. Returns how many runs
+    /// it wrote, or 0 when every range is in <paramref name="font"/>'s style:
+    /// then the text is one style, for the text layer's one-style calls. Give
+    /// <paramref name="runs"/> and <paramref name="faces"/> room for
+    /// <see cref="StyleRunRoomFromRanges"/>. With these, an app lays out,
+    /// counts or measures the field's lines as the field does
+    /// (<see cref="TextLayer.LinesFromText(Fonts, ReadOnlySpan{char}, ReadOnlySpan{StyleRun}, float, float, TextWrap)"/>).
+    /// </summary>
+    public static int StyleRunsFromRanges(this BibuiRuntime runtime, Font font, ReadOnlySpan<TextStyleRange> ranges,
+        Span<StyleRun> runs, Span<Font> faces)
+    {
+        if (runs.IsEmpty) return 0;
+        var plain = TextLayer.StyleFromFont(runtime.Fonts, font, font.Scale);
+        runs[0] = new StyleRun(0, plain);
+        faces[0] = font;
+        int count = 1;
+        // Each weight's face and style, resolved the first time a range asks
+        // for it: a field's ranges switch among a few weights, often at every range.
+        FacesOfWeights weightFaces = default;
+        StylesOfWeights weightStyles = default;
+        foreach (ref readonly var range in ranges)
+        {
+            if (range.Weight is not { } w) continue;
+            ref Font face = ref weightFaces[(int)w];
+            ref FontStyle? style = ref weightStyles[(int)w];
+            if (style is null)
+            {
+                using (runtime.FontFace(weight: w)) face = runtime.FontInScope();
+                style = TextLayer.StyleFromFont(runtime.Fonts, face, face.Scale);
+            }
+            count = AddRun(runs, faces, count, new StyleRun(range.Start, style), face);
+            count = AddRun(runs, faces, count, new StyleRun(range.End, plain), font);
+        }
+        return count == 1 ? 0 : count;
+    }
+
+    [System.Runtime.CompilerServices.InlineArray((int)FontWeight.Count)]
+    private struct FacesOfWeights { private Font _face; }
+
+    [System.Runtime.CompilerServices.InlineArray((int)FontWeight.Count)]
+    private struct StylesOfWeights { private FontStyle? _style; }
+
+    // A run in the style of the one before it is not one, and an empty run
+    // gives way to the one after it.
+    private static int AddRun(Span<StyleRun> runs, Span<Font> faces, int count, StyleRun run, Font face)
+    {
+        if (runs[count - 1].Start == run.Start) count--;
+        if (count > 0 && runs[count - 1].Style == run.Style) return count;
+        runs[count] = run;
+        faces[count] = face;
+        return count + 1;
+    }
+
     /// <summary>
     /// <see cref="TextFieldExtensions.MultilineTextField"/> with
     /// <paramref name="ranges"/> of its text in colours and weights of their
@@ -86,6 +155,7 @@ public static class StyledTextFieldExtensions
         Span<TextStyleRange> ranges, Span<StyleRun> runs, Span<Font> faces, uint events, TextColor textColor,
         ReadOnlySpan<char> placeholder, TextWrap wrap)
     {
+        using var pointer = runtime.Cursor(CursorShape.Text);
         // The field's own view: as tall as the size pushed, scrolling, cut at its edge.
         var claims = InteractionKinds.ViewScrollY | InteractionKinds.ClampY | InteractionKinds.Clip
             | (events != 0 ? InteractionKinds.LeftPress | InteractionKinds.Keyboard : InteractionKinds.None);
@@ -203,6 +273,9 @@ public static class StyledTextFieldExtensions
                 continue;
             }
             var op = TextOp.FromStateAndEvent(runtime.Fonts, font, text, edit, ev, charBuf);
+            // NOTE(k): before the splice. CopyString is a slice of the text, and
+            // a cut deletes what it copies in the same op.
+            if (op.CopyString.Length > 0) runtime.OS.SetClipboardText?.Invoke(op.CopyString);
             if (op.Range.Item1 != op.Range.Item2 || op.ReplaceString.Length > 0)
             {
                 edited = true;
@@ -212,7 +285,6 @@ public static class StyledTextFieldExtensions
             }
             edit.Cursor = op.NewCursor;
             edit.Mark = op.NewMark;
-            if (op.CopyString.Length > 0) runtime.ClipboardSet(new string(op.CopyString));
             ev.Eat();
         }
         return edited;
@@ -303,7 +375,7 @@ internal readonly ref struct StyledText
         _text = text;
         _font = font;
         _ranges = ranges;
-        int count = Runs(runtime, font, ranges, runs, faces);
+        int count = runtime.StyleRunsFromRanges(font, ranges, runs, faces);
         _runs = runs[..count];
         _faces = faces[..count];
     }
@@ -368,45 +440,6 @@ internal readonly ref struct StyledText
         return lo;
     }
 
-    // The runs, and the font of each: the field's from 0, and a run at each
-    // range that sets a face, back to the field's at its end. A run in the
-    // style of the one before it is not one, and an empty run gives way to the
-    // one after it. None when every range is in the field's style. A face is
-    // resolved once for ranges of one weight in a row.
-    private static int Runs(BibuiRuntime runtime, Font font, ReadOnlySpan<TextStyleRange> ranges, Span<StyleRun> runs, Span<Font> faces)
-    {
-        if (runs.IsEmpty) return 0;
-        var plain = TextLayer.StyleFromFont(runtime.Fonts, font, font.Scale);
-        runs[0] = new StyleRun(0, plain);
-        faces[0] = font;
-        int count = 1;
-        FontWeight? weight = null;
-        Font face = font;
-        FontStyle style = plain;
-        foreach (ref readonly var range in ranges)
-        {
-            if (range.Weight is not { } w) continue;
-            if (w != weight)
-            {
-                using (runtime.FontFace(weight: w)) face = runtime.FontInScope();
-                style = TextLayer.StyleFromFont(runtime.Fonts, face, face.Scale);
-                weight = w;
-            }
-            count = Add(runs, faces, count, new StyleRun(range.Start, style), face);
-            count = Add(runs, faces, count, new StyleRun(range.End, plain), font);
-        }
-        return count == 1 ? 0 : count;
-    }
-
-    private static int Add(Span<StyleRun> runs, Span<Font> faces, int count, StyleRun run, Font face)
-    {
-        if (runs[count - 1].Start == run.Start) count--;
-        if (count > 0 && runs[count - 1].Style == run.Style) return count;
-        runs[count] = run;
-        faces[count] = face;
-        return count + 1;
-    }
-
     /// <summary>
     /// The first of <paramref name="ranges"/>, in order and not overlapping, that
     /// ends after <paramref name="offset"/>, found by halving; their count when none does.
@@ -455,7 +488,9 @@ internal readonly ref struct StyledText
             var r = ranges[k];
             int start = Math.Max(end, Boundary(fonts, style, text, Math.Min(r.Start, text.Length)));
             int stop = Math.Max(start, Boundary(fonts, style, text, Math.Min(r.End, text.Length)));
-            ranges[k] = r with { Start = start, Length = stop - start };
+            // Written only when it moves: a range holds its colour, references
+            // and all, and a field snaps every range every frame.
+            if (start != r.Start || stop - start != r.Length) ranges[k] = r with { Start = start, Length = stop - start };
             end = stop;
         }
     }

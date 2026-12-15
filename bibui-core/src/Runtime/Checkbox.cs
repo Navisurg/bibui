@@ -59,8 +59,7 @@ public static class CheckboxExtensions
             }
             else
             {
-                Icon check = runtime.Icon("check", size: Mark);
-                check.Color = UiColor.AccentForeground;
+                runtime.Icon("check", Mark, UiColor.AccentForeground);
             }
             runtime.EndCenterXY();
             runtime.EndParent(square);

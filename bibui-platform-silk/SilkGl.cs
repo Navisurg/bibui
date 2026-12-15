@@ -1,4 +1,5 @@
 using Bibui.Gl;
+using Silk.NET.GLFW;
 using Silk.NET.Windowing;
 
 namespace Bibui.Core.Runtime.Platform;
@@ -39,7 +40,9 @@ public static class SilkGl
         context.SwapInterval(0);
         return new GlTarget
         {
-            GetProcAddress = name => context.TryGetProcAddress(name, out var at) ? at : 0,
+            // GLFW's own loader, as a native function: bibui-gl asks it for each
+            // GL function once, and Skia asks it for its own.
+            GetProcAddress = GlfwProvider.GLFW.Value.Context.GetProcAddress("glfwGetProcAddress"),
             Framebuffer = 0,
             StencilBits = StencilBits,
             Width = window.FramebufferWidth,

@@ -1,3 +1,5 @@
+// The managed renderer is named here on purpose: Bibui.App.SilkManaged is the managed renderer on a Silk window, kept while the renderer is (#164).
+#pragma warning disable CS0618
 using Bibui.Core.Draw;
 using Bibui.Gl;
 using Bibui.Raster.Managed.Backend;
@@ -24,8 +26,7 @@ public sealed partial class BibuiApp
     private static partial SilkWindow OpenWindow(BibuiRuntime runtime, PlatformWindowOptions window, BibuiAppOptions options)
     {
         var opened = SilkWindow.Open(SilkGl.Options(window));
-        runtime.WakeUp = opened.Wake;
-        runtime.WindowClipboard = (opened.GetClipboardText, opened.SetClipboardText);
+        runtime.OS = opened.OS;
         return opened;
     }
 
@@ -51,7 +52,7 @@ public sealed partial class BibuiApp
     private partial void DisposeRenderer()
     {
         // The window goes next: nothing may wake it after.
-        if (Runtime.WakeUp == Window.Wake) Runtime.WakeUp = null;
+        Runtime.OS = default;
         Renderer.Dispose();
         _shown.Dispose();
     }
