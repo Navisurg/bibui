@@ -205,6 +205,11 @@ All notable changes to bibui are recorded here. The format is based on
   pixels, light hinting below a device scale of 2, stem darkening at small
   sizes, linear blending. Text pixels change on the managed renderer; layout
   and measured widths do not. The Skia renderers keep Skia's text.
+- **`MarkdownEditor`: Enter goes on with a list or quote.** On a list item it
+  begins the next item with the same markers (a number one up, a task box
+  empty, in the same quote and indent); on a quoted line, the next with `>`.
+  On one with nothing after its markers, it takes them away and ends the list
+  or quote. Shift+Enter is a plain line break.
 
 ### Deprecated
 
@@ -251,14 +256,6 @@ All notable changes to bibui are recorded here. The format is based on
 - `TextField`, `StyledTextField`: Ctrl+X put the text after the cut on the
   clipboard, not the text it cut. The selection is now copied before it is
   deleted.
-
-### Changed
-
-- **`MarkdownEditor`: Enter goes on with a list or quote.** On a list item it
-  begins the next item with the same markers (a number one up, a task box
-  empty, in the same quote and indent); on a quoted line, the next with `>`.
-  On one with nothing after its markers, it takes them away and ends the list
-  or quote. Shift+Enter is a plain line break.
 
 ## [1.2.0] - 2026-11-11
 
