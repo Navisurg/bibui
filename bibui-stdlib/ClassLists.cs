@@ -102,6 +102,17 @@ public static partial class Dll
         last = node;
     }
 
+    /// <summary>Puts <paramref name="node"/> before <paramref name="first"/>.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void PushFront<T>(ref T? first, ref T? last, T node) where T : class, IDllClassNode<T>
+    {
+        node.Prev = null;
+        node.Next = first;
+        if (first is not null) first.Prev = node;
+        else last = node;
+        first = node;
+    }
+
     /// <summary>Unlinks <paramref name="node"/>, which is on this list, and clears its links.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void Remove<T>(ref T? first, ref T? last, T node) where T : class, IDllClassNode<T>
