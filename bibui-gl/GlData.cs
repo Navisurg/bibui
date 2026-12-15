@@ -38,7 +38,7 @@ internal struct GlyphInstance
     public byte W, H;               // the raster's size: at most ShelfPacker.MaxSide
     public ushort Color;            // the frame table's palette row
     public ushort Clip;             // the frame table's clip row
-    public byte Flags, Page;        // none yet; the page of its format
+    public byte Flags, Page;        // none yet; the atlas page of its format (GpuAtlasPage.Index: 0 coverage, 1 colour)
 }
 
 /// <summary>

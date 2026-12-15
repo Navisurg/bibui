@@ -79,15 +79,32 @@ public sealed unsafe partial class GlRenderer : IDisposable
 
     // ── GL objects: made by Make, deleted by Dispose ─────────────────────────
 
-    private uint _shapeProgram, _glyphProgram;
-    private int _shapeView, _glyphView;             // u_view in each
+    // The rect program's three compiles, by what a batch draws:
+    // shapes, glyphs of the coverage page, glyphs of the colour page.
+    private readonly uint[] _programs = new uint[3];
+    private readonly int[] _views = new int[3];     // u_view in each
     private uint _shapeArray, _glyphArray;          // vertex arrays: the instance attributes
     private uint _shapeBuffer, _glyphBuffer;        // the instance streams: given the frame's instances whole
     private uint _linear, _nearest;                 // samplers
     private uint _tableBuffer;                      // the frame table's uniform buffer: orphaned and written at each table upload
     private uint _unpackBuffer;                     // the frame's Bytes, given whole at its first texture upload: what atlas and big-glyph uploads read
-    private uint _rampTexture, _bigTexture, _atlasTexture;
-    private int _rampRows, _bigWidth, _bigHeight, _atlasSide;
+    private uint _rampTexture;
+    private int _rampRows;
+    private PageTexture _coverage = new() { Index = 0 }, _color = new() { Index = 1 };   // by atlas page (GpuAtlasPage.Index)
+
+    // An atlas page's GL textures: the page, and the one glyphs of its format
+    // too large for a cell are drawn from. Both grow, never shrink; deleted by Dispose.
+    private struct PageTexture
+    {
+        public int Index;               // GpuAtlasPage.Index: 0 coverage (R8), 1 colour (RGBA8, premultiplied)
+        public uint Page, Big;
+        public int Side, BigWidth, BigHeight;
+
+        public readonly uint Format() => Index == 0 ? GL_R8 : GL_RGBA8;
+        public readonly uint Layout() => Index == 0 ? GL_RED : GL_RGBA;
+    }
+
+    private ref PageTexture PageTextureOf(int page) => ref page == 0 ? ref _coverage : ref _color;
 
     // The pooled targets: class nodes linked by reference (C4, M5), each on one
     // list: in use this frame, pooled (least recently used first), or dead (a
@@ -100,7 +117,7 @@ public sealed unsafe partial class GlRenderer : IDisposable
     private ulong _frameIndex;
     private Vector4 _view;                          // the target's device rect, for u_view
     private uint _viewGen;                          // counted up when the target drawn into changes
-    private uint _shapeViewGen, _glyphViewGen;      // the view each program was last given
+    private readonly uint[] _viewGens = new uint[3];   // the view each program was last given
     private int _targetHeight;                      // the target's height, for a scissor's or a copy's bottom-up y
     private uint _targetFramebuffer;                // the target's framebuffer, bound again after a cover binds its own
     private bool _targetLost;                       // a cover bound another framebuffer since the target was bound
@@ -125,8 +142,9 @@ public sealed unsafe partial class GlRenderer : IDisposable
         _frame.TableRows = Math.Clamp(max / 16, 1024, 4096);
         // The one difference between GLES 3.0 and desktop GL 3.3 the source sees: its version line, from what GL answered (rule S1).
         string version = GlShaders.VersionFor(_gl.Es) + $"#define TABLE_ROWS {_frame.TableRows}\n";
-        _shapeProgram = Program(version + GlShaders.Common, out _shapeView);
-        _glyphProgram = Program(version + "#define GLYPH_STREAM\n" + GlShaders.Common, out _glyphView);
+        _programs[0] = Program(version + GlShaders.Common, out _views[0]);
+        _programs[1] = Program(version + "#define GLYPH_STREAM\n" + GlShaders.Common, out _views[1]);
+        _programs[2] = Program(version + "#define GLYPH_STREAM\n#define COLOR_PAGE\n" + GlShaders.Common, out _views[2]);
         string line = GlShaders.VersionFor(_gl.Es);
         GlPaths.Make(_paths, _gl, Linked(line + GlPaths.VertexSource, line + GlPaths.FragmentSource));
         MakeBlur(version);
@@ -336,24 +354,27 @@ public sealed unsafe partial class GlRenderer : IDisposable
                 }
                 case GpuCommandKind.UploadAtlas:
                 {
-                    if (_atlasSide != f.Atlas.Side)
+                    ref var t = ref PageTextureOf(c.Page);
+                    var page = c.Page == 0 ? f.Atlas.Coverage : f.Atlas.Color;
+                    if (t.Side != page.Side)
                     {
-                        _atlasTexture = Remake(_atlasTexture, GL_R8, f.Atlas.Side, f.Atlas.Side, GL_RED, GL_UNSIGNED_BYTE, GL_NEAREST);
-                        _atlasSide = f.Atlas.Side;
+                        t.Page = Remake(t.Page, t.Format(), page.Side, page.Side, t.Layout(), GL_UNSIGNED_BYTE, GL_NEAREST);
+                        t.Side = page.Side;
                     }
                     Unpack(f, ref unpacked);
-                    UnpackImage(_atlasTexture, c.X, c.Y, c.W, c.H, c.Stride, c.Start);
+                    UnpackImage(t.Page, t.Layout(), c.X, c.Y, c.W, c.H, c.Stride, c.Start);
                     break;
                 }
                 case GpuCommandKind.UploadBig:
                 {
-                    if (c.W > _bigWidth || c.H > _bigHeight || _bigTexture == 0)
+                    ref var t = ref PageTextureOf(c.Page);
+                    if (c.W > t.BigWidth || c.H > t.BigHeight || t.Big == 0)
                     {
-                        (_bigWidth, _bigHeight) = (Math.Max(_bigWidth, (int)BitOperations.RoundUpToPowerOf2((uint)c.W)), Math.Max(_bigHeight, (int)BitOperations.RoundUpToPowerOf2((uint)c.H)));
-                        _bigTexture = Remake(_bigTexture, GL_R8, _bigWidth, _bigHeight, GL_RED, GL_UNSIGNED_BYTE, GL_NEAREST);
+                        (t.BigWidth, t.BigHeight) = (Math.Max(t.BigWidth, (int)BitOperations.RoundUpToPowerOf2((uint)c.W)), Math.Max(t.BigHeight, (int)BitOperations.RoundUpToPowerOf2((uint)c.H)));
+                        t.Big = Remake(t.Big, t.Format(), t.BigWidth, t.BigHeight, t.Layout(), GL_UNSIGNED_BYTE, GL_NEAREST);
                     }
                     Unpack(f, ref unpacked);
-                    UnpackImage(_bigTexture, 0, 0, c.W, c.H, c.Stride, c.Start);
+                    UnpackImage(t.Big, t.Layout(), 0, 0, c.W, c.H, c.Stride, c.Start);
                     break;
                 }
                 case GpuCommandKind.UploadTable:
@@ -459,16 +480,17 @@ public sealed unsafe partial class GlRenderer : IDisposable
         _gl.glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
     }
 
-    // A rect of an R8 texture from the unpack buffer, from byte offset, rows
-    // stride apart. The buffer is bound only for the call: bound, every
-    // texture upload reads it, the app's and the ramps' among them.
-    private void UnpackImage(uint texture, int x, int y, int w, int h, int stride, int offset)
+    // A rect of an R8 (layout GL_RED) or RGBA8 (GL_RGBA) texture from the
+    // unpack buffer, from byte offset, rows stride bytes apart. The buffer is
+    // bound only for the call: bound, every texture upload reads it, the
+    // app's and the ramps' among them.
+    private void UnpackImage(uint texture, uint layout, int x, int y, int w, int h, int stride, int offset)
     {
         _gl.glBindBuffer(GL_PIXEL_UNPACK_BUFFER, _unpackBuffer);
         _gl.glBindTexture(GL_TEXTURE_2D, texture);
         _gl.glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        _gl.glPixelStorei(GL_UNPACK_ROW_LENGTH, stride);
-        _gl.glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, GL_RED, GL_UNSIGNED_BYTE, (void*)offset);
+        _gl.glPixelStorei(GL_UNPACK_ROW_LENGTH, layout == GL_RGBA ? stride / 4 : stride);
+        _gl.glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, layout, GL_UNSIGNED_BYTE, (void*)offset);
         _gl.glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         _gl.glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
         _gl.glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
@@ -486,12 +508,14 @@ public sealed unsafe partial class GlRenderer : IDisposable
         _gl.glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     }
 
-    // One instanced draw a batch, after binding the atlas, the table and the ramps.
+    // One instanced draw a batch, after binding the table and the ramps; a
+    // glyph batch binds the atlas page it samples.
     private void DrawBatches(ReadOnlySpan<GpuBatch> batches)
     {
         _gl.glActiveTexture(GL_TEXTURE0);
-        _gl.glBindTexture(GL_TEXTURE_2D, _atlasTexture);
+        _gl.glBindTexture(GL_TEXTURE_2D, _coverage.Page);
         _gl.glBindSampler(0, _nearest);
+        int bound = 0;      // the page on unit 0
         _gl.glBindBufferBase(GL_UNIFORM_BUFFER, 0, _tableBuffer);
         _gl.glActiveTexture(GL_TEXTURE0 + 2);
         _gl.glBindTexture(GL_TEXTURE_2D, _rampTexture);
@@ -500,16 +524,23 @@ public sealed unsafe partial class GlRenderer : IDisposable
         int program = -1;
         foreach (ref readonly var b in batches)
         {
-            if (b.Stream != program)
+            // Shapes; glyphs of the coverage page; glyphs of the colour page.
+            int p = b.Stream == 0 ? 0 : 1 + b.Page;
+            if (p != program)
             {
-                program = b.Stream;
-                _gl.glUseProgram(program == 0 ? _shapeProgram : _glyphProgram);
-                ref uint given = ref program == 0 ? ref _shapeViewGen : ref _glyphViewGen;
-                if (given != _viewGen)
+                program = p;
+                _gl.glUseProgram(_programs[p]);
+                if (_viewGens[p] != _viewGen)
                 {
-                    _gl.glUniform4f(program == 0 ? _shapeView : _glyphView, _view.X, _view.Y, _view.Z, _view.W);
-                    given = _viewGen;
+                    _gl.glUniform4f(_views[p], _view.X, _view.Y, _view.Z, _view.W);
+                    _viewGens[p] = _viewGen;
                 }
+            }
+            if (b.Stream == 1 && b.Page != bound)
+            {
+                bound = b.Page;
+                _gl.glActiveTexture(GL_TEXTURE0);
+                _gl.glBindTexture(GL_TEXTURE_2D, PageTextureOf(b.Page).Page);
             }
             for (int i = 0; i < b.SlotCount; i++)
             {
@@ -532,7 +563,7 @@ public sealed unsafe partial class GlRenderer : IDisposable
         return (value & GpuTexture.RefKinds) switch
         {
             GpuTexture.RefLayer => _layerTargets[(int)(value & ~GpuTexture.RefKinds)]!.Texture,
-            GpuTexture.RefBig => _bigTexture,
+            GpuTexture.RefBig => PageTextureOf((int)(value & ~GpuTexture.RefKinds)).Big,
             GpuTexture.RefPath => (value & ~GpuTexture.RefKinds) == 0 ? _paths.Page : _paths.Transient,
             _ => value,
         };
@@ -722,7 +753,7 @@ public sealed unsafe partial class GlRenderer : IDisposable
                 uint buffer = b;
                 if (buffer != 0) _gl.glDeleteBuffers(1, &buffer);
             }
-            foreach (uint t in (ReadOnlySpan<uint>)[_rampTexture, _bigTexture, _atlasTexture])
+            foreach (uint t in (ReadOnlySpan<uint>)[_rampTexture, _coverage.Page, _coverage.Big, _color.Page, _color.Big])
             {
                 uint texture = t;
                 if (texture != 0) _gl.glDeleteTextures(1, &texture);
@@ -738,13 +769,15 @@ public sealed unsafe partial class GlRenderer : IDisposable
                 if (array != 0) _gl.glDeleteVertexArrays(1, &array);
             }
             GlPaths.Dispose(_paths, _gl);
-            if (_shapeProgram != 0) _gl.glDeleteProgram(_shapeProgram);
-            if (_glyphProgram != 0) _gl.glDeleteProgram(_glyphProgram);
+            foreach (uint program in _programs)
+                if (program != 0) _gl.glDeleteProgram(program);
             DisposeBlur();
         }
-        (_shapeBuffer, _glyphBuffer, _tableBuffer, _unpackBuffer, _rampTexture, _bigTexture, _atlasTexture) = (0, 0, 0, 0, 0, 0, 0);
-        (_linear, _nearest, _shapeArray, _glyphArray, _shapeProgram, _glyphProgram) = (0, 0, 0, 0, 0, 0);
-        (_atlasSide, _rampRows, _bigWidth, _bigHeight) = (0, 0, 0, 0);
+        (_shapeBuffer, _glyphBuffer, _tableBuffer, _unpackBuffer, _rampTexture) = (0, 0, 0, 0, 0);
+        (_linear, _nearest, _shapeArray, _glyphArray) = (0, 0, 0, 0);
+        Array.Clear(_programs);
+        _rampRows = 0;
+        (_coverage, _color) = (new PageTexture { Index = 0 }, new PageTexture { Index = 1 });
         (_usedFirst, _usedLast, _pooledFirst, _pooledLast, _dead) = (null, null, null, null, null);
         GpuFrame.Release(_frame);
     }

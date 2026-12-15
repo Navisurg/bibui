@@ -8,7 +8,10 @@ namespace Bibui.Gl;
 /// stage is one source for both; with <c>GLYPH_STREAM</c> only its glyph
 /// branch is compiled, since a glyph batch holds nothing else, and a glyph's
 /// cell then costs a texel fetch and the clip, not the registers of every
-/// kind. GLSL ES 3.00, and GLSL 3.30 core with the version line swapped
+/// kind. A glyph batch samples one atlas page, so the colour page's glyphs
+/// are a third compile, with <c>COLOR_PAGE</c> defined too: the coverage
+/// glyphs' code is not made to branch on a page it never samples. GLSL ES
+/// 3.00, and GLSL 3.30 core with the version line swapped
 /// (<see cref="VersionFor"/>): the two differ in nothing else this uses.
 ///
 /// <para><b>What the shader assumes</b> (the CPU makes it so, per instance):
@@ -28,7 +31,9 @@ namespace Bibui.Gl;
 /// as browsers and Skia do. Text alone blends in linear light: a glyph's
 /// coverage is corrected from its colour's luminance (<c>textCoverage</c>) so
 /// that the sRGB blend gives what a linear blend over an opaque ground of the
-/// opposite lightness (white under dark text, black under light) gives.</para>
+/// opposite lightness (white under dark text, black under light) gives.
+/// A colour glyph (an emoji, from the colour page) is not coverage: its
+/// premultiplied texels are drawn as they are, at the text colour's alpha.</para>
 /// </summary>
 internal static class GlShaders
 {
@@ -39,7 +44,7 @@ internal static class GlShaders
     public const int KindImage = 3;     // a texture slot, scaled into the rect
     public const int KindLookup = 4;    // a texture slot drawn through a table slot (TextureLookup)
     public const int KindShadow = 5;    // a rounded rect blurred by soft (a Gaussian's sigma), in closed form
-    public const int KindGlyph = 6;     // a glyph stream instance: an atlas cell's coverage
+    public const int KindGlyph = 6;     // a glyph stream instance: an atlas cell's coverage, or colour on the colour page
     public const int KindCell = 7;      // a coverage cell in a texture slot (a glyph too large for the atlas)
     public const int KindPath = 8;      // a path's coverage cell, in the texture slot named by Extra's bits 16..19, with the paint's colour or gradient
 
@@ -145,7 +150,7 @@ internal static class GlShaders
 
         uniform vec4 u_view;            // the framebuffer's device rect: origin (x, y), size (z, w)
         layout(std140) uniform FrameTable { vec4 u_rows[TABLE_ROWS]; };   // the frame table: clips, transforms, palette, gradients
-        uniform sampler2D u_atlas;      // the glyph page: R8
+        uniform sampler2D u_atlas;      // the glyph page a batch samples: R8 coverage (page 0) or RGBA8 premultiplied colour (page 1)
         uniform sampler2D u_ramp;       // the frame's gradient ramps: RGBA8 sRGB values, 256 wide, a row each
         uniform sampler2D u_tex0, u_tex1, u_tex2, u_tex3, u_tex4, u_tex5, u_tex6, u_tex7;
 
@@ -525,8 +530,13 @@ internal static class GlShaders
         {
         #ifdef GLYPH_STREAM
             // The glyph stream draws only glyphs: the one branch of the stage below it needs, compiled alone.
+            #ifdef COLOR_PAGE
+            // A colour glyph, premultiplied: its own colours, at the text colour's alpha, not tinted or corrected.
+            o_color = texelFetch(u_atlas, ivec2(v_uv), 0) * (v_color.a * boxCov(v_device, v_clip));
+            #else
             float a = textCoverage(texelFetch(u_atlas, ivec2(v_uv), 0).r * v_color.a * boxCov(v_device, v_clip));
             o_color = vec4(v_color.rgb, 1.0) * a;
+            #endif
         #else
             vec2 p = v_local;
             float cov = 1.0;

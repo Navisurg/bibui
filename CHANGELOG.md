@@ -9,6 +9,18 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
 
 ### Added
 
+- **Colour glyphs on the GL renderer** (#174). Emoji (CBDT bitmaps, as Noto
+  Color Emoji has) and COLRv0 glyphs are drawn in their own colours by
+  `GlRenderer`, at the text's size and on its line, as Skia draws them.
+  Before, the GL renderer drew an emoji as nothing (a bitmap face's glyph
+  loaded empty) or a COLR glyph as grey coverage in the text colour. The text
+  layer gives a colour glyph as `GlyphFormat.Color`: four bytes a pixel, RGBA,
+  premultiplied, scaled from a bitmap strike's fixed size, on whole device
+  pixels, untouched by the text policy, one node (and one atlas cell) for
+  every quarter-pixel phase. The GL atlas keeps them on a page of their own
+  (RGBA8). A glyph that is not in colour draws as before. The obsolete
+  managed renderer draws no colour glyphs.
+
 - **The pointer's shape** (#178): `Box.Cursor` (`CursorShape`), and a
   cursor scope, `runtime.BeginCursor(shape)`/`EndCursor()` or
   `using (runtime.Cursor(shape))`, from which a box takes its `Cursor` when
@@ -91,6 +103,11 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
 
 ### Changed
 
+- **The GL atlas keeps no copy of its pages on the CPU** (#174): a new glyph
+  is rasterised straight into the frame's upload bytes, and new cells side by
+  side on a shelf are one upload. That saves 4 MiB for the coverage page and
+  4 MiB for the colour page. Recovering from a lost GL context (not handled
+  yet) will mean rasterising the glyphs again, not uploading a copy.
 - **Breaking: paint order matches ask order** (#183). The painter draws
   siblings last to first, still a parent before its children, so of two
   overlapping siblings the one built first, which takes the pointer, is drawn

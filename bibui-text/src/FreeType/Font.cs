@@ -52,6 +52,9 @@ public sealed unsafe class Font
     /// <summary>Whether the face has colour glyphs (CBDT bitmaps, COLR layers).</summary>
     public bool HasColor { get; }
 
+    // Per glyph id, whether the face has it in colour: 0 not yet known, 1 yes, 2 no. Made at the first ask (TextEngine.GlyphIsColor).
+    internal byte[]? ColorGlyphs;
+
     /// <summary>The pixel sizes of the face's embedded bitmap sizes, as FreeType lists them; empty for an outline font.</summary>
     internal float[] FixedSizes { get; }
 

@@ -362,6 +362,7 @@ public sealed partial class TextEngine : IDisposable
         if (!float.IsNaN(a)) return a;
         a = 0f;
         StrikeActivate(n);
+        n.Font.Engine.LoadedGlyph = null;   // FT_Get_Advance may load the glyph into the slot
         if (FT.FT_Get_Advance(n.Font.FtFace, glyph, AdvanceFlags, out nint adv) == 0)
             a = adv / 65536f;
         advances[(int)glyph] = a;

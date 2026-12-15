@@ -65,6 +65,11 @@ public enum GlyphFormat : byte
     Empty,
     /// <summary>One byte of coverage a pixel.</summary>
     Coverage,
+    /// <summary>
+    /// A colour glyph (an emoji's bitmap, COLR layers): four bytes a pixel, R, G,
+    /// B, A, premultiplied. Drawn in its own colours, not the text's.
+    /// </summary>
+    Color,
 }
 
 /// <summary>A glyph node by id and generation, as native draw-list memory names it. A stale ref, or <c>default</c>, names nothing.</summary>
@@ -77,6 +82,7 @@ public readonly record struct GlyphBox(short Left, short Top, ushort Width, usho
     public static int BytesPerPixel(GlyphFormat format) => format switch
     {
         GlyphFormat.Coverage => 1,
+        GlyphFormat.Color => 4,
         _ => 0,
     };
 }
