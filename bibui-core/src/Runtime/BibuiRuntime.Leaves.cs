@@ -9,8 +9,6 @@ public sealed partial class BibuiRuntime
     // has no identity, so nothing about it needs to be the same instance as
     // last frame's — only to not be allocated again.
     private readonly NodePool<Text> _texts = new(static () => new Text());
-    private readonly NodePool<Icon> _icons = new(static () => new Icon());
-    private readonly NodePool<Spinner> _spinners = new(static () => new Spinner());
     private readonly NodePool<Box> _boxes = new(static () => new Box());
 
     private readonly ResourceCache<string, Text> _retainedTexts = new(keepFrames: 60);
@@ -71,49 +69,6 @@ public sealed partial class BibuiRuntime
         ArgumentNullException.ThrowIfNull(id);
         return DescribeText(_retainedTexts.FromKey(id, id, static key => new Text { Id = key }),
             text, fontSize, textColor, family, weight);
-    }
-
-    /// <summary>
-    /// The icon named <paramref name="name"/>, linked under the parent in
-    /// scope: a square <paramref name="size"/> px on a side, or the size pushed
-    /// with <see cref="FontSize"/>, or Md — so an icon beside a label is the
-    /// label's size. It is as large as its <see cref="Icon.Size"/>, which may be
-    /// changed on the icon that came back; the size stacks do not reach it.
-    /// The name is one of bibui's icons or one the app registered with
-    /// <see cref="Bibui.Core.Icons.Register"/>. A name neither has
-    /// (<see cref="Bibui.Core.Icon.IsKnown"/>) throws in a debug build; a release
-    /// build draws its first letter.
-    /// </summary>
-    public Icon Icon(string name, float? size = null)
-    {
-        ArgumentNullException.ThrowIfNull(name);
-#if DEBUG
-        if (!Bibui.Core.Icon.IsKnown(name))
-            throw new ArgumentException($"There is no icon called '{name}' (see Icon.IsKnown; an app adds its own with Icons.Register at start-up).", nameof(name));
-#endif
-        var icon = _icons.Next();
-        ResetNode(icon);
-        icon.SizeX = icon.SizeY = SemanticSize.Text();
-        LinkUnder(icon, parent: null);
-        icon.ResetIcon();
-        icon.Name = name;
-        icon.Size = size is { } pixels ? Bibui.Core.FontSize.Px(pixels) : SizeInScope();
-        return icon;
-    }
-
-    /// <summary>
-    /// A spinner <paramref name="diameter"/> px across, linked under the parent
-    /// in scope. Its size is said here, once, as an icon's is.
-    /// </summary>
-    public Spinner Spinner(float diameter = Bibui.Core.Draw.SpinnerPainter.DefaultDiameter)
-    {
-        var spinner = _spinners.Next();
-        ResetNode(spinner);
-        spinner.SizeX = spinner.SizeY = SemanticSize.Pixels(diameter);
-        LinkUnder(spinner, parent: null);
-        spinner.ResetSpinner();
-        spinner.Diameter = diameter;
-        return spinner;
     }
 
     /// <summary>
@@ -186,14 +141,14 @@ public sealed partial class BibuiRuntime
     private void RewindLeaves()
     {
         _texts.Rewind();
-        _icons.Rewind();
-        _spinners.Rewind();
+        _iconPaints.Rewind();
+        _spinnerPaints.Rewind();
         _boxes.Rewind();
         _retainedTexts.EndFrame();
     }
 
     /// <summary>Instances of one kind, handed out in order and taken back all at once.</summary>
-    private sealed class NodePool<T>(Func<T> create) where T : UiNode
+    private sealed class NodePool<T>(Func<T> create) where T : class
     {
         private readonly List<T> _items = [];
         private int _used;

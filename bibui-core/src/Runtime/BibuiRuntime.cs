@@ -331,8 +331,7 @@ public sealed partial class BibuiRuntime
     private ThemeTokens? _measureTheme;
     private float _measureScale = 1f;
 
-    // What a leaf sized by what it holds measures: a text its lines, an icon
-    // its side.
+    // What a leaf sized by what it holds measures: a text, its line.
     private System.Numerics.Vector2 MeasureLeaf(UiNode node, float width)
     {
         switch (node)
@@ -352,9 +351,6 @@ public sealed partial class BibuiRuntime
                 return new System.Numerics.Vector2(
                     TextLayer.WidthOfGlyphs(text.Glyphs, font.Scale),
                     TextLayer.LineHeightOfStyle(style, font.Scale));
-            case Icon icon:
-                float side = icon.Size.In(_measureTheme!);
-                return new System.Numerics.Vector2(side, side);
             default:
                 throw new InvalidOperationException($"{node.GetType().Name} '{node.Id}' is sized by its content, and has none.");
         }

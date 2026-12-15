@@ -117,15 +117,17 @@ public readonly ref partial struct DrawContext
     }
 
     /// <summary>
-    /// Draws a Lucide-style icon by name (24×24 viewBox, stroke-based) centered in
-    /// the given logical rect, scaled from 24px to <paramref name="size"/>.
+    /// Draws a Lucide-style icon by name (24×24 viewBox, stroke-based), centred
+    /// on (<paramref name="cx"/>, <paramref name="cy"/>) in logical px and scaled
+    /// from 24 px to <paramref name="size"/>: what <c>runtime.Icon</c> draws in
+    /// its box, for a component that draws an icon of its own.
     ///
     /// An unknown or null name draws a fallback glyph — the uppercase first letter,
     /// or "·" if empty — so the layout slot is never silently blank and a shipped
     /// app does not fall over. An unknown name is still a mistake: check one that
-    /// comes from data with <see cref="Icon.IsKnown"/>.
+    /// comes from data with <see cref="Icons.IsKnown"/>.
     /// </summary>
-    internal void DrawIcon(string? iconName, float cx, float cy, float size, Rgba color)
+    public void DrawIcon(string? iconName, float cx, float cy, float size, Rgba color)
     {
         var srcPath = SvgPathParser.Parse(IconRegistry.Get(iconName));
         if (srcPath is null)

@@ -54,7 +54,6 @@ and why it falls short.
 **N3. There are two node types, `Box` and `Text`.** Everything else is
 composed from them.
 - *Breaks it:* a new `UiNode` subclass, or a new kind of node in the tree.
-- *Known debt:* the `UiNode` inheritance (`UiComponent` and others).
 - *Blocking.* → [Core bibui project](architecture.md#core-bibui-project)
 
 **N4. Built-in widgets are generic, common and reusable.** What one app needs

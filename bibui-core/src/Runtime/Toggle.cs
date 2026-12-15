@@ -51,7 +51,7 @@ public static class ToggleExtensions
             if (icon is not null)
             {
                 runtime.BeginCenterAcross();
-                runtime.Icon(icon, IconSize).Color = ink;
+                runtime.Icon(icon, IconSize, ink);
                 runtime.EndCenterAcross();
                 if (hasLabel) runtime.Gap(IconGap);
             }
