@@ -96,8 +96,8 @@ should also acquire its frame with `InteractionKinds.Disabled`, as the
 - The pointer is an I-beam (`CursorShape.Text`) over a field whose `events` is
   not 0: the field builds inside a `runtime.Cursor(CursorShape.Text)` scope, so
   the view box's `Cursor` is `Text`. It stays one while a drag that began in the
-  field is held outside it. A field that only shows the text takes no press,
-  and leaves the pointer to what is under it.
+  field is held outside it. A field that only shows the text claims no press,
+  so it is never hot, and leaves the pointer to what is under it.
 - Focus is the runtime's. A press on the field gives it focus from the next
   frame (`Interaction.Focused`, and `FocusGained` in the first of them). It keeps
   focus while it is built and no press lands elsewhere; a press on another field

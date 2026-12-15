@@ -15,8 +15,8 @@ public sealed partial class BibuiRuntime
     private readonly List<SemanticSize> _sizeYStack = [];
     private readonly List<FontSize> _fontSizeStack = [];
     private readonly List<(FontSlot Family, FontWeight Weight)> _faceStack = [];
-    // The pointer's shape each node takes when it is made; with nothing
-    // begun, Default (CursorInScope), so the bottom is always Default.
+    // The pointer's shape each box takes when it is made; with nothing
+    // begun, Default (CursorInScope).
     private readonly List<CursorShape> _cursorStack = [];
     // One entry per centre begun: the cell BeginCenterAcross made and pushed,
     // or null for one along the parent that made none.
@@ -137,7 +137,8 @@ public sealed partial class BibuiRuntime
     /// <summary>Ends the innermost <see cref="BeginCenter"/>.</summary>
     public void EndCenter()
     {
-        if (PopCenter("EndCenter") is not null)
+        if (!PopCenter("EndCenter", out var cell)) return;
+        if (cell is not null)
             throw new InvalidOperationException("EndCenter ends a BeginCenterAcross; end it with EndCenterAcross.");
         Spacer(Size.Fill);
     }
@@ -163,7 +164,8 @@ public sealed partial class BibuiRuntime
     /// <summary>Ends the innermost <see cref="BeginCenterAcross"/>.</summary>
     public void EndCenterAcross()
     {
-        if (PopCenter("EndCenterAcross") is not { } cell)
+        if (!PopCenter("EndCenterAcross", out var cell)) return;
+        if (cell is null)
             throw new InvalidOperationException("EndCenterAcross ends a BeginCenter; end it with EndCenter.");
         Spacer(Size.Fill);
         EndParent(cell);
@@ -237,7 +239,8 @@ public sealed partial class BibuiRuntime
     // X and Y chose along or across when they began; the entry says which.
     private void EndCenterEither(string end)
     {
-        if (PopCenter(end) is { } cell)
+        if (!PopCenter(end, out var cell)) return;
+        if (cell is not null)
         {
             Spacer(Size.Fill);
             EndParent(cell);
@@ -245,12 +248,22 @@ public sealed partial class BibuiRuntime
         else Spacer(Size.Fill);
     }
 
-    private UiNode? PopCenter(string end)
+    // False when there was nothing to end, so the caller ends nothing.
+    private bool PopCenter(string end, out UiNode? cell)
     {
-        if (_centerStack.Count == 0) throw new InvalidOperationException($"{end} without a BeginCenter.");
-        var cell = _centerStack[^1];
+        cell = null;
+        if (_centerStack.Count == 0)
+        {
+#if DEBUG
+            throw new InvalidOperationException($"{end} without a BeginCenter.");
+#else
+            _ = end;
+            return false;
+#endif
+        }
+        cell = _centerStack[^1];
         _centerStack.RemoveAt(_centerStack.Count - 1);
-        return cell;
+        return true;
     }
 
     // ── Axis ─────────────────────────────────────────────────────────────────
@@ -351,11 +364,11 @@ public sealed partial class BibuiRuntime
     // ── The pointer's shape ──────────────────────────────────────────────────
 
     /// <summary>
-    /// Nodes made until <see cref="EndCursor"/> take <paramref name="shape"/> as
-    /// their <see cref="UiNode.Cursor"/>: the pointer's shape while one of them
+    /// Boxes made until <see cref="EndCursor"/> take <paramref name="shape"/> as
+    /// their <see cref="Box.Cursor"/>: the pointer's shape while one of them
     /// is the active box, or else the hot one. Nested ones stack: the innermost
-    /// is the one in force. Setting a node's <c>Cursor</c> after it is made
-    /// overrides it; with nothing begun, a node takes <see cref="CursorShape.Default"/>.
+    /// is the one in force. Setting a box's <c>Cursor</c> after it is made
+    /// overrides it; with nothing begun, a box takes <see cref="CursorShape.Default"/>.
     /// </summary>
     public void BeginCursor(CursorShape shape) => _cursorStack.Add(shape);
 
@@ -374,7 +387,15 @@ public sealed partial class BibuiRuntime
 
     private static void Pop<T>(List<T> stack, string unmatched)
     {
-        if (stack.Count == 0) throw new InvalidOperationException(unmatched);
+        if (stack.Count == 0)
+        {
+#if DEBUG
+            throw new InvalidOperationException(unmatched);
+#else
+            _ = unmatched;
+            return;
+#endif
+        }
         stack.RemoveAt(stack.Count - 1);
     }
 

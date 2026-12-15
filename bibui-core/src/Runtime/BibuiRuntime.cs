@@ -247,17 +247,20 @@ public sealed partial class BibuiRuntime
     /// Closes the frame <see cref="BeginBuild"/> opened: lays the tree out and
     /// records it into <see cref="DrawList"/>, then sweeps what nobody asked
     /// for and hands the pointer's shape to <see cref="OS"/>'s
-    /// <see cref="OSWindow.SetCursor"/>: the active box's <see cref="UiNode.Cursor"/>,
+    /// <see cref="OSWindow.SetCursor"/>: the active box's <see cref="Box.Cursor"/>,
     /// or else the hot box's, or else <see cref="CursorShape.Default"/>. Draws
     /// nothing: the loop owner draws the list with its renderer. A frame still
     /// animating asks for the next (<see cref="RequestFrame"/>).
     /// </summary>
     public void EndBuild()
     {
-        if (_parentStack.Count == 0 || _parentStack[^1] != _root)
-            throw new InvalidOperationException(
-                "EndBuild without its BeginBuild, or with a BeginParent still open.");
-        _parentStack.RemoveAt(_parentStack.Count - 1);
+        if (_parentStack.Count == 0 || _parentStack[0] != _root)
+            throw new InvalidOperationException("EndBuild without its BeginBuild.");
+#if DEBUG
+        if (_parentStack[^1] != _root)
+            throw new InvalidOperationException("EndBuild with a BeginParent still open.");
+#endif
+        _parentStack.Clear();
         var window = Window;
         var theme = _frameTheme;
 

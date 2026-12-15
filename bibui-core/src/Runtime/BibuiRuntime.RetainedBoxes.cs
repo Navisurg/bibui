@@ -100,12 +100,12 @@ public sealed partial class BibuiRuntime
 
     /// <summary>
     /// What every node a build describes again starts from: no style, no links,
-    /// no size, and the pointer's shape in scope. Every way a node is made comes
-    /// through here.
+    /// no size, and, for a box, the pointer's shape in scope. Every way a node
+    /// is made comes through here.
     /// </summary>
     private void ResetNode(UiNode node)
     {
-        node.Cursor = CursorInScope();
+        if (node is Box box) box.Cursor = CursorInScope();
         node.Style.Clear();
         node.Parent = null;
         node.Prev = null;
@@ -151,7 +151,8 @@ public sealed partial class BibuiRuntime
     {
         bool animating;
         // A Begin left without its End would link next frame's boxes under this
-        // frame's parent.
+        // frame's parent, so the stacks are emptied before the throw, and in a
+        // release build, which goes on.
         bool unbalanced = _parentStack.Count > 0 || _axisStack.Count > 0
             || _sizeXStack.Count > 0 || _sizeYStack.Count > 0 || _fontSizeStack.Count > 0 || _faceStack.Count > 0
             || _cursorStack.Count > 0 || _centerStack.Count > 0;
@@ -163,9 +164,13 @@ public sealed partial class BibuiRuntime
         _faceStack.Clear();
         _cursorStack.Clear();
         _centerStack.Clear();
+#if DEBUG
         if (unbalanced)
             throw new InvalidOperationException(
                 "A BeginParent, BeginAxis, BeginSizeX, BeginSizeY, BeginFontSize, BeginFontFace, BeginCursor or BeginCenter had no End before the build returned (or its Push scope was not disposed).");
+#else
+        _ = unbalanced;
+#endif
 
         animating = StepHotAndActive();
         animating |= StepEased();
@@ -188,13 +193,8 @@ public sealed partial class BibuiRuntime
                     || activeBox.Claims == InteractionKinds.Disabled))
                 _activeId[b] = null;
 
-        // The pointer's shape: the active box's (left, then right, then
-        // middle), so a drag that leaves its box keeps the box's shape until
-        // the release; else the hot box's; else Default. After the sweep
-        // above, so a box no longer built does not hold it; before hot is
-        // cleared below. Handed over every build and never compared with the
-        // last: the platform skips repeats (rule P10). A null hook, no window
-        // or one that cannot, leaves the pointer as it is.
+        // NOTE(k): after the sweep above, so a box no longer built doesn't hold
+        // the shape, and before hot is cleared below.
         string? pointerId = _activeId[Left] ?? _activeId[Right] ?? _activeId[Middle] ?? _hotId;
         CursorShape pointer = pointerId is not null && PeekBox(pointerId) is { } pointerBox ? pointerBox.Cursor : CursorShape.Default;
         OS.SetCursor?.Invoke(pointer);

@@ -324,8 +324,7 @@ public static class TextFieldExtensions
     private static BibuiWidget SingleLine(this BibuiRuntime runtime, string id, BibuiStr text,
         TextEditState edit, uint events, TextColor textColor, ReadOnlySpan<char> placeholder, int cut)
     {
-        // An I-beam over a field that selects; one that only shows takes no press.
-        using var pointer = events != 0 ? runtime.Cursor(CursorShape.Text) : default;
+        using var pointer = runtime.Cursor(CursorShape.Text);
         Font font = runtime.FontInScope();
         float lineHeight = runtime.Fonts.LineHeight(font);
 
@@ -392,8 +391,7 @@ public static class TextFieldExtensions
         TextEditState edit, uint events = global::Bibui.Core.Runtime.TextField.MultiLineEvents,
         TextColor textColor = TextColor.Primary, ReadOnlySpan<char> placeholder = default, TextWrap wrap = TextWrap.Words)
     {
-        // An I-beam over a field that selects; one that only shows takes no press.
-        using var pointer = events != 0 ? runtime.Cursor(CursorShape.Text) : default;
+        using var pointer = runtime.Cursor(CursorShape.Text);
         Font font = runtime.FontInScope();
         var style = TextLayer.StyleFromFont(runtime.Fonts, font, font.Scale);
 

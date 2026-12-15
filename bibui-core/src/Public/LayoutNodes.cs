@@ -109,16 +109,6 @@ public abstract class UiNode
     /// <summary>Where a floating node sits, from its parent's top-left corner.</summary>
     public Vector2 FixedPosition { get; set; }
 
-    /// <summary>
-    /// The pointer's shape while this node is the active one, or else the hot
-    /// one: the runtime hands it to <c>OSWindow.SetCursor</c> at the end of
-    /// every build. Taken from the cursor scope when the node is made
-    /// (<c>BibuiRuntime.BeginCursor</c>), so <c>Default</c> where nothing asks;
-    /// set afterwards, it overrides the scope. Only a box can be hot or active
-    /// today, so on a text it is not read.
-    /// </summary>
-    public Runtime.Platform.CursorShape Cursor { get; set; }
-
     // ── What the solver writes ──────────────────────────────────────────────
 
     /// <summary>The size the solver gave this node. Working state of a solve.</summary>
@@ -159,6 +149,9 @@ public sealed class Box : UiNode
     /// taken.
     /// </summary>
     public InteractionKinds Claims { get; set; }
+
+    /// <summary>The pointer's shape over this box; see <c>BibuiRuntime.BeginCursor</c>.</summary>
+    public Runtime.Platform.CursorShape Cursor { get; set; }
 
     /// <summary>
     /// The box's own drawing, handed the box and a <see cref="DrawContext"/>: what

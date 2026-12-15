@@ -155,8 +155,7 @@ public static class StyledTextFieldExtensions
         Span<TextStyleRange> ranges, Span<StyleRun> runs, Span<Font> faces, uint events, TextColor textColor,
         ReadOnlySpan<char> placeholder, TextWrap wrap)
     {
-        // An I-beam over a field that selects; one that only shows takes no press.
-        using var pointer = events != 0 ? runtime.Cursor(CursorShape.Text) : default;
+        using var pointer = runtime.Cursor(CursorShape.Text);
         // The field's own view: as tall as the size pushed, scrolling, cut at its edge.
         var claims = InteractionKinds.ViewScrollY | InteractionKinds.ClampY | InteractionKinds.Clip
             | (events != 0 ? InteractionKinds.LeftPress | InteractionKinds.Keyboard : InteractionKinds.None);

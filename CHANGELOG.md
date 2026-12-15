@@ -8,9 +8,9 @@ All notable changes to bibui are recorded here. The format is based on
 
 ### Added
 
-- **The pointer's shape** (#178): `UiNode.Cursor` (`CursorShape`), and a
+- **The pointer's shape** (#178): `Box.Cursor` (`CursorShape`), and a
   cursor scope, `runtime.BeginCursor(shape)`/`EndCursor()` or
-  `using (runtime.Cursor(shape))`, from which a node takes its `Cursor` when
+  `using (runtime.Cursor(shape))`, from which a box takes its `Cursor` when
   it is made (`Default` with none begun; set afterwards, it overrides the
   scope). At the end of every build the runtime calls `OS.SetCursor` with the
   active box's shape, or else the hot box's, or else `Default`, so a drag
@@ -86,6 +86,11 @@ All notable changes to bibui are recorded here. The format is based on
 
 ### Changed
 
+- **An unbalanced scope throws only in a debug build** (#178): a `Begin` left
+  open when the build returns, an `End` with nothing to end, and `EndBuild`
+  with a `BeginParent` still open. A release build empties the stacks or
+  ignores the `End`, and goes on. An `End` of the wrong `Begin` and `EndBuild`
+  without its `BeginBuild` still throw in every build.
 - The managed renderer draws paths, dashed lines and dashed borders from core's
   path geometry (#164); path pixels change along their edges.
 - **Hairlines on both renderers are the one-pixel band** (#164): a stroke a
