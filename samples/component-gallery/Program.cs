@@ -94,8 +94,19 @@ using var app = BibuiApp.Open(runtime, new("Component Gallery", StartWidth, Star
 object renderer = app.Renderer;
 (DemoTexture.SkiaGl, DemoTexture.SkiaCpu, DemoTexture.Managed, DemoTexture.Gl) =
     (renderer as SkiaGlRenderer, renderer as SkiaCpuRenderer, renderer as ManagedRenderer, renderer as Bibui.Gl.GlRenderer);
+// Undo in the fields that edit: an arena of the gallery's for each field's
+// history, which ends with the window. Pages commit on first touch, so a
+// generous capacity costs only address space.
+TextEditState[] undoable = [.. DemoInputs.EditableStates(), DemoStyledTextField.State.Edit];
+foreach (var edit in undoable) edit.UndoArena = Bibui.Stdlib.Arena.Create(1 << 20);
 app.Frame = Frame;
 while (app.WaitForFrame()) Frame();
+foreach (var edit in undoable)
+{
+    TextEditState.ClearUndo(edit);
+    edit.UndoArena.Release();
+    edit.UndoArena = default;
+}
 
 void Frame()
 {

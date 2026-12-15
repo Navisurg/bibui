@@ -9,18 +9,25 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
 
 ### Added
 
-- **Undo and redo events, first step of text undo** (#177):
-  `BibUiEventKind.Undo` (Ctrl+Z) and `BibUiEventKind.Redo` (Ctrl+Shift+Z,
-  Ctrl+Y; Super reads as Ctrl), key-downs both. Before, these keys arrived as
-  `Press`. A focused text field that edits takes them (they are in
-  `SingleLineEvents` and `MultiLineEvents`); with no history, which a zero or
-  empty `TextEditState.UndoArena` means, they change nothing. Read-only
-  fields and unfocused ones leave them to the app. Nothing records history
-  yet, so a field that takes them always changes nothing. A history lasts one editing session: a field clears it
-  when it does not have focus, and the app clears it with
-  `TextEditState.ClearUndo(edit)`. Also `TextEditState.ZeroEditState()`,
-  `TextEditState.UndoMaxRecords` (512), the history's two stacks
-  (`UndoStack`, `RedoStack`, `UndoCount`), and the record node, `UndoRecord`, with its per-thread free list.
+- **Undo and redo in the text fields** (#177): `BibUiEventKind.Undo`
+  (Ctrl+Z) and `BibUiEventKind.Redo` (Ctrl+Shift+Z, Ctrl+Y; Super reads as
+  Ctrl), key-downs both; before, these keys arrived as `Press`. A focused
+  text field that edits takes them (they are in `SingleLineEvents` and
+  `MultiLineEvents`); read-only and unfocused fields leave them to the app.
+  The history is the app's to enable: attach an arena of its own to
+  `TextEditState.UndoArena`, and release it. With none, or none filled yet,
+  undo and redo change nothing. Typed characters merge into one step per
+  word; a run of Backspace or Delete is one step; a paste, a cut, a
+  selection replaced and any edit after a caret move are steps of their own.
+  A history lasts one editing session: a field clears it when it loses
+  focus, and the app clears it with `TextEditState.ClearUndo(edit)` when it
+  changes the text itself. At most `TextEditState.UndoMaxRecords` (512)
+  steps are kept. `TextOp.FromStateAndEvent` now keeps the history, so the
+  op it returns is expected to be applied. New: `TextUndo`
+  (`UndoRecordFromEditState`, `TextOpFromUndoRecord`), `UndoRecord`,
+  `UndoKind`, `TextEditState.ZeroEditState()` and the history's two stacks
+  (`UndoStack`, `RedoStack`, `UndoCount`). The component gallery's live text
+  fields have undo.
 - **The pointer's shape** (#178): `Box.Cursor` (`CursorShape`), and a
   cursor scope, `runtime.BeginCursor(shape)`/`EndCursor()` or
   `using (runtime.Cursor(shape))`, from which a box takes its `Cursor` when

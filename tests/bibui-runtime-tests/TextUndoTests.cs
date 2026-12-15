@@ -7,9 +7,8 @@ using Bibui.Core.TextEdit;
 using Bibui.Stdlib;
 
 /// <summary>
-/// Undo and redo in the text fields (#177), first step: the events and who
-/// takes them. Nothing records history yet, so a field that takes them changes
-/// nothing.
+/// Undo and redo in the text fields (#177): who takes the events, the steps
+/// edits group into, and a history that lasts one editing session.
 /// </summary>
 static class TextUndoTests
 {
@@ -25,7 +24,7 @@ static class TextUndoTests
 
     public static void Register(Action<string, Action> run)
     {
-        run("Undo: a focused field that edits takes Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y, with no undo memory or an empty arena, and changes nothing", () =>
+        run("Undo: a focused field that edits takes Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y, and with no history, no undo memory or an empty arena, changes nothing", () =>
         {
             foreach (bool attached in new[] { false, true })
             foreach (var field in Fields)
@@ -33,9 +32,9 @@ static class TextUndoTests
                 var arena = attached ? Arena.Create(64 * 1024) : default;
                 var edit = TextEditState.ZeroEditState();
                 edit.UndoArena = arena;
-                var (runtime, text, left, _) = Mount(field, edit);
-                Type(runtime, "abc");
-                runtime.Step([WindowEvent.KeyPress(Key.Left, KeyModifiers.Shift)]);   // a selection, to keep
+                var (runtime, text, left, _) = Mount(field, edit, initial: "abc");
+                Key1(runtime, Key.End);
+                Key1(runtime, Key.Left, KeyModifiers.Shift);   // a selection, to keep; moves record nothing
                 string what = attached ? $"{field}, empty arena" : $"{field}, ZeroEditState";
                 Expect(what, "abc", 2, 3, text, edit);
                 foreach (var (key, held, _) in UndoKeys)
@@ -70,21 +69,72 @@ static class TextUndoTests
             }
         });
 
+        run("Undo: words, a click, Backspace and a paste over a selection undo and redo by steps, restoring text, caret and selection; a new edit drops the redo", () =>
+        {
+            foreach (var field in Fields)
+            {
+                var arena = Arena.Create(1 << 20);
+                var edit = TextEditState.ZeroEditState();
+                edit.UndoArena = arena;
+                var (runtime, text, left, _) = Mount(field, edit);
+                runtime.OS.GetClipboardText = () => "XY";
+
+                Type(runtime, "hello world");                  // two steps: "hello ", then "world"
+                ClickStart(runtime);                           // a click: the next typing is a step of its own
+                Type(runtime, "Z");
+                Key1(runtime, Key.End);
+                Key1(runtime, Key.Backspace);                  // one step: "ld"
+                Key1(runtime, Key.Backspace);
+                Key1(runtime, Key.Left, KeyModifiers.Shift);   // select "wor"
+                Key1(runtime, Key.Left, KeyModifiers.Shift);
+                Key1(runtime, Key.Left, KeyModifiers.Shift);
+                Key1(runtime, Key.V, KeyModifiers.Ctrl);       // a paste over it: a step of its own
+                Expect($"{field}, edited", "Zhello XY", 9, 9, text, edit);
+
+                void Undo(string expected, int cursor, int mark, string what)
+                {
+                    Key1(runtime, Key.Z, KeyModifiers.Ctrl);
+                    Expect($"{field}, undo {what}", expected, cursor, mark, text, edit);
+                }
+                void Redo(string expected, int cursor, int mark, string what)
+                {
+                    Key1(runtime, Key.Y, KeyModifiers.Ctrl);
+                    Expect($"{field}, redo {what}", expected, cursor, mark, text, edit);
+                }
+                Undo("Zhello wor", 7, 10, "the paste, the selection back");
+                Undo("Zhello world", 12, 12, "the Backspaces");
+                Undo("hello world", 0, 0, "the typing after the click");
+                Undo("hello ", 6, 6, "the second word");
+                Undo("", 0, 0, "the first word");
+                Undo("", 0, 0, "with nothing left");
+                if (left.Count != 0) throw new Exception($"{field}: an undo with nothing left was left to the app");
+
+                Redo("hello ", 6, 6, "the first word");
+                Redo("hello world", 11, 11, "the second word");
+                Redo("Zhello world", 1, 1, "the typing after the click");
+                Undo("hello world", 0, 0, "the redone typing again");
+                Redo("Zhello world", 1, 1, "it once more");
+
+                Type(runtime, "!");                            // a new edit: nothing left to redo
+                Expect($"{field}, a new edit", "Z!hello world", 2, 2, text, edit);
+                Redo("Z!hello world", 2, 2, "after a new edit");
+                Undo("Zhello world", 1, 1, "the new edit");
+                arena.Release();
+            }
+        });
+
         run("Undo: a history lasts one editing session; the field clears it when focus leaves, and Ctrl+Z after focus returns changes nothing", () =>
         {
             foreach (var field in Fields)
             {
-                var arena = Arena.Create(64 * 1024);
+                var arena = Arena.Create(1 << 20);
                 var edit = TextEditState.ZeroEditState();
                 edit.UndoArena = arena;
                 var (runtime, text, left, focus) = Mount(field, edit);
-                Type(runtime, "abc");
-                // What a session's history will hold, set by hand: nothing records yet.
-                var undo = new UndoRecord { Start = 0, Length = 3, Text = arena.PushSlice<char>(3) };
-                Sll.Push(ref edit.UndoStack, undo);
-                edit.UndoCount = 1;
-                var redo = new UndoRecord { Start = 0, Length = 0, Text = arena.PushSlice<char>(2) };
-                Sll.Push(ref edit.RedoStack, redo);
+                Type(runtime, "abc def");
+                Key1(runtime, Key.Z, KeyModifiers.Ctrl);       // something on each stack
+                Expect($"{field}, undone", "abc ", 4, 4, text, edit);
+                if (edit.UndoStack is null || edit.RedoStack is null) throw new Exception($"{field}: expected history on both stacks");
 
                 focus.Value = false;
                 runtime.Step();
@@ -96,9 +146,10 @@ static class TextUndoTests
 
                 focus.Value = true;
                 runtime.Step();
-                runtime.Step([WindowEvent.KeyPress(Key.Z, KeyModifiers.Ctrl)]);
-                Expect($"{field}, Ctrl+Z after focus returns", "abc", 3, 3, text, edit);
-                if (left.Count != 0) throw new Exception($"{field}: Ctrl+Z after focus returns was left to the app");
+                Key1(runtime, Key.Z, KeyModifiers.Ctrl);
+                Key1(runtime, Key.Y, KeyModifiers.Ctrl);
+                Expect($"{field}, undo and redo after focus returns", "abc ", 4, 4, text, edit);
+                if (left.Count != 0) throw new Exception($"{field}: Ctrl+Y after focus returns was left to the app");
                 arena.Release();
             }
         });
@@ -138,6 +189,19 @@ static class TextUndoTests
         }, TestBuild.Window(400, 200));
         runtime.Step();
         return (runtime, text, left, focus);
+    }
+
+    private static void Key1(BibuiRuntime runtime, Key key, KeyModifiers held = KeyModifiers.None)
+        => runtime.Step([WindowEvent.KeyPress(key, held)]);
+
+    // A press and release at the field's first char.
+    private static void ClickStart(BibuiRuntime runtime)
+    {
+        var field = runtime.FindById("field")!;
+        float x = field.Rect.X + 1f, y = field.Rect.Y + 4f;
+        runtime.Step([WindowEvent.Mouse(WindowEventKind.MouseMove, x, y, MouseButton.Left),
+            WindowEvent.Mouse(WindowEventKind.MouseDown, x, y, MouseButton.Left),
+            WindowEvent.Mouse(WindowEventKind.MouseUp, x, y, MouseButton.Left)]);
     }
 
     private static void Type(BibuiRuntime runtime, string typed)
