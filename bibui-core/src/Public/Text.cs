@@ -232,63 +232,52 @@ public sealed class TextEditState
     public int UndoMaxRecords = 512;
 
     // ── The history: two stacks of records ───────────────────────────────────
-    // bibui's, all of it. Each stack is a Dll of UndoRecords, oldest first and
-    // newest at the end (Last), and its count. The protocol:
-    //   - undo takes the newest record off the undo stack, applies it as a
-    //     TextOp, and pushes its inverse onto the redo stack;
-    //   - redo takes the newest record off the redo stack, applies it, and
-    //     pushes its inverse onto the undo stack;
-    //   - a new edit pushes its inverse onto the undo stack and empties the
-    //     redo stack.
-    // The undo stack is doubly linked so the UndoMaxRecords cap can drop its
-    // oldest record from the First end. Empty stacks (null, null, 0): no
-    // history, which is also what an attached arena starts as.
+    // bibui's, all of it. Each stack is its top record, the newest, and the
+    // records' Next links chain down to older ones (Sll.Push and Sll.Pop).
+    // Undo and redo records are the same type. The protocol:
+    //   - undo pops UndoStack, applies the record as a TextOp, and pushes its
+    //     inverse on RedoStack;
+    //   - redo pops RedoStack, applies it, and pushes its inverse on UndoStack;
+    //   - a new edit pushes its inverse on UndoStack and empties RedoStack.
+    // NOTE(k): the UndoMaxRecords cap needs the oldest record, which a stack
+    // does not reach in constant time. So when UndoCount passes the cap, the
+    // oldest half is cut in one walk down the stack, and the walk's cost is
+    // amortised over the edits that filled it. Null: an empty stack, and both
+    // null is no history, which is also what an attached arena starts as.
 
-    public UndoRecord? UndoFirst;  // the oldest step undo reaches
-    public UndoRecord? UndoLast;   // the step the next undo applies
-    public int UndoCount;          // records on the undo stack: what UndoMaxRecords bounds
-
-    public UndoRecord? RedoFirst;  // the step undone first, so redone last
-    public UndoRecord? RedoLast;   // the step the next redo applies
-
-    // Records on the redo stack. Never more than the undo stack held, since
-    // only an undo pushes onto it; counted so ClearUndo can tell in constant
-    // time whether the stack fits on the capped free list.
-    public int RedoCount;
+    public UndoRecord? UndoStack;  // the step the next undo applies
+    public UndoRecord? RedoStack;  // the step the next redo applies
+    public int UndoCount;          // records on UndoStack: what UndoMaxRecords bounds
 
     /// <summary>An edit state at the start of the text with no undo memory: the same as <c>new TextEditState()</c>.</summary>
     public static TextEditState ZeroEditState() => new();
 
     /// <summary>
     /// Empties <paramref name="edit"/>'s history, both stacks, and keeps its
-    /// undo arena attached, in constant time whatever the history held: each
-    /// stack goes onto <see cref="UndoRecord.Free"/> in one splice while it has
-    /// room for all of it, and otherwise to the GC, and the arena is rewound
-    /// to its start. A field calls it when it has no focus; the app calls it
-    /// when it commits the text or changes it itself.
+    /// undo arena attached: the records go back on
+    /// <see cref="UndoRecord.Free"/> until it holds <see cref="UndoRecord.FreeMax"/>,
+    /// the rest to the GC, and the arena is rewound to its start. A walk of at
+    /// most a capped history per stack. A field calls it when it has no focus;
+    /// the app calls it when it commits the text or changes it itself.
     /// </summary>
     public static void ClearUndo(TextEditState edit)
     {
-        // NOTE(k): Next carries a stack on to the free list as it is; the Prev
-        // links left on the free nodes are stale until Dll links them again.
-        if (edit.UndoLast is { } undoLast && UndoRecord.FreeCount + edit.UndoCount <= UndoRecord.FreeMax)
+        // A freed record lets go of its text, which the rewind below frees.
+        while (UndoRecord.FreeCount < UndoRecord.FreeMax && Sll.Pop(ref edit.UndoStack) is { } undo)
         {
-            undoLast.Next = UndoRecord.Free;
-            UndoRecord.Free = edit.UndoFirst;
-            UndoRecord.FreeCount += edit.UndoCount;
+            undo.Text = default;
+            Sll.Push(ref UndoRecord.Free, undo);
+            UndoRecord.FreeCount++;
         }
-        if (edit.RedoLast is { } redoLast && UndoRecord.FreeCount + edit.RedoCount <= UndoRecord.FreeMax)
+        while (UndoRecord.FreeCount < UndoRecord.FreeMax && Sll.Pop(ref edit.RedoStack) is { } redo)
         {
-            redoLast.Next = UndoRecord.Free;
-            UndoRecord.Free = edit.RedoFirst;
-            UndoRecord.FreeCount += edit.RedoCount;
+            redo.Text = default;
+            Sll.Push(ref UndoRecord.Free, redo);
+            UndoRecord.FreeCount++;
         }
-        edit.UndoFirst = null;
-        edit.UndoLast = null;
+        edit.UndoStack = null;
+        edit.RedoStack = null;
         edit.UndoCount = 0;
-        edit.RedoFirst = null;
-        edit.RedoLast = null;
-        edit.RedoCount = 0;
         edit.UndoArena.PopTo(0);
     }
 }
@@ -307,7 +296,7 @@ public sealed class TextEditState
 /// the free list while it holds fewer than <see cref="FreeMax"/>, and otherwise
 /// is left to the GC.</para>
 /// </summary>
-public sealed class UndoRecord : IDllClassNode<UndoRecord>
+public sealed class UndoRecord : ISllClassNode<UndoRecord>
 {
     /// <summary>
     /// The most nodes <see cref="Free"/> keeps: one session's worth at the
@@ -323,9 +312,8 @@ public sealed class UndoRecord : IDllClassNode<UndoRecord>
     [ThreadStatic] public static UndoRecord? Free;
     [ThreadStatic] public static int FreeCount;
 
-    // bibui's: on one of a history's two stacks, oldest first, or on Free through Next.
+    // bibui's: the next older record on a history's stack, or the next node on Free.
     public UndoRecord? Next { get; set; }
-    public UndoRecord? Prev { get; set; }
 
     public int Start;              // In chars: where the range it replaces starts
     public int Length;             // In chars: how much it replaces
