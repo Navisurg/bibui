@@ -14,7 +14,7 @@ namespace Bibui.Core.Runtime;
 ///
 /// <para>One thread: the app's loop, which applies input, builds and draws. The
 /// only members safe from any other thread are <see cref="RequestFrame"/> and
-/// what it calls (<see cref="WakeUp"/>), and <see cref="FramesRequested"/> and
+/// what it calls (<see cref="OS"/>'s <see cref="OSWindow.Wake"/>), and <see cref="FramesRequested"/> and
 /// <see cref="FrameCount"/>, which read counters.</para>
 /// </summary>
 public sealed partial class BibuiRuntime
@@ -42,6 +42,7 @@ public sealed partial class BibuiRuntime
         FontResolution.SlotFacesFill(_slotFaces, _fonts, _theme.Typography);
         _slotTypography = _theme.Typography;
         _measure = MeasureLeaf;
+        EmptyToolTip(_toolTip);
     }
 
     /// <summary>
@@ -116,8 +117,7 @@ public sealed partial class BibuiRuntime
     /// <summary>
     /// Frames the loop still owes. Zero means it may go back to waiting on
     /// events. Public because the loop's owner reads it and takes one
-    /// (<see cref="ConsumeFrame"/>) for the frame it starts, as it sets
-    /// <see cref="WakeUp"/>.
+    /// (<see cref="ConsumeFrame"/>) for the frame it starts.
     /// </summary>
     public int FramesRequested => Volatile.Read(ref _framesRequested);
 
@@ -135,25 +135,20 @@ public sealed partial class BibuiRuntime
     /// apart: a counter the sleeping thread will never read schedules nothing,
     /// and a wake with nothing owed is a frame the loop declines to draw. One
     /// verb, safe from any thread — a Timer, an async continuation, a resize.
+    /// It wakes through <see cref="OS"/>'s <see cref="OSWindow.Wake"/>, which
+    /// app code never calls itself.
     /// </summary>
     public void RequestFrame()
     {
         Interlocked.Exchange(ref _framesRequested, FramesPerRequest);
-        WakeUp?.Invoke();
+        OS.Wake?.Invoke();
     }
 
-    /// <summary>
-    /// Wakes a window that blocks between frames — for Silk, a call to
-    /// <c>ContinueEvents()</c>. Set by whoever connects the window to the runtime (<c>BibuiApp</c>); invoked on any state change,
-    /// from any thread (main, Timer thread, VideoService pump, etc.), so a
-    /// handler must be non-blocking and thread-safe.
-    /// </summary>
-    public Action? WakeUp { get; set; }
-
-    // At least one frame owed, without topping up a request already counting down.
+    // At least one frame owed, without topping up a request already counting
+    // down. RequestFrame's narrower twin, so the other caller of Wake.
     private void OweOneFrame()
     {
-        if (Interlocked.CompareExchange(ref _framesRequested, 1, 0) == 0) WakeUp?.Invoke();
+        if (Interlocked.CompareExchange(ref _framesRequested, 1, 0) == 0) OS.Wake?.Invoke();
     }
 
     /// <summary>
@@ -251,15 +246,21 @@ public sealed partial class BibuiRuntime
     /// <summary>
     /// Closes the frame <see cref="BeginBuild"/> opened: lays the tree out and
     /// records it into <see cref="DrawList"/>, then sweeps what nobody asked
-    /// for. Draws nothing: the loop owner draws the list with its renderer. A
-    /// frame still animating asks for the next (<see cref="RequestFrame"/>).
+    /// for and hands the pointer's shape to <see cref="OS"/>'s
+    /// <see cref="OSWindow.SetCursor"/>: the active box's <see cref="Box.Cursor"/>,
+    /// or else the hot box's, or else <see cref="CursorShape.Default"/>. Draws
+    /// nothing: the loop owner draws the list with its renderer. A frame still
+    /// animating asks for the next (<see cref="RequestFrame"/>).
     /// </summary>
     public void EndBuild()
     {
-        if (_parentStack.Count == 0 || _parentStack[^1] != _root)
-            throw new InvalidOperationException(
-                "EndBuild without its BeginBuild, or with a BeginParent still open.");
-        _parentStack.RemoveAt(_parentStack.Count - 1);
+        if (_parentStack.Count == 0 || _parentStack[0] != _root)
+            throw new InvalidOperationException("EndBuild without its BeginBuild.");
+#if DEBUG
+        if (_parentStack[^1] != _root)
+            throw new InvalidOperationException("EndBuild with a BeginParent still open.");
+#endif
+        _parentStack.Clear();
         var window = Window;
         var theme = _frameTheme;
 
@@ -284,7 +285,7 @@ public sealed partial class BibuiRuntime
         // Every rect is solved before anything is recorded. A text measures
         // itself in this runtime's fonts.
         (_measureTheme, _measureScale) = (theme, window.Scale);
-        TextLayer.RunsBegin(_fonts);
+        TextLayer.GlyphsBegin(_fonts);
         LayoutSolver.Layout(tree, System.Numerics.Vector2.Zero,
             new System.Numerics.Vector2(window.LogicalWidth, window.LogicalHeight), _measure);
         var pointerTransforms = transformed ? PointerTransforms(tree) : null;
@@ -337,8 +338,7 @@ public sealed partial class BibuiRuntime
     private ThemeTokens? _measureTheme;
     private float _measureScale = 1f;
 
-    // What a leaf sized by what it holds measures: a text its lines, an icon
-    // its side.
+    // What a leaf sized by what it holds measures: a text, its line.
     private System.Numerics.Vector2 MeasureLeaf(UiNode node, float width)
     {
         switch (node)
@@ -347,20 +347,17 @@ public sealed partial class BibuiRuntime
                 // As wide as its chars on one line, and one line tall: a text is
                 // one line whatever room it is given; what breaks into lines is
                 // composed from texts, as a multi-line field is. One style for
-                // both: its runs give the width, its metrics the height. Walked
+                // both: its glyphs give the width, its metrics the height. Walked
                 // already this frame, in this style (layout asks once per axis),
-                // the handle the text has is the answer; otherwise walk, and keep
+                // the span the text has is the answer; otherwise walk, and keep
                 // the new one.
                 var font = FontResolution.FontFromText(_fonts, _slotFaces, text, _measureTheme!, _measureScale);
                 var style = TextLayer.StyleFromFont(_fonts, font, font.Scale);
-                if (!TextLayer.RunsAreCurrent(_fonts, text.Runs, style))
-                    text.Runs = TextLayer.RunsFromChars(_fonts, text.Content, style);
+                if (!TextLayer.GlyphsAreCurrent(_fonts, text.Glyphs, style))
+                    text.Glyphs = TextLayer.GlyphsFromChars(_fonts, text.Content, style);
                 return new System.Numerics.Vector2(
-                    TextLayer.WidthOfRuns(_fonts, text.Runs, font.Scale),
+                    TextLayer.WidthOfGlyphs(text.Glyphs, font.Scale),
                     TextLayer.LineHeightOfStyle(style, font.Scale));
-            case Icon icon:
-                float side = icon.Size.In(_measureTheme!);
-                return new System.Numerics.Vector2(side, side);
             default:
                 throw new InvalidOperationException($"{node.GetType().Name} '{node.Id}' is sized by its content, and has none.");
         }

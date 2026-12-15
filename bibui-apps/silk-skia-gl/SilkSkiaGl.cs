@@ -26,8 +26,7 @@ public sealed partial class BibuiApp
     private static partial SilkWindow OpenWindow(BibuiRuntime runtime, PlatformWindowOptions window, BibuiAppOptions options)
     {
         var opened = SilkWindow.Open(SilkGl.Options(window));
-        runtime.WakeUp = opened.Wake;
-        runtime.WindowClipboard = (opened.GetClipboardText, opened.SetClipboardText);
+        runtime.OS = opened.OS;
         return opened;
     }
 
@@ -45,7 +44,7 @@ public sealed partial class BibuiApp
     private partial void DisposeRenderer()
     {
         // The window goes next: nothing may wake it after.
-        if (Runtime.WakeUp == Window.Wake) Runtime.WakeUp = null;
+        Runtime.OS = default;
         Renderer.Dispose();
         _screenshots?.Dispose();
     }

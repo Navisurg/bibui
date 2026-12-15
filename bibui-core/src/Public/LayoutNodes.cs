@@ -150,6 +150,9 @@ public sealed class Box : UiNode
     /// </summary>
     public InteractionKinds Claims { get; set; }
 
+    /// <summary>The pointer's shape over this box; see <c>BibuiRuntime.BeginCursor</c>.</summary>
+    public Runtime.Platform.CursorShape Cursor { get; set; }
+
     /// <summary>
     /// The box's own drawing, handed the box and a <see cref="DrawContext"/>: what
     /// it draws is recorded into the frame's draw list in tree order, and drawn by

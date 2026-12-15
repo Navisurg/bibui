@@ -202,7 +202,7 @@ public readonly ref partial struct DrawContext
     public void PushClip(RectF rect)
     {
         List.Push(DrawOpKind.PushClip).Rect = rect;
-        _ctx.StateDepth++;
+        _ctx.StatePush(_ctx.Transform());
     }
 
     public void PopClip() => Pop();
@@ -212,7 +212,7 @@ public readonly ref partial struct DrawContext
     {
         if (_ctx.StateDepth == _ctx.StateFloor) return;
         List.Push(DrawOpKind.Pop);
-        _ctx.StateDepth--;
+        _ctx.StatePop();
     }
 
     /// <summary>
@@ -223,7 +223,7 @@ public readonly ref partial struct DrawContext
     public void PushTransform(Matrix3x2 transform)
     {
         List.Push(DrawOpKind.PushTransform).Matrix = transform;
-        _ctx.StateDepth++;
+        _ctx.StatePush(DrawingContext.TransformPushed(transform, _ctx.Transform()));
     }
 
     public void PopTransform() => Pop();
@@ -250,7 +250,7 @@ public readonly ref partial struct DrawContext
     public void PushBlendMode(BlendMode mode)
     {
         List.Push(DrawOpKind.PushBlendMode).Blend = mode;
-        _ctx.StateDepth++;
+        _ctx.StatePush(_ctx.Transform());
     }
 
     public void PopBlendMode() => Pop();
@@ -267,7 +267,7 @@ public readonly ref partial struct DrawContext
         if (matrix.Length != 20) throw new ArgumentException($"A colour matrix is 20 floats (4×5), not {matrix.Length}.", nameof(matrix));
         ref var op = ref List.Push(DrawOpKind.PushColorMatrix);
         (op.Start, op.Count) = (List.AddFloats(matrix), 20);
-        _ctx.StateDepth++;
+        _ctx.StatePush(_ctx.Transform());
     }
 
     public void PopColorMatrix() => Pop();

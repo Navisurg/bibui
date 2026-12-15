@@ -1,3 +1,5 @@
+// The managed renderer is named here on purpose: the managed renderer is tested while it exists; it is obsolete (#164).
+#pragma warning disable CS0618
 using System.Diagnostics;
 using Bibui.Core;
 using Bibui.Text;
@@ -80,6 +82,18 @@ void Throws<T>(Action body, string? message = null) where T : Exception
     catch (T) { return; }
     catch (Exception e) { throw new Exception($"{message ?? "Expected " + typeof(T).Name} but got {e.GetType().Name}"); }
     throw new Exception(message ?? $"Expected {typeof(T).Name} but nothing was thrown");
+}
+
+// An unbalanced scope (a Begin left open, or an End with nothing to end) throws
+// in a debug build and is let go in a release build, where the next frame
+// starts with empty stacks.
+void UnbalancedScope(Action body, string message)
+{
+#if DEBUG
+    Throws<InvalidOperationException>(body, message);
+#else
+    body();
+#endif
 }
 
 // A field's frame: a keyless box as wide as its parent and the given height. The field in it
@@ -472,20 +486,20 @@ Run("runtime.Em: times the font size in scope", () =>
     IsTrue(md.Value > sm.Value && sm.Value > 0f, $"2 em at Md ({md.Value}) is more than at Sm ({sm.Value})");
 });
 
-Run("Begin / End: an End with no Begin, or the wrong one, says so", () =>
+Run("Begin / End: an End with no Begin is an error in a debug build only; the wrong one always says so", () =>
 {
     var runtime = BibuiRuntime.Create();
     var other = new Box();
     runtime.BeginBuild(TestBuild.DefaultWindow, []);
-    Throws<InvalidOperationException>(() => runtime.EndAxis(), "EndAxis without a BeginAxis");
-    Throws<InvalidOperationException>(() => runtime.EndCenter(), "EndCenter without a BeginCenter");
+    UnbalancedScope(() => runtime.EndAxis(), "EndAxis without a BeginAxis");
+    UnbalancedScope(() => runtime.EndCenter(), "EndCenter without a BeginCenter");
     var row = runtime.BeginParent(runtime.Row());
     Throws<InvalidOperationException>(() => runtime.EndParent(other), "EndParent of a box that is not the innermost");
     runtime.BeginCenter();
     Throws<InvalidOperationException>(() => runtime.EndCenterAcross(), "EndCenterAcross of a BeginCenter");
 });
 
-Run("Begin without End: the build that returns with one open is an error", () =>
+Run("Begin without End: the build that returns with one open is an error in a debug build; a release build goes on", () =>
 {
     var runtime = BibuiRuntime.Create();
     runtime.SetBuild(() =>
@@ -495,7 +509,10 @@ Run("Begin without End: the build that returns with one open is an error", () =>
         runtime.EndParent(page);
         return page;
     }, TestBuild.Window(100, 100));
-    Throws<InvalidOperationException>(() => runtime.Step(), "a BeginCenter with no End");
+    UnbalancedScope(() => runtime.Step(), "a BeginCenter with no End");
+#if !DEBUG
+    runtime.Step();   // a release build goes on: the next frame starts with empty stacks
+#endif
 });
 
 static int CountChildren(UiNode node)
@@ -2295,12 +2312,16 @@ Run("Launch(ThemeTokens): custom accent reaches an accent fill (no reflection)",
     Eq(((byte)0xE8, (byte)0x83, (byte)0x6B), (p.Red, p.Green, p.Blue), "an accent fill should use the custom theme accent");
 });
 
-Run("Icon: standalone leaf node sizes itself to Size and resolves Color", () =>
+Run("Icon: a box its size on a side, stroking its path in the colour it was given", () =>
 {
-    using var page = BibuiPage.Launch(
-        runtime => UiNode.PushIntoParent(runtime.Row(),
-            new Icon { Id = "glyph", Name = "search", Size = FontSize.Px(24f), Color = "#FF9345" }.Sized(Size.Px(24f), Size.Px(24f))),
-        TestBuild.Window(300, 200, 1f));
+    using var page = BibuiPage.Launch(runtime =>
+    {
+        // The icon is keyless; a box sized by it gives the test something to find.
+        using var row = runtime.Parent(runtime.Row());
+        var glyph = runtime.BoxFromId("glyph");
+        glyph.SizeX = glyph.SizeY = SemanticSize.ChildrenSum();
+        using (runtime.Parent(glyph)) runtime.Icon("search", 24f, "#FF9345");
+    }, TestBuild.Window(300, 200, 1f));
     var frame = page.GetBounds("glyph");
     IsTrue(Math.Abs(frame.Width - 24f) < 0.5f, $"expected width≈24, got {frame.Width}");
     IsTrue(Math.Abs(frame.Height - 24f) < 0.5f, $"expected height≈24, got {frame.Height}");
@@ -2308,13 +2329,16 @@ Run("Icon: standalone leaf node sizes itself to Size and resolves Color", () =>
     IsTrue(GlyphHas(shot, frame, 0xFF, 0x93, 0x45), "the glyph is stroked in its own colour");
 });
 
-Run("Icon: null Color falls back to the theme's TextPrimary", () =>
+Run("Icon: with no colour, the theme's TextPrimary", () =>
 {
     var theme = new ThemeTokens { Name = "t", Colors = new ColorTokens { TextPrimary = "#ABCDEF" } };
-    using var page = BibuiPage.Launch(
-        () => new Icon { Id = "glyph", Name = "play" }.Sized(Size.Px(24f), Size.Px(24f)),
-        theme,
-        TestBuild.Window(300, 200, 1f));
+    using var page = BibuiPage.Launch(runtime =>
+    {
+        using var row = runtime.Parent(runtime.Row());
+        var glyph = runtime.BoxFromId("glyph");
+        glyph.SizeX = glyph.SizeY = SemanticSize.ChildrenSum();
+        using (runtime.Parent(glyph)) runtime.Icon("play", 24f);
+    }, TestBuild.Window(300, 200, 1f), theme);
     using var shot = SkiaSharp.SKBitmap.Decode(page.Screenshot());
     IsTrue(GlyphHas(shot, page.GetBounds("glyph"), 0xAB, 0xCD, 0xEF), "the glyph is stroked in the theme's TextPrimary");
 });
@@ -2552,7 +2576,7 @@ Run("FontSize: a text's size is always said, and can be changed on the text that
 Run("FontSize: what is built in scope takes the innermost size begun, unless it says its own", () =>
 {
     var runtime = BibuiRuntime.Create();
-    Icon icon = null!;
+    Box icon = null!;
     runtime.SetBuild(() =>
     {
         Box root = runtime.Box();
@@ -2589,7 +2613,7 @@ Run("FontSize: what is built in scope takes the innermost size begun, unless it 
     Eq(Wide("atMd"), Wide("after"), "and past the scope the default is back");
 });
 
-Run("BeginFontSize: a scope left open is an error at the end of the build", () =>
+Run("BeginFontSize: a scope left open is an error at the end of the build in a debug build", () =>
 {
     var runtime = BibuiRuntime.Create();
     runtime.SetBuild(() =>
@@ -2597,7 +2621,7 @@ Run("BeginFontSize: a scope left open is an error at the end of the build", () =
         runtime.FontSize(FontSize.Px(20f));   // never disposed
         return runtime.Box().Sized(Size.Px(10f), Size.Px(10f));
     }, TestBuild.Window(100, 100));
-    Throws<InvalidOperationException>(() => runtime.Step());
+    UnbalancedScope(() => runtime.Step(), "a FontSize scope left open");
 });
 
 Run("BeginFontFace: what is built in scope takes the innermost face, and an unsaid part is the outer one's", () =>
@@ -2640,7 +2664,7 @@ Run("BeginFontFace: what is built in scope takes the innermost face, and an unsa
         "FontInScope measures in the face in scope");
 });
 
-Run("BeginFontFace: a scope left open is an error at the end of the build", () =>
+Run("BeginFontFace: a scope left open is an error at the end of the build in a debug build", () =>
 {
     var runtime = BibuiRuntime.Create();
     runtime.SetBuild(() =>
@@ -2648,7 +2672,7 @@ Run("BeginFontFace: a scope left open is an error at the end of the build", () =
         runtime.FontFace(weight: FontWeight.Bold);   // never disposed
         return runtime.Box().Sized(Size.Px(10f), Size.Px(10f));
     }, TestBuild.Window(100, 100));
-    Throws<InvalidOperationException>(() => runtime.Step());
+    UnbalancedScope(() => runtime.Step(), "a FontFace scope left open");
 });
 
 Run("FontRegistry: invalid bytes are refused, and a refused call registers nothing", () =>
@@ -2920,17 +2944,15 @@ Run("Raster: glyphs bibui shapes draw the same pixels as Skia drawing the string
 
     const float size = 17.5f;
     const string text = "Shaped runs, glyph by glyph — 0.5 ffi";
-    TextLayer.RunsBegin(fonts);
+    TextLayer.GlyphsBegin(fonts);
     var style = TextLayer.StyleFromFaceSize(fonts, face, size);
-    var walked = TextLayer.RunsFromChars(fonts, text, style);
-    var run = TextLayer.RunsOf(fonts, walked)[0];
-    Eq(1, TextLayer.RunsOf(fonts, walked).Length, "one run, in the face");
-    int count = run.GlyphCount;
-    var glyphIds = fonts.RunGlyphs.AsSpan(run.GlyphStart, count).ToArray();
-    var positions = fonts.RunPoints.AsSpan(run.GlyphStart, count).ToArray();
-    float width = TextLayer.WidthOfRuns(fonts, walked, 1f);
+    var walked = TextLayer.GlyphsFromChars(fonts, text, style);
+    var glyphs = TextLayer.GlyphsOf(fonts, walked).ToArray();
+    IsTrue(glyphs.All(g => g.Strike == style.Strike.Node!.Id), "every glyph in the face's strike");
+    int count = glyphs.Length;
+    float width = TextLayer.WidthOfGlyphs(walked, 1f);
     Eq(text.Length, count, "one glyph per char for this text (no ligatures)");
-    Eq(TextLayer.WidthFromChars(fonts, text, style, 1f), width, "the walked run is as wide as WidthFromChars says");
+    Eq(TextLayer.WidthFromChars(fonts, text, style, 1f), width, "the walked glyphs are as wide as WidthFromChars says");
 
     var info = new SkiaSharp.SKImageInfo(360, 48, SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Premul);
     static byte[] Read(SkiaSharp.SKSurface surface)
@@ -2959,12 +2981,19 @@ Run("Raster: glyphs bibui shapes draw the same pixels as Skia drawing the string
         Eq(font.MeasureText(text), width, $"Skia measures the string as FreeType does (Skia {font.MeasureText(text)}, FreeType {width})");
     }
 
-    var list = new Bibui.Core.Draw.DrawList();
+    // Recorded as the painter records a text: an entry per glyph, its node of
+    // the pen's quarter pixel, at its pen.
+    var list = new Bibui.Core.Draw.DrawList { Fonts = fonts };
     list.Push(Bibui.Core.Draw.DrawOpKind.Clear).Color = Rgba.White;
-    ref var glyphs = ref list.Push(Bibui.Core.Draw.DrawOpKind.Glyphs);
-    (glyphs.Resource, glyphs.C, glyphs.A, glyphs.B, glyphs.Color) = (list.AddFace(face), size, 6.25f, 32f, Rgba.Black);
-    (glyphs.Start, glyphs.Count) = (list.AddGlyphs(glyphIds.AsSpan(0, count)), count);
-    glyphs.Start2 = list.AddPoints(positions.AsSpan(0, count));
+    var entries = list.GlyphsReserve(count, out int start);
+    int used = 0;
+    foreach (var g in glyphs)
+    {
+        float x = 6.25f + g.PenX, biased = x + 0.125f;
+        var glyph = TextLayer.GlyphFromStrike(fonts, TextLayer.StrikeFromId(fonts, g.Strike), g.Glyph, (int)((biased - MathF.Floor(biased)) * 4f) & 3, GlyphHinting.Light);
+        entries[used++] = new Bibui.Core.Draw.GlyphEntry { Glyph = glyph, Position = new(x, 32f + g.PenY), Color = Rgba.Black };
+    }
+    list.GlyphsCommit(start, used);
     var fromGlyphs = Pixels.Of(list, 360, 48, Frames.Skia.Draw).RawBgraBytes;
 
     IsTrue(fromString.AsSpan().SequenceEqual(fromGlyphs), "glyph pixels must equal Skia's string pixels");
@@ -3251,53 +3280,6 @@ Run("Texture lookups: a texture's raw channels pick a table's entries, on the ma
 {
     using var managed = new ManagedRenderer();
     LookupContract("managed", managed.Draw, managed.CreateTexture, managed.ReleaseTexture);
-});
-
-// Subpixel text: the text layer asks for it, and every renderer draws it for an
-// RGB-striped panel. The same text grayscale, subpixel and grayscale again, into
-// one buffer as a window's: its grayscale and subpixel glyphs differ only in what was
-// asked, so a renderer that kept them under one key would draw one as the other.
-void SubpixelContract(string name, Bibui.Core.Draw.DrawToPixels draw)
-{
-    var runtime = BibuiRuntime.Create();
-    runtime.SetBuild(() => runtime.Into(runtime.Column().Sized(Size.Fill, Size.Fill), () =>
-        runtime.TextFromId("text", "Thin stems: till it, il1 |")), TestBuild.Window(320, 60), "bibui-light");
-    var bgra = GC.AllocateArray<byte>(320 * 60 * 4, pinned: true);
-    var target = new Bibui.Core.Draw.RasterPixels(System.Runtime.InteropServices.Marshal.UnsafeAddrOfPinnedArrayElement(bgra, 0), 320, 60, 320 * 4);
-    byte[] FrameFor(TextAntialias asked)
-    {
-        runtime.Fonts.UseTextAntialias(asked);
-        runtime.Step();
-        draw(runtime.DrawList, target);
-        return bgra.ToArray();
-    }
-    // Pixels whose red and blue differ: colour fringes. The light theme's text
-    // is near neutral, so grayscale text has next to none.
-    static int Fringed(byte[] frame)
-    {
-        int n = 0;
-        for (int i = 0; i < frame.Length; i += 4) if (Math.Abs(frame[i] - frame[i + 2]) > 24) n++;
-        return n;
-    }
-
-    var grey = FrameFor(TextAntialias.Grayscale);
-    var extent = runtime.FindById("text")!.Extent;
-    var subpixel = FrameFor(TextAntialias.Subpixel);
-    Eq(extent, runtime.FindById("text")!.Extent, $"{name}: the text lays out the same either way");
-    IsTrue(Fringed(subpixel) > 20 && Fringed(subpixel) > 10 * Fringed(grey), $"{name}: subpixel text has coloured edges ({Fringed(subpixel)} fringed pixels, grayscale {Fringed(grey)})");
-    IsTrue(grey.AsSpan().SequenceEqual(FrameFor(TextAntialias.Grayscale)), $"{name}: back to grayscale, the grayscale frame again");
-}
-
-Run("Subpixel text: Skia draws the edges the text layer asks for", () =>
-{
-    using var skia = new SkiaCpuRenderer();
-    SubpixelContract("skia", skia.Draw);
-});
-
-Run("Subpixel text: the managed rasterizer draws the edges the text layer asks for", () =>
-{
-    using var managed = new ManagedRenderer();
-    SubpixelContract("managed", managed.Draw);
 });
 
 // Groups: a layer composited by a blend mode or through a colour matrix. The
@@ -4714,11 +4696,12 @@ Run("runtime.Text: keyless texts are reused frame to frame, cleared each time", 
         && seen[2].Size == ComponentSize.Md, "what one frame set does not reach the next");
 });
 
-Run("runtime.Icon and runtime.Spinner: linked, sized by their call, and reused", () =>
+Run("runtime.Icon and runtime.Spinner: boxes, linked, sized by their call, drawing themselves, and reused", () =>
 {
     var runtime = BibuiRuntime.Create();
-    var icons = new List<Icon>();
-    Spinner spinner = null!;
+    var icons = new List<Box>();
+    var draws = new List<DrawCallback?>();
+    Box spinner = null!;
     runtime.SetBuild(
         () =>
         {
@@ -4728,6 +4711,7 @@ Run("runtime.Icon and runtime.Spinner: linked, sized by their call, and reused",
                 var icon = runtime.Icon("plus", size: 20f);
                 icons.Add(icon);
                 spinner = runtime.Spinner();
+                draws.Add(spinner.Draw);
             }
             return row;
         },
@@ -4738,6 +4722,31 @@ Run("runtime.Icon and runtime.Spinner: linked, sized by their call, and reused",
     IsTrue(ReferenceEquals(icons[0], icons[1]), "and the same instance next frame");
     Eq(new System.Numerics.Vector2(24f, 24f), spinner.Extent, "the spinner is its default diameter");
     IsTrue(ReferenceEquals(spinner.Parent, icons[1].Parent), "both linked under the row");
+    IsTrue(icons[1].Draw is not null && spinner.Draw is not null, "each draws in its box's Draw");
+    IsTrue(ReferenceEquals(draws[0], draws[1]), "a plain spinner's is the same delegate each frame: none is made per frame");
+    IsTrue(icons[0].FirstChild is null && spinner.FirstChild is null, "and holds no node of its own");
+});
+
+Run("runtime.Spinner: a turning spinner's frame allocates no more than the same frame without it", () =>
+{
+    // The plain spinner's Draw is one delegate, made once, and its arc one kept
+    // path turned by a transform: nothing per frame (M1).
+    long FrameBytes(bool spinner)
+    {
+        var runtime = BibuiRuntime.Create();
+        runtime.SetBuild(() =>
+        {
+            var row = runtime.Row().Sized(Size.Px(300f), Size.Px(60f));
+            using (runtime.Parent(row)) if (spinner) runtime.Spinner();
+            return row;
+        }, TestBuild.Window(300, 60));
+        for (int i = 0; i < 200; i++) runtime.Step();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 100; i++) runtime.Step();
+        return GC.GetAllocatedBytesForCurrentThread() - before;
+    }
+    long without = FrameBytes(false), with = FrameBytes(true);
+    Eq(without, with, $"100 frames without a spinner allocated {without} bytes, with one {with}");
 });
 
 Run("Badge.Build: a pill as large as its label plus padding, linked under the parent", () =>
@@ -5251,7 +5260,7 @@ Run("Box links: a scope disposed out of order throws", () =>
     x.Dispose();
 });
 
-Run("Box links: a scope left open throws when the frame ends", () =>
+Run("Box links: a scope left open throws when the frame ends, in a debug build", () =>
 {
     var runtime = BibuiRuntime.Create();
     runtime.SetBuild(
@@ -5262,9 +5271,7 @@ Run("Box links: a scope left open throws when the frame ends", () =>
             return parent;
         },
         TestBuild.Window(100, 100));
-    bool threw = false;
-    try { runtime.Step(); } catch (InvalidOperationException) { threw = true; }
-    IsTrue(threw, "rendering it throws");
+    UnbalancedScope(() => runtime.Step(), "rendering it throws in a debug build");
 });
 
 // Linked boxes rendered: the legacy renderer hands a linked tree to the solver.
@@ -7078,7 +7085,7 @@ Run("Dismiss: opening a dropdown after it was begun asks for the frame it shows 
     var runtime = BibuiRuntime.Create();
     int wakes = 0;
     bool openLate = false;
-    runtime.WakeUp = () => wakes++;
+    runtime.OS.Wake = () => wakes++;
     runtime.SetBuild(() =>
     {
         var page = runtime.Column().Sized(Size.Fill, Size.Fill);
@@ -7775,7 +7782,7 @@ Run("TextField read-only: moves and copies, never edits", () =>
     var edit = new TextEditState();
     var (runtime, _, _) = MountField(text, edit, events: Bibui.Core.Runtime.TextField.SingleLineReadOnlyEvents);
     string copied = "";
-    runtime.ClipboardSet = t => copied = t;
+    runtime.OS.SetClipboardText = t => copied = new string(t);
     ClickAt(runtime, 1f, 5f);   // the start
     runtime.Step();
     TypeInto(runtime, "x");
@@ -8085,33 +8092,82 @@ Run("Frames owed: a frame that handled input owes one more, and an idle runtime 
     IsTrue(rt.FramesRequested > 0, "the frame that handled input owes the one that shows what it did");
 });
 
-Run("Window clipboard: the runtime's clipboard is the window's unless the app set its own", () =>
+Run("OSWindow: Ctrl+C and Ctrl+X, as the window sends them, hand the selection to SetClipboardText", () =>
 {
-    var bare = BibuiRuntime.Create();
-    IsNull(bare.ClipboardGet(), "a runtime with no window has no clipboard");
-    bare.ClipboardSet("nowhere"); // and writing to it is harmless
+    var text = BibuiStr.FromStrLit("hello world");
+    var edit = new TextEditState();
+    var (runtime, _, _) = MountField(text, edit);
+    var copies = new List<string>();
+    runtime.OS.SetClipboardText = t => copies.Add(new string(t));
+    ClickAt(runtime, 1f, 5f);   // the start
+    runtime.Step();
+    PressKey(runtime, Bibui.Core.Key.Right, shift: true);
+    PressKey(runtime, Bibui.Core.Key.Right, shift: true);
+    runtime.Step([WindowEvent.KeyPress(Bibui.Core.Key.C, KeyModifiers.Ctrl)]);
+    Eq(1, copies.Count, "Ctrl+C copies once");
+    Eq("he", copies[0], "the selection");
+    Eq("hello world", text.ToString(), "and changes nothing");
+    runtime.Step([WindowEvent.KeyPress(Bibui.Core.Key.X, KeyModifiers.Ctrl)]);
+    Eq(2, copies.Count, "Ctrl+X copies once");
+    Eq("he", copies[1], "the selection, as it was before the cut");
+    Eq("llo world", text.ToString(), "and deletes it");
+});
 
-    string? system = null;
+Run("OSWindow: Ctrl+V, as the window sends it, reads GetClipboardText", () =>
+{
+    var text = BibuiStr.FromStrLit("");
+    var edit = new TextEditState();
+    var (runtime, _, _) = MountField(text, edit);
+    int reads = 0;
+    runtime.OS.GetClipboardText = () => { reads++; return "pasted"; };
+    ClickAt(runtime, 1f, 5f);
+    runtime.Step();
+    Eq(0, reads, "nothing reads the clipboard before a paste");
+    runtime.Step([WindowEvent.KeyPress(Bibui.Core.Key.V, KeyModifiers.Ctrl)]);
+    Eq(1, reads, "a paste reads it once");
+    Eq("pasted", text.ToString(), "and inserts what it held");
+});
+
+Run("OSWindow: a runtime with no hooks copies nothing and pastes nothing, without failing", () =>
+{
+    var text = BibuiStr.FromStrLit("hello world");
+    var edit = new TextEditState();
+    var (runtime, _, _) = MountField(text, edit);
+    IsTrue(runtime.OS.GetClipboardText is null && runtime.OS.SetClipboardText is null
+        && runtime.OS.SetCursor is null && runtime.OS.Wake is null, "a runtime with no window has no hooks");
+    ClickAt(runtime, 1f, 5f);
+    runtime.Step();
+    PressKey(runtime, Bibui.Core.Key.Right, shift: true);
+    PressKey(runtime, Bibui.Core.Key.Right, shift: true);
+    runtime.Step([WindowEvent.KeyPress(Bibui.Core.Key.C, KeyModifiers.Ctrl)]);
+    runtime.Step([WindowEvent.KeyPress(Bibui.Core.Key.X, KeyModifiers.Ctrl)]);
+    Eq("llo world", text.ToString(), "a cut still deletes");
+    runtime.Step([WindowEvent.KeyPress(Bibui.Core.Key.V, KeyModifiers.Ctrl)]);
+    Eq("llo world", text.ToString(), "a paste inserts nothing");
+    runtime.RequestFrame(); // and wakes nothing
+});
+
+Run("OSWindow: RequestFrame calls Wake, from any thread", () =>
+{
     var rt = BibuiRuntime.Create();
-    rt.WindowClipboard = (() => system, text => system = text);
-    rt.ClipboardSet("copied");
-    Eq("copied", system, "a copy reaches the window's clipboard");
-    system = "pasted";
-    Eq("pasted", rt.ClipboardGet(), "a paste reads it");
-
-    string? own = "app's";
-    var app = BibuiRuntime.Create();
-    app.ClipboardGet = () => own;
-    app.WindowClipboard = (() => "window's", _ => { });
-    Eq("app's", app.ClipboardGet(), "a clipboard the app set survives the window");
+    int wakes = 0;
+    rt.OS.Wake = () => Interlocked.Increment(ref wakes);
+    rt.RequestFrame();
+    Eq(1, Volatile.Read(ref wakes), "RequestFrame wakes the window");
+    var other = new Thread(rt.RequestFrame);
+    other.Start();
+    other.Join();
+    Eq(2, Volatile.Read(ref wakes), "a request from another thread wakes it too");
 });
 
 // The system clipboard is the window's, so the key translation reaches for
-// none of its own.
-Run("Window clipboard: a paste with no clipboard given pastes nothing", () =>
+// none of its own: it decides Ctrl+V is a paste, and the runtime, which holds
+// OS.GetClipboardText, fetches the text.
+Run("Window clipboard: FromKey decides a paste and reads no clipboard", () =>
 {
-    IsNull(BibUiEvent.FromKey(Key.V, ctrl: true, shift: false).PasteData,
-        "with no clipboard given, a paste pastes nothing (no system clipboard behind the window's back)");
+    var ev = BibUiEvent.FromKey(Key.V, ctrl: true, shift: false);
+    IsTrue((ev.Flags & TextActionFlags.Paste) != 0, "Ctrl+V is a paste");
+    IsNull(ev.PasteData, "with nothing in it (no system clipboard behind the window's back)");
 });
 
 // Silk.NET finds the bundled GLFW only where its own RID guess lands, and
@@ -8573,11 +8629,40 @@ Console.WriteLine();
 Console.WriteLine("Cluster face");
 ClusterFaceTests.Register(Run);
 Console.WriteLine();
+Console.WriteLine("Strikes and the text layer's tables");
+StrikeTests.Register(Run);
+Console.WriteLine();
+Console.WriteLine("Glyph nodes and the managed atlas");
+GlyphTests.Register(Run);
+Console.WriteLine();
+Console.WriteLine("Path geometry: paths and strokes as polygons");
+PathGeometryTests.Register(Run);
+Console.WriteLine();
+Console.WriteLine("The GPU frame, with no GL context");
+GpuFrameTests.Register(Run);
+GpuFrameTests.RegisterLayers(Run);
+Console.WriteLine();
+Console.WriteLine("The GL renderer, with no window");
+GlRendererTests.Register(Run);
+GlRendererTests.RegisterLayers(Run);
+Console.WriteLine();
+Console.WriteLine("The GL renderer's paths, with no window");
+GlPathTests.Register(Run);
+Console.WriteLine();
+Console.WriteLine("Hairlines: where they land, on both renderers");
+HairlineTests.Register(Run);
+Console.WriteLine();
+Console.WriteLine("The text policy");
+TextPolicyTests.Register(Run);
+Console.WriteLine();
 Console.WriteLine("Motion");
 MotionTests.Register(Run);
 Console.WriteLine();
 Console.WriteLine("Scroll list");
 ScrollListTests.Register(Run);
+Console.WriteLine();
+Console.WriteLine("The pointer's shape");
+CursorTests.Register(Run);
 
 // ── Key repeat ──────────────────────────────────────────────────────────────
 

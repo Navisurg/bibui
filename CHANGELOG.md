@@ -8,6 +8,37 @@ All notable changes to bibui are recorded here. The format is based on
 
 ### Added
 
+- **The pointer's shape** (#178): `Box.Cursor` (`CursorShape`), and a
+  cursor scope, `runtime.BeginCursor(shape)`/`EndCursor()` or
+  `using (runtime.Cursor(shape))`, from which a box takes its `Cursor` when
+  it is made (`Default` with none begun; set afterwards, it overrides the
+  scope). At the end of every build the runtime calls `OS.SetCursor` with the
+  active box's shape, or else the hot box's, or else `Default`, so a drag
+  keeps its box's shape until the release. The text fields, styled and
+  Markdown editor fields included, show an I-beam (`CursorShape.Text`) when
+  they take events; buttons and everything else stay `Default`. See
+  [the pointer's shape](docs/concepts.md#the-pointers-shape).
+- **`Bibui.Stdlib`**, a package of its own: the arena (`Arena`, `ArenaSlice<T>`,
+  and `Arena.BytesSince`, the bytes pushed since a position as one slice),
+  the thread's scratch arena (`Scratch`), and the functions intrusive lists
+  need (`Sll`, `Dll`, over struct nodes linked by index and sealed class nodes
+  linked by reference). It depends on nothing. `Bibui.Platform.Wayland` now
+  depends on it, so an app on the Wayland window gets it with that package.
+- **Intrusive hash chains** in `Bibui.Stdlib` (`Hash`, `IHashClassNode<T>`):
+  find a sealed class node by a 64-bit key over chain heads the caller owns.
+- **`ShelfPacker`** in `Bibui.Stdlib`: an atlas page's cells as data, in
+  shelves of size classes; a full page evicts the least recently used, never fails.
+- **Glyph nodes** in `Bibui.Text` (#144): `GlyphNode`, `GlyphRef`, `GlyphBox`,
+  `GlyphFormat`, read through `TextLayer.GlyphNodeOf`, `GlyphBoxOf`,
+  `StrikeOfGlyph` and `FaceOfGlyph`, rasterised by `TextLayer.GlyphRasterInto`.
+- `Canvas.DrawA8` (`Bibui.Raster.Managed`) takes a mask whose rows are a
+  stride apart.
+- `FT.LOAD_TARGET_LIGHT` and `FT.FT_Outline_EmboldenXY` in the FreeType binding.
+- **`runtime.StyleRunsFromRanges` and `StyleRunRoomFromRanges`:** the
+  `StyleRun`s a `StyledTextField` breaks and measures its text with, from its
+  `TextStyleRange`s, public. An app can lay out, count or measure the field's
+  lines as the field does, with `TextLayer.LinesFromText`, for example to size
+  the field to its lines.
 - **`Bibui.Platform.Portal`**, a package of its own: the desktop's own file
   chooser through xdg-desktop-portal's `org.freedesktop.portal.FileChooser`,
   for any bibui window. `FileChooser.OpenAsync(new FileChooserOptions { Title,
@@ -40,6 +71,186 @@ All notable changes to bibui are recorded here. The format is based on
     an unknown format, a corrupt or truncated file, a missing library. It never
     throws for what is in the bytes. `Images.DecodeFile(path)` is null as well
     for a file that cannot be read. See [Pictures](docs/concepts.md#pictures).
+- **`GlRenderer`** in `Bibui.Gl` (#144, #164): draws a `DrawList` with
+  OpenGL ES 3.0 (or GL 3.3 core) on a `GlTarget`, with no Skia: shapes,
+  gradients, textures, text from a glyph atlas, paths by stencil-then-cover,
+  every blend mode, colour matrices, opacity layers, and backdrop and image
+  blur. It blends in sRGB values; text alone blends in linear light. See
+  [the render layer](docs/architecture.md#render-layer).
+- **Path geometry in core** (`PathGeometry`, `Bibui.Core.Draw`, #164): a
+  path and a stroke as polygons (flatten, dash, outline, hairlines), which
+  both renderers draw paths from.
+- `GlFunctions` gains `GL_ZERO` and `GL_ONE_MINUS_SRC_COLOR`.
+- **`EglContext`** in `Bibui.Platform.Wayland` (#164): an EGL display, config,
+  OpenGL ES 3.0 context and window surface, also usable with no window.
+
+### Changed
+
+- **An unbalanced scope throws only in a debug build** (#178): a `Begin` left
+  open when the build returns, an `End` with nothing to end, and `EndBuild`
+  with a `BeginParent` still open. A release build empties the stacks or
+  ignores the `End`, and goes on. An `End` of the wrong `Begin` and `EndBuild`
+  without its `BeginBuild` still throw in every build.
+- The managed renderer draws paths, dashed lines and dashed borders from core's
+  path geometry (#164); path pixels change along their edges.
+- **Hairlines on both renderers are the one-pixel band** (#164): a stroke a
+  device pixel wide or thinner covers its exact share of each pixel, at any
+  angle; diagonal hairlines on the managed renderer are no longer lighter.
+- `GlFunctions.FromTarget` also loads what the GL renderer draws with, and
+  fails on a context without it, naming the function.
+- **Breaking: `runtime.Icon` and `runtime.Spinner` return a `Box`** (#179):
+  each is a keyless box that draws itself in its `Draw`, so the node tree is
+  `UiNode` ← `Box` and `Text` only. The colours that were set on the returned
+  node are arguments now: `runtime.Icon(name, size, color)` for
+  `runtime.Icon(name, size).Color = color`, and
+  `runtime.Spinner(diameter, strokeWidth, color, trackColor)`. `Text` derives
+  from `UiNode`. A still frame draws as before. A turning spinner's arc is now
+  one cached path turned by a transform, so a turning frame allocates nothing;
+  its edge pixels differ slightly from before.
+- **Breaking: `Icon.IsKnown` is `Icons.IsKnown`** (#179).
+- `DrawContext.DrawIcon` is public (#179): what `runtime.Icon` draws, for a box
+  of the app's own.
+- **Breaking: `FontStrike` is a struct handle** (`Bibui.Text`, #144): a strike
+  unused for 600 frames is freed, and a stale handle makes it again when asked.
+  `default(FontStrike)` is no strike. `Bibui.Text` now depends on `Bibui.Stdlib`.
+- **Breaking: `GlyphStep.Slot` is removed** (`Bibui.Text`).
+- **Breaking: the Wayland window presents through EGL and OpenGL**, always;
+  its `wl_shm` buffers are gone. `WaylandWindow.Open` makes an EGL display on
+  the compositor's connection, an OpenGL ES 3.0 context and a window
+  surface on a `wl_egl_window`, and checks once that EGL is 1.5 with
+  `EGL_KHR_platform_wayland` and OpenGL ES, failing there with a message
+  that says what is missing. `window.Gl` (a `GlTarget`) is the window's GL
+  framebuffer, current on the loop's thread from `Open` on and sized when the
+  window's size or scale changes; `EndDraw` swaps, and a failed swap is
+  thrown by the next `GetEvents`. The swap interval is 0 and frames are still paced
+  on the compositor's frame callbacks, so a hidden window still answers the
+  compositor's pings.
+- **Breaking: the Wayland window draws only when there is a reason and it is
+  ready**: every swap has had its `wl_surface.frame` callback, or a configure
+  waits to be acked. `GetEvents(wait: false)` dispatches until then, with no
+  time limit, answering pings and gathering input. A hidden window draws
+  nothing (it used to draw 10 frames a second), and requests made while hidden
+  become one frame when it is shown. `WaylandHostOptions.FrameWait` is
+  removed. `BibuiApp` never hands its `Frame` to the Wayland window: a
+  configure asks the loop for a frame. Silk's loop is unchanged. `window.Cpu` and `WaylandHostOptions.Buffers` are
+  removed: a renderer that draws on the CPU draws into a `GlCpuFramebuffer`
+  on `window.Gl` (`new ManagedRenderer(shown.Cpu)`). The window needs
+  `libwayland-egl` and `libEGL` at run time, and `WaylandWindow.IsSupported`
+  is false without them. It no longer uses Skia anywhere.
+- **Breaking: one Wayland app package, `Bibui.App.Wayland`**
+  (`-p:App=Wayland`), replaces `Bibui.App.WaylandManaged` and
+  `Bibui.App.WaylandSkiaCpu`: the managed rasterizer draws the frame on the
+  CPU and the window shows it through EGL as one GL texture. No Wayland
+  package uses Skia. It publishes with Native AOT as before.
+- **Breaking: `Bibui.App.Wayland` draws with the GL renderer** (#144) on the
+  GPU, on an OpenGL ES 3.0 context through EGL. Pixels change. Its test-server
+  screenshots are drawn by a managed renderer. `Bibui.App.WaylandGl` is gone:
+  build with `-p:App=Wayland`.
+- **Breaking: `Bibui.Gl` has its own GL bindings** and no longer depends on
+  `Silk.NET.OpenGL`. They are written by hand from Khronos'
+  `GL/glcorearb.h`, at a named commit, for only the functions bibui calls,
+  one line each, and loaded once through the platform's loader:
+  `GlTarget.GetProcAddress` is now the address of a native
+  `void* (const char*)` (`eglGetProcAddress` on Wayland, `glfwGetProcAddress`
+  on Silk) rather than a `Func<string, nint>`. `GlTextures` takes the loaded
+  table (`GlFunctions.FromTarget(target)`) instead of Silk's `GL`, and
+  `GlTextures.InternalFormat` returns the GL enum as a `uint`.
+  `GlFunctions.ProcAddress` asks the same loader for any other function, as
+  `SkiaGlRenderer` does for Skia's `GRGlInterface`. `GlCpuFramebuffer`'s
+  memory is one native arena per size instead of a pinned managed array.
+  `Bibui.Gl` now depends on `Bibui.Stdlib`.
+- **Breaking:** the window reaches the runtime through one struct of hooks,
+  **`OSWindow`** (`Bibui.Core.Runtime.Platform`): `GetClipboardText`,
+  `SetClipboardText`, `SetCursor` and `Wake`, each a named delegate type. Each
+  platform window (`SilkWindow`, `WaylandWindow`, `BrowserWindow`) builds its
+  own once, as `window.OS`, and the app hands it over in one line:
+  `runtime.OS = window.OS`. The `Bibui.App` packages do this for you. A hook a
+  host cannot provide is null: a runtime with no window copies nothing, pastes
+  nothing and wakes nothing. A test sets its own hooks
+  (`runtime.OS.SetClipboardText = …`). `SetCursor` is bound on every platform
+  but not yet called by core.
+- **Breaking:** `SilkWindow`, `WaylandWindow` and `BrowserWindow`:
+  `GetClipboardText()` returns an empty string, not null, when the clipboard
+  holds no text, and `SetClipboardText` takes a `ReadOnlySpan<char>` (a
+  string still converts).
+- **Breaking:** `BibUiEvent.FromKey(key, ctrl, shift)` takes no clipboard. On
+  Ctrl+V it only decides the key is a paste (`TextActionFlags.Paste`, with no
+  `PasteData`); the caller that holds the clipboard reads it and calls
+  `ev.Paste(text)`, as the runtime does with `OS.GetClipboardText`. A caller
+  that passed a clipboard as the fourth argument now does that itself.
+- `Bibui.Platform.Wayland` inside, with no change to its public API or to what
+  a window does: its parts (input, clipboard, scale and cursor) are fields of
+  the window rather than features behind an interface, and it has no
+  interfaces left but the generated bindings' type constraint. The memory it
+  hands to native code comes from `Bibui.Stdlib`'s arenas instead of an
+  allocation per call, and a steady frame allocates no managed memory in the
+  platform (a closure per frame and one per buffer release are gone).
+  Another client pasting text we copied is served by one worker thread per
+  window, which writes to every reader without blocking, rather than by a
+  thread per paste; a reader that never reads still stalls only its own
+  paste, for up to 5 seconds. The buffers, outputs and offers native code
+  names are structs on an arena, so no `GCHandle` is made per object.
+- **Breaking:** the Wayland window needs a compositor that offers `wl_seat`
+  version 5 or later (`wl_pointer.frame`, from 2016). With an older one,
+  `WaylandWindow.Open` throws an exception that says so, rather than reporting
+  pointer events one at a time.
+
+- **Breaking: the draw list carries one entry per glyph, and no runs**
+  (#144): a `Glyphs` op is a range of `DrawList.GlyphEntries`; `DrawList.Fonts`
+  names their `Fonts`. Text under a rotation or a skew is not drawn.
+- The draw list's arrays live on arenas, popped each frame (#144).
+- The managed renderer draws text from an atlas of glyph nodes (#144), and no
+  longer draws colour bitmap glyphs (CBDT emoji).
+- **Text is drawn by #144's text policy** (#112): unhinted x at quarter
+  pixels, light hinting below a device scale of 2, stem darkening at small
+  sizes, linear blending. Text pixels change on the managed renderer; layout
+  and measured widths do not. The Skia renderers keep Skia's text.
+
+### Deprecated
+
+- **`ManagedRenderer` is obsolete** (`Bibui.Raster.Managed.Backend`, #164);
+  use `Bibui.Gl`'s `GlRenderer`.
+
+### Removed
+
+- **Breaking: the node types `Icon`, `Spinner` and `UiComponent`** (#179),
+  with `Icon.Name`, `Icon.Size`, `Icon.Color`, `Spinner.Size`,
+  `Spinner.Diameter`, `Spinner.StrokeWidth`, `Spinner.Color` and
+  `Spinner.TrackColor`. A tree walk that looked for an `Icon` node finds a
+  `Box`; an unknown icon name is caught by `Icons.IsKnown` before the call, or
+  by the throw a debug build makes.
+- **Breaking:** `RunHandle` (`Bibui.Text`).
+- **Breaking:** the managed renderer's damage tracking
+  (`ManagedRenderer.DamageTracking`, `LastRepaint`, `LastFullRepaintReason`,
+  `BIBUI_DAMAGE`): it draws each frame whole.
+- **Breaking:** `DrawList.Glyphs` and `DrawList.FaceAt`.
+- **Breaking: the `Bibui.Glyphs` package is retired** (`GlyphMasks`,
+  `GlyphMask`, `PlacedGlyph`, `MaskGamma`); a glyph's coverage is
+  `TextLayer.GlyphRasterInto`.
+- **Breaking:** the `coverageMap` parameter of `Canvas.DrawA8`.
+- **Breaking: subpixel (LCD) text** (#92): `TextAntialias`,
+  `Fonts.UseTextAntialias`, `DrawList.TextAntialias` and
+  `Canvas.DrawSubpixel`, with `GlyphFormat.Subpixel`, `GlyphNode.Antialias`,
+  `FT.LOAD_TARGET_LCD`, `FT.RENDER_MODE_LCD` and the gallery's `--subpixel`.
+  Text is greyscale everywhere: the text policy (light hinting, stem
+  darkening, linear light) keeps thin stems solid, which is what subpixel
+  text was added for. Greyscale pixels are unchanged.
+- **Breaking:** `runtime.WakeUp`. The window's `Wake` is `runtime.OS.Wake`,
+  which `runtime.RequestFrame()` calls; app code keeps calling
+  `RequestFrame`, never `Wake`.
+- **Breaking:** `runtime.WindowClipboard`, and `runtime.ClipboardGet` and
+  `ClipboardSet`, which overrode it a second time. Hand the runtime the
+  window's `OSWindow` (`runtime.OS = window.OS`); copy from app code with
+  `runtime.OS.SetClipboardText?.Invoke(text)`, and replace a clipboard hook in
+  a test with `runtime.OS.GetClipboardText = …` or
+  `runtime.OS.SetClipboardText = …`.
+  Removed without a deprecated release first.
+
+### Fixed
+
+- `TextField`, `StyledTextField`: Ctrl+X put the text after the cut on the
+  clipboard, not the text it cut. The selection is now copied before it is
+  deleted.
 
 ### Changed
 
