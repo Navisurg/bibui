@@ -256,6 +256,14 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
 - `TextField`, `StyledTextField`: Ctrl+X put the text after the cut on the
   clipboard, not the text it cut. The selection is now copied before it is
   deleted.
+- **A floating share is a share of its parent's final size.** A floating
+  child (`.At(x, y)`) sized `Size.Fill` or `Size.Pct` took its share of the
+  parent before the constraints shrank the parent, and kept it: in a 600 px
+  column of `[content: Size.Fill][status bar: Size.Px(28f)]`, the content is
+  572 px tall but an overlay floating over it with `Size.Fill` stayed 600 px
+  and ran over the status bar. The share is now taken again of the parent's
+  size once its own parent has constrained it, along the layout axis and
+  across it. Children in the flow are unchanged.
 
 ## [1.2.0] - 2026-11-11
 
