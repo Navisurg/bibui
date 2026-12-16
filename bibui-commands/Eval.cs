@@ -90,7 +90,7 @@ public enum BinaryOp : byte { Eq, NotEq, Less, LessEq, Greater, GreaterEq, And, 
 /// part of the expression that failed. A step from a value that is not Produced gives it as it is, so
 /// an expression says why its first step failed.
 /// </summary>
-public enum Status : byte { Produced, Pending, UnknownName, NoMember, NoPart, NotCallable, NodeGone }
+public enum Status : byte { Produced, Pending, UnknownName, NoMember, NoPart, NotCallable, NodeGone, TooDeep }
 
 public enum EvalKind : byte { None, Int, Real, Bool, Text, Parts, Function, LensFunc, Address, Opaque }
 
@@ -753,5 +753,5 @@ public static class Exprs
         Status.Pending => $"pending: {v.Holder} not produced yet",
         _ => $"none: {(v.Holder is Expr where ? Text(where) : "it")} {Failed[(int)v.Status]}",
     };
-    static readonly string[] Failed = ["", "", "is no name", "is no member", "is no part", "is not a function", "is gone"];   // by Status
+    static readonly string[] Failed = ["", "", "is no name", "is no member", "is no part", "is not a function", "is gone", "names a node that names another, too many times over (itself, or a ring)"];   // by Status: one each
 }

@@ -12,16 +12,25 @@ namespace Bibui.Commands;
 //
 // The tree has several roots, each a ModelRoot: its name is a path's first step, and it says whether what is
 // written under it is logged (a command that wrote it is in the log) and where it is saved. retained holds the
-// document (pages, panels, views, their lens calls), logged and saved; scratch what is drawn and not kept (UI
-// state, the views of what is drawn at a place that is no view), neither. An app may add its own (a theme).
+// document (pages, panels, views, their lens calls), logged; an app may add its own (a theme, saved to its file).
+// scratch is built in: what is drawn and not kept (UI state, the views of what is drawn at a place that is no view),
+// written by drawing every frame: not logged, not saved, and outside the clock (below).
 //
 // Nodes come from a pool: a released node goes on the free list, through Next, and is taken again before a new one
 // is made. An id is never given twice, so a stale NodeId finds nothing, never the node its object holds next. The
 // ids are the store's, one space over all roots: a node in scratch may name one in retained by its id ($50).
+// Scratch's ids count down from -1, the other roots' up from 1: what drawing makes never takes an id a command's
+// node would have had, so a replay of the log gives the retained nodes the ids they had.
 //
 // Generations (rule S6): the store's Gen is the generation being written; every write stamps the node it changes
 // with it (Gen) and lifts TreeGen up through its parents, so "has anything under here changed since g" is one
-// comparison, and a cache over a subtree (a theme's resolved colours) keys on its root's TreeGen.
+// comparison, and a cache over a subtree (a theme's resolved colours) keys on its root's TreeGen. Not under
+// scratch: a write there stamps nothing and counts as no write, so a command that writes only scratch (a menu opened,
+// a player sought) publishes no generation, and drawing never moves the clock.
+//
+// A lens call is a node named lens_call, its value the lens's name; its arguments are its children, each named by its
+// parameter (range's lo, hi), a parameter that repeats once per argument. What an argument's name is comes from the
+// lens's parameter (the store's lens table), not the app's names: a player's shows is editable, a view's is not.
 
 /// <summary>
 /// One node. Written only through <see cref="Nodes"/>, on the model's thread, by a command (a logged root's) or by
@@ -44,6 +53,9 @@ public sealed class ModelRoot
     public ModelNode Node = null!;
     public bool Logged;             // a command that wrote under it is kept in the log, and publishes
     public string? File;            // where it is saved and loaded from (ModelText); null: never saved
+
+    /// <summary>No root: what <see cref="Nodes.RootOf"/> finds for nil, or a node not in the tree.</summary>
+    public static readonly ModelRoot None = new() { Node = Nodes.Nil };
 }
 
 /// <summary>
@@ -52,18 +64,22 @@ public sealed class ModelRoot
 /// </summary>
 public sealed class ModelStore
 {
-    public readonly List<ModelRoot> Roots = new();
+    public readonly List<ModelRoot> Roots = new();               // every root, scratch first
+    public ModelRoot Scratch = ModelRoot.None;                   // the built-in one: not logged, not saved, no generations
     public long Gen = 1;                                         // the generation being written: what a write stamps a node with
-    public long Writes;                                          // every write counted: whether a command changed anything
+    public long Writes;                                          // every write outside scratch counted: whether a command changed anything
     public long LoggedWrites;                                    // the writes under a logged root: whether a command is logged
-    public long NextId = 1;                                      // the id the next node gets
+    public long NextId = 1;                                      // the id the next node outside scratch gets
+    public long NextScratchId = -1;                              // the id the next node in scratch gets: down from -1
     public ModelNode? FreeFirst;                                 // released nodes, linked through Next
     public readonly Dictionary<NodeId, ModelNode> ById = new();  // a live node's id → the node
     public NodeMeta[] Meta = [];                                 // the app's names (cmdgen's, from its [NodeNames])
     public readonly Dictionary<string, NodeMeta> MetaByName = new();
+    public LensTable Lenses = new();                             // the app's lenses: what a lens call's arguments are (set at startup)
+    public readonly Dictionary<LensParam, NodeMeta> ArgMeta = new();   // a lens parameter's NodeMeta, made the first time it is asked for
 }
 
-/// <summary>Who a node is: an id given once and never reused, so a handle to a node that is gone never names another. 0 is none. Written <c>#42</c>.</summary>
+/// <summary>Who a node is: an id given once and never reused, so a handle to a node that is gone never names another. 0 is none; scratch's are below it. Written <c>#42</c>, <c>#-7</c>.</summary>
 [JsonConverter(typeof(NodeIdJson))]
 public readonly record struct NodeId(long Value)
 {
@@ -71,11 +87,11 @@ public readonly record struct NodeId(long Value)
     public bool IsNone => Value == 0;
     public override string ToString() => $"#{Value}";
 
-    /// <summary>Reads <c>#42</c> (or <c>42</c>); false for anything else.</summary>
+    /// <summary>Reads <c>#42</c> (or <c>42</c>, <c>#-7</c>); false for anything else.</summary>
     public static bool TryParse(ReadOnlySpan<char> s, out NodeId id)
     {
         if (s.Length > 0 && s[0] == '#') s = s[1..];
-        bool ok = long.TryParse(s, NumberStyles.None, CultureInfo.InvariantCulture, out long v) && v > 0;
+        bool ok = long.TryParse(s, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long v) && v != 0;
         id = ok ? new(v) : default;
         return ok;
     }
@@ -86,7 +102,7 @@ public sealed class NodeIdJson : JsonConverter<NodeId>
 {
     public override NodeId Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) =>
         reader.TokenType == JsonTokenType.String && NodeId.TryParse(reader.GetString(), out var id) ? id
-        : reader.TokenType == JsonTokenType.Number && reader.TryGetInt64(out long n) && n > 0 ? new(n)
+        : reader.TokenType == JsonTokenType.Number && reader.TryGetInt64(out long n) && n != 0 ? new(n)
         : throw new JsonException("A node id is a string like \"#42\".");
 
     public override void Write(Utf8JsonWriter writer, NodeId value, JsonSerializerOptions options) =>
@@ -98,8 +114,11 @@ public static class Nodes
     /// <summary>The document's root: logged and saved.</summary>
     public const string Retained = "retained";
 
-    /// <summary>What is drawn and not kept: UI state, the views of what is drawn at a place that is no view. Not logged, not saved.</summary>
+    /// <summary>What is drawn and not kept: UI state, the views of what is drawn at a place that is no view. Built in: not logged, not saved, no generations.</summary>
     public const string Scratch = "scratch";
+
+    /// <summary>A lens call: its value the lens's name, its children its arguments, each named by its parameter.</summary>
+    public const string LensCall = "lens_call";
 
     /// <summary>
     /// No node: what a read finds for none. Its links are itself and it has no name, id or value, so a walk from it
@@ -114,13 +133,14 @@ public static class Nodes
         return nil;
     }
 
-    /// <summary>A store with its two roots (retained, logged; scratch, not), knowing the app's names by <paramref name="meta"/>.</summary>
+    /// <summary>A store with scratch, built in, and retained (logged), knowing the app's names by <paramref name="meta"/>.</summary>
     public static ModelStore NewStore(NodeMeta[]? meta = null)
     {
         var m = new ModelStore { Meta = meta ?? [] };
         foreach (var each in m.Meta) m.MetaByName[each.Name] = each;
+        m.Scratch = new ModelRoot { Name = Scratch, Node = Take(m, Scratch, null, scratch: true) };
+        m.Roots.Add(m.Scratch);
         AddRoot(m, Retained, logged: true);
-        AddRoot(m, Scratch, logged: false);
         return m;
     }
 
@@ -129,8 +149,7 @@ public static class Nodes
     {
         foreach (var r in m.Roots)
             if (r.Name == name) return r.Node;
-        var node = Take(m, name, null);
-        node.Parent = Nil;
+        var node = Take(m, name, null, scratch: false);
         m.Roots.Add(new ModelRoot { Name = name, Node = node, Logged = logged, File = file });
         return node;
     }
@@ -145,13 +164,26 @@ public static class Nodes
         return Nil;
     }
 
-    /// <summary>The root <paramref name="node"/> is under, or is; null for nil, or a node not in the tree.</summary>
-    public static ModelRoot? RootOf(ModelStore m, ModelNode node)
+    /// <summary>The root <paramref name="node"/> is under, or is; <see cref="ModelRoot.None"/> for nil, or a node not in the tree.</summary>
+    public static ModelRoot RootOf(ModelStore m, ModelNode node)
+    {
+        var top = TopOf(node);
+        foreach (var r in m.Roots)
+            if (r.Node == top) return r;
+        return ModelRoot.None;
+    }
+
+    /// <summary>Whether <paramref name="node"/> is under scratch, or is it.</summary>
+    public static bool InScratch(ModelStore m, ModelNode node) => node != Nil && TopOf(node) == m.Scratch.Node;
+
+    /// <summary>Whether <paramref name="node"/> is a root's node.</summary>
+    public static bool IsRoot(ModelNode node) => node != Nil && node.Parent == Nil;
+
+    // The node at the top of node's tree: its root's, for a node in the tree.
+    static ModelNode TopOf(ModelNode node)
     {
         while (node.Parent != Nil) node = node.Parent;
-        foreach (var r in m.Roots)
-            if (r.Node == node) return r;
-        return null;
+        return node;
     }
 
     /// <summary>The node <paramref name="id"/> names; nil for none, or one released.</summary>
@@ -203,8 +235,40 @@ public static class Nodes
         return n;
     }
 
-    /// <summary>The metadata of <paramref name="node"/>'s name; null for a name the app has none for.</summary>
-    public static NodeMeta? MetaOf(ModelStore m, ModelNode node) => m.MetaByName.GetValueOrDefault(node.Name);
+    /// <summary>The metadata of <paramref name="node"/>'s name; <see cref="NodeMeta.None"/> for a name the app has none for.</summary>
+    public static NodeMeta MetaOf(ModelStore m, ModelNode node) => MetaOfChild(m, node.Parent, node.Name);
+
+    /// <summary>
+    /// The metadata of a child of <paramref name="parent"/> named <paramref name="name"/>, there or not: an argument of a
+    /// lens call (its parent a lens_call of a lens in the store's table, its name a parameter's) its parameter's; any
+    /// other its name's, the app's; <see cref="NodeMeta.None"/> for a name the app has none for.
+    /// </summary>
+    public static NodeMeta MetaOfChild(ModelStore m, ModelNode parent, string name)
+    {
+        if (parent.Name == LensCall && parent.Value is Expr.Name lens && m.Lenses.ByName.TryGetValue(lens.Id, out var func))
+            foreach (var param in func.Params)
+                if (param.Name == name) return ArgMetaOf(m, param);
+        return m.MetaByName.GetValueOrDefault(name) ?? NodeMeta.None;
+    }
+
+    // A lens parameter as a name: what it is, editable, any expression (an argument is evaluated with `it` what its
+    // lens is over: count(it[0])). Made once per parameter, kept with the store.
+    static NodeMeta ArgMetaOf(ModelStore m, LensParam param)
+    {
+        if (m.ArgMeta.TryGetValue(param, out var meta)) return meta;
+        meta = new NodeMeta { Name = param.Name, Label = param.Name, Description = param.Description, Editable = true };
+        m.ArgMeta[param] = meta;
+        return meta;
+    }
+
+    /// <summary>Whether <paramref name="name"/> reads back from text as a node's name: a letter or _, then letters, digits and _.</summary>
+    public static bool IsName(string name)
+    {
+        if (name.Length == 0 || !(char.IsAsciiLetter(name[0]) || name[0] == '_')) return false;
+        foreach (var c in name)
+            if (!(char.IsAsciiLetterOrDigit(c) || c == '_')) return false;
+        return true;
+    }
 
     //- a node's value, read as what it holds: a literal's; the zero value for none, an expression, or another kind
 
@@ -225,7 +289,7 @@ public static class Nodes
     public static ModelNode New(ModelStore m, ModelNode parent, string name, Expr? value = null)
     {
         if (parent == Nil) return Nil;
-        var node = Take(m, name, value);
+        var node = Take(m, name, value, scratch: InScratch(m, parent));
         Link(parent, parent.Last, node);
         Touch(m, parent);   // its children changed; the node itself is stamped as it is taken
         return node;
@@ -263,18 +327,21 @@ public static class Nodes
 
     /// <summary>
     /// Moves <paramref name="node"/>, all under it with it, to be <paramref name="parent"/>'s child after
-    /// <paramref name="after"/> (its last when nil). Nothing for nil, a root, or a parent under the node itself.
+    /// <paramref name="after"/> (its last when null; first when nil). False, and nothing moved, for nil, a root, a
+    /// parent under the node itself or under another root (an id is its root's: scratch's are its own), or an
+    /// <paramref name="after"/> that is no child of the parent, or the node itself.
     /// </summary>
-    public static void Move(ModelStore m, ModelNode node, ModelNode parent, ModelNode? after = null)
+    public static bool Move(ModelStore m, ModelNode node, ModelNode parent, ModelNode? after = null)
     {
-        if (node == Nil || parent == Nil || node.Parent == Nil) return;
+        if (node == Nil || parent == Nil || IsRoot(node) || TopOf(node) != TopOf(parent)) return false;
         for (var up = parent; up != Nil; up = up.Parent)
-            if (up == node) return;
+            if (up == node) return false;
+        if (after is { } a && (a == node || (a != Nil && a.Parent != parent))) return false;
         Touch(m, node.Parent);
         Unlink(node);
         Link(parent, after ?? parent.Last, node);
-        Touch(m, parent);
-        node.Gen = m.Gen;
+        Touch(m, node);   // the node itself (Gen), and its new parent and theirs (TreeGen)
+        return true;
     }
 
     /// <summary>
@@ -283,7 +350,7 @@ public static class Nodes
     /// </summary>
     public static void Release(ModelStore m, ModelNode node)
     {
-        if (node == Nil || node.Parent == Nil) return;
+        if (node == Nil || IsRoot(node)) return;
         Touch(m, node.Parent);
         Unlink(node);
         // Leaves first, without a stack: down first children to a leaf, release it (its parent's First moves to its
@@ -327,16 +394,18 @@ public static class Nodes
         return at == top ? Nil : at.Next;
     }
 
-    // A node from the pool, or a new one: an id never given before, no links yet.
-    static ModelNode Take(ModelStore m, string name, Expr? value)
+    // A node from the pool, or a new one: an id never given before (scratch's from its own count), no links yet;
+    // stamped with the generation being written, or none in scratch.
+    static ModelNode Take(ModelStore m, string name, Expr? value, bool scratch)
     {
         var node = m.FreeFirst;
         if (node is null) node = new ModelNode();
         else m.FreeFirst = node.Next == Nil ? null : node.Next;
-        node.Id = new NodeId(m.NextId++);
+        node.Id = new NodeId(scratch ? m.NextScratchId-- : m.NextId++);
         (node.Name, node.Value) = (name, value);
         (node.Parent, node.First, node.Last, node.Next, node.Prev) = (Nil, Nil, Nil, Nil, Nil);
-        (node.Gen, node.TreeGen) = (m.Gen, m.Gen);
+        long gen = scratch ? 0 : m.Gen;
+        (node.Gen, node.TreeGen) = (gen, gen);
         m.ById[node.Id] = node;
         return node;
     }
@@ -363,19 +432,16 @@ public static class Nodes
         (node.Parent, node.Prev, node.Next) = (Nil, Nil, Nil);
     }
 
-    // A write to node: its Gen, and TreeGen up to its root; counted, and as logged when its root is.
+    // A write to node: its Gen, and TreeGen up to its root; counted, and as logged when its root is. Nothing under
+    // scratch: no generation, no count.
     static void Touch(ModelStore m, ModelNode node)
     {
         if (node == Nil) return;
+        var root = RootOf(m, node);
+        if (root == m.Scratch || root == ModelRoot.None) return;
         node.Gen = m.Gen;
-        var at = node;
-        for (; at != Nil; at = at.Parent)
-        {
-            at.TreeGen = m.Gen;
-            if (at.Parent == Nil) break;
-        }
+        for (var at = node; at != Nil; at = at.Parent) at.TreeGen = m.Gen;
         m.Writes++;
-        foreach (var r in m.Roots)
-            if (r.Node == at && r.Logged) m.LoggedWrites++;
+        if (root.Logged) m.LoggedWrites++;
     }
 }

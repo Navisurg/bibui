@@ -34,6 +34,9 @@ public sealed class NodeMeta
     public EvalType? ValueType;         // what its value is ([Value<T>]): its editor, and what node.set takes as a literal; null: any expression
     public bool Editable;               // node.set may write it ([Editable])
     public OpInfo[] Row = [];           // the commands a menu on it offers ([Row])
+
+    /// <summary>A name the app says nothing of: no label, not editable, no row.</summary>
+    public static readonly NodeMeta None = new();
 }
 
 public static class NodeMetas
@@ -42,16 +45,16 @@ public static class NodeMetas
     /// The commands of <paramref name="meta"/>'s row that <paramref name="offered"/> (the model's Offers: the context
     /// where it is drawn holds what each reads; null: every one), into <paramref name="into"/>. Allocates nothing.
     /// </summary>
-    public static void RowOf(NodeMeta? meta, Func<OpInfo, bool>? offered, List<OpInfo> into)
+    public static void RowOf(NodeMeta meta, Func<OpInfo, bool>? offered, List<OpInfo> into)
     {
-        foreach (var op in meta?.Row ?? [])
+        foreach (var op in meta.Row)
             if (op.Cmd is not null && (offered is null || offered(op))) into.Add(op);
     }
 
     /// <summary>Whether <paramref name="value"/> is one a node of <paramref name="meta"/> may say: any expression, unless its value type is known and the expression is a literal of another kind.</summary>
-    public static bool Takes(NodeMeta? meta, Expr? value)
+    public static bool Takes(NodeMeta meta, Expr? value)
     {
-        if (meta?.ValueType is not { } type || value is not Expr.Lit lit) return true;
+        if (meta.ValueType is not { } type || value is not Expr.Lit lit) return true;
         var v = lit.Value;
         if (type == EvalTypes.Node) return v.Type == EvalTypes.Node;
         return type.Kind switch

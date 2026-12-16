@@ -180,7 +180,7 @@ public static class ExpParser
                 case ExprToken.Text:  e = new Expr.Lit(Value.Of(Unescape(token[1..^1]))); break;
                 case ExprToken.Address:
                 {
-                    if (!long.TryParse(token[1..], NumberStyles.None, CultureInfo.InvariantCulture, out long id))
+                    if (!long.TryParse(token[1..], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long id))
                         return Fail(ref p, "an address whose id fits a long");
                     e = new Expr.Lit(Value.Of(new NodeId(id)));   // a node, by its id: what the model finds it as (EvalTypes.Node)
                     break;
@@ -313,9 +313,10 @@ public static class ExpParser
                 break;
             case '$':
             {
-                // $digits, nothing between: a node's id
-                end = Digits(t, i + 1);
-                k = end > i + 1 ? ExprToken.Address : ExprToken.Bad;
+                // $digits, nothing between: a node's id ($-7: a scratch node's)
+                int from = i + 1 < t.Length && t[i + 1] == '-' ? i + 2 : i + 1;
+                end = Digits(t, from);
+                k = end > from ? ExprToken.Address : ExprToken.Bad;
                 break;
             }
             default:

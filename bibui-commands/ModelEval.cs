@@ -53,27 +53,38 @@ public static class ModelEval
             ? ValueOf(store(), n) : Value.None with { Status = Status.NodeGone };
     }
 
+    /// <summary>How many node literals a read follows ($16 saying $17 saying …) before it gives up: a node that names itself, or a ring of them, reads as none (Status.TooDeep), never round and round.</summary>
+    public const int MaxThrough = 8;
+
     /// <summary><paramref name="node"/> as an expression reads it: a container, or its value (see above); none for nil.</summary>
     public static Value ValueOf(ModelStore m, ModelNode node)
     {
-        if (node == Nodes.Nil) return Value.None;
-        var place = ValueId.FromModelNode(node.Id.Value);
-        if (node.Value is null || node.First != Nodes.Nil) return new Value(NodeType, 0, place, 0, node);
-        bool editable = Nodes.MetaOf(m, node)?.Editable == true;
-        if (node.Value is not Expr.Lit lit)
-            return new Value(editable ? EditableExpr : EvalTypes.Expression, 0, place, 0, node.Value);
-        var v = lit.Value;
-        if (v.Type == EvalTypes.Node)   // a node literal: the node it names, read through
-            return Nodes.FromId(m, v.AsNodeId) is var named && named != Nodes.Nil ? ValueOf(m, named) : Value.None with { Status = Status.NodeGone };
-        var type = !editable ? v.Type : v.Kind switch
+        for (int through = 0; through <= MaxThrough; through++)
         {
-            EvalKind.Int => EditableInt,
-            EvalKind.Real => EditableReal,
-            EvalKind.Bool => EditableBool,
-            EvalKind.Text => EditableText,
-            _ => v.Type,
-        };
-        return v with { Type = type, Id = place };
+            if (node == Nodes.Nil) return Value.None;
+            var place = ValueId.FromModelNode(node.Id.Value);
+            if (node.Value is null || node.First != Nodes.Nil) return new Value(NodeType, 0, place, 0, node);
+            bool editable = Nodes.MetaOf(m, node).Editable;
+            if (node.Value is not Expr.Lit lit)
+                return new Value(editable ? EditableExpr : EvalTypes.Expression, 0, place, 0, node.Value);
+            var v = lit.Value;
+            if (v.Type == EvalTypes.Node)   // a node literal: the node it names, read through
+            {
+                node = Nodes.FromId(m, v.AsNodeId);
+                if (node == Nodes.Nil) return Value.None with { Status = Status.NodeGone };
+                continue;
+            }
+            var type = !editable ? v.Type : v.Kind switch
+            {
+                EvalKind.Int => EditableInt,
+                EvalKind.Real => EditableReal,
+                EvalKind.Bool => EditableBool,
+                EvalKind.Text => EditableText,
+                _ => v.Type,
+            };
+            return v with { Type = type, Id = place };
+        }
+        return Value.None with { Status = Status.TooDeep };
     }
 
     /// <summary>The node <paramref name="v"/> is as a container (its Holder, while it still has the id the value names); nil for anything else, or a node released.</summary>
@@ -87,16 +98,22 @@ public static class ModelEval
     public static NodeId IdOf(in Value v) => v.Id[0] == SpaceKinds.Model ? new(v.Id[1]) : default;
 
     /// <summary>
-    /// What node.set does: <paramref name="node"/> says <paramref name="value"/> from here on, kept as written (the model
-    /// never evaluates). False, and nothing written, for nil, a name the app does not mark editable, or a literal its
-    /// value type does not take (NodeMetas.Takes).
+    /// What node.set does: <paramref name="node"/>, or with <paramref name="key"/> its child of that name (made when it
+    /// has none), says <paramref name="value"/> from here on, kept as written (the model never evaluates). Why not, and
+    /// nothing made or written: a node gone, a name the app does not mark editable, a literal its value type does not
+    /// take (NodeMetas.Takes); "" when written. Checked before anything is made.
     /// </summary>
-    public static bool Set(ModelStore m, ModelNode node, Expr? value)
+    public static string Set(ModelStore m, ModelNode node, string key, Expr? value)
     {
-        var meta = Nodes.MetaOf(m, node);
-        if (node == Nodes.Nil || meta is not { Editable: true } || !NodeMetas.Takes(meta, value)) return false;
-        Nodes.Set(m, node, value);
-        return true;
+        if (node == Nodes.Nil) return "no such node: it is gone, or never was.";
+        var target = key.Length == 0 ? node : Nodes.Child(node, key);
+        var name = key.Length == 0 ? node.Name : key;
+        var meta = key.Length == 0 ? Nodes.MetaOf(m, node) : Nodes.MetaOfChild(m, node, key);
+        if (!meta.Editable) return $"{name} is not editable: a command of the app's sets it.";
+        if (!NodeMetas.Takes(meta, value)) return $"{name} takes a {meta.ValueType!.Name}.";
+        if (target == Nodes.Nil) target = Nodes.New(m, node, key);
+        Nodes.Set(m, target, value);
+        return "";
     }
 
     // The store the selected context reads; an empty one outside a context that reads a model.

@@ -60,6 +60,12 @@ public readonly struct Pushes<TCtx> where TCtx : struct
     /// (it is queued and runs later), so this is how a read answers its caller.
     /// </summary>
     public void Output(string text) => _model?.Outputs.Add(text);
+
+    /// <summary>
+    /// Why the command running did nothing (a node it may not touch, one gone), as text: kept with the model's
+    /// <see cref="Model{TCtx}.Refusals"/> until whoever asked takes them (a test port answers it as an error).
+    /// </summary>
+    public void Refuse(string why) => _model?.Refusals.Add(why);
 }
 
 /// <summary>
@@ -74,9 +80,9 @@ public abstract record BuiltinCmd : Cmd
 
     /// <summary>
     /// Sets a node's value to <see cref="Value"/>, kept as written: the node itself, or with <see cref="Key"/> its child
-    /// of that name (made when it has none). Nothing for a node gone, a name the app does not mark editable, or a
-    /// literal its value type does not take (ModelEval.Set). The generic setter, for what knows a node only by its
-    /// place (a drawer, an agent): code that knows what it writes pushes a command of its own.
+    /// of that name (made when it has none). Refused, nothing made, for a node gone, a name the app does not mark
+    /// editable, or a literal its value type does not take (ModelEval.Set). The generic setter, for what knows a node
+    /// only by its place (a drawer, an agent): code that knows what it writes pushes a command of its own.
     /// </summary>
     public sealed record Node_Set : BuiltinCmd
     {
@@ -85,7 +91,7 @@ public abstract record BuiltinCmd : Cmd
         public Expr? Value;        // what it says: an expression, its text on the wire
     }
 
-    /// <summary>Makes a node named <see cref="Name"/>, saying <see cref="Value"/>, the last child of <see cref="Node"/>. Nothing under a node gone.</summary>
+    /// <summary>Makes a node named <see cref="Name"/>, saying <see cref="Value"/>, the last child of <see cref="Node"/>. Refused under a node gone or not under a logged root (scratch is drawing's), or a name that does not read back from text.</summary>
     public sealed record Node_New : BuiltinCmd
     {
         public NodeId Node;        // its parent
@@ -93,13 +99,13 @@ public abstract record BuiltinCmd : Cmd
         public Expr? Value;
     }
 
-    /// <summary>Releases a node and everything under it. Nothing for a node gone, or a root.</summary>
+    /// <summary>Releases a node and everything under it. Refused for a node gone, a root, or one not under a logged root.</summary>
     public sealed record Node_Delete : BuiltinCmd
     {
         public NodeId Node;
     }
 
-    /// <summary>Moves a node, everything under it with it, to be <see cref="To"/>'s child after <see cref="After"/> (its last when none). Nothing for a node gone, a root, or a place under the node itself.</summary>
+    /// <summary>Moves a node, everything under it with it, to be <see cref="To"/>'s child after <see cref="After"/> (its last when none). Refused for a node gone, a root, one not under a logged root, a place under the node itself or under another root, or an After that is no child of To.</summary>
     public sealed record Node_Move : BuiltinCmd
     {
         public NodeId Node;
@@ -116,12 +122,12 @@ public abstract record BuiltinCmd : Cmd
             [new("Node", "NodeId", "The node, or its parent when Key names a child."),
              new("Key", "string", "A child's name (title); empty: the node itself."),
              new("Value", "Expr", "An expression, its text: a literal (2, \"text\", true, $7) or any other, kept as written.")]),
-        new("node.new", "New node", "Makes a node, the last child of Node: named Name, saying Value.",
+        new("node.new", "New node", "Makes a node, the last child of Node: named Name (letters, digits and _), saying Value. Only under a logged root.",
             OpKind.Command, OpFlags.None, typeof(Node_New),
             [new("Node", "NodeId", "Its parent."), new("Name", "string", "What it is: view, title."), new("Value", "Expr", "What it says; none for a container.")]),
-        new("node.delete", "Delete node", "Releases a node and everything under it; not a root.",
+        new("node.delete", "Delete node", "Releases a node and everything under it; not a root, and only under a logged root.",
             OpKind.Command, OpFlags.None, typeof(Node_Delete), [new("Node", "NodeId", "The node.")]),
-        new("node.move", "Move node", "Moves a node, all under it, to be To's child after After (its last when none).",
+        new("node.move", "Move node", "Moves a node, all under it, to be To's child after After (a child of To; none: last), in the same logged root.",
             OpKind.Command, OpFlags.None, typeof(Node_Move),
             [new("Node", "NodeId", "The node."), new("To", "NodeId", "Its new parent."), new("After", "NodeId", "The child it goes after; none: last.")]),
     ];
@@ -223,6 +229,9 @@ public sealed class Model<TCtx> where TCtx : struct
     /// publishes no generation and the log does not keep it.
     /// </summary>
     public readonly List<string> Outputs = new();
+
+    /// <summary>Why the commands run did nothing, in the order they ran (<see cref="Pushes{TCtx}.Refuse"/>): taken and cleared as <see cref="Outputs"/> are.</summary>
+    public readonly List<string> Refusals = new();
 
     /// <summary>The app's functions over its context (cmdgen's Context.Ops): what a command lacks, and its context on the wire; null: none.</summary>
     public readonly ContextOps<TCtx>? Context;
@@ -369,18 +378,31 @@ public sealed class Model<TCtx> where TCtx : struct
                     {
                         case BuiltinCmd.Node_Set set:
                         {
-                            var node = Nodes.FromId(Tree, set.Node);
-                            var target = set.Key.Length == 0 ? node
-                                : Tree.MetaByName.GetValueOrDefault(set.Key)?.Editable == true ? Nodes.ChildOrNew(Tree, node, set.Key) : Nodes.Nil;
-                            ModelEval.Set(Tree, target, set.Value);
+                            var why = ModelEval.Set(Tree, Nodes.FromId(Tree, set.Node), set.Key, set.Value);
+                            if (why.Length > 0) Refusals.Add($"node.set {set.Node}: {why}");
                             break;
                         }
-                        case BuiltinCmd.Node_New made: Nodes.New(Tree, Nodes.FromId(Tree, made.Node), made.Name, made.Value); break;
-                        case BuiltinCmd.Node_Delete gone: Nodes.Release(Tree, Nodes.FromId(Tree, gone.Node)); break;
+                        case BuiltinCmd.Node_New made:
+                        {
+                            var parent = Nodes.FromId(Tree, made.Node);
+                            if (!Nodes.IsName(made.Name)) Refusals.Add($"node.new: '{made.Name}' is no name: a letter or _, then letters, digits and _.");
+                            else if (!Nodes.RootOf(Tree, parent).Logged) Refusals.Add($"node.new: {made.Node} is {Placed(parent)}: a node is made only under a logged root.");
+                            else Nodes.New(Tree, parent, made.Name, made.Value);
+                            break;
+                        }
+                        case BuiltinCmd.Node_Delete gone:
+                        {
+                            var node = Nodes.FromId(Tree, gone.Node);
+                            if (Nodes.IsRoot(node) || !Nodes.RootOf(Tree, node).Logged) Refusals.Add($"node.delete: {gone.Node} is {Placed(node)}: only a node under a logged root is deleted.");
+                            else Nodes.Release(Tree, node);
+                            break;
+                        }
                         case BuiltinCmd.Node_Move move:
                         {
-                            var after = Nodes.FromId(Tree, move.After);
-                            Nodes.Move(Tree, Nodes.FromId(Tree, move.Node), Nodes.FromId(Tree, move.To), after == Nodes.Nil ? null : after);
+                            var (node, to, after) = (Nodes.FromId(Tree, move.Node), Nodes.FromId(Tree, move.To), Nodes.FromId(Tree, move.After));
+                            if (Nodes.IsRoot(node) || !Nodes.RootOf(Tree, node).Logged) Refusals.Add($"node.move: {move.Node} is {Placed(node)}: only a node under a logged root is moved.");
+                            else if ((!move.After.IsNone && after == Nodes.Nil) || !Nodes.Move(Tree, node, to, move.After.IsNone ? null : after))
+                                Refusals.Add($"node.move: {move.Node} does not go to {move.To} after {(move.After.IsNone ? "its last" : move.After.ToString())}: To must be in its root and not under it, After a child of To.");
                             break;
                         }
                         default: _apply(Tree, cmd, ctx, new Pushes<TCtx>(this)); break;
@@ -393,6 +415,10 @@ public sealed class Model<TCtx> where TCtx : struct
             _running.Clear();
         }
     }
+
+    // Where a node is, for a refusal: gone, a root, or under which root.
+    string Placed(ModelNode node) =>
+        node == Nodes.Nil ? "gone" : Nodes.IsRoot(node) ? $"the root {node.Name}" : $"under {Nodes.RootOf(Tree, node).Name}";
 
     // Publishes the generation written, logged when the command wrote a logged root, and opens the next.
     private long Publish(Cmd cmd, in TCtx ctx, long cause, bool logged)
