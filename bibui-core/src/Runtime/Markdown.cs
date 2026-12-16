@@ -1,6 +1,8 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Bibui.Core;
+using Bibui.Core.Runtime.Platform;
 using Bibui.Core.TextEdit;
 using static Bibui.Core.Runtime.Markdown;
 
@@ -157,10 +159,16 @@ public static class Markdown
 
     // `count` top-level blocks from `first`, or with `ranged` false all of them,
     // drawn as they are and not each in a box of its own.
-    internal static MarkdownWidget Build(BibuiRuntime runtime, string id, Cache cache, Entry entry, float? width,
-        ComponentSize textSize, bool ranged = false, int first = 0, int count = 0)
+    // With events, the text is selectable, the selection in edit.
+    internal static MarkdownWidget Build(BibuiRuntime runtime, string id, Cache cache, Entry entry,
+        float? width, ComponentSize textSize, bool ranged = false, int first = 0, int count = 0,
+        TextEditState? edit = null, uint events = 0)
     {
-        Box root = runtime.BoxFromId(id);
+        bool selectable = events != 0;
+        Box root = !selectable ? runtime.BoxFromId(id)
+            : runtime.BoxFromId(id, InteractionKinds.LeftPress | InteractionKinds.Keyboard);
+        // On the root only, not as a scope: a link keeps its own pointer.
+        if (selectable) root.Cursor = CursorShape.Text;
         root.ChildLayoutAxis = LayoutAxis.Y;
         root.SizeX = width is { } w ? SemanticSize.Pixels(w) : SemanticSize.ParentPct(1f);
         root.SizeY = SemanticSize.ChildrenSum();
@@ -169,7 +177,7 @@ public static class Markdown
         float room = width ?? (root.Extent.X > 0f ? root.Extent.X : runtime.SurfaceWidth / MathF.Max(1f, runtime.ScaleFactor));
 
         var writer = cache.Writer;
-        writer.Begin(runtime, entry, textSize);
+        writer.Begin(runtime, entry, textSize, selectable ? edit : null, runtime.IsFocused(id));
         using (runtime.Parent(root))
         using (runtime.FontFace(FontSlot.Body, FontWeight.Regular))
         using (runtime.SizeX(SemanticSize.Text()))
@@ -178,6 +186,11 @@ public static class Markdown
             if (ranged) writer.Range(entry.Document!.Root.Children, first, count, room, writer.Body);
             else writer.Blocks(entry.Document!.Root.Children, room, writer.Body, tight: false);
         }
+
+        // Asked after the links and task boxes inside it, so their presses
+        // stay theirs; what it selects is drawn the next frame, which a
+        // pointer event asks for.
+        if (selectable) writer.Select(runtime.InteractionsFor(root), edit!, events);
         var result = new MarkdownWidget(root, writer.ClickedLink, writer.ToggledTask);
         writer.End();
         return result;
@@ -288,6 +301,16 @@ public static class Markdown
             return _blockIds[block];
         }
 
+        // A selectable viewer's k-th line: a retained box, so the next frame
+        // knows where it was laid out.
+        public string RowId(int k)
+        {
+            while (_rowIds.Count <= k) _rowIds.Add($"{id}/s{_rowIds.Count}");
+            return _rowIds[k];
+        }
+
+        private readonly List<string> _rowIds = [];
+
         public string IdAt(int block, int n)
         {
             while (_idsInBlock.Count <= block) _idsInBlock.Add(null);
@@ -312,6 +335,25 @@ public static class Markdown
     {
         public int Start, End;    // in Writer._placed
         public float Width;
+    }
+
+    // A line a selectable viewer drew, in the plain text and as a row.
+    internal struct Row
+    {
+        public Box Box;
+        public int FirstSpot, EndSpot;
+        public int Start, End;
+        // The paragraph, or code block, it is a line of: what a triple press takes.
+        public int ParagraphStart, ParagraphEnd;
+    }
+
+    // A stretch of one run on a row: its chars Start.. in the document's
+    // text, set in Font, Plain in the plain text, X from the row's left edge.
+    internal struct Spot
+    {
+        public float X;
+        public int Plain, Start, Length;
+        public Font Font;
     }
 
     // ── The build ───────────────────────────────────────────────────────────
@@ -343,9 +385,22 @@ public static class Markdown
         public int PressedBlock = -1;
         public Vector2 PressedAt, PressedSize;
 
+        // A selectable viewer's, rebuilt every frame: the plain text, and the
+        // rows the pointer is found on after the build, which asks after the
+        // links inside it. [_lo, _hi) of the plain text is highlighted.
+        private readonly List<Row> _rows = [];
+        private readonly List<Spot> _spots = [];
+        private char[] _plain = [];
+        private int _plainLength, _paragraph;
+        private bool _selecting;
+        private int _lo, _hi;
+        private UiColor _highlight;
+        private string _between = "";   // what goes in the plain text before the next line
+
         public Look Body => new(_textSize, FontSlot.Body, false, UiColor.TextPrimary);
 
-        public void Begin(BibuiRuntime runtime, Entry entry, ComponentSize textSize)
+        public void Begin(BibuiRuntime runtime, Entry entry, ComponentSize textSize,
+            TextEditState? selection = null, bool focused = false)
         {
             _runtime = runtime;
             _entry = entry;
@@ -359,6 +414,15 @@ public static class Markdown
             PressedBlock = -1;
             PressedAt = PressedSize = default;
             _block = -1;
+            _selecting = selection is not null;
+            if (selection is null) return;
+            _rows.Clear();
+            _spots.Clear();
+            _plainLength = 0;
+            _lo = Math.Min(selection.Cursor, selection.Mark);
+            _hi = Math.Max(selection.Cursor, selection.Mark);
+            _highlight = focused ? TextField.Highlight : TextField.UnfocusedHighlight;
+            _between = "";
         }
 
         public void End()
@@ -366,6 +430,13 @@ public static class Markdown
             _runtime = null!;
             _entry = null!;
             _doc = null!;
+        }
+
+        // The plain text goes on with `between` before the next line, unless
+        // nothing came before it.
+        private void Between(string between)
+        {
+            if (_selecting) _between = between;
         }
 
         private string NextId() => _block < 0 ? _entry.IdAt(_nextId++) : _entry.IdAt(_block, _nextId++);
@@ -379,7 +450,11 @@ public static class Markdown
             float px = Px(look);
             for (int i = 0; i < blocks.Count; i++)
             {
-                if (i > 0) _runtime.Gap(Gap(blocks, i, px, tight));
+                if (i > 0)
+                {
+                    _runtime.Gap(Gap(blocks, i, px, tight));
+                    Between(tight ? "\n" : "\n\n");
+                }
                 Block(blocks[i], room, look, tight);
             }
         }
@@ -497,6 +572,7 @@ public static class Markdown
             view.Style.CornerRadius = 6f;
 
             var code = _doc.CodeOf(block).Span;
+            if (_selecting) _paragraph = _rows.Count;
             using (_runtime.Parent(view))
             {
                 int start = 0, index = 0;
@@ -504,13 +580,34 @@ public static class Markdown
                 {
                     int newline = code[start..].IndexOf('\n');
                     int end = newline < 0 ? code.Length : start + newline;
-                    if (index++ > 0) _runtime.Gap(advance - lineHeight);
-                    using (_runtime.FontFace(FontSlot.Mono, FontWeight.Regular))
-                        _runtime.Text(code[start..end], mono.Size, look.Color, FontSlot.Mono);
+                    if (index++ > 0)
+                    {
+                        _runtime.Gap(advance - lineHeight);
+                        Between("\n");
+                    }
+                    if (!_selecting)
+                        using (_runtime.FontFace(FontSlot.Mono, FontWeight.Regular))
+                            _runtime.Text(code[start..end], mono.Size, look.Color, FontSlot.Mono);
+                    else
+                    {
+                        // A row of its own, so the next frame knows where the line was drawn.
+                        Box row = _runtime.BoxFromId(_entry.RowId(_rows.Count));
+                        row.ChildLayoutAxis = LayoutAxis.X;
+                        row.SizeX = SemanticSize.ChildrenSum();
+                        row.SizeY = SemanticSize.Pixels(lineHeight);
+                        StartRow(row);
+                        int plain = AddSpot(0f, block.TextStart + start, end - start, font);
+                        using (_runtime.Parent(row))
+                        using (_runtime.FontFace(FontSlot.Mono, FontWeight.Regular))
+                            Texts(code[start..end], plain, mono.Size, look.Color, FontSlot.Mono,
+                                lineHeight);
+                        EndRow();
+                    }
                     if (newline < 0) break;
                     start = end + 1;
                 }
             }
+            if (_selecting) EndParagraph();
         }
 
         private void Quote(MarkdownBlock block, float room, Look look)
@@ -551,7 +648,11 @@ public static class Markdown
             for (int k = 0; k < count; k++)
             {
                 var item = list.Children[k];
-                if (k > 0) _runtime.Gap(list.Tight ? TightGap : MathF.Round(px * 0.85f));
+                if (k > 0)
+                {
+                    _runtime.Gap(list.Tight ? TightGap : MathF.Round(px * 0.85f));
+                    Between(list.Tight ? "\n" : "\n\n");
+                }
 
                 Box row = _runtime.Box();
                 row.ChildLayoutAxis = LayoutAxis.X;
@@ -680,6 +781,7 @@ public static class Markdown
                 var cells = table.Children[r].Children;
                 if (r > 0)
                 {
+                    Between("\n");
                     Box line = _runtime.Box();
                     line.SizeX = SemanticSize.Pixels(tableWidth);
                     line.SizeY = SemanticSize.Pixels(LineWidth);
@@ -705,6 +807,7 @@ public static class Markdown
                     cell.Style.Padding = EdgeInsets.Symmetric(padX, Dense(CellPadY));
                     if (c > 0) cell.Style.BorderLeft = new EdgeBorder(LineWidth, UiColor.Border);
                     if (c >= cells.Count) continue;
+                    if (c > 0) Between("\t");
                     using (_runtime.Parent(cell))
                         Inline(_doc.RunsOf(cells[c]), widths[c] - 2f * padX, cellLook, table.Aligns[c]);
                 }
@@ -1000,19 +1103,29 @@ public static class Markdown
         {
             BreakLines(runs, room, look);
             var (lineHeight, advance) = LineMetrics();
+            if (_selecting) _paragraph = _rows.Count;
             for (int l = 0; l < _lines.Count; l++)
             {
                 var line = _lines[l];
                 if (l > 0) _runtime.Gap(advance - lineHeight);
-                Box row = _runtime.Box();
+                Box row = _selecting
+                    ? _runtime.BoxFromId(_entry.RowId(_rows.Count)) : _runtime.Box();
                 row.ChildLayoutAxis = LayoutAxis.X;
                 row.SizeX = SemanticSize.Pixels(MathF.Max(room, 0f));
                 row.SizeY = SemanticSize.Pixels(lineHeight);
                 using var inRow = _runtime.Parent(row);
+                if (_selecting)
+                {
+                    if (l > 0) _between = JoinFromLines(runs, _lines[l - 1], line);
+                    StartRow(row);
+                }
 
                 float slack = MathF.Max(0f, room - line.Width);
-                if (align == MarkdownAlign.Center && slack > 0f) _runtime.Gap(MathF.Floor(slack / 2f));
-                else if (align == MarkdownAlign.Right && slack > 0f) _runtime.Gap(MathF.Floor(slack));
+                float x = 0f;   // where the next piece starts in the row
+                if (align == MarkdownAlign.Center && slack > 0f)
+                    _runtime.Gap(x = MathF.Floor(slack / 2f));
+                else if (align == MarkdownAlign.Right && slack > 0f)
+                    _runtime.Gap(x = MathF.Floor(slack));
 
                 int p = line.Start;
                 while (p < line.End)
@@ -1026,16 +1139,32 @@ public static class Markdown
                         width += _placed[q].Width;
                         q++;
                     }
-                    Piece(runs[first.Run], first.Start, end - first.Start, width, look, lineHeight);
+                    Piece(runs[first.Run], first.Start, end - first.Start, width, look, lineHeight,
+                        ref x);
                     p = q;
                 }
+                if (_selecting) EndRow();
             }
+            if (_selecting) EndParagraph();
+        }
+
+        // What stood between two lines of a paragraph, in its plain text: a
+        // line break, the space the wrap took, or nothing inside a broken word.
+        private string JoinFromLines(ReadOnlySpan<MarkdownRun> runs, Line before, Line line)
+        {
+            if (before.Start == before.End || line.Start == line.End) return "\n";
+            Frag last = _placed[before.End - 1], next = _placed[line.Start];
+            for (int r = last.Run + 1; r < next.Run; r++)
+                if ((runs[r].Style & MarkdownStyle.LineBreak) != 0) return "\n";
+            int from = last.Start + last.Len;
+            return next.Start > from && _doc.Text.Span[from..next.Start].Contains(' ') ? " " : "";
         }
 
         // One stretch of a run on a line: a text, in a box when it needs one —
         // a code span's background, a link's press and underline, a strike. Its
         // width is its words', as line breaking measured them: what a line through it spans.
-        private void Piece(in MarkdownRun run, int start, int length, float width, Look look, float lineHeight)
+        private void Piece(in MarkdownRun run, int start, int length, float width, Look look,
+            float lineHeight, ref float x)
         {
             var style = run.Style;
             Font font = RunFont(run, look);
@@ -1048,8 +1177,19 @@ public static class Markdown
             var chars = _doc.Text.Span.Slice(start, length);
             float textHeight = _runtime.Fonts.LineHeight(font);
             float top = MathF.Round((lineHeight - textHeight) / 2f);
+            float padX = code ? CodePadX : 0f;
 
-            if (!code && !link && !strike && top <= 0f)
+            // Where it is in the plain text, and how much of it is selected.
+            int plain = 0;
+            bool selected = false;
+            if (_selecting)
+            {
+                plain = AddSpot(x + padX, start, length, font);
+                x += width + 2f * padX;
+                selected = _lo < plain + length && plain < _hi;
+            }
+
+            if (!code && !link && !strike && top <= 0f && !selected)
             {
                 using (_runtime.FontFace(family, weight))
                     _runtime.Text(chars, look.Size, color, family);
@@ -1069,7 +1209,6 @@ public static class Markdown
             box.ChildLayoutAxis = LayoutAxis.X;
             box.SizeX = SemanticSize.ChildrenSum();
             box.SizeY = SemanticSize.Pixels(lineHeight);
-            float padX = code ? CodePadX : 0f;
             box.Style.Padding = new EdgeInsets(top, padX, 0f, padX);
             if (code)
             {
@@ -1083,8 +1222,171 @@ public static class Markdown
                 if (link) Overlay(padX, top + MathF.Round(textHeight * UnderlineAt), width, hovering ? StrongLine : LineWidth, color);
                 if (strike) Overlay(padX, top + MathF.Round(textHeight * StrikeAt), width, LineWidth, color);
                 using (_runtime.FontFace(family, weight))
-                    _runtime.Text(chars, look.Size, color, family);
+                {
+                    if (selected) Texts(chars, plain, look.Size, color, family, textHeight);
+                    else _runtime.Text(chars, look.Size, color, family);
+                }
             }
+        }
+
+        // Chars that start at `plain` in the plain text, as texts side by side
+        // split at the selection, the selected one on the highlight: as a text
+        // field draws its line (TextField.DrawLine).
+        private void Texts(ReadOnlySpan<char> chars, int plain, FontSize size, UiColor color,
+            FontSlot family, float height)
+        {
+            int lo = Math.Clamp(_lo - plain, 0, chars.Length);
+            int hi = Math.Clamp(_hi - plain, 0, chars.Length);
+            if (lo > 0) _runtime.Text(chars[..lo], size, color, family);
+            if (hi > lo)
+            {
+                Box selection = _runtime.Box();
+                selection.ChildLayoutAxis = LayoutAxis.X;
+                selection.SizeX = SemanticSize.ChildrenSum();
+                selection.SizeY = SemanticSize.Pixels(height);
+                selection.Style.BackgroundColor = _highlight;
+                using (_runtime.Parent(selection))
+                    _runtime.Text(chars[lo..hi], size, color, family);
+            }
+            if (hi < chars.Length) _runtime.Text(chars[hi..], size, color, family);
+        }
+
+        // ── Selection ───────────────────────────────────────────────────────
+
+        // A row starts the plain text's next line, after what goes between it
+        // and the one before, unless nothing came before it.
+        private void StartRow(Box box)
+        {
+            if (_plainLength > 0) Append(_between);
+            _between = "";
+            int spot = _spots.Count, plain = _plainLength;
+            _rows.Add(new Row
+                { Box = box, FirstSpot = spot, EndSpot = spot, Start = plain, End = plain });
+        }
+
+        // The chars Start.. of the document's text, drawn at x on the row:
+        // where they start in the plain text.
+        private int AddSpot(float x, int start, int length, Font font)
+        {
+            int plain = _plainLength;
+            _spots.Add(new Spot
+                { X = x, Plain = plain, Start = start, Length = length, Font = font });
+            Append(_doc.Text.Span.Slice(start, length));
+            return plain;
+        }
+
+        private void EndRow()
+        {
+            ref var row = ref CollectionsMarshal.AsSpan(_rows)[^1];
+            row.EndSpot = _spots.Count;
+            row.End = _plainLength;
+        }
+
+        // The rows since _paragraph are the lines of one paragraph or code block.
+        private void EndParagraph()
+        {
+            var rows = CollectionsMarshal.AsSpan(_rows)[_paragraph..];
+            if (rows.IsEmpty) return;
+            int start = rows[0].Start;
+            foreach (ref var row in rows)
+                (row.ParagraphStart, row.ParagraphEnd) = (start, _plainLength);
+        }
+
+        private void Append(ReadOnlySpan<char> chars)
+        {
+            if (_plainLength + chars.Length > _plain.Length)
+                Array.Resize(ref _plain, Math.Max(_plain.Length * 2, _plainLength + chars.Length));
+            chars.CopyTo(_plain.AsSpan(_plainLength));
+            _plainLength += chars.Length;
+        }
+
+        // The spot under (x, y) on the row nearest it, up and down first, where
+        // the rows were laid out last frame; -1 on a row with no text. x comes
+        // back from the spot's start: before its row's text above it, past it below.
+        private int SpotFromPoint(ref float x, float y, out int found)
+        {
+            found = 0;
+            float bestY = float.PositiveInfinity, bestX = float.PositiveInfinity;
+            for (int i = 0; i < _rows.Count; i++)
+            {
+                Vector2 at = _rows[i].Box.Rect, size = _rows[i].Box.Extent;
+                float dy = y < at.Y ? at.Y - y : MathF.Max(0f, y - at.Y - size.Y);
+                float dx = x < at.X ? at.X - x : MathF.Max(0f, x - at.X - size.X);
+                if (dy < bestY || (dy == bestY && dx < bestX)) (found, bestY, bestX) = (i, dy, dx);
+            }
+
+            var row = _rows[found];
+            if (row.FirstSpot == row.EndSpot) return -1;
+            Vector2 rect = row.Box.Rect;
+            if (y < rect.Y)
+            {
+                x = float.NegativeInfinity;
+                return row.FirstSpot;
+            }
+            if (y > rect.Y + row.Box.Extent.Y)
+            {
+                x = float.PositiveInfinity;
+                return row.EndSpot - 1;
+            }
+            x -= rect.X;
+            int k = row.FirstSpot;
+            while (k + 1 < row.EndSpot && _spots[k + 1].X <= x) k++;
+            x -= _spots[k].X;
+            return k;
+        }
+
+        // The pointer as on a text field, on the spot under it, with the edit
+        // state moved into the spot's offsets and back; only a triple press,
+        // the paragraph, is the viewer's own. While focused, Ctrl+A and Ctrl+C
+        // as events allows, and Escape gives focus up.
+        public void Select(Interaction interaction, TextEditState edit, uint events)
+        {
+            if ((interaction.Pressed || interaction.Dragging) && _rows.Count > 0)
+            {
+                float x = interaction.X;
+                int k = SpotFromPoint(ref x, interaction.Y, out int found);
+                var row = _rows[found];
+                int start = k < 0 ? row.Start : _spots[k].Plain;
+                var chars = k < 0 ? default
+                    : _doc.Text.Span.Slice(_spots[k].Start, _spots[k].Length);
+                Font font = k < 0 ? FontOf(Body) : _spots[k].Font;
+                if (interaction.PressCount > 2)
+                {
+                    int at = start + TextField.CharAtX(_runtime.Fonts, font, chars, x);
+                    int from = row.ParagraphStart, to = row.ParagraphEnd;
+                    if (interaction.Pressed) (edit.Mark, edit.Cursor) = (from, to);
+                    else edit.Cursor = at < edit.Mark ? from : to;
+                }
+                else
+                {
+                    edit.Cursor -= start; edit.Mark -= start;
+                    TextField.HandlePointer(_runtime, font, interaction, chars, edit, x,
+                        interaction.Focused);
+                    edit.Cursor += start; edit.Mark += start;
+                }
+            }
+            if (!interaction.Focused) return;
+
+            foreach (var ev in _runtime.UnconsumedEvents)
+            {
+                if ((events & 1u << (int)ev.Kind) == 0) continue;
+                if (ev.Kind == BibUiEventKind.Copy)
+                {
+                    int cursor = Math.Clamp(edit.Cursor, 0, _plainLength);
+                    int mark = Math.Clamp(edit.Mark, 0, _plainLength);
+                    if (cursor != mark)
+                        _runtime.OS.SetClipboardText?.Invoke(
+                            _plain.AsSpan(Math.Min(cursor, mark), Math.Abs(cursor - mark)));
+                    ev.Eat();
+                }
+                else if (ev.Kind == BibUiEventKind.Navigate
+                    && (ev.Flags & TextActionFlags.SelectAll) != 0)
+                {
+                    (edit.Mark, edit.Cursor) = (0, _plainLength);
+                    ev.Eat();
+                }
+            }
+            TextField.EndingKeys(_runtime, ref interaction, submits: false);
         }
 
         private void Overlay(float x, float y, float width, float thickness, UiColor color)
@@ -1147,5 +1449,43 @@ public static class MarkdownExtensions
         var entry = cache.Entry(id);
         entry.Document = document;
         return Build(runtime, id, cache, entry, width, textSize);
+    }
+
+    /// <summary>
+    /// The viewer whose text can be selected, as a read-only multi-line field's:
+    /// dragged over, a word by a double click, a paragraph by a triple click.
+    /// The selection is <paramref name="edit"/>'s <see cref="TextEditState.Cursor"/>
+    /// and <see cref="TextEditState.Mark"/> in the document's plain text. While
+    /// focused it takes the <paramref name="events"/> given: Navigate for Ctrl+A,
+    /// Copy for Ctrl+C, which copies the plain text. With 0 it only shows it.
+    /// </summary>
+    public static MarkdownWidget Markdown(this BibuiRuntime runtime, string id, BibuiStr source,
+        TextEditState edit, uint events = TextField.MultiLineReadOnlyEvents, float? width = null,
+        ComponentSize textSize = ComponentSize.Md, bool keepLineBreaks = false)
+    {
+        ArgumentNullException.ThrowIfNull(runtime);
+        ArgumentNullException.ThrowIfNull(id);
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(edit);
+        var cache = Caches.GetValue(runtime, static _ => new Cache());
+        var entry = cache.Entry(id);
+        entry.Document = DocumentFor(entry.Parse, source, keepLineBreaks);
+        return Build(runtime, id, cache, entry, width, textSize, edit: edit, events: events);
+    }
+
+    /// <summary>The selectable viewer, for a document the caller parsed and keeps.</summary>
+    public static MarkdownWidget Markdown(this BibuiRuntime runtime, string id,
+        MarkdownDocument document, TextEditState edit,
+        uint events = TextField.MultiLineReadOnlyEvents, float? width = null,
+        ComponentSize textSize = ComponentSize.Md)
+    {
+        ArgumentNullException.ThrowIfNull(runtime);
+        ArgumentNullException.ThrowIfNull(id);
+        ArgumentNullException.ThrowIfNull(document);
+        ArgumentNullException.ThrowIfNull(edit);
+        var cache = Caches.GetValue(runtime, static _ => new Cache());
+        var entry = cache.Entry(id);
+        entry.Document = document;
+        return Build(runtime, id, cache, entry, width, textSize, edit: edit, events: events);
     }
 }
