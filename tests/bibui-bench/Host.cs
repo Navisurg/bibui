@@ -113,8 +113,16 @@ internal sealed class Host : IDisposable
     public WindowFrame Frame() => Wayland is { } w ? w.Frame : Silk is { } s ? s.Frame : Fixed;
     public bool IsClosing() => Wayland?.IsClosing ?? Silk?.IsClosing ?? false;
 
-    /// <summary>The window's events. On Wayland this returns once the compositor is ready for a frame: the pacing wait. Offscreen, none.</summary>
-    public List<WindowEvent> Events() => Wayland is { } w ? w.GetEvents(wait: false) : Silk is { } s ? s.GetEvents(wait: false) : NoEvents;
+    /// <summary>The window's events. On Wayland this returns once the last frame is shown, as an animation's next frame waits: the pacing wait. Offscreen, none.</summary>
+    public List<WindowEvent> Events()
+    {
+        if (Wayland is { } w)
+        {
+            while (w.FrameWaits && !w.IsClosing) w.GetEvents(wait: true);
+            return w.GetEvents(wait: false);
+        }
+        return Silk is { } s ? s.GetEvents(wait: false) : NoEvents;
+    }
 
     public void BeginDraw()
     {

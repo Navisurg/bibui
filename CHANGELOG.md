@@ -150,18 +150,20 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
 
 ### Changed
 
-- **Breaking: a frame owed is always built; the Wayland window decides only
-  whether it is shown** (#189). `WaylandWindow.GetEvents(wait: false)` no
-  longer waits for the compositor's frame callback: it dispatches and
-  returns. `WaylandWindow.EndDraw` swaps only when the last swap's callback
-  has come or a configure waits to be acked; otherwise the frame stays drawn
-  in `window.Gl` and is not shown. A hidden window builds every frame owed,
-  so a test client's command or a background result is answered while it is
-  hidden. The loop sleeps to the refresh rate on every platform
-  (`runtime.SleepUntilNextFrame`). `PacesFrames` is gone from `SilkWindow`
-  and `WaylandWindow`: a loop that branched on it runs the Silk loop. With
-  `app.Frame` set, a Wayland configure now draws the frame from `GetEvents`,
-  as a Silk refresh does.
+- **Breaking: the app's loop builds for a reason; the Wayland window asks
+  for frames** (#189). Input and requests from outside a build (a client, a
+  worker, the window) are built at once, whether or not the window is shown,
+  so a hidden Wayland window answers its test client. A request the build
+  makes (an animation's next frame) is built once the window has shown the
+  last frame: on Wayland its frame callback asks, so an animation runs at the
+  compositor's pace and stops while the window is hidden; shown again, the
+  frame drawn meanwhile is shown at once. New: `runtime.RequestedFromOutside`
+  and `WaylandWindow.FrameWaits`. `WaylandWindow.GetEvents(wait: false)` no
+  longer waits for the frame callback. `PacesFrames` is gone from
+  `SilkWindow` and `WaylandWindow`. The Silk app packages sleep to the
+  refresh rate after the swap instead of before the build. With `app.Frame`
+  set, a Wayland configure draws the frame from `GetEvents`, as a Silk
+  refresh does.
 - **A paste reads text only when text is offered** (#190). The runtime
   reads the clipboard's text into `PasteData` only when the offered types
   include text (`text/plain`, with or without parameters, `UTF8_STRING`,

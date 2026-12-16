@@ -988,7 +988,8 @@ owner of the loop chose draws that list. Two pieces connect it to the outside:
   cursor. It knows nothing of any renderer, and nothing of the runtime: each
   frame it hands the runtime data, `window.Frame` (a `WindowFrame`: size,
   scale, refresh rate) and its events, and waits for input when there is
-  nothing to draw. The runtime paces the loop to the window's refresh rate. A
+  nothing to draw. On Wayland the compositor's frame callback paces an
+  animation; on Silk each frame sleeps out its time at the refresh rate. A
   window offers a target to draw into: on Silk, `SilkGl.Target(window)`, the GL framebuffer of a window
   opened with `SilkGl.Options`; on Wayland, `window.Gl`, the window's GL
   framebuffer on its EGL context; in the browser, `window.Cpu`, memory the

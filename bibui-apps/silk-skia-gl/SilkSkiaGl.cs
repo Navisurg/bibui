@@ -37,7 +37,13 @@ public sealed partial class BibuiApp
         SilkGl.BeginDraw(Window, _gl);
         Renderer.Draw(Runtime.DrawList);
         SilkGl.EndDraw(Window);
+        // The Silk window swaps without waiting for the display, so the frame
+        // sleeps out its time at the refresh rate, standing in for a vsync.
+        Runtime.SleepUntilNextFrame();
     }
+
+    // Silk shows each frame as it swaps it: none waits.
+    private partial bool FrameWaits() => false;
 
     private partial DrawToPixels ScreenshotDraw() => (_screenshots ??= new SkiaCpuRenderer()).Draw;
 

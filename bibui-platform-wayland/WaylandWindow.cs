@@ -62,55 +62,75 @@ public sealed record WaylandHostOptions
     public int MinHeight { get; init; } = 160;
 }
 
-/// <summary>Whether a drawn frame is shown (<see cref="WaylandWindow.PresentStepFor"/>).</summary>
+/// <summary>What the window does with the frame that waits (<see cref="WaylandWindow.PresentStepFor"/>).</summary>
 internal enum PresentStep
 {
-    /// <summary>Drawn and not swapped: a swap is unanswered, or the window is closing.</summary>
+    /// <summary>Nothing now: no frame waits to be swapped, the compositor has not answered the last swap, or the window is closing.</summary>
     Skip,
 
-    /// <summary>Swapped: every swap is answered, or a configure waits to be acked.</summary>
+    /// <summary>Swap it: the compositor has answered every swap, or a configure waits to be acked.</summary>
     Show,
 }
 
 /// <summary>
-/// The window's frame callbacks, as two generations (rule S6). A frame is
-/// shown when they are equal: every swap has been answered.
+/// A frame's way to the screen, as three generations (rule S6), each at most
+/// one ahead of the next: <see cref="ProducedGen"/>, the app has drawn a
+/// frame; <see cref="SwapGen"/>, the window has swapped it; and
+/// <see cref="ShownGen"/>, the compositor has answered that swap with its
+/// <c>wl_surface.frame</c> callback, its ask for the next frame. A frame waits
+/// to be shown while <see cref="ProducedGen"/> and <see cref="ShownGen"/>
+/// differ (<see cref="FrameWaits"/>); when they are equal the compositor has
+/// used the last one. <see cref="SwapGen"/> tells the two kinds of waiting
+/// apart: drawn and not swapped is swapped on the compositor's ask; swapped
+/// and not answered waits for it.
 ///
-/// <para><b>Who writes what.</b> <see cref="SwapGen"/>: the loop, in
-/// <c>Present</c>, after a swap that succeeded and asked for its
-/// <c>wl_surface.frame</c> callback (<see cref="AfterSwap"/>).
-/// <see cref="FrameDoneGen"/>: that callback's <c>done</c> listener
+/// <para><b>Who writes what.</b> <see cref="ProducedGen"/>: the loop, in
+/// <c>Present</c> (<see cref="Drawn"/>). <see cref="SwapGen"/>: the loop, after
+/// a swap that succeeded and asked for its callback (<see cref="AfterSwap"/>),
+/// in <c>Present</c> or, on the compositor's ask, in <c>GetEvents</c>.
+/// <see cref="ShownGen"/>: that callback's <c>done</c> listener
 /// (<see cref="Answered"/>, P15: its data is the window); or the loop, in the
-/// one place a pending callback is dropped (<see cref="Answered"/> too). Both
+/// one place a pending callback is dropped (<see cref="Answered"/> too). All
 /// run on the loop's thread, inside dispatch or beside it.</para>
 ///
-/// <para><b>The guarantees that keep them in step.</b> At most one callback is
-/// pending at a time. (1) A callback is asked for only in <c>Present</c>, for
-/// the commit its swap makes, and <see cref="SwapGen"/> counts it only when
-/// that swap succeeded; a failed swap counts nothing, and its request, never
-/// committed, is destroyed. (2) A pending callback the window drops (a frame
-/// drawn for a configure before the last was answered, or <c>Dispose</c>)
-/// counts as answered then, so no frame is skipped for an answer that
-/// cannot come. So <see cref="FrameDoneGen"/> never passes
-/// <see cref="SwapGen"/>, and is at most one behind.</para>
+/// <para><b>The guarantees that keep them in step.</b> (1) A frame drawn while
+/// one already waits replaces it in the framebuffer and counts nothing more,
+/// so at most one frame waits to be swapped. (2) At most one callback is
+/// pending: one is asked for only with a swap, and <see cref="SwapGen"/> counts
+/// it only when that swap succeeded; a failed swap counts nothing, and its
+/// request, never committed, is destroyed. (3) A pending callback the window
+/// drops (a frame shown for a configure before the last was answered, or
+/// <c>Dispose</c>) counts as answered then, so nothing waits for an answer that
+/// cannot come.</para>
 /// </summary>
 internal struct FramePacing
 {
-    public uint SwapGen;      // the loop's (Present)
-    public uint FrameDoneGen; // the done listener's, or the loop's when it drops the pending callback
+    public uint ProducedGen; // the loop's (Present)
+    public uint SwapGen;     // the loop's (a swap)
+    public uint ShownGen;    // the done listener's, or the loop's when it drops the pending callback
+
+    /// <summary>Whether a frame the app drew is not yet shown: unswapped, or swapped and unanswered.</summary>
+    public static bool FrameWaits(in FramePacing p) => p.ProducedGen != p.ShownGen;
 
     /// <summary>Whether a callback is pending: a swap not yet answered.</summary>
-    public static bool Pending(in FramePacing p) => p.SwapGen != p.FrameDoneGen;
+    public static bool Pending(in FramePacing p) => p.SwapGen != p.ShownGen;
+
+    /// <summary>Counts a frame <c>Present</c> drew, unless one already waits to be swapped.</summary>
+    public static void Drawn(ref FramePacing p)
+    {
+        if (p.ProducedGen == p.SwapGen) p.ProducedGen++;
+    }
 
     /// <summary>
-    /// Counts the swap <c>Present</c> made: only when it succeeded, having asked
-    /// for its callback. Nothing may be pending then (the pending callback, if
-    /// any, was dropped first).
+    /// Counts a swap of the frame that waits: only when it succeeded, having
+    /// asked for its callback. Nothing may be pending then (the pending
+    /// callback, if any, was dropped first).
     /// </summary>
     public static void AfterSwap(ref FramePacing p, bool succeeded)
     {
         if (!succeeded) return;
         Debug.Assert(!Pending(p), "a swap with a frame callback still pending: two would be pending");
+        Debug.Assert(p.ProducedGen != p.SwapGen, "a swap with no frame drawn for it");
         p.SwapGen++;
     }
 
@@ -122,7 +142,7 @@ internal struct FramePacing
     public static void Answered(ref FramePacing p)
     {
         Debug.Assert(Pending(p), "a frame callback answered with none pending");
-        if (Pending(p)) p.FrameDoneGen++;
+        if (Pending(p)) p.ShownGen++;
     }
 }
 
@@ -141,14 +161,16 @@ internal struct FramePacing
 /// <see cref="EndDraw"/> (the swap, which attaches the driver's buffer and
 /// commits). The context is current on the loop's thread from <c>Open</c> on,
 /// and <see cref="Gl"/> is sized when the window's size or scale changes.</item>
-/// <item><b>Presenting</b>: every frame the loop runs is drawn into
-/// <see cref="Gl"/>, and shown only when every swap has had its
-/// <c>wl_surface.frame</c> callback, or a configure waits to be acked
-/// (<see cref="PresentStepFor"/>); otherwise it stays drawn and is not shown.
-/// Nothing waits for the compositor: <see cref="GetEvents"/> dispatches and
-/// returns, the swap interval is 0, and the loop sleeps to
-/// <see cref="Frame"/>'s refresh rate, the output's the window is on. A hidden
-/// window gets no callbacks, so its frames are built and none is shown.</item>
+/// <item><b>Presenting</b>: the compositor asks for a frame with the
+/// <c>wl_surface.frame</c> callback of the last swap. A frame drawn before the
+/// ask waits in <see cref="Gl"/> and is swapped when it comes, with no build
+/// (<see cref="PresentStepFor"/>); a frame drawn after it, or for a configure,
+/// is swapped at once. <see cref="FrameWaits"/> says a frame is not yet shown,
+/// so the loop holds a frame the build asked for (an animation's next) until
+/// the ask, and draws at the compositor's pace. Nothing waits for the
+/// compositor to build: <see cref="GetEvents"/> dispatches and returns, and the
+/// swap interval is 0. A hidden window gets no callbacks: it builds for input
+/// and outside requests, and shows nothing until it is shown.</item>
 /// <item><b>Configure</b>: the xdg handshake is state
 /// (<see cref="ToplevelConfigure"/>); the new size is in <see cref="Frame"/>,
 /// <see cref="OnRefresh"/> draws it, and the serial is acked just before the
@@ -174,12 +196,14 @@ internal struct FramePacing
 /// using var renderer = new GlRenderer(window.Gl);
 /// while (!window.IsClosing)
 /// {
-///     bool idle = runtime.FramesRequested == 0 &amp;&amp; window.Events.Count == 0;
-///     if (!idle) runtime.SleepUntilNextFrame();
-///     var events = window.GetEvents(wait: idle);
-///     if (runtime.FramesRequested == 0 &amp;&amp; events.Count == 0) continue;
+///     // Input or an outside request draws at once; the build's own request
+///     // (an animation's next frame) once the last frame is shown.
+///     bool Owed() => window.Events.Count > 0 || runtime.RequestedFromOutside
+///         || runtime.FramesRequested > 0 &amp;&amp; !window.FrameWaits;
+///     window.GetEvents(wait: !Owed());
+///     if (!Owed()) continue;
 ///     runtime.ConsumeFrame();
-///     runtime.BeginBuild(window.Frame, events);
+///     runtime.BeginBuild(window.Frame, window.Events);
 ///     // ... build ...
 ///     runtime.EndBuild();
 ///     WaylandWindow.BeginDraw(window);
@@ -548,12 +572,14 @@ public sealed unsafe class WaylandWindow : IDisposable
     /// Takes what the compositor has queued into <see cref="Events"/> and returns
     /// them. With <paramref name="wait"/>, for when nothing else is happening, it
     /// first waits until something does: input, a configure, a
-    /// <see cref="Wake"/> (from any thread), or the window closing. Without, it
-    /// dispatches what has come and returns: it never waits for the compositor,
-    /// so a frame owed is built whether or not the window is shown. It takes a
-    /// configure that came, so the frame is built at the size it will be shown
-    /// at. A resize is not an event: it is in <see cref="Frame"/>, and
-    /// <see cref="OnRefresh"/> is called for it.
+    /// <see cref="Wake"/> (from any thread), the compositor's frame callback,
+    /// or the window closing. Without, it dispatches what has come and returns:
+    /// it never waits for the compositor. A frame callback that came is the
+    /// compositor's ask: a frame that waits is swapped, with no build, or else
+    /// <see cref="FrameWaits"/> turns false. It takes a configure that came, so
+    /// the frame is built at the size it will be shown at. A resize is not an
+    /// event: it is in <see cref="Frame"/>, and <see cref="OnRefresh"/> is
+    /// called for it.
     /// </summary>
     public List<WindowEvent> GetEvents(bool wait)
     {
@@ -567,6 +593,9 @@ public sealed unsafe class WaylandWindow : IDisposable
         bool haveWork = !wait || _queue.Count > 0 || _configure.HasPending || _closing || ScaleChanged || _redraw;
         _clipboard.BeginFrame(taken: Events.Count == 0);
         Pump(haveWork ? 0 : -1);
+        // The compositor's ask: a frame that waits is shown, before a configure
+        // that came resizes the framebuffer it was drawn at.
+        ShowWaiting();
         ApplyConfigure();
         if (ScaleChanged && _configure.EverConfigured) ApplySize(); // moved to an output of another scale
         if (_clipboard.Offers.Dropped != 0) ReceiveDrop();
@@ -600,39 +629,58 @@ public sealed unsafe class WaylandWindow : IDisposable
 
     // ── When a frame is shown ───────────────────────────────────────────────
 
-    // The frame callbacks as two generations; see FramePacing for who writes
-    // each and the guarantees that keep them in step. _frameCallback is the one
-    // pending callback's proxy (null when none is), kept so it can be dropped.
+    // A frame's way to the screen as three generations; see FramePacing for
+    // who writes each and the guarantees that keep them in step.
+    // _frameCallback is the one pending callback's proxy (null when none is),
+    // kept so it can be dropped.
     private FramePacing _pacing;
 
     /// <summary>
-    /// Whether the frame just drawn is shown, from the two generations, whether
-    /// a configure waits to be acked, and whether the window is closing. A
-    /// configure is answered at once: the frame after it is shown whether or
-    /// not the last swap has been answered. Otherwise a frame drawn before the
-    /// last swap is answered is skipped, so a hidden window, which gets no
-    /// answer, shows nothing and asks for no callback. A closing frame is drawn
-    /// and not shown.
+    /// A frame the app drew is not shown yet: it waits for the compositor's
+    /// ask, or was swapped and the compositor has not answered. A frame the
+    /// build asks for waits until this is false; on Wayland the frame callback
+    /// makes it so, and ends a waiting <see cref="GetEvents"/>.
     /// </summary>
-    internal static PresentStep PresentStepFor(
-        uint swapGen, uint frameDoneGen, bool configureToAck, bool closing) =>
-        closing ? PresentStep.Skip
-        : configureToAck || swapGen == frameDoneGen ? PresentStep.Show
+    public bool FrameWaits => FramePacing.FrameWaits(_pacing);
+
+    /// <summary>
+    /// Whether the window swaps the frame that waits, from the generations,
+    /// whether a configure waits to be acked, and whether the window is
+    /// closing. Asked when a frame is drawn and when the compositor answers. A
+    /// frame waits for the compositor's answer to the last swap, so a hidden
+    /// window, which gets none, swaps nothing; a configure is answered at once.
+    /// A closing frame is drawn and not shown.
+    /// </summary>
+    internal static PresentStep PresentStepFor(uint producedGen, uint swapGen, uint shownGen,
+        bool configureToAck, bool closing) =>
+        closing || producedGen == swapGen ? PresentStep.Skip
+        : configureToAck || swapGen == shownGen ? PresentStep.Show
         : PresentStep.Skip;
 
     /// <summary>
-    /// Shows what was drawn into <see cref="Gl"/>, when
-    /// <see cref="PresentStepFor"/> says so: acks a configure, asks for the next
-    /// frame callback, and swaps, which attaches the driver's buffer, damages it
-    /// and commits the surface with all of that. Nothing without EGL (closed, or
-    /// never opened). A skipped frame stays drawn in <see cref="Gl"/>, so a
-    /// read-back sees it, and moves no generation.
+    /// Hands the window what was drawn into <see cref="Gl"/>: it is shown now
+    /// if the compositor has answered the last swap or a configure waits to be
+    /// acked, else it waits in <see cref="Gl"/>, where a read-back sees it, for
+    /// the compositor's answer (<see cref="GetEvents"/>). Nothing without EGL
+    /// (closed, or never opened).
     /// </summary>
     internal void Present()
     {
         if (_display == 0 || _egl.Surface == 0) return;
-        if (PresentStepFor(_pacing.SwapGen, _pacing.FrameDoneGen, _ackSerial is not null, _closing)
-            == PresentStep.Skip) return;
+        FramePacing.Drawn(ref _pacing);
+        ShowWaiting();
+    }
+
+    /// <summary>
+    /// Swaps the frame that waits, when <see cref="PresentStepFor"/> says so:
+    /// acks a configure, asks for the next frame callback, and swaps, which
+    /// attaches the driver's buffer, damages it and commits the surface with
+    /// all of that.
+    /// </summary>
+    private void ShowWaiting()
+    {
+        if (PresentStepFor(_pacing.ProducedGen, _pacing.SwapGen, _pacing.ShownGen,
+            _ackSerial is not null, _closing) == PresentStep.Skip) return;
         if (_ackSerial is uint serial)
         {
             _xdgSurface.AckConfigure(serial);

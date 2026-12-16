@@ -44,7 +44,13 @@ public sealed partial class BibuiApp
         Renderer.Draw(Runtime.DrawList);
         _shown.EndDraw();
         SilkGl.EndDraw(Window);
+        // The Silk window swaps without waiting for the display, so the frame
+        // sleeps out its time at the refresh rate, standing in for a vsync.
+        Runtime.SleepUntilNextFrame();
     }
+
+    // Silk shows each frame as it swaps it: none waits.
+    private partial bool FrameWaits() => false;
 
     // The app's own renderer, so screenshots hold its textures.
     private partial DrawToPixels ScreenshotDraw() => Renderer.Draw;
