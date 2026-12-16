@@ -99,8 +99,7 @@ jobs:
             samples/bibui-app/bibui-app.csproj \
             samples/counter-gl/counter-gl.csproj \
             samples/counter-cpu/counter-cpu.csproj \
-            samples/counter-wayland/counter-wayland.csproj \
-            samples/drop-image/drop-image.csproj
+            samples/counter-wayland/counter-wayland.csproj
           do
             echo "==> build $proj"
             dotnet build "$proj" --configuration Release -p:TreatWarningsAsErrors=true
@@ -145,7 +144,6 @@ jobs:
           # The gallery on another Bibui.App package, chosen at build time.
           dotnet run --project samples/component-gallery/component-gallery.csproj --configuration Release \
             -p:App=Wayland -- --first-frame
-          first_frame samples/drop-image/drop-image.csproj
           first_frame tests/wayland-hello/wayland-hello.csproj
 
       # An app on the raw Wayland host publishes with Native AOT. Trim and AOT

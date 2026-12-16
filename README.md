@@ -221,9 +221,8 @@ repository:
   opening files and folders and saving a file, through xdg-desktop-portal.
 - Samples: [`samples/showcase`](samples/showcase) is an observatory console
   that uses most of bibui, [`samples/bibui-app`](samples/bibui-app) is a short
-  interactive app, [`samples/component-gallery`](samples/component-gallery)
-  has a page per component, and [`samples/drop-image`](samples/drop-image)
-  shows a PNG dropped or pasted on its one box.
+  interactive app, and [`samples/component-gallery`](samples/component-gallery)
+  has a page per component.
 
 ## Building from source
 

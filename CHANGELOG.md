@@ -20,7 +20,7 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
   `DragEnter`, `DragLeave` and `Drop` carry no position: the drag's motion is
   the pointer's. The Wayland host relays the whole drag; the Silk host only
   the drop, with its paths as a URI list; the browser host none.
-  `samples/drop-image` shows a PNG dropped or pasted on one box.
+  The component gallery's Drop page shows a PNG dropped or pasted on one box.
 - **Where a paste comes from, and the types it offers** (#190): a paste
   now says it is one with `BibUiEvent.Source`, a `DataSource` that is
   `Clipboard` for a paste the runtime made from Ctrl+V and `None`, the zero
