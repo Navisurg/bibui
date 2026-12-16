@@ -73,28 +73,57 @@ public abstract record BuiltinCmd : Cmd
     private BuiltinCmd() { }
 
     /// <summary>
-    /// Sets an editable field of a node, by its key (title, picked), to
-    /// <see cref="Value"/>: an expression field to the expression; any other to its value, evaluated against
-    /// the model alone with `it` the node (2, "text", $7, $7.title). Nothing for a node gone, a key that is no
-    /// editable field, or a value none or not of its type (ModelEval.Set). The generic setter, for what knows
-    /// a field only by its address (a drawer, an agent): code that knows the field pushes its typed command.
+    /// Sets a node's value to <see cref="Value"/>, kept as written: the node itself, or with <see cref="Key"/> its child
+    /// of that name (made when it has none). Nothing for a node gone, a name the app does not mark editable, or a
+    /// literal its value type does not take (ModelEval.Set). The generic setter, for what knows a node only by its
+    /// place (a drawer, an agent): code that knows what it writes pushes a command of its own.
     /// </summary>
     public sealed record Node_Set : BuiltinCmd
     {
-        public NodeId Node;        // whose field
-        public string Key = "";    // which: a field of its kind
-        public Expr? Value;        // what it becomes: an expression, its text on the wire
+        public NodeId Node;        // the node, or its parent when Key names a child
+        public string Key = "";    // a child's name; empty: the node itself
+        public Expr? Value;        // what it says: an expression, its text on the wire
+    }
+
+    /// <summary>Makes a node named <see cref="Name"/>, saying <see cref="Value"/>, the last child of <see cref="Node"/>. Nothing under a node gone.</summary>
+    public sealed record Node_New : BuiltinCmd
+    {
+        public NodeId Node;        // its parent
+        public string Name = "";
+        public Expr? Value;
+    }
+
+    /// <summary>Releases a node and everything under it. Nothing for a node gone, or a root.</summary>
+    public sealed record Node_Delete : BuiltinCmd
+    {
+        public NodeId Node;
+    }
+
+    /// <summary>Moves a node, everything under it with it, to be <see cref="To"/>'s child after <see cref="After"/> (its last when none). Nothing for a node gone, a root, or a place under the node itself.</summary>
+    public sealed record Node_Move : BuiltinCmd
+    {
+        public NodeId Node;
+        public NodeId To;
+        public NodeId After;
     }
 
     /// <summary>The built-in commands as a client lists them, beside the app's (a test port's schema): each its wire name and type.</summary>
     public static readonly OpInfo[] Ops =
     [
-        new("node.set", "Set field",
-            "Sets an editable field of a node, by its key (title, picked): an expression field to the expression; any other to its value, evaluated against the model with it the node (2, \"text\", $7, $7.title). Nothing for a node gone, a key that is no editable field, or a value none or not of its type.",
+        new("node.set", "Set node",
+            "Sets a node's value, kept as written: the node itself, or with Key its child of that name (made when it has none). Nothing for a node gone, a name the app does not mark editable, or a literal its value type does not take.",
             OpKind.Command, OpFlags.None, typeof(Node_Set),
-            [new("Node", "NodeId", "The node whose field it is."),
-             new("Key", "string", "The field's key: title, picked."),
-             new("Value", "Expr", "An expression, its text: a literal (2, \"text\", true, $7) or over the model, it the node ($7.title).")]),
+            [new("Node", "NodeId", "The node, or its parent when Key names a child."),
+             new("Key", "string", "A child's name (title); empty: the node itself."),
+             new("Value", "Expr", "An expression, its text: a literal (2, \"text\", true, $7) or any other, kept as written.")]),
+        new("node.new", "New node", "Makes a node, the last child of Node: named Name, saying Value.",
+            OpKind.Command, OpFlags.None, typeof(Node_New),
+            [new("Node", "NodeId", "Its parent."), new("Name", "string", "What it is: view, title."), new("Value", "Expr", "What it says; none for a container.")]),
+        new("node.delete", "Delete node", "Releases a node and everything under it; not a root.",
+            OpKind.Command, OpFlags.None, typeof(Node_Delete), [new("Node", "NodeId", "The node.")]),
+        new("node.move", "Move node", "Moves a node, all under it, to be To's child after After (its last when none).",
+            OpKind.Command, OpFlags.None, typeof(Node_Move),
+            [new("Node", "NodeId", "The node."), new("To", "NodeId", "Its new parent."), new("After", "NodeId", "The child it goes after; none: last.")]),
     ];
 }
 
@@ -102,6 +131,9 @@ public abstract record BuiltinCmd : Cmd
 [JsonSourceGenerationOptions(IncludeFields = true)]
 [JsonSerializable(typeof(Cmd))]
 [JsonSerializable(typeof(BuiltinCmd.Node_Set))]
+[JsonSerializable(typeof(BuiltinCmd.Node_New))]
+[JsonSerializable(typeof(BuiltinCmd.Node_Delete))]
+[JsonSerializable(typeof(BuiltinCmd.Node_Move))]
 public partial class BuiltinJson : JsonSerializerContext;
 
 /// <summary>
@@ -139,10 +171,10 @@ public static class CmdJson
 }
 
 /// <summary>
-/// One published generation, as the model's log holds it: the command that made it (the app's or the
-/// library's) and the context it ran in, and the generation of the command that pushed that one (0 when
-/// it came from outside: a key, a click, a client). What it changed is the tree's edits and the tables'
-/// writes stamped with it, kept while the log holds it.
+/// One logged command, as the model's log holds it: the command (the app's or the library's), the context it ran in, the
+/// generation it made, and the generation of the command that pushed it (0 when it came from outside: a key, a click, a
+/// client). What it changed is not kept: the log is what a replay runs again, and what changed since a generation is
+/// the tree's to say (TreeGen).
 /// </summary>
 public readonly record struct LogEntry<TCtx>(long Gen, long CauseGen, Cmd Cmd, TCtx Ctx) where TCtx : struct;
 
@@ -150,9 +182,8 @@ public readonly record struct LogEntry<TCtx>(long Gen, long CauseGen, Cmd Cmd, T
 /// An app's model: its tree of facts (<see cref="Tree"/>), and the one place it changes. Commands
 /// are pushed from anywhere on the owner thread (the build, key bindings, a test port) and run
 /// together, in the order pushed, when the loop calls <see cref="Run"/>, usually at the top of a
-/// frame. A command that changed the model publishes a generation: logged with the command that made
-/// it; the tables keep the row versions it wrote, and the tree what it did to the shape, for as long as
-/// the log holds it. The tree is one, written in place. The app's runtime
+/// frame. A command that changed the tree publishes a generation; one that changed a logged root is
+/// kept in the log, in order, so a replay runs them again. The tree is one, written in place. The app's runtime
 /// (what it derives from the tree and keeps to draw it) is not here: the app holds the model, not
 /// the other way round. One thread runs it; nothing here is shared.
 /// <para>
@@ -176,11 +207,14 @@ public sealed record Query<TCtx>(Cmd Held, TCtx Ctx) : Cmd where TCtx : struct;
 
 public sealed class Model<TCtx> where TCtx : struct
 {
-    /// <summary>The tree, and through it the tables: read by anyone on the owner thread; written only by the apply, inside <see cref="Run"/>.</summary>
+    /// <summary>The tree: read by anyone on the owner thread; its logged roots written only by the apply, inside <see cref="Run"/>.</summary>
     public readonly ModelStore Tree;
 
-    /// <summary>The last published generation; 0 before any command changed the tree. Readers compare it.</summary>
+    /// <summary>The last published generation; 0 before any command changed the tree. Readers compare it (a node's Gen, TreeGen).</summary>
     public long Gen;
+
+    /// <summary>The logged commands, in the order they ran: what a replay runs again. Written by <see cref="Run"/>.</summary>
+    public readonly List<LogEntry<TCtx>> Log = new();
 
     /// <summary>
     /// What the commands run answered, in the order they ran (<see cref="Pushes{TCtx}.Output"/>):
@@ -203,26 +237,22 @@ public sealed class Model<TCtx> where TCtx : struct
     public readonly Func<Cmd, OpInfo?>? OpOf;
 
     private readonly Apply<TCtx> _apply;
-    private EvalContext? _writing;    // node.set's: the model alone, over Tree (ModelEval.WriteContext); made the first time one runs
     private readonly Action? _wake;   // asks the loop for a frame, so what is pushed gets run (runtime.RequestFrame)
-    private readonly LogEntry<TCtx>[] _log;   // a ring: generation g at (g - 1) % length, while it is among the last length
     private List<(Cmd Cmd, TCtx Ctx, long Cause)> _pending = new(64), _running = new(64);   // each in its context, with the generation that pushed it
     private TCtx[] _stack = new TCtx[64];   // the context scopes open now; [0] the empty context, never popped
     private int _top;
 
     /// <summary>
-    /// A model whose log keeps the last <paramref name="logLength"/> generations. <paramref name="wake"/>
-    /// is called on every push. It starts from <paramref name="tree"/> (cmdgen's NodeKinds.NewTree: the
-    /// root and the view rules the schema declares), or an empty one. <paramref name="context"/> is the
+    /// A model. <paramref name="wake"/> is called on every push. It starts from <paramref name="tree"/>
+    /// (Nodes.NewStore with the app's names, cmdgen's N.Meta), or an empty one. <paramref name="context"/> is the
     /// app's context functions (cmdgen's Context.Ops); <paramref name="opOf"/>, a command's entry (cmdgen's ops'
     /// Of): with both, a command pushed lacking a value of its context is queued as a <see cref="Query{TCtx}"/>.
     /// </summary>
-    public Model(Apply<TCtx> apply, Action? wake = null, int logLength = 256, ModelStore? tree = null, ContextOps<TCtx>? context = null,
+    public Model(Apply<TCtx> apply, Action? wake = null, ModelStore? tree = null, ContextOps<TCtx>? context = null,
         Func<Cmd, OpInfo?>? opOf = null)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(logLength, 1);
-        (_apply, _wake, _log, Context, OpOf) = (apply, wake, new LogEntry<TCtx>[logLength], context, opOf);
-        Tree = tree ?? Nodes.NewTree(gen: 1);
+        (_apply, _wake, Context, OpOf) = (apply, wake, context, opOf);
+        Tree = tree ?? Nodes.NewStore();
         Offers = op =>
         {
             if (Context is not { } ops) return true;
@@ -298,8 +328,8 @@ public sealed class Model<TCtx> where TCtx : struct
         return lacks;
     }
 
-    /// <summary>Queues the built-in node.set: <paramref name="node"/>'s field <paramref name="key"/> set to <paramref name="value"/> (a literal, Exprs.Lit, from a drawer; any expression over the model).</summary>
-    public void SetField(NodeId node, string key, Expr value) => Push(new BuiltinCmd.Node_Set { Node = node, Key = key, Value = value });
+    /// <summary>Queues the built-in node.set: <paramref name="node"/> set to <paramref name="value"/> (a literal, Exprs.Lit, from a drawer; any expression).</summary>
+    public void SetNode(NodeId node, Expr? value) => Push(new BuiltinCmd.Node_Set { Node = node, Value = value });
 
     /// <summary>
     /// Pushes <paramref name="cmd"/> and runs it now, with whatever was pushed before it: for code
@@ -317,9 +347,9 @@ public sealed class Model<TCtx> where TCtx : struct
 
     /// <summary>
     /// Runs what is pushed, one command at a time, in the order pushed, each in its context: on top of the
-    /// stack while it runs, and given to the apply. Each command
-    /// that changed the tree publishes a generation. Commands pushed while one runs (its follow-ups) run in
-    /// the same Run, after the batch they were pushed in, and remember which generation pushed them;
+    /// stack while it runs, and given to the apply. Each command that changed the tree publishes a generation,
+    /// and one that changed a logged root is kept in the log. Commands pushed while one runs (its follow-ups)
+    /// run in the same Run, after the batch they were pushed in, and remember which generation pushed them;
     /// a follow-up of a command that changed nothing inherits that command's cause.
     /// </summary>
     public void Run()
@@ -331,48 +361,45 @@ public sealed class Model<TCtx> where TCtx : struct
             {
                 var (cmd, ctx, cause) = _running[i];
                 int pushedBefore = _pending.Count;
-                long changes = Tree.Tree.Changes + Tree.Clock.Changes;   // the tree's edits and the tables' writes
+                long writes = Tree.Writes, logged = Tree.LoggedWrites;
                 using (ContextScope(ctx))
                 {
                     // The library's commands, the app's never seeing them; then the app's.
                     switch (cmd)
                     {
-                        case BuiltinCmd.Node_Set set when Tree.Schema is { } schema:
-                            ModelEval.Set(Tree, _writing ??= ModelEval.WriteContext(Tree, schema), set.Node, set.Key, set.Value);
+                        case BuiltinCmd.Node_Set set:
+                        {
+                            var node = Nodes.FromId(Tree, set.Node);
+                            var target = set.Key.Length == 0 ? node
+                                : Tree.MetaByName.GetValueOrDefault(set.Key)?.Editable == true ? Nodes.ChildOrNew(Tree, node, set.Key) : Nodes.Nil;
+                            ModelEval.Set(Tree, target, set.Value);
                             break;
-                        case BuiltinCmd.Node_Set: break;   // a tree without a schema has no fields
+                        }
+                        case BuiltinCmd.Node_New made: Nodes.New(Tree, Nodes.FromId(Tree, made.Node), made.Name, made.Value); break;
+                        case BuiltinCmd.Node_Delete gone: Nodes.Release(Tree, Nodes.FromId(Tree, gone.Node)); break;
+                        case BuiltinCmd.Node_Move move:
+                        {
+                            var after = Nodes.FromId(Tree, move.After);
+                            Nodes.Move(Tree, Nodes.FromId(Tree, move.Node), Nodes.FromId(Tree, move.To), after == Nodes.Nil ? null : after);
+                            break;
+                        }
                         default: _apply(Tree, cmd, ctx, new Pushes<TCtx>(this)); break;
                     }
                 }
                 long by = cause;
-                if (Tree.Tree.Changes + Tree.Clock.Changes != changes) by = Publish(cmd, ctx, cause);
+                if (Tree.Writes != writes) by = Publish(cmd, ctx, cause, logged: Tree.LoggedWrites != logged);
                 for (int k = pushedBefore; k < _pending.Count; k++) _pending[k] = _pending[k] with { Cause = by };
             }
             _running.Clear();
         }
     }
 
-    // Logs the generation written, and opens the next: what no generation the log still holds reads
-    // (row versions, edits of the shape) is let go.
-    private long Publish(Cmd cmd, in TCtx ctx, long cause)
+    // Publishes the generation written, logged when the command wrote a logged root, and opens the next.
+    private long Publish(Cmd cmd, in TCtx ctx, long cause, bool logged)
     {
-        Gen = Tree.Clock.Gen;
-        _log[(Gen - 1) % _log.Length] = new LogEntry<TCtx>(Gen, cause, cmd, ctx);
-        Tree.Clock.Gen = Gen + 1;
-        Nodes.Retire(Tree, OldestGen);
+        Gen = Tree.Gen;
+        if (logged) Log.Add(new LogEntry<TCtx>(Gen, cause, cmd, ctx));
+        Tree.Gen = Gen + 1;
         return Gen;
-    }
-
-    //- reading the log
-
-    /// <summary>The oldest generation the log still holds; above <see cref="Gen"/> when it holds none.</summary>
-    public long OldestGen => Math.Max(1, Gen - _log.Length + 1);
-
-    /// <summary>Generation <paramref name="gen"/>'s entry, if the log still holds it.</summary>
-    public bool TryEntry(long gen, out LogEntry<TCtx> entry)
-    {
-        bool held = gen >= OldestGen && gen <= Gen;
-        entry = held ? _log[(gen - 1) % _log.Length] : default;
-        return held;
     }
 }

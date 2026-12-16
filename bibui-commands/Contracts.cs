@@ -19,7 +19,7 @@ public sealed class CommandSetAttribute : Attribute;
 /// field's placeholder). What it means is its <c>[Description]</c>. Without one, a label is made
 /// from its name: <c>Panel_Close</c> is "Panel close".
 /// </summary>
-[AttributeUsage(AttributeTargets.Class | AttributeTargets.Parameter)]
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Parameter | AttributeTargets.Field)]
 public sealed class LabelAttribute(string label) : Attribute
 {
     public string Label { get; } = label;

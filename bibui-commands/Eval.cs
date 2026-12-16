@@ -6,7 +6,7 @@ namespace Bibui.Commands;
 // steps from a thing to a part of it (Member, Index), calls (Call), and compares what it finds (Not,
 // Binary: a condition, never arithmetic). What a name is, and what stepping from a value means, is the value's type's,
 // through its hooks (EvalType's Member, Index, Count, Call, Read), and a type comes from whoever owns the
-// state: the model's types read the tree through its schema (ModelEval), a cache's read the cache, a
+// state: a model node is read by name (ModelEval), a cache's read the cache, a
 // database client's would ask the database. Nothing is checked at run time but state: a type with no
 // hook for a step answers None, as a node gone does.
 //
@@ -115,7 +115,7 @@ public partial struct ValueId : IEquatable<ValueId>
 /// A result: what it is (<see cref="Type"/>), and where it is or what it holds, read only by its
 /// type's hooks: a value is a location plus the type that knows how to read it, never the data itself. Read as "in <see cref="Holder"/>, at
 /// <see cref="At"/>, while it is still <see cref="Id"/>": a model node is its slot (At) and its place in the
-/// model space (Id: ValueId.FromModelField); a struct record, the list holding it and its index there; a class record, the object itself; a
+/// model space (Id: ValueId.FromModelNode); a struct record, the list holding it and its index there; a class record, the object itself; a
 /// layer's value, what its type encodes in Id (four numbers, its own). A number is in <see cref="At"/> (an int, a
 /// bool) or <see cref="Real"/>, a text in <see cref="Holder"/>. <c>default</c> is None: nothing there (a node gone,
 /// a key never written, a step its type has no hook for).
@@ -143,7 +143,7 @@ public readonly record struct Value(EvalType? Type, long At, ValueId Id, double 
     public static Value Of(double x) => new(EvalTypes.Real, 0, 0, x, null);
     public static Value Of(bool b) => new(EvalTypes.Bool, b ? 1 : 0, 0, 0, null);
     public static Value Of(string s) => new(EvalTypes.Text, 0, 0, 0, null) { Text = s };
-    public static Value Of(NodeId id) => new(EvalTypes.Node, 0, ValueId.FromModelField(id.Value), 0, null);
+    public static Value Of(NodeId id) => new(EvalTypes.Node, 0, ValueId.FromModelNode(id.Value), 0, null);
     public static Value Of(Expr? e) => new(EvalTypes.Expression, 0, 0, 0, e);
     public static Value OfObject(object? o) => new(EvalTypes.Object, 0, 0, 0, o);
 
@@ -315,8 +315,8 @@ public sealed class EvalContext
     /// </summary>
     public SpaceWrite? WriteSpace;
 
-    /// <summary>The model this context reads, when it reads one: its types, its published tree, and its Place (ModelEval.AddSymbols).</summary>
-    public ModelRoot? Model;
+    /// <summary>The model this context reads, when it reads one: its store (ModelEval.AddSymbols); null: none.</summary>
+    public Func<ModelStore>? Model;
 
     // A name added twice is a mistake (two layers claiming one name, a lens named as a function): Add throws.
     public void Add(string name, Func<Value> value) => Symbols.Add(name, value);
@@ -480,16 +480,15 @@ public static partial class Eval
 
     /// <summary>
     /// <paramref name="to"/> written where <paramref name="at"/> is (a lens's value is where what it shows is: its
-    /// place is kept through it); a place a field of a model node (ValueId.FromModelField), written through the selected
+    /// place is kept through it); a place a model node (ValueId.FromModelNode), written through the selected
     /// context's WriteSpace as the node's member. What edits a value calls (a slider pulled, a choice picked,
     /// a line typed), knowing only the value it was given. False, nothing written, for a value with no such place (a
     /// number worked out), or a context that writes none.
     /// </summary>
     public static bool Write(in Value at, in Value to)
     {
-        if (Current is not { WriteSpace: { } write, Model: { } model }) return false;
-        var (node, key) = ModelEval.AddressOf(model.Types, at);
-        return key is not null && write(Value.Of(node), key, to);
+        if (Current is not { WriteSpace: { } write } || at.Id[0] != SpaceKinds.Model || at.Id[1] == 0) return false;
+        return write(at, to);
     }
 
     /// <summary>Evaluates under <paramref name="expr"/> until disposed: `it` is its value, evaluated when first read.</summary>

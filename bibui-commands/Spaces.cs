@@ -17,7 +17,7 @@ namespace Bibui.Commands;
 public static class SpaceKinds
 {
     public const long None = 0;
-    public const long Model = 1;      // a model node (Id: its id; which field of its row, 1 up, 0 the node itself; which element of a list field, 1 up)
+    public const long Model = 1;      // a model node (Id: its id)
     public const long FirstApp = 16;
 }
 
@@ -34,24 +34,20 @@ public readonly record struct SpaceRange(EvalSpace Space, long Offset, long Leng
 public delegate bool SpaceRead(in EvalSpace space, long offset, Span<byte> into);
 
 /// <summary>
-/// Sets <paramref name="of"/>'s <paramref name="key"/> to <paramref name="to"/>: what of.key reads, written. Of says
-/// where by its Id (a model node: ValueId.FromModelField); to is a value as any (a number, a text, a node). False, nothing
-/// written, for what it writes none of.
+/// Writes <paramref name="to"/> where <paramref name="at"/> is: what at reads, written. At says where by its Id (a model
+/// node: ValueId.FromModelNode); to is a value as any (a number, a text, a node). False, nothing written, for what it
+/// writes none of.
 /// </summary>
-public delegate bool SpaceWrite(in Value of, string key, in Value to);
+public delegate bool SpaceWrite(in Value at, in Value to);
 
 /// <summary>A value's Id, as a place in the model space.</summary>
 public partial struct ValueId
 {
-    /// <summary>
-    /// A place in the model space (SpaceKinds.Model): node <paramref name="node"/>; its row's field
-    /// <paramref name="field"/> (1 up; 0, the node itself); of a list field, its element <paramref name="element"/> (1 up).
-    /// The one place the model's layout is written.
-    /// </summary>
-    public static ValueId FromModelField(long node, long field = 0, long element = 0)
+    /// <summary>A place in the model space (SpaceKinds.Model): the node <paramref name="node"/>. The one place the model's layout is written.</summary>
+    public static ValueId FromModelNode(long node)
     {
         var id = default(ValueId);
-        (id[0], id[1], id[2], id[3]) = (SpaceKinds.Model, node, field, element);
+        (id[0], id[1]) = (SpaceKinds.Model, node);
         return id;
     }
 }

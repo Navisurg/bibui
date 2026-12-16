@@ -1,7 +1,8 @@
 // A TestPort with what an app does with it every frame, over bibui's public API, and the app's model
-// read by a client (Bibui.Commands' ModelJson).
+// read by a client: its tree as text (Bibui.Commands' ModelText), its log and its names as JSON (ModelJson).
 
 using System.Buffers;
+using System.Text;
 using System.Text.Json;
 using Bibui.Commands;
 using System.Text.Json.Serialization.Metadata;
@@ -58,21 +59,21 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
     private RectF? _shotRegion;
     private byte[] _shot = [];                     // what it is read into, pinned; kept while the frame's size holds
     private RasterPixels _shotPixels;
-    private readonly Model<TCtx>? _model;    // model.get and model.log read it; a command's answer says the generations it made; a command's context is read against its tree
+    private readonly Model<TCtx>? _model;    // model.get and model.log read it; a command's answer says the generation it made; a command's context is read against its tree
     private readonly ArrayBufferWriter<byte> _answer = new(4096);   // a model.* answer is written here, then handed to the port
     private readonly Utf8JsonWriter _answerJson;
     private long _cmdFrom = -1;                    // the model's generation when the command or events in hand were pulled; -1 with none
-    private readonly Schema _schema;               // model.schema answers it, each kind with its row's commands; names the kinds in model.get and the change output (an app with none: the library's alone)
     private readonly IReadOnlyList<OpInfo> _ops;
+    private readonly StringBuilder _outline = new(4096);           // model.get's text, written here
     private readonly Func<string>? _text;          // model.text answers it: the app drawn as text, through its lenses
     private readonly ArrayBufferWriter<byte> _stripped = new(256);   // a command's request without its context's fields: what its JSON reads
 
     internal TestSession(BibuiRuntime runtime, TestPort port, JsonTypeInfo<Cmd> commands,
         Func<RasterPixels, bool>? screenshots, AgentCursor? agent, bool waitForAnimations, Model<TCtx>? model,
-        Schema? schema, IReadOnlyList<OpInfo> ops, Func<string>? text)
+        IReadOnlyList<OpInfo> ops, Func<string>? text)
     {
         (_runtime, Port, _commands, _screenshots, _waitForAnimations, _model) = (runtime, port, commands, screenshots, waitForAnimations, model);
-        (_schema, _ops, _text) = (schema ?? Schemas.Make(), ops, text);
+        (_ops, _text) = (ops, text);
         _answerJson = new Utf8JsonWriter(_answer);
         Agent = agent ?? AgentCursor.Start("Agent", UiColor.Hex("#3B82F6"));
     }
@@ -192,9 +193,25 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
         string? error = null;
         if (verb == "model.get")
         {
+            // The tree as text, from a path (a root's name, a node's id, then children's names or ids; none: every root),
+            // as deep as asked, what changed since a generation marked, each name described if asked.
             string path = root.TryGetProperty("path", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString()! : "";
-            int depth = root.TryGetProperty("depth", out var d) && d.TryGetInt32(out var n) ? n : 16;
-            error = ModelJson.Get(_answerJson, model, _schema, path, depth);
+            int depth = root.TryGetProperty("depth", out var d) && d.TryGetInt32(out var n) ? n : int.MaxValue;
+            long since = root.TryGetProperty("since", out var s) && s.TryGetInt64(out var g) ? g : -1;
+            bool describe = root.TryGetProperty("describe", out var e) && e.ValueKind == JsonValueKind.True;
+            var how = new ModelText.Outline(Depth: depth, Since: since, Describe: describe);
+            _outline.Clear();
+            if (path.Length == 0)
+                foreach (var r in model.Tree.Roots) ModelText.Write(_outline, model.Tree, r.Node, how);
+            else if (ModelText.NodeFromPath(model.Tree, path) is var node && node != Nodes.Nil) ModelText.Write(_outline, model.Tree, node, how);
+            else error = $"No node at '{path}': a path is a root ({string.Join(", ", model.Tree.Roots.Select(r => r.Name))}) or a node's id (#50), then children's names or ids.";
+            if (error is null)
+            {
+                _answerJson.WriteStartObject();
+                _answerJson.WriteNumber("gen", model.Gen);
+                _answerJson.WriteString("text", _outline.ToString());
+                _answerJson.WriteEndObject();
+            }
         }
         else if (verb == "model.log")
         {
@@ -211,7 +228,7 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
                 _answerJson.WriteEndObject();
             }
         }
-        else ModelJson.Schema(_answerJson, _schema);
+        else ModelJson.Schema(_answerJson, model.Tree);
         _answerJson.Flush();
         if (error is not null) Port.RefuseCmd(error);
         else Port.ResultCmd(_answer.WrittenSpan);
@@ -260,14 +277,14 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
         bool answering = settled && _agentSettled && still;
         if (answering && _cmdFrom >= 0 && _model is not null)
         {
-            // What the command (or the input) did: the generations after from, up to gen, and what
-            // changed across them; none when from == gen.
+            // What the command (or the input) did: the generation it was pulled at and the one the model is at now
+            // (equal: nothing changed; what did, a client reads, model.get since from), and what the commands
+            // answered (an eval's value), joined in the order they ran; then the outputs are this answer's, and go.
             _answer.ResetWrittenCount();
             _answerJson.Reset(_answer);
-            // The answer: what changed, and what the commands answered (an eval's value), joined in
-            // the order they ran; then the outputs are this answer's, and go.
             _answerJson.WriteStartObject();
-            ModelJson.Diff(_answerJson, _model, _schema, _cmdFrom);
+            _answerJson.WriteNumber("from", _cmdFrom);
+            _answerJson.WriteNumber("gen", _model.Gen);
             if (_model.Outputs.Count > 0) _answerJson.WriteString("output", string.Concat(_model.Outputs));
             _answerJson.WriteEndObject();
             _answerJson.Flush();
@@ -292,20 +309,19 @@ public static class TestSession
     /// <paramref name="waitForAnimations"/>, an answer also waits until nothing on screen
     /// is moving (<c>runtime.IsAnimating</c>), so a screenshot taken next is of the
     /// layout settled, not of it mid-glide: for scripts that compare screenshots. With
-    /// <paramref name="model"/>, a client reads it with <c>model.get</c> and <c>model.log</c>, and
-    /// each of the app's commands, and each frame of input, answers the generations it made and
-    /// what changed in them (<c>{"from":40,"gen":42,"diff":[...]}</c>).
-    /// With <paramref name="schema"/>, <c>model.schema</c> answers what each kind of node is. With
+    /// <paramref name="model"/>, a client reads its tree with <c>model.get</c> (an outline, as text), its log with
+    /// <c>model.log</c> and its names with <c>model.schema</c>, and each of the app's commands, and each frame of input,
+    /// answers the generation it was pulled at and the one it left (<c>{"from":40,"gen":42}</c>). With
     /// <paramref name="text"/>, <c>model.text</c> answers the app drawn as text (the app's drawing as text).
     /// </summary>
     public static TestSession<TCtx> Open<TCtx>(BibuiRuntime runtime, TestPortOptions options,
         Func<RasterPixels, bool>? screenshots = null, AgentCursor? agent = null, bool waitForAnimations = false,
-        Model<TCtx>? model = null, Schema? schema = null, Func<string>? text = null) where TCtx : struct
+        Model<TCtx>? model = null, Func<string>? text = null) where TCtx : struct
     {
         ArgumentNullException.ThrowIfNull(options);
         var commands = options.Commands as JsonTypeInfo<Cmd>
             ?? throw new ArgumentException("options.Commands is the JSON of Cmd: CmdJson.For, the app's commands and the library's.", nameof(options));
         return new(runtime, TestPort.Open(runtime, options), commands, screenshots, agent, waitForAnimations, model,
-            schema, [.. options.Ops ?? [], .. BuiltinCmd.Ops], text);
+            [.. options.Ops ?? [], .. BuiltinCmd.Ops], text);
     }
 }

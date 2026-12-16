@@ -1,5 +1,5 @@
 // Bibui.Commands as an app uses it: the command set below is run through cmdgen before this
-// compiles, and the tests read what it wrote, and run a Model of it; and the model's tree.
+// compiles, and the tests read what it wrote, and run a Model of it; and the model's tree of nodes.
 //
 //   dotnet run --project tests/commands-tests
 
@@ -26,25 +26,12 @@ void Run(string name, Action test)
     }
 }
 
-// The shelf's rows, set through their tables: what a command does (a row kind's fields are its table's).
-static void SetRule(ModelStore t, Expr rule)
-{
-    var root = RootId.At(t, Nodes.Root);
-    root.Modify(t, root.RowFromId(t) with { Rule = rule });
-}
-static void SetName(ModelStore t, int item, string name)
-{
-    var it = ItemId.At(t, item);
-    it.Modify(t, it.RowFromId(t) with { Name = name });
-}
-
-// The shelf's lists: found, or made the first time.
-static int ListsOrNew(ModelStore t) => Nodes.Child(t, Nodes.Root, ShelfKinds.Lists) is var c and not 0 ? c : Nodes.New(t, Nodes.Root, ShelfKinds.Lists);
-
 static void Eq<T>(T expected, T actual, string message)
 {
     if (!Equals(expected, actual)) throw new Exception($"{message}: expected {expected} but got {actual}");
 }
+
+//- the model: commands, generations, the log
 
 Run("Model: commands run in the order pushed, and follow-ups in the same Run, after their batch", () =>
 {
@@ -77,6 +64,59 @@ Run("Model: a command that only answers publishes nothing, its output kept until
     Eq(1, model.Outputs.Count, "taken, then only the next run's");
 });
 
+
+// The tests' names: what a shelf's nodes are called, and what each is (cmdgen's N.Meta, from the declarations below).
+static ModelStore Shelf() => Nodes.NewStore(N.Meta);
+
+// A count, as the tests' apply keeps it: a node `count` under retained, its value a number. Increment adds, set
+// sets, reset pushes a set of 0 (a follow-up), peek reads and changes nothing, scratch writes only scratch.
+static void Count(ModelStore t, Cmd cmd, in Context ctx, Pushes<Context> m)
+{
+    var count = Nodes.ChildOrNew(t, Nodes.Root(t, Nodes.Retained), N.Count);
+    long n = Nodes.IntOf(count);
+    switch (cmd)
+    {
+        case TestCmd.Counter_IncrementBy(var amount): Nodes.Set(t, count, Exprs.Lit(n + amount)); break;
+        case TestCmd.Counter_Set(var value): Nodes.Set(t, count, Exprs.Lit(value)); break;
+        case TestCmd.Counter_Reset: m.Cmds.CounterSet(0); break;
+        case TestCmd.Counter_Scratch: Nodes.SetChild(t, Nodes.Root(t, Nodes.Scratch), N.Count, Exprs.Lit(n)); break;
+        case TestCmd.Counter_Peek or TestCmd.Counter_Point or TestCmd.Item_Mark or TestCmd.Item_Swap or TestCmd.Shelf_Pick or TestCmd.Shelf_Label: break;
+    }
+}
+
+static long CountOf(ModelStore t) => Nodes.IntOf(Nodes.Child(Nodes.Root(t, Nodes.Retained), N.Count));
+
+// A shelf: lists under retained, its items, each with a name: what the tree tests read.
+static (ModelStore T, ModelNode Lists, ModelNode A, ModelNode B) ShelfWithItems()
+{
+    var t = Shelf();
+    var lists = Nodes.New(t, Nodes.Root(t, Nodes.Retained), N.Lists);
+    Nodes.New(t, lists, N.Title, Exprs.Lit("shopping"));
+    var a = Nodes.New(t, lists, N.Item);
+    Nodes.New(t, a, N.Name, Exprs.Lit("pear"));
+    var b = Nodes.New(t, lists, N.Item);
+    Nodes.New(t, b, N.Name, Exprs.Lit("plum"));
+    return (t, lists, a, b);
+}
+
+// The children's names of a node, in order: what a test compares.
+static string Kids(ModelNode parent)
+{
+    var names = new List<string>();
+    for (var c = parent.First; c != Nodes.Nil; c = c.Next) names.Add(c.Name);
+    return string.Join(' ', names);
+}
+
+// An evaluation context reading t's model.
+static EvalContext Reading(ModelStore t)
+{
+    var ctx = new EvalContext();
+    Eval.Select(ctx);
+    Eval.AddBuiltinFunctionSymbols(ctx);
+    ModelEval.AddSymbols(ctx, () => t);
+    return ctx;
+}
+
 Run("Model: a push wakes the loop, once per push", () =>
 {
     int wakes = 0;
@@ -86,60 +126,42 @@ Run("Model: a push wakes the loop, once per push", () =>
     Eq(2, wakes, "wakes");
 });
 
-// A count, as the tests' apply keeps it: a row of the root in a table of counts (a hand-made table, as a
-// node set's are generated): increment adds, set sets, reset pushes a set of 0 (a follow-up), peek reads
-// and changes nothing.
-static Table<CountRow, NodeId> Counts(ModelStore t)
+Run("Model: a command that writes publishes one generation; one that writes nothing publishes none", () =>
 {
-    foreach (var table in t.Tables) if (table is Table<CountRow, NodeId> counts) return counts;
-    var made = new Table<CountRow, NodeId> { Clock = t.Clock, Default = new(0) };   // the root's row, by its NodeId: a row any node may have
-    t.Tables = [.. t.Tables, made];
-    return made;
-}
-
-// A row as generation gen saw it (the default when its ring no longer reaches gen).
-static T RowAt<T, TId>(Table<T, TId> table, TId id, long gen) where TId : struct { table.FromIdAt(id, gen, out var row); return row; }
-
-static void Count(ModelStore t, Cmd cmd, in Context ctx, Pushes<Context> m)
-{
-    var root = Nodes.IdOf(t, Nodes.Root);
-    long n = Counts(t).FromId(root).N;
-    switch (cmd)
-    {
-        case TestCmd.Counter_IncrementBy(var amount): Counts(t).SetRow(root, new(n + amount)); break;
-        case TestCmd.Counter_Set(var value): Counts(t).SetRow(root, new(value)); break;
-        case TestCmd.Counter_Reset: m.Cmds.CounterSet(0); break;
-        case TestCmd.Counter_Peek or TestCmd.Counter_Point or TestCmd.Item_Mark or TestCmd.Item_Swap or TestCmd.Shelf_Pick or TestCmd.Shelf_Label: break;
-    }
-}
-
-static long CountOf(ModelStore t) => Counts(t).FromId(Nodes.IdOf(t, Nodes.Root)).N;
-
-Run("Model: a command that changes the model publishes one generation; one that changes nothing publishes none", () =>
-{
-    var model = new Model<Context>(Count);
+    var model = new Model<Context>(Count, tree: Shelf());
     model.Cmds.CounterIncrementBy(2);
     model.Cmds.CounterPeek();
     model.Cmds.CounterIncrementBy(3);
     model.Run();
     Eq(2L, model.Gen, "two generations");
-    Eq(true, model.TryEntry(2, out var second), "the second in the log");
-    Eq(new TestCmd.Counter_IncrementBy(3), second.Cmd, "made by the second increment");
+    Eq(2, model.Log.Count, "both logged");
+    Eq(new TestCmd.Counter_IncrementBy(3), model.Log[1].Cmd, "the second, made by the second increment");
     Eq(5L, CountOf(model.Tree), "the model now");
-    model.Cmds.CounterSet(5);   // the same value: nothing changes
+    model.Cmds.CounterSet(5);   // the same value: written again, nothing compared
     model.Run();
-    Eq(2L, model.Gen, "no generation for a set to the same value");
+    Eq(3L, model.Gen, "a write is a write");
+});
+
+Run("Model: a command that writes only an unlogged root publishes, and is not logged", () =>
+{
+    var model = new Model<Context>(Count, tree: Shelf());
+    model.Cmds.CounterIncrementBy(1);
+    model.Cmds.CounterScratch();
+    model.Run();
+    Eq(2L, model.Gen, "both published: the tree's generations count every write");
+    Eq("counter.increment_by", string.Join(",", model.Log.Select(e => TestCmdOps.Of((TestCmd)e.Cmd).Wire)), "only the logged root's in the log: what a replay runs");
+    Eq(1L, Nodes.IntOf(Nodes.Child(Nodes.Root(model.Tree, Nodes.Scratch), N.Count)), "scratch written");
 });
 
 Run("Model: a follow-up remembers the generation that pushed it; one pushed by a command that changed nothing inherits its cause", () =>
 {
-    var model = new Model<Context>(Count);
+    var model = new Model<Context>(Count, tree: Shelf());
     model.Cmds.CounterIncrementBy(4);
     model.Run();
     model.Cmds.CounterReset();   // changes nothing itself, pushes Set(0)
     model.Run();
     Eq(2L, model.Gen, "the set published");
-    model.TryEntry(2, out var set);
+    var set = model.Log[1];
     Eq(new TestCmd.Counter_Set(0), set.Cmd, "the follow-up made generation 2");
     Eq(0L, set.CauseGen, "its cause, reset, changed nothing and came from outside");
 
@@ -147,77 +169,486 @@ Run("Model: a follow-up remembers the generation that pushed it; one pushed by a
     {
         Count(t, cmd, c, m);
         if (cmd is TestCmd.Counter_IncrementBy(1)) m.Cmds.CounterIncrementBy(10);   // a follow-up of a command that changed the model
-    });
+    }, tree: Shelf());
     chained.Cmds.CounterIncrementBy(1);
     chained.Run();
-    chained.TryEntry(2, out var follow);
-    Eq(1L, follow.CauseGen, "pushed by generation 1");
+    Eq(1L, chained.Log[1].CauseGen, "pushed by generation 1");
     Eq(11L, CountOf(chained.Tree), "both ran");
 });
 
-Run("Model: an old generation's rows read as they were after later commands", () =>
+Run("Model: a read moves no generation", () =>
 {
-    var model = new Model<Context>(Count);
-    model.Cmds.CounterIncrementBy(1);
-    model.Cmds.CounterIncrementBy(1);
-    model.Cmds.CounterIncrementBy(1);
-    model.Run();
-    var root = Nodes.IdOf(model.Tree, Nodes.Root);
-    Eq(1L, RowAt(Counts(model.Tree), root, 1).N, "generation 1");
-    Eq(2L, RowAt(Counts(model.Tree), root, 2).N, "generation 2");
-    Eq(3L, RowAt(Counts(model.Tree), root, 3).N, "generation 3");
-    Eq(3L, CountOf(model.Tree), "and now");
-});
-
-Run("Model: the log keeps the last generations, and drops the oldest; a row's own history is its ring's", () =>
-{
-    var model = new Model<Context>(Count, logLength: 4);
-    for (int i = 0; i < 6; i++) model.Cmds.CounterIncrementBy(1);
-    model.Run();
-    var root = Nodes.IdOf(model.Tree, Nodes.Root);
-    Eq(6L, model.Gen, "six generations");
-    Eq(3L, model.OldestGen, "the log holds 3 to 6");
-    Eq(false, model.TryEntry(2, out _), "generation 2 is gone");
-    Eq(3L, RowAt(Counts(model.Tree), root, 3).N, "generation 3's row");
-    Eq(2L, RowAt(Counts(model.Tree), root, 2).N, "and generation 2's: a row keeps its last versions whatever the log holds");
-    Eq(1, Counts(model.Tree).Count, "one row");
-});
-
-Run("Unlogged: a node made so, and all made under it, keeps no history and leaves no log: no edit, no change counted, no generation; a row read as it is now at every generation", () =>
-{
-    var model = new Model<Context>(Count, tree: ShelfKinds.NewTree());   // the shelf's kinds, and the count's row beside them
-    var t = model.Tree;
-    model.Cmds.CounterIncrementBy(1);
-    model.Run();
+    var model = new Model<Context>(Count, tree: Shelf());
+    model.Do(new TestCmd.Counter_IncrementBy(1));
     long gen = model.Gen;
-    int edits = t.Edits.Count;
-    long changes = t.Tree.Changes + t.Clock.Changes;
+    Reading(model.Tree);
+    Eval.Run(Parsed("retained.count"));
+    model.Do(new TestCmd.Counter_Peek());
+    Eq(gen, model.Gen, "a read and a command that wrote nothing: not moved");
+});
 
-    int scratch = Nodes.New(t, Nodes.Root, ShelfKinds.Lists, unlogged: true);
-    int item = Nodes.New(t, scratch, ShelfKinds.Item);
-    SetName(t, item, "a");
-    SetName(t, item, "b");
-    Eq(true, Nodes.At(t, item).Unlogged, "made under an unlogged node: unlogged");
-    Eq(edits, t.Edits.Count, "no edit kept");
-    Eq(changes, t.Tree.Changes + t.Clock.Changes, "no change counted");
+Run("Tree: new nodes are their parent's last child; a node is its id, name, value and links; reads are total", () =>
+{
+    var (t, lists, a, b) = ShelfWithItems();
+    Eq("title item item", Kids(lists), "children in order");
+    Eq(lists, a.Parent, "its parent");
+    Eq(b, Nodes.FromId(t, b.Id), "found by its id");
+    Eq(Nodes.Nil, Nodes.FromId(t, new NodeId(999)), "an id never given: nil");
+    Eq(a, Nodes.Child(lists, N.Item), "the first of a name");
+    Eq(b, Nodes.NextNamed(a), "the next of its name, past others");
+    Eq(Nodes.Nil, Nodes.NextNamed(b), "none past the last");
+    Eq("plum", Nodes.TextOf(Nodes.Child(b, N.Name)), "a value, read as what it holds");
+    Eq(0L, Nodes.IntOf(Nodes.Child(b, N.Name)), "read as another kind: the zero value");
+    Eq(Nodes.Nil, Nodes.Child(Nodes.Child(Nodes.Nil, N.Lists), N.Item), "nil's children: nil, all the way down");
+    Eq(Nodes.Nil, Nodes.New(t, Nodes.Nil, N.Item), "made under nil: nothing made");
+    Eq(lists, Nodes.Above(Nodes.Child(a, N.Name), N.Lists), "the nearest above of a name");
+});
 
-    model.Cmds.CounterIncrementBy(1);
+Run("Tree: released, a node and all under it are gone, their ids stale for good; the nodes reused with new ids", () =>
+{
+    var (t, lists, a, b) = ShelfWithItems();
+    var (idA, idName) = (a.Id, Nodes.Child(a, N.Name).Id);
+    int live = t.ById.Count;
+    Nodes.Release(t, a);
+    Eq((false, false), (Nodes.Holds(t, idA), Nodes.Holds(t, idName)), "it and its child: gone");
+    Eq(live - 2, t.ById.Count, "both");
+    Eq("title item", Kids(lists), "out of its parent's children");
+    var c = Nodes.New(t, lists, N.Item);
+    Eq(true, c.Id.Value > idName.Value, "a node from the pool gets an id never given");
+    Eq(Nodes.Nil, Nodes.FromId(t, idA), "and the old id still finds nothing");
+    Nodes.Release(t, Nodes.Root(t, Nodes.Retained));
+    Eq(true, Nodes.Holds(t, Nodes.Root(t, Nodes.Retained).Id), "a root is never released");
+});
+
+Run("Tree: a move takes a node and all under it to another parent, after a child; never under itself", () =>
+{
+    var (t, lists, a, b) = ShelfWithItems();
+    var other = Nodes.New(t, Nodes.Root(t, Nodes.Retained), N.Lists);
+    Nodes.Move(t, b, other);
+    Eq(("title item", "item"), (Kids(lists), Kids(other)), "moved");
+    Eq("plum", Nodes.TextOf(Nodes.Child(b, N.Name)), "its children with it");
+    Nodes.Move(t, a, other, after: Nodes.Nil);
+    Eq("item item", Kids(other), "after nil: last");
+    Nodes.Move(t, other, Nodes.Child(a, N.Name));
+    Eq(Nodes.Root(t, Nodes.Retained), other.Parent, "under itself: nothing");
+});
+
+Run("Tree: a write stamps its node with the generation being written, and lifts TreeGen to its root", () =>
+{
+    var (t, lists, a, b) = ShelfWithItems();
+    long before = t.Gen;
+    t.Gen = before + 5;
+    var name = Nodes.Child(a, N.Name);
+    Nodes.Set(t, name, Exprs.Lit("apple"));
+    Eq((before + 5, before + 5, before + 5, before + 5), (name.Gen, a.TreeGen, lists.TreeGen, Nodes.Root(t, Nodes.Retained).TreeGen), "its own Gen, and TreeGen up to the root");
+    Eq(before, b.TreeGen, "a sibling: untouched");
+    Eq(before, a.Gen, "its parent's own Gen: its children did not change");
+    Nodes.New(t, b, N.Name, Exprs.Lit("x"));
+    Eq(before + 5, b.Gen, "a child added: its parent changed");
+    Eq(before, Nodes.Root(t, Nodes.Scratch).TreeGen, "another root: untouched");
+});
+
+Run("Tree: roots by name, each logged or not; one of the app's own added, its node found by name", () =>
+{
+    var t = Shelf();
+    Eq("retained scratch", string.Join(" ", t.Roots.Select(r => r.Name)), "the two");
+    Eq((true, false), (t.Roots[0].Logged, t.Roots[1].Logged), "retained logged, scratch not");
+    var theme = Nodes.AddRoot(t, "theme", logged: true, file: "theme.model");
+    Eq(theme, Nodes.Root(t, "theme"), "found by name");
+    Eq(theme, Nodes.AddRoot(t, "theme", logged: false), "added again: the one there");
+    long logged = t.LoggedWrites;
+    Nodes.New(t, Nodes.Root(t, Nodes.Scratch), N.Count);
+    Eq(logged, t.LoggedWrites, "a write under scratch: not logged");
+    Nodes.New(t, theme, N.Count);
+    Eq(logged + 1, t.LoggedWrites, "under a logged root: logged");
+    Eq("theme", Nodes.RootOf(t, Nodes.Child(theme, N.Count))!.Name, "a node's root");
+});
+
+Run("Tree: state kept for another node is found by its name and the node it names ($50), made when there is none", () =>
+{
+    var (t, _, a, b) = ShelfWithItems();
+    var scratch = Nodes.Root(t, Nodes.Scratch);
+    var forA = Nodes.ChildForOrNew(t, scratch, N.Count, a.Id);
+    Nodes.ChildForOrNew(t, scratch, N.Count, b.Id);
+    Eq(forA, Nodes.ChildFor(scratch, N.Count, a.Id), "found by the node it is for");
+    Eq(forA, Nodes.ChildForOrNew(t, scratch, N.Count, a.Id), "made once");
+    Eq(a.Id, Nodes.IdOf(forA), "its value names the node");
+    Eq(2, Nodes.ChildCount(scratch), "one each");
+});
+
+Run("ModelEval: a root by its name, a node by its id; a container's members its children by name, a leaf its value, in its node's place", () =>
+{
+    var (t, lists, a, b) = ShelfWithItems();
+    Reading(t);
+    Eq("\"shopping\"", Exprs.ValueText(Eval.Run(Parsed("retained.lists.title"))), "a leaf: its literal");
+    Eq(3L, Eval.Count(Eval.Run(Parsed("retained.lists"))), "a container's parts: its children");
+    Eq("\"plum\"", Exprs.ValueText(Eval.Run(Parsed("retained.lists[2].name"))), "by place");
+    Eq("\"plum\"", Exprs.ValueText(Eval.Run(Parsed($"${b.Id.Value}.name"))), "a node by its id");
+    var title = Eval.Run(Parsed("retained.lists.title"));
+    Eq(Nodes.Child(lists, N.Title).Id, ModelEval.IdOf(title), "a leaf's place: its node");
+    Eq(true, ModelEval.IsNode(Eval.Run(Parsed("retained.lists"))), "a container: a node");
+    Eq(false, ModelEval.IsNode(title), "a leaf: its value, no node");
+    Nodes.New(t, lists, N.Rule, Exprs.Name("retained").Get("lists").Get("item"));
+    Eq("retained.lists.item", Exprs.ValueText(Eval.Run(Parsed("retained.lists.rule"))), "an expression: held as written, never evaluated");
+    Nodes.New(t, lists, N.Framed, Exprs.Lit(Value.Of(a.Id)));
+    Eq("\"pear\"", Exprs.ValueText(Eval.Run(Parsed("retained.lists.framed.name"))), "a node literal: read through, as the node it names");
+    var gone = a.Id;
+    Nodes.Release(t, a);
+    Eq($"none: ${gone.Value} is gone", Exprs.ValueText(Eval.Run(Parsed($"${gone.Value}.name"))), "an id gone: none, and why");
+});
+
+Run("ModelEval: an editable name's leaf is of an editable type, written where it is; another's is not", () =>
+{
+    var (t, _, a, _) = ShelfWithItems();
+    Reading(t);
+    var name = Eval.Run(Parsed($"${a.Id.Value}.name"));
+    Eq(true, name.Type!.Editable, "name: editable");
+    Eq(false, Eval.Run(Parsed("retained.lists.title")).Type!.Editable, "title: not");
+    var written = new List<string>();
+    Eval.Current!.WriteSpace = (in Value at, in Value to) => { written.Add($"{ModelEval.IdOf(at)} {Exprs.ValueText(to)}"); return true; };
+    Eq(true, Eval.Write(name, Value.Of("apple")), "written through the context's write");
+    Eq($"{Nodes.Child(a, N.Name).Id} \"apple\"", written[0], "at the leaf's node");
+    Eq(false, Eval.Write(Value.Of(3), Value.Of(4)), "a number worked out: no place, nothing written");
+});
+
+Run("node.set, node.new, node.delete, node.move: built-ins over names; a set only where the name is editable, a literal of its type", () =>
+{
+    var model = new Model<Context>((_, _, in _, _) => { }, tree: Shelf());
+    var t = model.Tree;
+    var retained = Nodes.Root(t, Nodes.Retained);
+    var lists = Nodes.New(t, retained, N.Lists);
+    var wire = CmdJson.For(Json.Default.Options, TestCmdOps.All);
+    void Send(string json) { model.Push(JsonSerializer.Deserialize(json, wire)!); model.Run(); }
+
+    Send($"{{\"$cmd\":\"node.new\",\"Node\":\"{lists.Id}\",\"Name\":\"item\"}}");
+    var item = Nodes.Child(lists, N.Item);
+    Eq(true, item != Nodes.Nil, "node.new: made, the last child");
+    Send($"{{\"$cmd\":\"node.set\",\"Node\":\"{item.Id}\",\"Key\":\"name\",\"Value\":\"\\\"pear\\\"\"}}");
+    Eq("pear", Nodes.TextOf(Nodes.Child(item, N.Name)), "node.set with a key: its child of that name, made, set");
+    var name = Nodes.Child(item, N.Name);
+    model.SetNode(name.Id, Exprs.Lit("plum"));
     model.Run();
-    Eq(gen + 1, model.Gen, "the next command publishes its own generation, and only it");
-    var id = ItemId.At(t, item);
-    Eq("b", id.RowFromId(t).Name, "written in place");
-    Eq("b", RowAt(ShelfKinds.ItemTable(t), id, gen).Name, "read as it is now at an older generation: it has no history");
+    Eq("plum", Nodes.TextOf(name), "the node itself");
+    Eq(true, model.Log[^1].Cmd is BuiltinCmd.Node_Set, "logged as the library's");
 
-    Nodes.Release(t, scratch);
-    Eq(edits, t.Edits.Count, "its release kept no edit");
-    Eq(false, Nodes.Holds(t, id.Id), "and it is gone");
+    long gen = model.Gen;
+    model.SetNode(name.Id, Exprs.Lit(3L));                          // not its type
+    model.SetNode(Nodes.New(t, lists, N.Title, Exprs.Lit("x")).Id, Exprs.Lit("y"));   // not editable
+    model.Push(new BuiltinCmd.Node_Set { Node = item.Id, Key = "title", Value = Exprs.Lit("z") });   // a child whose name is not editable
+    model.SetNode(new NodeId(9999), Exprs.Lit("x"));                // a node gone
+    gen = model.Gen;
+    model.Run();
+    Eq(gen, model.Gen, "each refused: nothing written");
+    model.SetNode(Nodes.ChildOrNew(t, item, N.Weight).Id, Exprs.Lit(2L));
+    model.Run();
+    Eq(2.0, Nodes.RealOf(Nodes.Child(item, N.Weight)), "a real's name takes an int literal");
+    model.SetNode(Nodes.Child(item, N.Weight).Id, Exprs.Name("retained").Get("lists").Get("item").Get("weight"));
+    model.Run();
+    Eq("retained.lists.item.weight", Exprs.Text(Nodes.Child(item, N.Weight).Value!), "any other expression: kept as written");
 
-    int logged = Nodes.New(t, Nodes.Root, ShelfKinds.Lists);
-    int reused = Nodes.New(t, logged, ShelfKinds.Item);
-    Eq(false, Nodes.At(t, reused).Unlogged, "a node made elsewhere is logged");
-    Eq(edits + 2, t.Edits.Count, "its edits kept");
-    for (int i = 0; i < 3; i++) { model.Cmds.CounterIncrementBy(1); model.Run(); SetName(t, reused, $"v{i}"); }
-    Eq("v0", RowAt(ShelfKinds.ItemTable(t), ItemId.At(t, reused), gen + 3).Name, "and its row has its history, though a ring of one was let go before it");
+    var other = Nodes.New(t, retained, N.Lists);
+    Send($"{{\"$cmd\":\"node.move\",\"Node\":\"{item.Id}\",\"To\":\"{other.Id}\"}}");
+    Eq(other, item.Parent, "node.move");
+    var gone = item.Id;
+    Send($"{{\"$cmd\":\"node.delete\",\"Node\":\"{gone}\"}}");
+    Eq(false, Nodes.Holds(t, gone), "node.delete");
+    Send($"{{\"$cmd\":\"node.delete\",\"Node\":\"{retained.Id}\"}}");
+    Eq(true, Nodes.Holds(t, retained.Id), "a root: not deleted");
+});
+
+Run("ModelText: an outline, a node a line, ids, values as written, what changed since marked; saved without ids, read back the same", () =>
+{
+    var (t, lists, a, _) = ShelfWithItems();
+    long since = t.Gen;
+    t.Gen = since + 1;
+    Nodes.Set(t, Nodes.Child(a, N.Name), Exprs.Lit("apple"));
+    var text = new System.Text.StringBuilder();
+    ModelText.Write(text, t, lists, new ModelText.Outline(Since: since));
+    var said = text.ToString();
+    Eq(true, said.StartsWith($"lists #{lists.Id.Value} {{\n  title #"), $"a line each, its id, children braced: {said}");
+    Eq(true, said.Contains($"name #{Nodes.Child(a, N.Name).Id.Value}: \"apple\" *\n"), $"a value as written, changed since marked: {said}");
+    text.Clear();
+    ModelText.Write(text, t, lists, new ModelText.Outline(Depth: 0));
+    Eq($"lists #{lists.Id.Value} {{ … 3 }}\n", text.ToString(), "past its depth: how many under it");
+    text.Clear();
+    ModelText.Write(text, t, Nodes.Child(a, N.Name), new ModelText.Outline(Describe: true));
+    Eq(true, text.ToString().Contains("// Name: What it is called. [editable] [text]"), $"described: {text}");
+
+    var saved = ModelText.Save(t, Nodes.Root(t, Nodes.Retained));
+    Eq(false, saved.Contains('#'), "saved: no ids");
+    var copy = Shelf();
+    Eq(null, ModelText.Load(copy, Nodes.Root(copy, Nodes.Retained), saved), "read back");
+    Eq(saved, ModelText.Save(copy, Nodes.Root(copy, Nodes.Retained)), "the same text again");
+    Eq("apple", Nodes.TextOf(Nodes.Child(Nodes.NextNamed(Nodes.Child(Nodes.Child(Nodes.Root(copy, Nodes.Retained), N.Lists), N.Item)) == Nodes.Nil ? Nodes.Child(Nodes.Child(Nodes.Root(copy, Nodes.Retained), N.Lists), N.Item) : Nodes.Child(Nodes.Child(Nodes.Root(copy, Nodes.Retained), N.Lists), N.Item), N.Name)), "its values");
+    Eq(true, ModelText.Load(copy, Nodes.Root(copy, Nodes.Scratch), "item: f(") is { } why && why.StartsWith("line 1:"), "a value that does not parse: why, by its line");
+    Eq(true, ModelText.Load(copy, Nodes.Root(copy, Nodes.Scratch), "item {\n") is not null, "braces left open: said");
+});
+
+Run("ModelText: a path, a root's name or a node's id, then children's names or ids", () =>
+{
+    var (t, lists, a, b) = ShelfWithItems();
+    Eq(lists, ModelText.NodeFromPath(t, "retained/lists"), "by names");
+    Eq(Nodes.Child(b, N.Name), ModelText.NodeFromPath(t, $"retained/lists/{b.Id}/name"), "an id among its children");
+    Eq(a, ModelText.NodeFromPath(t, a.Id.ToString()), "an id alone");
+    Eq(Nodes.Nil, ModelText.NodeFromPath(t, "retained/nope"), "a name it has not: nil");
+    Eq(Nodes.Nil, ModelText.NodeFromPath(t, $"retained/{a.Id}"), "an id that is not a child there: nil");
+});
+
+Run("Context: a scope puts a context on top until it ends; one built from the top keeps what outer scopes set", () =>
+{
+    var (t, _, a, b) = ShelfWithItems();
+    var model = new Model<Context>((_, _, in _, _) => { }, tree: t);
+    Eq(true, model.GetCtx().Item.IsNone && model.GetCtx().View.IsNone, "empty to begin with");
+    using (model.ContextScope(model.GetCtx() with { Item = a.Id, View = a.Id }))
+    {
+        using (model.ContextScope(model.GetCtx() with { ItemTo = b.Id }))
+            Eq((a.Id, b.Id, a.Id), (model.GetCtx().Item, model.GetCtx().ItemTo, model.GetCtx().View), "inner: its own field, and the outer's");
+        Eq(true, model.GetCtx().ItemTo.IsNone && model.GetCtx().Item == a.Id, "the inner ended: as the outer set it");
+        using (model.ContextScope(model.GetCtx() with { Item = default }))
+            Eq(true, model.GetCtx().Item.IsNone, "a scope may clear a field");
+    }
+    Eq(true, model.GetCtx().Item.IsNone, "every scope ended: empty");
+    int Deep(int n) { using var _ = model.ContextScope(model.GetCtx() with { Item = n % 2 == 0 ? a.Id : b.Id }); return n == 0 ? (model.GetCtx().Item == a.Id ? 1 : 0) : Deep(n - 1); }
+    Eq(1, Deep(80), "80 deep: past the stack's first size, grown");
+    Eq(true, model.GetCtx().Item.IsNone, "and every one popped");
+});
+
+Run("Context: a command is queued with the top and its apply is given it; a follow-up runs in its context, or in a changed copy", () =>
+{
+    var (t, _, na, nb) = ShelfWithItems();
+    var (a, b) = (na.Id, nb.Id);
+    var ran = new List<string>();
+    var model = new Model<Context>((_, cmd, in ctx, push) =>
+    {
+        ran.Add($"{TestCmdOps.Of((TestCmd)cmd).Wire} {ctx.Item} {ctx.ItemFrom} {ctx.ItemTo}");
+        if (cmd is TestCmd.Item_Swap) push.Push(new TestCmd.Item_Mark());                     // in the running command's context
+        if (cmd is TestCmd.Item_Swap) push.Push(new TestCmd.Item_Mark(), ctx with { Item = ctx.ItemTo });   // in a changed copy
+    }, tree: t);
+    using (model.ContextScope(model.GetCtx() with { Item = a }))
+        model.Push(new TestCmd.Item_Mark());
+    model.Push(new TestCmd.Item_Mark());   // outside every scope: none
+    using (model.ContextScope(model.GetCtx() with { ItemFrom = a, ItemTo = b }))
+        model.Push(new TestCmd.Item_Swap());
+    model.Run();
+    Eq(string.Join(" | ", [$"item.mark {a} #0 #0", "item.mark #0 #0 #0", $"item.swap #0 {a} {b}",
+                           $"item.mark #0 {a} {b}", $"item.mark {b} {a} {b}"]),
+       string.Join(" | ", ran), "each in the context it was pushed in");
+    Eq(true, model.GetCtx().ItemFrom.IsNone, "after Run, the top is as it was");
+});
+
+Run("Context: a command is offered only where the context holds what it declares; one with no arguments is its own value", () =>
+{
+    var (t, _, a, _) = ShelfWithItems();
+    var model = new Model<Context>((_, _, in _, _) => { }, tree: t, context: Context.Ops);
+    var mark = TestCmdOps.Of(new TestCmd.Item_Mark());
+    Eq("item:global::Bibui.Commands.NodeId:item", string.Join(",", mark.Context.Select(f => $"{f.Name}:{f.Type}:{f.Kind}")), "what it declares, by wire name, and the name of node it is");
+    Eq(true, mark.Cmd is TestCmd.Item_Mark, "no arguments: the command itself");
+    Eq(true, TestCmdOps.Of(new TestCmd.Counter_Set(1)).Cmd is null, "arguments: none");
+    Eq(false, model.Offers(mark), "no item: not offered");
+    using (model.ContextScope(model.GetCtx() with { Item = a.Id }))
+        Eq(true, model.Offers(mark), "an item: offered");
+    Eq(true, model.Offers(TestCmdOps.Of(new TestCmd.Counter_Reset())), "one that reads nothing: offered anywhere");
+});
+
+Run("Context: a field of the app's own is filled from a value of its type; a node, or another type, never", () =>
+{
+    var c = new Context();
+    Eq(true, Context.Ops.Fill(ref c, "label", Value.Of("top")) && c.Label == "top", "a text: set");
+    Eq(true, Context.Ops.Fill(ref c, "height", Value.Of(3)) && c.Height == 3, "a number: set");
+    Eq(false, Context.Ops.Fill(ref c, "label", Value.Of(4)), "a number for a text: not set");
+    Eq("top", c.Label, "and the field as it was");
+    Eq(false, Context.Ops.Fill(ref c, "shelf", Value.Of(1)), "a layer's key: a type it does not fill");
+    Eq(false, Context.Ops.Fill(ref c, "item", Value.Of(1)), "a node: never");
+    Eq(false, Context.Ops.Fill(ref c, "nothing", Value.Of("x")), "no such field: nothing");
+    var label = TestCmdOps.Of(new TestCmd.Shelf_Label());
+    Eq("label,height", string.Join(",", label.Context.Select(f => f.Name)), "read by a command: on the wire by its name");
+    Eq(null, Context.Ops.Missing(c, label)?.Name, "filled: nothing missing");
+});
+
+
+Run("Context: a field holds any type, not only a node: a key, named by its type (ShelfKey: Shelf), its JSON on the wire", () =>
+{
+    var t = Shelf();
+    var seen = new List<int>();
+    var queried = new List<Query<Context>>();
+    var model = new Model<Context>((_, cmd, in ctx, _) =>
+        {
+            if (cmd is Query<Context> q) queried.Add(q);
+            else seen.Add(ctx.Shelf.Id);
+        }, tree: t, context: Context.Ops, opOf: c => c is TestCmd tc ? TestCmdOps.Of(tc) : null);
+    var pick = TestCmdOps.Of(new TestCmd.Shelf_Pick());
+    Eq("shelf:ShelfKey", string.Join(",", pick.Context.Select(f => $"{f.Name}:{f.Type}")), "what it declares, by wire name and type");
+    Eq(true, model.Offers(pick), "no shelf (the zero key): offered all the same, as a value can be asked for");
+    model.Push(new TestCmd.Shelf_Pick());
+    model.Run();
+    Eq("0,1", $"{seen.Count},{queried.Count}", "pushed without one: not run; its apply given a query instead");
+    Eq(true, queried[0].Held is TestCmd.Shelf_Pick && queried[0].Ctx.Shelf.Id == 0, "the query holds the command, and the context it was pushed in");
+    model.Push(queried[0].Held, queried[0].Ctx with { Shelf = new ShelfKey(5) });
+    model.Run();
+    Eq("5", string.Join(",", seen), "pushed again filled in: run, as any command");
+    seen.Clear();
+    using (model.ContextScope(model.GetCtx() with { Shelf = new ShelfKey(3) }))
+    {
+        Eq(true, model.Offers(pick), "a shelf: offered");
+        model.Push(new TestCmd.Shelf_Pick());
+    }
+    model.Run();
+    Eq("3", string.Join(",", seen), "its apply reads the key from the context");
+
+    var buffer = new System.Buffers.ArrayBufferWriter<byte>();
+    using (var json = new Utf8JsonWriter(buffer))
+    {
+        json.WriteStartObject();
+        Context.Ops.Write(json, pick, new Context { Shelf = new ShelfKey(3) });
+        json.WriteEndObject();
+    }
+    var text = System.Text.Encoding.UTF8.GetString(buffer.WrittenSpan);
+    Eq("{\"shelf\":{\"Id\":3}}", text, "written as its JSON");
+    var read = new Context();
+    using var doc = JsonDocument.Parse(text);
+    Eq(null, Context.Ops.Read(pick, doc.RootElement, t, ref read), "read back");
+    Eq(new ShelfKey(3), read.Shelf, "the same key");
+    using var wrong = JsonDocument.Parse("{\"shelf\":\"three\"}");
+    Eq(true, Context.Ops.Read(pick, wrong.RootElement, t, ref read)?.StartsWith("shelf:") == true, "a value its JSON does not read: refused, by its name");
+});
+
+Run("Context: the log writes each command as a client sends it, its declared fields beside its arguments", () =>
+{
+    var (t, _, na, nb) = ShelfWithItems();
+    var (a, b) = (na.Id, nb.Id);
+    var model = new Model<Context>((tree, _, in _, _) => Nodes.SetChild(tree, Nodes.Root(tree, Nodes.Retained), N.Count, Exprs.Lit(1L)), tree: t, context: Context.Ops);
+    using (model.ContextScope(model.GetCtx() with { Item = a, ItemFrom = a, ItemTo = b }))
+        model.Push(new TestCmd.Item_Swap());
+    model.Run();
+    var buffer = new System.Buffers.ArrayBufferWriter<byte>();
+    using (var json = new Utf8JsonWriter(buffer))
+        ModelJson.Log(json, model, CmdJson.For(Json.Default.Options, TestCmdOps.All), TestCmdOps.All, 0);
+    var log = System.Text.Encoding.UTF8.GetString(buffer.WrittenSpan);
+    Eq(true, log.Contains($"{{\"$cmd\":\"item.swap\",\"item_from\":\"{a}\",\"item_to\":\"{b}\"}}"), $"its from and to, not its item: {log}");
+});
+
+Run("Context: on the wire a command has only the fields it declares, beside its arguments; read back, a node of another name refused", () =>
+{
+    var (t, lists, na, nb) = ShelfWithItems();
+    var (a, b) = (na.Id, nb.Id);
+    var swap = TestCmdOps.Of(new TestCmd.Item_Swap());
+    var all = new Context { Item = a, ItemFrom = a, ItemTo = b, View = a };
+    var buffer = new System.Buffers.ArrayBufferWriter<byte>();
+    using (var json = new Utf8JsonWriter(buffer))
+    {
+        json.WriteStartObject();
+        Context.Ops.Write(json, swap, all);
+        json.WriteEndObject();
+    }
+    var text = System.Text.Encoding.UTF8.GetString(buffer.WrittenSpan);
+    Eq($"{{\"item_from\":\"{a}\",\"item_to\":\"{b}\"}}", text, "its two, not item, not the view");
+
+    var read = new Context();
+    using var doc = JsonDocument.Parse(text);
+    Eq(null, Context.Ops.Read(swap, doc.RootElement, t, ref read), "read back");
+    Eq((a, b, true), (read.ItemFrom, read.ItemTo, read.Item.IsNone), "its two, the rest none");
+
+    using var wrong = JsonDocument.Parse($"{{\"item_from\":\"{lists.Id}\"}}");
+    Eq(true, Context.Ops.Read(swap, wrong.RootElement, t, ref read)?.Contains("names no item") == true, "a list where an item goes: refused");
+});
+
+Run("Views: one state per node, kept while asked for, dropped when not, or when its node is gone", () =>
+{
+    var (t, _, a, b) = ShelfWithItems();
+    var idA = a.Id;
+    var views = new ViewStates();
+    var va = Views.From(views, a.Id, frame: 1);
+    Views.User<List<int>>(va).Add(7);
+    Eq(7, Views.User<List<int>>(Views.From(views, a.Id, frame: 2))[0], "the same state, and its data, the next frame");
+    Views.From(views, b.Id, frame: 2);
+    Views.Evict(views, t, frame: 2);
+    Eq(2, views.ByNode.Count, "both asked for in frame 2: kept");
+    Views.From(views, a.Id, frame: 3);
+    Views.Evict(views, t, frame: 3);
+    Eq(1, views.ByNode.Count, "b not asked for in frame 3: dropped");
+    Nodes.Release(t, a);
+    Views.From(views, idA, frame: 4);   // asked for, but its node is gone
+    Views.Evict(views, t, frame: 4);
+    Eq(false, views.ByNode.ContainsKey(idA), "a's node released: dropped");
+});
+
+Run("cmdgen: the names' metadata, from the constants' attributes", () =>
+{
+    var name = N.Meta.First(m => m.Name == N.Name);
+    Eq(("Name", "What it is called.", true, EvalTypes.Text), (name.Label, name.Description, name.Editable, name.ValueType), "a name's label, description, editable, value type");
+    var item = N.Meta.First(m => m.Name == N.Item);
+    Eq("Shelf item", item.Label, "its [Label]");
+    Eq("item.mark", string.Join(",", item.Row.Select(o => o.Wire)), "its row: the commands a menu on it offers");
+    Eq((false, null), (N.Meta.First(m => m.Name == N.Rule).Editable, N.Meta.First(m => m.Name == N.Rule).ValueType), "no attributes: not editable, any expression");
+    Eq(EvalTypes.Real, N.Meta.First(m => m.Name == N.Weight).ValueType, "[Value<double>]: a real");
+});
+
+Run("Lenses: called, the value seen through the lens; lenses stack; arguments split as the lens says; a leaf read kept where it is", () =>
+{
+    var (t, lists, a, _) = ShelfWithItems();
+    var ctx = Reading(t);
+    var lenses = new LensTable();
+    var crop = new LensFunc { Name = "crop", Params = [new("from", ArgWhen.Once, "Where it starts.")] };
+    var tableLens = new LensFunc { Name = "table", Params = [new("columns", ArgWhen.PerPart, "What each column shows of a part.", Repeats: true)] };
+    lenses.ByName.Add(tableLens.Name, tableLens);
+    lenses.ByName.Add(crop.Name, crop);
+    foreach (var lens in lenses.ByName.Values) ctx.Add(lens.Name, new Value(lenses.Callable, 0, 0, 0, lens));
+    var items = Exprs.Name("retained").Get("lists");
+
+    // A lens: the same value, its type carrying the lens, its kind and steps what it shows'.
+    var table = Eval.Run(Exprs.Call("table", items, Exprs.It.Get("name")));
+    Eq(EvalKind.Parts, table.Kind, "a table of parts is parts");
+    Eq(3L, table.Type!.Count!(table), "its steps are what it shows'");
+    Eq("table", table.Type.Lens!.Func.Name, "its lens");
+    Eq("it.name", Exprs.Text(table.Type.Lens.PerPart[0]), "its columns: its per-part arguments");
+    Eq("table(retained.lists, it.name)", Exprs.Text(table.Type.Lens.Call), "the call as written, kept");
+    var call = Exprs.Call("table", items, Exprs.It.Get("name"));
+    int made = lenses.LensedTypes.Count;
+    var once = Eval.Run(call);
+    Eq(true, ReferenceEquals(once.Type, Eval.Run(call).Type), "the same call again: the same type, from the lens table's cache");
+    Eq(made, lenses.LensedTypes.Count, "a call built again, saying what one before said: its type found, none made");
+    Eval.Run(Exprs.Call("table", items, Exprs.It.Get("title")));
+    Eq(made + 1, lenses.LensedTypes.Count, "another call: made once, on its first miss");
+
+    // Stacked: both kept, each with its own arguments.
+    var both = Eval.Run(Exprs.Call("crop", Exprs.Call("table", items, Exprs.It.Get("name")), Exprs.Lit(1)));
+    Eq(true, Lenses.Of(both, crop) is { Once.Length: 1 } && Lenses.Of(both, tableLens) is { PerPart.Length: 1 }, "a lens over a lens keeps both");
+    Eq(ModelEval.NodeType, EvalTypes.Bare(both.Type), "under both, the node");
+    Eq("1", Exprs.ValueText(Eval.Run(Lenses.Of(both, crop)!.Once[0])), "a once argument, kept as written, evaluated when asked");
+
+    // A leaf read: its value, kept where it is (its node).
+    var seen = Eval.Run(items.At(1).Get("name"));
+    Eq(EvalKind.Text, seen.Kind, "a leaf: its value");
+    Eq("\"pear\"", Exprs.ValueText(seen), "its value");
+    Eq(Nodes.Child(a, N.Name).Id, ModelEval.IdOf(seen), "kept where it is: its node, from its place in the model space");
+
+    // A data lens: its steps in place of what it shows', for whoever reads it.
+    var first = new LensFunc { Name = "first", Count = (in Value _) => 1 };
+    lenses.ByName.Add(first.Name, first);
+    ctx.Add(first.Name, new Value(lenses.Callable, 0, 0, 0, first));
+    Eq("1", Exprs.ValueText(Eval.Run(Exprs.Call("count", Exprs.Call("first", items)))), "count through a data lens: its own");
+});
+
+Run("Parse: an address literal finds its node through the model, as one built in code does", () =>
+{
+    var (t, _, a, _) = ShelfWithItems();
+    Reading(t);
+    long id = a.Id.Value;
+    Eq("\"pear\"", Exprs.ValueText(Eval.Run(Parsed($"${id}.name"))), "$id.name, parsed");
+    Eq($"none: ${id + 99} is gone", Exprs.ValueText(Eval.Run(Parsed($"${id + 99}.name"))), "an address naming no node: none, at evaluation, and why");
+});
+
+
+Run("Value: a row's field read by key is a Value, as the evaluator's: a number, a text, a node by its id, an expression", () =>
+{
+    var id = new NodeId(7);
+    Eq(-7L, Value.Of(-7).AsInt, "an int");
+    Eq(0.55, Value.Of(0.55).AsReal, "a real");
+    Eq(true, Value.Of(true).AsBool, "a bool");
+    Eq("#5E5E66", Value.Of("#5E5E66").AsText, "a text");
+    Eq(true, Value.Of(id) is { Type: var node } v7 && v7.AsNodeId == id && node == EvalTypes.Node, "a node, by its id (its place in the model space)");
+    Eq("$7", Exprs.ValueText(Value.Of(id)), "printed as an address");
+    Eq("", Value.Of(-7).AsText, "an int read as a text: none");
 });
 
 Run("Arrays: a value in a space, its type nested arrays over a number; indexing steps the offset and the type; a number read through the context's read; its range, its shape; a lens stays on its parts", () =>
@@ -283,420 +714,6 @@ Run("NodeId: written #1043, read back (with or without its #), and in a command'
     Eq(false, NodeId.TryParse("a7", out _), "not a number");
 });
 
-Run("The model's generation: moved by a command that changes it, not by one that changes nothing, nor by a read", () =>
-{
-    // An apply that adds an item for Counter_IncrementBy, and changes nothing for Counter_Peek.
-    var model = new Model<Context>((t, cmd, in _, _) => { if (cmd is TestCmd.Counter_IncrementBy) ItemId.New(t, ListsOrNew(t)); }, tree: ShelfKinds.NewTree());
-    var ctx = new EvalContext();
-    Eval.Select(ctx);
-    ModelEval.AddSymbols(ctx, ModelEval.MakeEvalTypes(ShelfKinds.Schema), () => model.Tree);
-    long gen = model.Tree.Clock.Gen;
-    model.Do(new TestCmd.Counter_IncrementBy(1));
-    Eq(true, model.Tree.Clock.Gen > gen, "a command that changed the tree: moved");
-    gen = model.Tree.Clock.Gen;
-    model.Do(new TestCmd.Counter_Peek());
-    Eq(gen, model.Tree.Clock.Gen, "a command that changed nothing: not moved");
-    Eval.Run(Exprs.Name("root").Get("lists").Get("item").At(0).Get("name"));
-    Eq(gen, model.Tree.Clock.Gen, "read: not moved");
-});
-
-Run("A row's list field: its count and elements by hooks over its node's row, a record element's members read as data; a top-level field the last place a value names", () =>
-{
-    var t = ShelfKinds.NewTree();
-    var ctx = new EvalContext();
-    Eval.Select(ctx);
-    var types = ModelEval.MakeEvalTypes(ShelfKinds.Schema);
-    ModelEval.AddSymbols(ctx, types, () => t);
-    int lists = ListsOrNew(t);
-    new ShelfTables(t).Lists.SetRow(ListsId.At(t, lists), ShelfKinds.ListsDefault with { Title = "shopping", Tags = [new("fresh", 2), new("cold", 5)] });
-    Value Run(string text) => Eval.Run(ExpParser.Parse(text, out _)!);
-
-    Eq(2L, Eval.Count(Run("root.lists.tags")), "a list field: its count");
-    Eq(5L, Run("root.lists.tags[1].rank").AsInt, "an element's member: read as data");
-    Eq("cold", Run("root.lists.tags[1].name").AsText, "and another");
-    Eq(true, Run("root.lists.tags[2]").IsNone, "past its count: none");
-    Eq(true, ModelEval.AddressOf(types, Run("root.lists.title")) is ({ } on, "title") && on == Nodes.IdOf(t, lists), "a field: its node and its key");
-    Eq((default(NodeId), (string?)null), ModelEval.AddressOf(types, Run("root.lists.tags[1].rank")), "inside a field: no place of its own");
-    Eq(Nodes.IdOf(t, lists), ModelEval.IdOf(Run("root.lists")), "a node: its id, from its place in the model space");
-});
-
-Run("Typed ids by node: a node's children of a kind (First, Next; none past the last), a typed id where a NodeId is taken, a release by id total", () =>
-{
-    var t = Nodes.NewTree();
-    var lists = ListsOrNew(t);
-    var listsId = Nodes.IdOf(t, lists);
-    var (a, b) = (ItemId.New(t, lists), ItemId.New(t, lists));
-    var seen = new List<ItemId>();
-    for (var item = ItemId.First(t, listsId); !item.IsNone; item = item.Next(t)) seen.Add(item);
-    Eq("2 a b", $"{seen.Count} {(seen[0] == a ? "a" : "?")} {(seen[1] == b ? "b" : "?")}", "its items, in order, each its typed id");
-    Eq(a, ItemId.First(t, listsId), "the first");
-    NodeId asNode = a;
-    Eq(a.Id, asNode, "a typed id is a NodeId as it is");
-    Nodes.Release(t, a);
-    Nodes.Release(t, a);   // gone: nothing
-    Eq(b, ItemId.First(t, listsId), "the first, once a is released");
-    Eq(true, ItemId.First(t, new NodeId(9999)).IsNone && b.Next(t).IsNone && a.Next(t).IsNone, "none: under a node gone, past the last, after one released");
-});
-
-Run("Context: a scope puts a context on top until it ends; one built from the top keeps what outer scopes set", () =>
-{
-    var t = ShelfKinds.NewTree();
-    var lists = ListsOrNew(t);
-    var (a, b) = (ItemId.New(t, lists), ItemId.New(t, lists));
-    var model = new Model<Context>((_, _, in _, _) => { }, tree: t);
-    Eq(true, model.GetCtx().Item.IsNone && model.GetCtx().View.IsNone, "empty to begin with");
-    using (model.ContextScope(model.GetCtx() with { Item = a, View = a.Id }))
-    {
-        using (model.ContextScope(model.GetCtx() with { ItemTo = b }))
-            Eq((a, b, a.Id), (model.GetCtx().Item, model.GetCtx().ItemTo, model.GetCtx().View), "inner: its own field, and the outer's");
-        Eq(true, model.GetCtx().ItemTo.IsNone && model.GetCtx().Item == a, "the inner ended: as the outer set it");
-        using (model.ContextScope(model.GetCtx() with { Item = default }))
-            Eq(true, model.GetCtx().Item.IsNone, "a scope may clear a field");
-    }
-    Eq(true, model.GetCtx().Item.IsNone, "every scope ended: empty");
-    int Deep(int n) { using var _ = model.ContextScope(model.GetCtx() with { Item = n % 2 == 0 ? a : b }); return n == 0 ? (model.GetCtx().Item == a ? 1 : 0) : Deep(n - 1); }
-    Eq(1, Deep(80), "80 deep: past the stack's first size, grown");
-    Eq(true, model.GetCtx().Item.IsNone, "and every one popped");
-});
-
-Run("Context: a command is queued with the top and its apply is given it; a follow-up runs in its context, or in a changed copy", () =>
-{
-    var t = ShelfKinds.NewTree();
-    var lists = ListsOrNew(t);
-    var (a, b) = (ItemId.New(t, lists), ItemId.New(t, lists));
-    var ran = new List<string>();
-    var model = new Model<Context>((_, cmd, in ctx, push) =>
-    {
-        ran.Add($"{TestCmdOps.Of((TestCmd)cmd).Wire} {ctx.Item} {ctx.ItemFrom} {ctx.ItemTo}");
-        if (cmd is TestCmd.Item_Swap) push.Push(new TestCmd.Item_Mark());                     // in the running command's context
-        if (cmd is TestCmd.Item_Swap) push.Push(new TestCmd.Item_Mark(), ctx with { Item = ctx.ItemTo });   // in a changed copy
-    }, tree: t);
-    using (model.ContextScope(model.GetCtx() with { Item = a }))
-        model.Push(new TestCmd.Item_Mark());
-    model.Push(new TestCmd.Item_Mark());   // outside every scope: none
-    using (model.ContextScope(model.GetCtx() with { ItemFrom = a, ItemTo = b }))
-        model.Push(new TestCmd.Item_Swap());
-    model.Run();
-    Eq(string.Join(" | ", [$"item.mark {a.Id} #0 #0", "item.mark #0 #0 #0", $"item.swap #0 {a.Id} {b.Id}",
-                           $"item.mark #0 {a.Id} {b.Id}", $"item.mark {b.Id} {a.Id} {b.Id}"]),
-       string.Join(" | ", ran), "each in the context it was pushed in");
-    Eq(true, model.GetCtx().ItemFrom.IsNone, "after Run, the top is as it was");
-});
-
-Run("Context: a command is offered only where the context holds what it declares; one with no arguments is its own value", () =>
-{
-    var t = ShelfKinds.NewTree();
-    var a = ItemId.New(t, ListsOrNew(t));
-    var model = new Model<Context>((_, _, in _, _) => { }, tree: t, context: Context.Ops);
-    var mark = TestCmdOps.Of(new TestCmd.Item_Mark());
-    Eq("item:ItemId", string.Join(",", mark.Context.Select(f => $"{f.Name}:{f.Type}")), "what it declares, by wire name");
-    Eq(true, mark.Cmd is TestCmd.Item_Mark, "no arguments: the command itself");
-    Eq(true, TestCmdOps.Of(new TestCmd.Counter_Set(1)).Cmd is null, "arguments: none");
-    Eq(false, model.Offers(mark), "no item: not offered");
-    using (model.ContextScope(model.GetCtx() with { Item = a }))
-        Eq(true, model.Offers(mark), "an item: offered");
-    Eq(true, model.Offers(TestCmdOps.Of(new TestCmd.Counter_Reset())), "one that reads nothing: offered anywhere");
-});
-
-Run("Context: a field of the app's own is filled from a value of its type; a node, or another type, never", () =>
-{
-    var c = new Context();
-    Eq(true, Context.Ops.Fill(ref c, "label", Value.Of("top")) && c.Label == "top", "a text: set");
-    Eq(true, Context.Ops.Fill(ref c, "height", Value.Of(3)) && c.Height == 3, "a number: set");
-    Eq(false, Context.Ops.Fill(ref c, "label", Value.Of(4)), "a number for a text: not set");
-    Eq("top", c.Label, "and the field as it was");
-    Eq(false, Context.Ops.Fill(ref c, "shelf", Value.Of(1)), "a layer's key: a type it does not fill");
-    Eq(false, Context.Ops.Fill(ref c, "item", Value.Of(1)), "a node: never");
-    Eq(false, Context.Ops.Fill(ref c, "nothing", Value.Of("x")), "no such field: nothing");
-    var label = TestCmdOps.Of(new TestCmd.Shelf_Label());
-    Eq("label,height", string.Join(",", label.Context.Select(f => f.Name)), "read by a command: on the wire by its name");
-    Eq(null, Context.Ops.Missing(c, label)?.Name, "filled: nothing missing");
-});
-
-Run("Context: a field holds any type, not only a node: a key, named by its type (ShelfKey: Shelf), its JSON on the wire", () =>
-{
-    var t = ShelfKinds.NewTree();
-    var seen = new List<int>();
-    var queried = new List<Query<Context>>();
-    var model = new Model<Context>((_, cmd, in ctx, _) =>
-        {
-            if (cmd is Query<Context> q) queried.Add(q);
-            else seen.Add(ctx.Shelf.Id);
-        }, tree: t, context: Context.Ops, opOf: c => c is TestCmd tc ? TestCmdOps.Of(tc) : null);
-    var pick = TestCmdOps.Of(new TestCmd.Shelf_Pick());
-    Eq("shelf:ShelfKey", string.Join(",", pick.Context.Select(f => $"{f.Name}:{f.Type}")), "what it declares, by wire name and type");
-    Eq(true, model.Offers(pick), "no shelf (the zero key): offered all the same, as a value can be asked for");
-    model.Push(new TestCmd.Shelf_Pick());
-    model.Run();
-    Eq("0,1", $"{seen.Count},{queried.Count}", "pushed without one: not run; its apply given a query instead");
-    Eq(true, queried[0].Held is TestCmd.Shelf_Pick && queried[0].Ctx.Shelf.Id == 0, "the query holds the command, and the context it was pushed in");
-    model.Push(queried[0].Held, queried[0].Ctx with { Shelf = new ShelfKey(5) });
-    model.Run();
-    Eq("5", string.Join(",", seen), "pushed again filled in: run, as any command");
-    seen.Clear();
-    using (model.ContextScope(model.GetCtx() with { Shelf = new ShelfKey(3) }))
-    {
-        Eq(true, model.Offers(pick), "a shelf: offered");
-        model.Push(new TestCmd.Shelf_Pick());
-    }
-    model.Run();
-    Eq("3", string.Join(",", seen), "its apply reads the key from the context");
-
-    var buffer = new System.Buffers.ArrayBufferWriter<byte>();
-    using (var json = new Utf8JsonWriter(buffer))
-    {
-        json.WriteStartObject();
-        Context.Ops.Write(json, pick, new Context { Shelf = new ShelfKey(3) });
-        json.WriteEndObject();
-    }
-    var text = System.Text.Encoding.UTF8.GetString(buffer.WrittenSpan);
-    Eq("{\"shelf\":{\"Id\":3}}", text, "written as its JSON");
-    var read = new Context();
-    using var doc = JsonDocument.Parse(text);
-    Eq(null, Context.Ops.Read(pick, doc.RootElement, t, ref read), "read back");
-    Eq(new ShelfKey(3), read.Shelf, "the same key");
-    using var wrong = JsonDocument.Parse("{\"shelf\":\"three\"}");
-    Eq(true, Context.Ops.Read(pick, wrong.RootElement, t, ref read)?.StartsWith("shelf:") == true, "a value its JSON does not read: refused, by its name");
-});
-
-Run("Context: the log writes each command as a client sends it, its declared fields beside its arguments", () =>
-{
-    var t = ShelfKinds.NewTree();
-    var lists = ListsOrNew(t);
-    var (a, b) = (ItemId.New(t, lists), ItemId.New(t, lists));
-    var model = new Model<Context>((tree, _, in _, _) => Counts(tree).SetRow(Nodes.IdOf(tree, Nodes.Root), new(CountOf(tree) + 1)), tree: t, context: Context.Ops);
-    using (model.ContextScope(model.GetCtx() with { Item = a, ItemFrom = a, ItemTo = b }))
-        model.Push(new TestCmd.Item_Swap());
-    model.Run();
-    var buffer = new System.Buffers.ArrayBufferWriter<byte>();
-    using (var json = new Utf8JsonWriter(buffer))
-        ModelJson.Log(json, model, CmdJson.For(Json.Default.Options, TestCmdOps.All), TestCmdOps.All, 0);
-    var log = System.Text.Encoding.UTF8.GetString(buffer.WrittenSpan);
-    Eq(true, log.Contains($"{{\"$cmd\":\"item.swap\",\"item_from\":\"{a.Id}\",\"item_to\":\"{b.Id}\"}}"), $"its from and to, not its item: {log}");
-});
-
-Run("Context: on the wire a command has only the fields it declares, beside its arguments; read back, a node of another kind refused", () =>
-{
-    var t = ShelfKinds.NewTree();
-    var lists = ListsOrNew(t);
-    var (a, b) = (ItemId.New(t, lists), ItemId.New(t, lists));
-    var swap = TestCmdOps.Of(new TestCmd.Item_Swap());
-    var all = new Context { Item = a, ItemFrom = a, ItemTo = b, View = a.Id };
-    var buffer = new System.Buffers.ArrayBufferWriter<byte>();
-    using (var json = new Utf8JsonWriter(buffer))
-    {
-        json.WriteStartObject();
-        Context.Ops.Write(json, swap, all);
-        json.WriteEndObject();
-    }
-    var text = System.Text.Encoding.UTF8.GetString(buffer.WrittenSpan);
-    Eq($"{{\"item_from\":\"{a.Id}\",\"item_to\":\"{b.Id}\"}}", text, "its two, not item, not the view");
-
-    var read = new Context();
-    using var doc = JsonDocument.Parse(text);
-    Eq(null, Context.Ops.Read(swap, doc.RootElement, t, ref read), "read back");
-    Eq((a, b, true), (read.ItemFrom, read.ItemTo, read.Item.IsNone), "its two, the rest none");
-
-    using var wrong = JsonDocument.Parse($"{{\"item_from\":\"{Nodes.IdOf(t, lists)}\"}}");
-    Eq(true, Context.Ops.Read(swap, wrong.RootElement, t, ref read)?.Contains("names no item") == true, "a list where an item goes: refused");
-});
-
-Run("Typed ids: only a check makes one (From, At, New); a command's JSON reads one against the tree, refusing another kind's", () =>
-{
-    var t = Nodes.NewTree();
-    var lists = ListsOrNew(t);
-    var item = ItemId.New(t, lists);
-    Eq(ShelfKinds.Item, Nodes.KindOf(t, item.Id), "New: a node of its kind");
-    Eq(item, ItemId.From(t, item.Id), "From: an item's id");
-    Eq(true, ItemId.From(t, Nodes.IdOf(t, lists)).IsNone, "From: another kind's id, none");
-    Eq(true, ItemId.At(t, lists).IsNone, "At: another kind's slot, none");
-    Eq(true, default(ItemId).Id.IsNone, "default: none");
-    item.Modify(t, item.RowFromId(t) with { Name = "a" });
-    Eq("a", item.RowFromId(t).Name, "its row, through its id");
-    Eq(("a", 1.0), (item.Name(t), item.Weight(t)), "a field, through its getter: the newest row's");
-
-    var options = new JsonSerializerOptions(Json.Default.Options);
-    foreach (var converter in ShelfIdsJson.For(() => t)) options.Converters.Add(converter);
-    var json = new Json(options);
-    var text = JsonSerializer.Serialize<TestCmd>(new TestCmd.Counter_Point(item), json.TestCmd);
-    Eq($"{{\"$cmd\":\"counter.point\",\"At\":\"{item.Id}\"}}", text, "in a command's JSON: its NodeId's text");
-    Eq(new TestCmd.Counter_Point(item), JsonSerializer.Deserialize(text, json.TestCmd), "read back from it");
-    var wrong = $"{{\"$cmd\":\"counter.point\",\"At\":\"{Nodes.IdOf(t, lists)}\"}}";
-    Eq(true, Refused(wrong), "another kind's id: refused as it is read");
-
-    Nodes.Release(t, item.SlotIn(t));
-    Eq(true, Refused(text), "a released item's id: refused too");
-    Eq("", item.RowFromId(t).Name, "kept after: its row reads as the default");
-    item.Modify(t, item.RowFromId(t) with { Name = "b" });
-    Eq("", item.RowFromId(t).Name, "and a write is refused: still the default");
-
-    bool Refused(string cmd)
-    {
-        try { JsonSerializer.Deserialize(cmd, json.TestCmd); return false; }
-        catch (JsonException) { return true; }
-    }
-});
-
-// The children's keys of a node, in order: what a test compares.
-static string Kids(ModelStore t, int parent)
-{
-    var ctx = new List<string>();
-    for (int c = Nodes.At(t, parent).First; c != 0; c = Nodes.At(t, c).Next) ctx.Add(K.Name(Nodes.At(t, c).Kind));
-    return string.Join(' ', ctx);
-}
-
-Run("ModelStore: new nodes are their parent's last child; a node is its id, kind and links", () =>
-{
-    var t = Nodes.NewTree();
-    int a = Nodes.New(t, Nodes.Root, K.A), b = Nodes.New(t, Nodes.Root, K.B);
-    Eq("a b", Kids(t, Nodes.Root), "children in order");
-    Eq(Nodes.Root, Nodes.At(t, a).Parent, "its parent");
-    Eq(b, Nodes.SlotOf(t, Nodes.IdOf(t, b)), "found by its id");
-    Eq(K.B, Nodes.KindOf(t, Nodes.IdOf(t, b)), "its kind, by its id");
-    Eq(0, Nodes.SlotOf(t, new NodeId(999)), "an id never given: none");
-});
-
-Run("Value: a row's field read by key is a Value, as the evaluator's: a number, a text, a node by its id, an expression", () =>
-{
-    var id = new NodeId(7);
-    Eq(-7L, Value.Of(-7).AsInt, "an int");
-    Eq(0.55, Value.Of(0.55).AsReal, "a real");
-    Eq(true, Value.Of(true).AsBool, "a bool");
-    Eq("#5E5E66", Value.Of("#5E5E66").AsText, "a text");
-    Eq(true, Value.Of(id) is { Type: var node } v7 && v7.AsNodeId == id && node == EvalTypes.Node, "a node, by its id (its place in the model space)");
-    Eq("$7", Exprs.ValueText(Value.Of(id)), "printed as an address");
-    Eq("", Value.Of(-7).AsText, "an int read as a text: none");
-});
-
-Run("ModelStore: a handle resolves to nil once its node is released, never to the node its slot holds next", () =>
-{
-    var t = Nodes.NewTree();
-    int panel = Nodes.New(t, Nodes.Root, K.Panel);
-    var focused = Nodes.IdOf(t, panel);
-    Eq(panel, Nodes.SlotOf(t, focused), "the panel");
-    Nodes.Release(t, panel);
-    Nodes.New(t, Nodes.Root, K.Panel);   // takes the released slot
-    Eq(0, Nodes.SlotOf(t, focused), "nothing, not the new panel");
-    Eq(false, Nodes.Holds(t, focused), "the tree holds it no more");
-});
-
-Run("ModelStore: unlink and insert move a node, its children with it", () =>
-{
-    var t = Nodes.NewTree();
-    int a = Nodes.New(t, Nodes.Root, K.A), b = Nodes.New(t, Nodes.Root, K.B), c = Nodes.New(t, Nodes.Root, K.C);
-    Nodes.New(t, c, K.X);
-    Nodes.Unlink(t, c);
-    Eq("a b", Kids(t, Nodes.Root), "c out");
-    Nodes.InsertChild(t, Nodes.Root, 0, c);
-    Eq("c a b", Kids(t, Nodes.Root), "c first");
-    Nodes.Unlink(t, a);
-    Nodes.InsertChild(t, Nodes.Root, b, a);
-    Eq("c b a", Kids(t, Nodes.Root), "a after b, last");
-    Eq(a, Nodes.At(t, Nodes.Root).Last, "the parent's last");
-    Eq("x", Kids(t, c), "c kept its child");
-});
-
-Run("ModelStore: a released slot is reused with a new id, and old handles resolve to nil", () =>
-{
-    var t = Nodes.NewTree();
-    int panel = Nodes.New(t, Nodes.Root, K.Panel);
-    var handle = Nodes.IdOf(t, panel);
-    int count = t.Tree.Count;
-    Nodes.Release(t, panel);
-    Eq(0, Nodes.SlotOf(t, handle), "the released node's handle");
-    Eq("", Kids(t, Nodes.Root), "gone from its parent");
-
-    int again = Nodes.New(t, Nodes.Root, K.Panel);   // takes the released slot
-    Eq(count, t.Tree.Count, "no fresh slot taken");
-    var reused = Nodes.IdOf(t, again);
-    Eq(true, reused.Value > handle.Value, "a new, larger id");
-    Eq(0, Nodes.SlotOf(t, handle), "the old handle still resolves to nil, whatever its slot holds now");
-    Eq(again, Nodes.SlotOf(t, reused), "the new handle resolves");
-});
-
-Run("ModelStore: what each generation did to the shape is kept (added, removed, moved), the top of a subtree once, and dropped as the log lets it go", () =>
-{
-    var t = Nodes.NewTree(1);
-    int a = Nodes.New(t, Nodes.Root, K.A);
-    Nodes.New(t, a, K.Under);
-    t.Clock.Gen = 2;
-    int b = Nodes.New(t, Nodes.Root, K.B);
-    Nodes.Unlink(t, a);
-    Nodes.InsertChild(t, Nodes.Root, b, a);
-    t.Clock.Gen = 3;
-    Nodes.Release(t, a);
-    string Edits() => string.Join(" ", t.Edits.Skip(t.EditsRetired).Select(e => $"{e.Gen}{e.Op switch { EditOp.Add => "+", EditOp.Remove => "-", _ => ">" }}{K.Name(e.Kind)}"));
-    Eq("1+a 1+under 2+b 2>a 3-a", Edits(), "each edit, in its generation; the release of a said once, for its top");
-    Nodes.Retire(t, 2);
-    Eq("2+b 2>a 3-a", Edits(), "the edits of a generation the log no longer holds: dropped");
-    Eq(Kinds.Root, t.Edits[^1].ParentKind, "a removed node's parent, kept: the node is gone from the tree");
-});
-
-Run("ModelStore: releasing a subtree frees every node in it", () =>
-{
-    var t = Nodes.NewTree();
-    int a = Nodes.New(t, Nodes.Root, K.A);
-    int b = Nodes.New(t, a, K.B);
-    Nodes.New(t, b, K.C);
-    Nodes.New(t, b, K.D);
-    Nodes.New(t, a, K.E);
-    int keep = Nodes.New(t, Nodes.Root, K.Keep);
-    Nodes.Release(t, a);
-    int free = 0;
-    for (int s = t.Tree.FreeFirst; s != 0; s = Nodes.At(t, s).Next) free++;
-    Eq(5, free, "a, b, c, d and e on the free list");
-    Eq("keep", Kids(t, Nodes.Root), "its sibling stays");
-    Eq(keep, Nodes.At(t, Nodes.Root).First, "and is first");
-});
-
-Run("Schema: a handle argument's [Kind] is in the table, and kinds are found by name", () =>
-{
-    Eq("item", TestCmdOps.ByWire("counter.point")!.Arg("At")!.Kind, "the argument's kind, by name");
-    Eq(null, TestCmdOps.ByWire("counter.increment_by")!.Arg("Amount")!.Kind, "a number has none");
-
-    var schema = ShelfKinds.Schema;
-    Eq(ShelfKinds.Item, Schemas.Named(schema, "item")!.Index, "a kind, by name: its index");
-    Eq("item", Schemas.Of(schema, ShelfKinds.Item)!.Name, "and by index: its name");
-    Eq("What it is called.", Schemas.Of(schema, ShelfKinds.Item)!.Shape!.Members![0].Type.Description, "its fields: its row's shape, each its own type");
-    Eq(null, Schemas.Named(schema, "line"), "a kind not described");
-});
-
-Run("Nodes.HasKind: an id is of a kind only while its node is live and of that kind", () =>
-{
-    var t = Nodes.NewTree();
-    int point = Nodes.New(t, Nodes.Root, K.Point);
-    int x = Nodes.New(t, point, K.X);
-    Eq(true, Nodes.HasKind(t, Nodes.IdOf(t, point), K.Point), "a point");
-    Eq(false, Nodes.HasKind(t, Nodes.IdOf(t, x), K.Point), "its x's id is not a point");
-    Eq(true, Nodes.HasKind(t, Nodes.IdOf(t, x), K.X), "an x");
-    var gone = Nodes.IdOf(t, point);
-    Nodes.Release(t, point);
-    Eq(false, Nodes.HasKind(t, gone, K.Point), "a released point");
-});
-
-Run("Views: one state per node, kept while asked for, dropped when not, or when its node is gone", () =>
-{
-    var t = Nodes.NewTree();
-    int a = Nodes.New(t, Nodes.Root, K.A), b = Nodes.New(t, Nodes.Root, K.B);
-    var idA = Nodes.IdOf(t, a);
-    var views = new ViewStates();
-    var va = Views.From(views, Nodes.IdOf(t, a), frame: 1);
-    Views.User<List<int>>(va).Add(7);
-    Eq(7, Views.User<List<int>>(Views.From(views, Nodes.IdOf(t, a), frame: 2))[0], "the same state, and its data, the next frame");
-    Views.From(views, Nodes.IdOf(t, b), frame: 2);
-    Views.Evict(views, t, frame: 2);
-    Eq(2, views.ByNode.Count, "both asked for in frame 2: kept");
-    Views.From(views, Nodes.IdOf(t, a), frame: 3);
-    Views.Evict(views, t, frame: 3);
-    Eq(1, views.ByNode.Count, "b not asked for in frame 3: dropped");
-    Nodes.Release(t, a);
-    Views.From(views, idA, frame: 4);   // asked for, but its node is gone
-    Views.Evict(views, t, frame: 4);
-    Eq(false, views.ByNode.ContainsKey(idA), "a's node released: dropped");
-    int again = Nodes.New(t, Nodes.Root, K.A);             // the slot reused, a new id
-    Eq(0, Views.User<List<int>>(Views.From(views, Nodes.IdOf(t, again), frame: 5)).Count, "a new node in the old slot gets fresh state");
-});
-
 Run("cmdgen: the table holds each command's wire name, label, description, contracts and arguments", () =>
 {
     var set = TestCmdOps.ByWire("counter.increment_by")!;
@@ -718,7 +735,7 @@ Run("cmdgen: the table holds each command's wire name, label, description, contr
     Eq(reset, TestCmdOps.ByLabel("Reset"), "by label");
     Eq(reset, TestCmdOps.ByType(typeof(TestCmd.Counter_Reset)), "by type");
     Eq(null, TestCmdOps.ByWire("counter.nope"), "an unknown wire name");
-    Eq(10, TestCmdOps.All.Length, "every command");
+    Eq(11, TestCmdOps.All.Length, "every command");
 });
 
 Run("CmdJson: one JSON for Cmd, the app's commands and the library's by their $cmd names; an app's with a built-in's name refused at startup", () =>
@@ -740,225 +757,6 @@ Run("cmdgen: the wire ctx are the JSON's", () =>
     var json = JsonSerializer.Serialize<TestCmd>(new TestCmd.Counter_IncrementBy(4), Json.Default.TestCmd);
     Eq("{\"$cmd\":\"counter.increment_by\",\"Amount\":4}", json, "written");
     Eq(new TestCmd.Counter_IncrementBy(4), JsonSerializer.Deserialize(json, Json.Default.TestCmd), "read back");
-});
-
-Run("cmdgen: a kind's name and table; an id resolves only to a live node of the kind asked for", () =>
-{
-    var t = Nodes.NewTree();
-    var root = Nodes.Root;
-    var lists = ListsOrNew(t);
-    Eq("lists", ShelfKinds.Names.Lists, "a kind's name, as an expression and the port call it");
-    Eq(lists, Nodes.Child(t, root, ShelfKinds.Lists), "found by it");
-    var a = Nodes.New(t, lists, ShelfKinds.Item);
-    var items = new ShelfTables(t).Items;
-    var item = ItemId.At(t, a);
-    Eq(1.0, items.FromId(item).Weight, "a field never written: the row's default, through its table");
-    items.SetRow(item, items.FromId(item) with { Name = "a" });
-    Eq("a", items.FromId(item).Name, "a field, written and read as its row");
-    Eq(true, Nodes.HasKind(t, Nodes.IdOf(t, a), ShelfKinds.Item), "an item's id, asked as an item");
-    Eq(false, Nodes.HasKind(t, Nodes.IdOf(t, lists), ShelfKinds.Item), "another kind's: no");
-    Eq(true, ItemId.From(t, Nodes.IdOf(t, lists)).IsNone, "nor an ItemId of it: the items table is never asked for another kind's row");
-    var gone = Nodes.IdOf(t, a);
-    Nodes.Release(t, a);
-    Eq(false, Nodes.HasKind(t, gone, ShelfKinds.Item), "a released item's: no");
-});
-
-Run("cmdgen: a list's items step to the next and the previous of their kind, past other keys", () =>
-{
-    var t = Nodes.NewTree();
-    var lists = ListsOrNew(t);
-    var a = Nodes.New(t, lists, ShelfKinds.Item);
-    new ShelfTables(t).Lists.SetRow(ListsId.At(t, lists), ShelfKinds.ListsDefault with { Title = "shopping" });   // a field: in its row, not among the items
-    var b = Nodes.New(t, lists, ShelfKinds.Item);
-    var c = Nodes.New(t, lists, ShelfKinds.Item);
-    Eq(a, Nodes.Child(t, lists, ShelfKinds.Item), "the first");
-    Eq(b, Nodes.NextOfKind(t, a), "the next");
-    Eq(c, Nodes.NextOfKind(t, b), "the next");
-    Eq(default(int), Nodes.NextOfKind(t, c), "none after the last");
-    Nodes.Release(t, b);
-    Eq(c, Nodes.NextOfKind(t, a), "a released item is stepped over");
-});
-
-Run("ModelValue: an expression field holds an Expr, said so by the schema and printed as written by the evaluator", () =>
-{
-    var rule = Exprs.Name("root").Get("lists").Get("item").At(0);
-    var t = Nodes.NewTree();
-    SetRule(t, rule);
-    Eq(true, ModelEval.FieldOf(ShelfKinds.Schema, t, Schemas.Of(ShelfKinds.Schema, Kinds.Root)!, Nodes.IdOf(t, Nodes.Root), "rule").Type == EvalTypes.Expression, "held as an expression, in its row");
-    Eq(rule, new ShelfTables(t).Roots.FromId(RootId.At(t, Nodes.Root)).Rule, "read back: the same expression");
-    Eq(EvalKind.Opaque, Schemas.Of(ShelfKinds.Schema, Kinds.Root)!.Shape!.Members!.First(m => m.Name == "rule").Type.Kind, "the schema's type for it: opaque, printed as written");
-    var ctx = new EvalContext();
-    Eval.Select(ctx);
-    ModelEval.AddSymbols(ctx, ModelEval.MakeEvalTypes(ShelfKinds.Schema), () => t);
-    Eq("root.lists.item[0]", Exprs.ValueText(Eval.Run(Exprs.Name("root").Get("rule"))), "the evaluator prints it, not evaluates it");
-    long changes = t.Clock.Changes;
-    SetRule(t, rule);
-    Eq(changes, t.Clock.Changes, "set to the same expression: no edit");
-});
-
-Run("Parts: a node, a list and a record are parts; a node is told from them by ModelEval, and each is shown by its shape", () =>
-{
-    var t = Nodes.NewTree();
-    var lists = ListsOrNew(t);
-    SetName(t, Nodes.New(t, lists, ShelfKinds.Item), "a");
-    SetRule(t, Exprs.Name("root"));
-    var types = ModelEval.MakeEvalTypes(ShelfKinds.Schema);
-    var ctx = new EvalContext();
-    Eval.Select(ctx);
-    ModelEval.AddSymbols(ctx, types, () => t);
-    var list = Eval.Run(Exprs.Name("root").Get("lists").Get("item"));
-    var item = Eval.Run(Exprs.Name("root").Get("lists").Get("item").At(0));
-    var name = Eval.Run(Exprs.Name("root").Get("lists").Get("item").At(0).Get("name"));
-    var rule = Eval.ValueFromAddress(Eval.Run(Exprs.Name("root").Get("rule")));
-    Eq(EvalKind.Parts, list.Kind, "a list: parts");
-    Eq(EvalKind.Parts, item.Kind, "a node: parts");
-    Eq(EvalKind.Opaque, rule.Kind, "an expression: opaque");
-    Eq(true, ModelEval.IsNode(item), "a node is a node");
-    Eq(false, ModelEval.IsNode(list), "a list holds its parent, but is no node");
-    Eq(false, ModelEval.IsNode(name), "a field's address is no node");
-    Eq(Nodes.IdOf(t, Nodes.Child(t, lists, ShelfKinds.Item)), ModelEval.IdOf(item), "its handle");
-});
-
-Run("Lenses: called, the value seen through the lens; lenses stack; arguments split as the lens says; a field read kept where it is", () =>
-{
-    var t = Nodes.NewTree();
-    var lists = ListsOrNew(t);
-    SetName(t, Nodes.New(t, lists, ShelfKinds.Item), "a");
-    SetName(t, Nodes.New(t, lists, ShelfKinds.Item), "b");
-    var types = ModelEval.MakeEvalTypes(ShelfKinds.Schema);
-    var ctx = new EvalContext();
-    Eval.Select(ctx);
-    var lenses = new LensTable();
-    Eval.AddBuiltinFunctionSymbols(ctx);
-    ModelEval.AddSymbols(ctx, types, () => t);
-    var crop = new LensFunc { Name = "crop", Params = [new("from", ArgWhen.Once, "Where it starts.")] };
-    var tableLens = new LensFunc { Name = "table", Params = [new("columns", ArgWhen.PerPart, "What each column shows of a part.", Repeats: true)] };
-    lenses.ByName.Add(tableLens.Name, tableLens);
-    lenses.ByName.Add(crop.Name, crop);
-    foreach (var lens in lenses.ByName.Values) ctx.Add(lens.Name, new Value(lenses.Callable, 0, 0, 0, lens));
-    Eq(true, lenses.ByName["crop"] == crop && lenses.ByName.ContainsKey("table"), "the lens table: the core lenses and one added, by name");
-    var items = Exprs.Name("root").Get("lists").Get("item");
-
-    // A lens: the same value, its type carrying the lens, its kind and steps what it shows'.
-    var table = Eval.Run(Exprs.Call("table", items, Exprs.It.Get("name")));
-    Eq(EvalKind.Parts, table.Kind, "a table of parts is parts");
-    Eq(2L, table.Type!.Count!(table), "its steps are what it shows'");
-    Eq("table", table.Type.Lens!.Func.Name, "its lens");
-    Eq("it.name", Exprs.Text(table.Type.Lens.PerPart[0]), "its columns: its per-part arguments");
-    Eq("table(root.lists.item, it.name)", Exprs.Text(table.Type.Lens.Call), "the call as written, kept");
-    var call = Exprs.Call("table", items, Exprs.It.Get("name"));
-    int made = lenses.LensedTypes.Count;
-    var once = Eval.Run(call);
-    Eq(true, ReferenceEquals(once.Type, Eval.Run(call).Type), "the same call again: the same type, from the lens table's cache");
-    Eq(made, lenses.LensedTypes.Count, "a call built again, saying what one before said: its type found, none made");
-    Eq(true, ReferenceEquals(once.Type, Eval.Run(Exprs.Call("table", items, Exprs.It.Get("name"))).Type), "built again: the same type");
-    Eval.Run(Exprs.Call("table", items, Exprs.It.Get("title")));
-    Eq(made + 1, lenses.LensedTypes.Count, "another call: made once, on its first miss");
-
-    // Stacked: both kept, each with its own arguments.
-    var both = Eval.Run(Exprs.Call("crop", Exprs.Call("table", items, Exprs.It.Get("name")), Exprs.Lit(1)));
-    Eq(true, Lenses.Of(both, crop) is { Once.Length: 1 } && Lenses.Of(both, tableLens) is { PerPart.Length: 1 }, "a lens over a lens keeps both");
-    Eq(types.Sets[ShelfKinds.Item], EvalTypes.Bare(both.Type), "under both, the list");
-    Eq("1", Exprs.ValueText(Eval.Run(Lenses.Of(both, crop)!.Once[0])), "a once argument, kept as written, evaluated when asked");
-
-    // A field read: a leaf, read where it was stepped to, kept where it is (its node and key).
-    var seen = Eval.Run(items.At(0).Get("name"));
-    Eq(EvalKind.Text, seen.Kind, "a leaf: read where it was stepped to, by the node's shape");
-    Eq("\"a\"", Exprs.ValueText(seen), "its value");
-    Eq(true, ModelEval.AddressOf(types, seen) is ({ } on, "name") && on == Nodes.IdOf(t, Nodes.Child(t, ListsOrNew(t), ShelfKinds.Item)), "kept where it is: its node and key, from its place in the model space");
-
-    // A data lens: its steps in place of what it shows', for whoever reads it.
-    var first = new LensFunc { Name = "first", Count = (in Value _) => 1 };
-    lenses.ByName.Add(first.Name, first);
-    ctx.Add(first.Name, new Value(lenses.Callable, 0, 0, 0, first));
-    Eq("1", Exprs.ValueText(Eval.Run(Exprs.Call("count", Exprs.Call("first", items)))), "count through a data lens: its own");
-});
-
-Run("Tables: a node's row from its making, its last versions in a ring; a write equal to the newest changes nothing, one in the same generation replaces it; released, gone, its id stale, its entry reused", () =>
-{
-    var t = ShelfKinds.NewTree();                       // generation 1
-    var lists = ListsOrNew(t);
-    var items = new ShelfTables(t).Items;
-    var a = ItemId.New(t, lists);
-    Eq(1.0, items.FromId(a).Weight, "a new node's row, added with it: the declared defaults");
-    Eq(1L, items.GenFromId(a), "written in generation 1");
-
-    t.Clock.Gen = 2; items.SetRow(a, items.FromId(a) with { Name = "first" });
-    t.Clock.Gen = 3; items.SetRow(a, items.FromId(a) with { Name = "second" });
-    Eq("second", items.FromId(a).Name, "the newest");
-    Eq(3L, items.GenFromId(a), "and its generation: what a reader compares to know it read what is stale");
-    Eq("first", RowAt(items, a, 2).Name, "generation 2 reads the version it saw");
-    Eq("", RowAt(items, a, 1).Name, "generation 1, the row as made");
-
-    long changes = t.Clock.Changes;
-    items.SetRow(a, items.FromId(a));
-    Eq(changes, t.Clock.Changes, "equal to the newest: nothing written");
-    Eq(3L, items.GenFromId(a), "and its generation stays: a reader that read it is not stale");
-    items.SetRow(a, items.FromId(a) with { Name = "third" });
-    Eq("first", RowAt(items, a, 2).Name, "a second write in generation 3 replaces 3's version, not 2's");
-
-    for (int g = 4; g < 4 + Table<Shelf.Item, ItemId>.History; g++) { t.Clock.Gen = g; items.SetRow(a, items.FromId(a) with { Name = $"v{g}" }); }
-    Eq(false, items.FromIdAt(a, 2, out _), "older than its ring keeps: said so, not guessed");
-    Eq(true, items.FromIdAt(a, t.Clock.Gen - 1, out var recent) && recent.Name == $"v{t.Clock.Gen - 1}", "a recent generation still reads its version");
-
-    var b = ItemId.New(t, lists);
-    Eq(2, items.Count, "two rows");
-    Nodes.Release(t, a.SlotIn(t));
-    Eq("", items.FromId(a).Name, "released: its row reads as the default");
-    Eq(0L, items.GenFromId(a), "and has no generation: gone");
-    Eq(1, items.Count, "its entry freed, the other moved into it");
-    Eq(b, ItemId.At(t, b.SlotIn(t)), "the moved row: still found by its id");
-    changes = t.Clock.Changes;
-    items.SetRow(a, ShelfKinds.ItemDefault with { Name = "after" });
-    Eq(changes, t.Clock.Changes, "a write to a released node's id: a stale id, nothing written");
-    var c = ItemId.New(t, lists);
-    Eq(2, items.Count, "a new row: the freed entry, its ring reused");
-    Eq("", items.FromId(c).Name, "with nothing of the closed row's");
-    Eq("#42", new NodeId(42).ToString(), "an id written #42");
-});
-
-Run("node.set: a built-in; its value an expression over the model alone, `it` the node; refused for a field not editable, a value not of its type, none", () =>
-{
-    var model = new Model<Context>((_, _, in _, _) => { }, tree: ShelfKinds.NewTree());
-    var t = model.Tree;
-    var lists = ListsOrNew(t);
-    var a = Nodes.IdOf(t, Nodes.New(t, lists, ShelfKinds.Item));
-    var b = Nodes.IdOf(t, Nodes.New(t, lists, ShelfKinds.Item));
-    var root = Nodes.IdOf(t, Nodes.Root);
-    string Name(NodeId n) => new ShelfTables(t).Items.FromId(ItemId.From(t, n)).Name;
-
-    model.SetField(a, "name", Exprs.Lit("first"));
-    model.Run();
-    Eq("first", Name(a), "a literal");
-    long gen = model.Gen;
-    var wire = CmdJson.For(Json.Default.Options, TestCmdOps.All);
-    model.Push(JsonSerializer.Deserialize($"{{\"$cmd\":\"node.set\",\"Node\":\"{b}\",\"Key\":\"name\",\"Value\":\"${a.Value}.name\"}}", wire)!);
-    model.Run();
-    Eq("first", Name(b), "another node's field, read as the command runs: from the wire, as an agent sends it");
-    Eq(true, model.TryEntry(gen + 1, out var logged) && logged.Cmd is BuiltinCmd.Node_Set { Key: "name" }, "logged as the library's");
-
-    var fr = FrameId.New(t, Nodes.Root);
-    model.SetField(fr.Id, "zoom", Exprs.Lit(2L));
-    model.SetField(fr.Id, "framed", Exprs.Lit(Value.Of(b)));
-    model.Run();
-    var frame = fr.RowFromId(t);
-    Eq((2.0, b), (frame.Zoom, frame.Framed.Id), "an int read as its real; a node as its id");
-
-    gen = model.Gen;
-    model.SetField(fr.Id, "zoom", Exprs.Lit("big"));                 // not its type
-    model.SetField(fr.Id, "framed", Exprs.Lit(Value.Of(lists == 0 ? default : Nodes.IdOf(t, lists))));   // a node of another kind
-    model.SetField(root, "zoom", Exprs.Lit(2L));                    // a key its kind has not
-    model.SetField(a, "name", Exprs.Name("root").Get("nope"));       // none
-    model.SetField(a, "nope", Exprs.Lit("x"));                       // no such field
-    model.SetField(new NodeId(9999), "name", Exprs.Lit("x"));        // a node gone
-    model.Run();
-    Eq(gen, model.Gen, "each refused: nothing written");
-    var frames = new EvalContext();
-    Eval.Select(frames);   // the context a frame selected: a node.set run mid-frame (Model.Do) leaves it selected
-    Eval.Select(frames);
-    model.SetField(a, "name", Exprs.Lit("again"));
-    model.Run();
-    Eq(true, ReferenceEquals(frames, Eval.Current) && Name(a) == "again", "the thread's context as it was");
 });
 
 Run("it: a stack of parents; each evaluated once, under the ones below it; none at the top; put back after a scope", () =>
@@ -989,59 +787,6 @@ Run("it: a stack of parents; each evaluated once, under the ones below it; none 
     }
     Eq(true, Run("it").IsNone, "popped: none again");
     Eq(0, ctx.ParentCount, "nothing left pushed");
-});
-
-Run("Fields: a frame's, each sort an editable field may be: a number, an enum, a handle; set by key", () =>
-{
-    var t = ShelfKinds.NewTree();
-    var schema = ShelfKinds.Schema;
-    var types = ModelEval.MakeEvalTypes(schema);
-    var ctx = new EvalContext();
-    Eval.Select(ctx);
-    ModelEval.AddSymbols(ctx, types, () => t);
-    string Zoom() => Exprs.ValueText(Eval.Run(Exprs.Name("root").Get("frame").Get("zoom")));
-    Eq("none", Zoom(), "no frame: none");
-    var fr = FrameId.New(t, Nodes.Root);
-    Eq("1", Zoom(), "a frame: its default before it is set");
-
-    // An enum field: kept as its value's name, its choices the enum's names, only those set.
-    Eq("thin,thick", string.Join(",", types.ByField[("frame", "border")].Choices.Holder as string[] ?? []), "[EnumTable]: the field's choices, from the table's rows");
-    var border = types.ByField[("frame", "border")];
-    Eq(true, border.Choices is { Type.Count: { } count } set && count(set) == 2, "its type's choices: picked from them");
-    Eq("Thin line,Thick line", string.Join(",", border.ChoiceLabels ?? []), "each shown by its label: the table's Label column");
-    Eq(EvalKind.Text, border.Kind, "a leaf: kept as its name");
-    Eq(Edge.Thin, fr.RowFromId(t).Border, "its default, as the enum");
-    var writing = ModelEval.WriteContext(t, schema);
-    Eq(true, ModelEval.Set(t, writing, fr.Id, "border", Exprs.Lit("thick")), "set to one of its names");
-    Eq(Edge.Thick, fr.RowFromId(t).Border, "read back as the enum");
-    Eq(false, ModelEval.Set(t, writing, fr.Id, "border", Exprs.Lit("wavy")), "a name it has not: refused");
-    Eq(3, Frames.Edges[(int)Edge.Thick].Width, "the table indexed by it");
-
-    // A handle field: every node of its kind, made once with no tree, read in the tree its field is.
-    var lists = ListsOrNew(t);
-    Nodes.New(t, lists, ShelfKinds.Item);
-    Nodes.New(t, lists, ShelfKinds.Item);
-    var framed = types.ByField[("frame", "framed")];
-    Eq(true, framed.Choices is { Holder: null }, "its type's choices: made once, with the type; no tree of their own");
-    Eq(ShelfKinds.Item, ModelEval.KindOf(framed.Choices), "the kind they are every node of: what the field may name (the schema's ref)");
-    var field = Eval.Run(Exprs.Name("root").Get("frame").Get("framed"));
-    Eq(2L, Eval.Count(EvalTypes.Bare(field.Type)!.Choices), "read in the tree the context reads (its Model's), as every model value is: its two items");
-    var lenses = new LensTable();
-    var setting = Exprs.Name("root").Get("frame").Get("zoom");
-    Eq(true, ModelEval.Set(t, writing, fr.Id, "zoom", Exprs.Lit(2.0)), "set at the node, by its key");
-    Eq<(bool, string?)>((true, "zoom"), ModelEval.AddressOf(types, Eval.Run(setting)) is var (n, k) ? (Nodes.At(t, Nodes.SlotOf(t, n)).Kind == ShelfKinds.Frame, k) : default, "its address: the node (the frame), and the key");
-    // A lens's argument, with `it` the field it is applied to: owner(it), the node it is on.
-    var rangeLens = new LensFunc { Name = "range", Params = [new("min", ArgWhen.Once, "Its least value."), new("max", ArgWhen.Once, "Its greatest value.")] };
-    ctx.Add(rangeLens.Name, new Value(lenses.Callable, 0, 0, 0, rangeLens));
-    var slid = Eval.Run(Exprs.Call("range", setting, Exprs.Lit(0), Exprs.Call(ModelEval.OwnerName, Exprs.It).Get("zoom")));
-    using (Eval.PushIt(Value.Of("unrelated")))   // what `it` was before: not what the argument sees
-    {
-        Eq("2", Exprs.ValueText(Lenses.Arg(Lenses.Of(slid, rangeLens)!, 1, slid)), "its max: owner(it).zoom, read through, `it` the field");
-        Eq("\"unrelated\"", Exprs.ValueText(Eval.Run(Exprs.It)), "`it` put back after");
-    }
-    Eq("none", Exprs.ValueText(Eval.Run(Exprs.Call(ModelEval.OwnerName, Exprs.Lit(3)))), "owner of what is not a field: none");
-    Eq("2", Zoom(), "read back");
-    Eq(false, ModelEval.Set(t, writing, Nodes.IdOf(t, Nodes.Root), "zoom", Exprs.Lit(3.0)), "a key its kind has not: refused");
 });
 
 //- the text form: ExpParser reads what Exprs.Text prints (docs/proposals/expression-grammar.md)
@@ -1172,72 +917,48 @@ Run("Parse: an expression in JSON is its text, both ways", () =>
     Eq("f(\n  ^ at 2: expected an expression", why, "a text that does not parse: the parser's description");
 });
 
-Run("Parse: an address literal finds its node through the model, as one built in code does", () =>
-{
-    var t = Nodes.NewTree();
-    var ctx = new EvalContext();
-    Eval.Select(ctx);
-    ModelEval.AddSymbols(ctx, ModelEval.MakeEvalTypes(ShelfKinds.Schema), () => t);
-    var item = Nodes.New(t, ListsOrNew(t), ShelfKinds.Item);
-    SetName(t, item, "pear");
-    long id = Nodes.IdOf(t, item).Value;
-    Eq("\"pear\"", Exprs.ValueText(Eval.Run(Parsed($"${id}.name"))), "$id.name, parsed");
-    Eq($"none: ${id + 99} is gone", Exprs.ValueText(Eval.Run(Parsed($"${id + 99}.name"))), "an address naming no node: none, at evaluation, and why");
-});
-
 //- Status: why a value is none, said where it was made
 
-// A shelf with one item, the language's builtins, and `later`: a hook that answers pending, as a
+// A shelf with its items, the language's builtins, and `later`: a hook that answers pending, as a
 // cache does for what it has not made yet.
-(EvalContext Ctx, ModelStore Tree) StatusShelf()
+EvalContext StatusShelf()
 {
-    var t = Nodes.NewTree();
-    var ctx = new EvalContext();
-    Eval.Select(ctx);
-    Eval.AddBuiltinFunctionSymbols(ctx);
-    ModelEval.AddSymbols(ctx, ModelEval.MakeEvalTypes(ShelfKinds.Schema), () => t);
-    SetName(t, Nodes.New(t, ListsOrNew(t), ShelfKinds.Item), "pear");
+    var (t, _, _, _) = ShelfWithItems();
+    var ctx = Reading(t);
     ctx.Add("later", EvalTypes.Function("later", "Answers pending.",
         (in Value _, ReadOnlySpan<Value> _, Expr.Call _) => new Value(null, 0, 0, 0, "the thing asked for") { Status = Status.Pending }));
-    return (ctx, t);
+    return ctx;
 }
 
 string Said(EvalContext ctx, string text) => Exprs.ValueText(Eval.Run(Parsed(text)));
 
-Run("Status: nothing there is none, and Produced", () =>
-{
-    var (ctx, _) = StatusShelf();
-    Eq("none", Said(ctx, "root.frame"), "no frame under it: that is the answer");
-    Eq(Status.Produced, Eval.Run(Parsed("root.frame")).Status, "Produced");
-});
-
 Run("Status: a name nothing registered", () =>
 {
-    var (ctx, _) = StatusShelf();
+    var ctx = StatusShelf();
     Eq("none: shelf is no name", Said(ctx, "shelf.lists"), "the first step's why, through the steps after it");
 });
 
-Run("Status: a member the kind does not have", () =>
+Run("Status: a member the node does not have", () =>
 {
-    var (ctx, _) = StatusShelf();
-    Eq("none: root.lists.titel is no member", Said(ctx, "root.lists.titel"), "no member, by its key");
+    var ctx = StatusShelf();
+    Eq("none: retained.lists.titel is no member", Said(ctx, "retained.lists.titel"), "no member, by its name");
 });
 
 Run("Status: a part that is not there", () =>
 {
-    var (ctx, _) = StatusShelf();
-    Eq("none: root.lists.item[7] is no part", Said(ctx, "root.lists.item[7].name"), "past the last");
+    var ctx = StatusShelf();
+    Eq("none: retained.lists[7] is no part", Said(ctx, "retained.lists[7].name"), "past the last");
 });
 
 Run("Status: a call of what cannot be called", () =>
 {
-    var (ctx, _) = StatusShelf();
-    Eq("none: root(1) is not a function", Said(ctx, "root(1)"), "a node is not a function");
+    var ctx = StatusShelf();
+    Eq("none: retained(1) is not a function", Said(ctx, "retained(1)"), "a node is not a function");
 });
 
 Run("Status: pending stays pending through the steps and conditions after it", () =>
 {
-    var (ctx, _) = StatusShelf();
+    var ctx = StatusShelf();
     Eq("pending: the thing asked for not produced yet", Said(ctx, "later()"), "the hook's own status");
     Eq("pending: the thing asked for not produced yet", Said(ctx, "later().volume_ml"), "a member of it: still pending, not no member");
     Eq("pending: the thing asked for not produced yet", Said(ctx, "later() > 2 && true"), "a condition on it: not known yet");
@@ -1269,18 +990,21 @@ public abstract partial record TestCmd
     [ReadsOnly]
     public sealed record Counter_Peek : TestCmd;
 
+    [Description("Writes the count into scratch: an unlogged root.")]
+    public sealed record Counter_Scratch : TestCmd;
+
     [Description("Not handled anywhere: cmdgen warns (CMDGEN4).")]
     public sealed record Counter_Unused : TestCmd;
 
     [Description("Carries a handle: its JSON is the handle's text.")]
-    public sealed record Counter_Point(ItemId At) : TestCmd;
+    public sealed record Counter_Point(NodeId At) : TestCmd;
 
     [Description("Marks the item the context is about.")]
-    [Context.DependsOn<ItemId>]
+    [Context.DependsOn(N.Item)]
     public sealed record Item_Mark : TestCmd;
 
     [Description("Swaps two items: the context's from and to.")]
-    [Context.DependsOn<ItemId>(Role.From), Context.DependsOn<ItemId>(Role.To)]
+    [Context.DependsOn(N.Item, Role.From), Context.DependsOn(N.Item, Role.To)]
     public sealed record Item_Swap : TestCmd;
 
     [Description("Picks the shelf the context is about: a key of a layer's, not a node.")]
@@ -1296,54 +1020,34 @@ public abstract partial record TestCmd
 [JsonSerializable(typeof(TestCmd))]
 partial class Json : JsonSerializerContext;
 
-// A node set: what cmdgen writes for one (its kind names, its tables, an expression field) is tested
-// above, over plain trees.
-[NodeSet]
-public static partial class Shelf
+// The shelf's names: what cmdgen writes N.Meta from.
+[NodeNames]
+public static partial class N
 {
-    [Description("A shelf: its lists, the rule that picks from them, and its frame.")]
-    public sealed record Root(
-        [Description("The lists.")] Lists? Lists,
-        [Description("Which item to pick: an expression over the shelf, kept as written.")] Expr? Rule,
-        [Description("How it is framed.")] Frame? Frame);
+    [Description("A count: the tests' apply's.")] [Value<long>]
+    public const string Count = "count";
 
     [Description("The items, in order, and a title among them.")]
-    public sealed record Lists(
-        [Description("What the list is called: a field among its items.")] string Title,
-        [Description("Its tags, in order: a list in its row, each a record.")] List<Tag> Tags,
-        [Description("One item.")] [Many] Item Item);
+    public const string Lists = "lists";
 
+    [Description("What the list is called.")] [Value<string>]
+    public const string Title = "title";
 
-    [Description("An item.")]
-    public sealed record Item(
-        [Description("What it is called.")] [Editable] string Name,
-        [Description("How much it counts.")] [DefaultValue(1.0)] double Weight);
+    [Label("Shelf item"), Description("An item.")] [Row(typeof(TestCmd.Item_Mark))]
+    public const string Item = "item";
 
-    [Description("How a shelf is framed: a field of each sort an editable field may be.")]
-    public sealed record Frame(
-        [Description("Its magnification.")] [Editable] [DefaultValue(1.0)] double Zoom,
-        [Description("Its style, by name.")] [Editable] [DefaultValue("plain")] string Style,
-        [Description("Its border: one of Frames.Edges.")] [Editable] [DefaultValue(Edge.Thin)] Edge Border,
-        [Description("The item it frames.")] [Editable] ItemId Framed);
+    [Description("What it is called.")] [Editable] [Value<string>]
+    public const string Name = "name";
+
+    [Description("How much it counts.")] [Editable] [Value<double>]
+    public const string Weight = "weight";
+
+    [Description("Which item to pick: an expression, kept as written.")]
+    public const string Rule = "rule";
+
+    [Description("The item a list frames.")] [Value<NodeId>]
+    public const string Framed = "framed";
 }
-
-/// <summary>A tag: a name and a rank. Data in a row (Lists.Tags), not a node.</summary>
-public readonly record struct Tag(
-    [property: System.ComponentModel.Description("What it says.")] string Name,
-    [property: System.ComponentModel.Description("Where it ranks.")] long Rank);
-
-// An enum table: its rows are Edge's values (cmdgen writes Edge and EdgeNames from the first column).
-public static class Frames
-{
-    [EnumTable("Edge")]
-    public static readonly (string Name, string Label, int Width)[] Edges = [("thin", "Thin line", 1), ("thick", "Thick line", 3)];
-}
-
-// The tables test's row.
-public readonly record struct NoteRow(string Text, long N);
-
-// The model tests' count.
-public readonly record struct CountRow(long N);
 
 // A layer's own key, as the context test picks one: a shelf's.
 public readonly record struct ShelfKey(int Id);
@@ -1356,11 +1060,3 @@ public readonly partial record struct Context
     public long Height { get; init; }
 }
 #pragma warning restore CS0282
-
-// Kinds for the tests of a plain tree: a tree needs no schema, so any index will do; each named for Kids.
-static class K
-{
-    public const ushort A = 100, B = 101, C = 102, D = 103, E = 104, X = 105, Under = 106, Keep = 107, Panel = 108, Point = 109, Note = 110;
-    static readonly string[] Names = ["a", "b", "c", "d", "e", "x", "under", "keep", "panel", "point", "note"];
-    public static string Name(ushort kind) => kind is >= A and <= Note ? Names[kind - A] : kind.ToString();
-}

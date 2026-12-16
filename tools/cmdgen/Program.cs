@@ -12,29 +12,28 @@
 //     `push.Cmds` on the Pushes an apply is given: model.Cmds.CounterSet(42) pushes
 //     new Cmd.Counter_Set(42);
 //   - its table, <Set>Ops: each command's wire name, label ([Label]), description
-//     ([Description], on the record and on its arguments), contracts
-//     ([ReadsOnly]), type and arguments (with the node kind of a typed id argument: CaseId),
-//     looked up by command, wire name, type or label.
+//     ([Description], on the record and on its arguments), contracts ([ReadsOnly]), type and
+//     arguments, looked up by command, wire name, type or label.
 //
 // And the app's context: the environment a command runs in (which panel, which case), apart from its
-// arguments (what to do). A command declares what it reads, [Context.DependsOn<PanelId>(Role.From)], and
-// the Context is a field per kind and role some command declares (Panel, PanelFrom), and View: one struct,
-// the model's stack's (Model<Context>). Beside it, its functions (Context.Ops): what a command lacks, and
-// its declared fields on the wire. In the table, each command's declared fields (OpInfo.Context), and for
-// one without arguments, the command itself (OpInfo.Cmd): what a row's button pushes, in the context
-// where the row is drawn.
+// arguments (what to do). A command declares what it reads, [Context.DependsOn(N.Panel, Role.From)] (a
+// node of a name) or [Context.DependsOn<CaseKey>] (a value of a type), and the Context is a field per name
+// or type and role some command declares (Panel, PanelFrom), and View: one struct, the model's stack's
+// (Model<Context>). Beside it, its functions (Context.Ops): what a command lacks, and its declared fields on
+// the wire. In the table, each command's declared fields (OpInfo.Context), and for one without arguments,
+// the command itself (OpInfo.Cmd): what a menu's button pushes, in the context where it is drawn.
+//
+// The app's names: a class marked [NodeNames], its `public const string` fields the names of the model's
+// nodes (View = "view"). It writes the class's Meta, a NodeMeta per name: its label ([Label]), description
+// ([Description]), value type ([Value<T>]), whether it is editable ([Editable]), and the commands a menu on
+// it offers ([Row(typeof(...))]).
+//
+// The lenses: a type marked [LensSet], a lens per record nested in it: its LensFunc, a typed call, and a
+// LensParamOf per parameter.
 //
 // It warns of a command no `case` or pattern names, which nothing would handle (CMDGEN4),
 // and of one without a [Description], which a palette or a client can only show by name
 // (CMDGEN5). Arguments need no description: their names usually say enough.
-//
-// A node set is a `partial record` (or static class) marked [NodeSet], with the model's kinds of node as
-// records nested in it: a kind with fields is a row kind, its record its row. For each set it writes
-// <Set>Kinds (each kind's index, NodeKinds.Panel, and name; a row kind's default row, table and fields by
-// key; each kind's KindInfo; the schema; the first tree), <Set>Tables (a typed table per row kind, for code
-// that works on a table whole), an id type per kind (PanelId: its row and each field read through it, from
-// the model's store, and written with Modify) and its JSON. A node is named by its id everywhere, typed by its kind ({Kind}Id); tree work is the
-// generic Nodes', by kind index (NodeKinds.Case), so no kind is spelt as a string.
 //
 // Syntax only: the attributes are read from the source, as written, and copied into the
 // table, so nothing is reflected at run time. The file is only rewritten when it changes,
@@ -69,89 +68,28 @@ foreach (var record in roots.SelectMany(r => r.DescendantNodes().OfType<RecordDe
     if (set >= 0) sets[set].Commands.AddRange(record.Members.OfType<RecordDeclarationSyntax>());
 }
 
-//- the node sets, by their attribute; then a set's kinds, the records nested in any of its partials
-var nodeSets = new List<(string Name, string? Namespace, List<RecordDeclarationSyntax> Kinds)>();
-// (a set is a static class or a record, whichever reads better; its kinds are always records)
-foreach (var type in roots.SelectMany(r => r.DescendantNodes().OfType<TypeDeclarationSyntax>()))
-    if (type.Parent is not TypeDeclarationSyntax && Attribute(type.AttributeLists, "NodeSet") is not null
-        && !nodeSets.Any(s => s.Name == type.Identifier.Text && s.Namespace == NamespaceOf(type)))
-        nodeSets.Add((type.Identifier.Text, NamespaceOf(type), []));
+//- the app's names: each [NodeNames] class, its constants (View = "view"); a name by its constant's identifier
+var nameSets = new List<(TypeDeclarationSyntax Type, List<(string Field, string Name, FieldDeclarationSyntax Decl)> Names)>();
+var nodeNames = new Dictionary<string, string>();   // a constant's identifier (Panel) → its name ("panel")
 foreach (var type in roots.SelectMany(r => r.DescendantNodes().OfType<TypeDeclarationSyntax>()))
 {
-    if (type.Parent is TypeDeclarationSyntax) continue;
-    int set = nodeSets.FindIndex(s => s.Name == type.Identifier.Text && s.Namespace == NamespaceOf(type));
-    if (set >= 0) nodeSets[set].Kinds.AddRange(type.Members.OfType<RecordDeclarationSyntax>());
-}
-// [In(typeof(Parent), Many = true)] on a kind: where it sits, said on the kind, as the parameter
-// `[Many] Case Case` on the parent would say it, so a kind whose record is its data (a record struct: a
-// table's row) holds only its fields. Written here as that parameter of the parent, so what follows reads
-// one way to say where a kind sits; placedBy keeps which parameters were made so (a row kind's children).
-// A kind may sit under more than one parent ([In] repeated): a panel under a page, and under a panel.
-var placedBy = new Dictionary<string, HashSet<string>>();
-foreach (var (_, _, kinds) in nodeSets)
-    foreach (var k in kinds.ToList())
-    foreach (var inAttr in k.AttributeLists.SelectMany(l => l.Attributes).Where(a => IsNamed(a, "In")))
-    {
-        if (inAttr is not { ArgumentList.Arguments: [{ Expression: TypeOfExpressionSyntax { Type: var parentType } }, ..] }) continue;
-        var parentName = parentType.ToString()[(parentType.ToString().LastIndexOf('.') + 1)..];
-        int at = kinds.FindIndex(q => q.Identifier.Text == parentName);
-        if (at < 0)
+    if (type.Parent is TypeDeclarationSyntax || Attribute(type.AttributeLists, "NodeNames") is null) continue;
+    var names = new List<(string Field, string Name, FieldDeclarationSyntax Decl)>();
+    foreach (var field in type.Members.OfType<FieldDeclarationSyntax>())
+        if (field.Modifiers.Any(m => m.Text == "const") && field.Declaration.Variables is [{ Initializer.Value: LiteralExpressionSyntax { Token.Value: string name } } v])
         {
-            Console.Error.WriteLine($"{Where(k)}: warning CMDGEN11: {k.Identifier.Text} is [In({parentName})], which its node set does not declare: it sits nowhere.");
-            continue;
+            names.Add((v.Identifier.Text, name, field));
+            nodeNames[v.Identifier.Text] = name;
         }
-        bool manyIn = inAttr.ArgumentList!.Arguments.Any(a => a.NameEquals?.Name.Identifier.Text == "Many" && a.Expression.ToString() == "true");
-        var kindName = k.Identifier.Text;
-        var desc = Text(Attribute(k.AttributeLists, "Description")) ?? "\"\"";
-        var param = SyntaxFactory.ParseParameterList($"([global::System.ComponentModel.Description({desc})] {(manyIn ? "[Many] " : "")}{kindName}{(manyIn ? "" : "?")} {kindName})").Parameters[0];
-        kinds[at] = kinds[at].AddParameterListParameters(param);
-        (placedBy.TryGetValue(parentName, out var made) ? made : placedBy[parentName] = []).Add(kindName);
-    }
-// The enum tables: a field marked [EnumTable("Body")], whose rows are the values of the enum it names.
-// The enum is written from the table, so the two cannot drift apart. The first column of each row is the
-// value's name ("card": Body.Card); a column named Label, when the table's type names one, is how a person
-// reads it. Written before the kinds are read, so a field of the enum is a kind of field (Field: kept by
-// its name, picked from them, each shown by its label).
-var enumTables = new List<(string Enum, string? Namespace, string Table, string[] Names, string[]? Labels)>();
-foreach (var field in roots.SelectMany(r => r.DescendantNodes().OfType<FieldDeclarationSyntax>()))
-{
-    if (Attribute(field.AttributeLists, "EnumTable") is not { ArgumentList.Arguments: [{ Expression: LiteralExpressionSyntax enumLit }] }) continue;
-    var variable = field.Declaration.Variables[0];
-    IEnumerable<ExpressionSyntax> rows = variable.Initializer?.Value switch
-    {
-        CollectionExpressionSyntax c => c.Elements.OfType<ExpressionElementSyntax>().Select(e => e.Expression),
-        InitializerExpressionSyntax i => i.Expressions,
-        ArrayCreationExpressionSyntax { Initializer: { } i } => i.Expressions,
-        ImplicitArrayCreationExpressionSyntax { Initializer: var i } => i.Expressions,
-        _ => [],
-    };
-    // The Label column, by its name in the table's type: (string Name, string Label, Expr Of)[].
-    int labelAt = field.Declaration.Type is ArrayTypeSyntax { ElementType: TupleTypeSyntax tuple }
-        ? tuple.Elements.ToList().FindIndex(e => e.Identifier.Text == "Label") : -1;
-    var names = new List<string>();
-    var labels = new List<string>();
-    foreach (var row in rows)
-        if (row is TupleExpressionSyntax { Arguments: [{ Expression: LiteralExpressionSyntax { Token.Value: string first } }, ..] } t)
-        {
-            names.Add(first);
-            labels.Add(labelAt > 0 && labelAt < t.Arguments.Count && t.Arguments[labelAt].Expression is LiteralExpressionSyntax { Token.Value: string label } ? label : first);
-        }
-        else Console.Error.WriteLine($"{Where(row)}: warning CMDGEN21: a row of the [EnumTable] {variable.Identifier.Text} that is not a tuple whose first column is a name (\"card\"): no value of {enumLit.Token.ValueText} for it.");
-    var enumName = enumLit.Token.ValueText;
-    enumTables.Add((enumName, NamespaceOf(field), $"{(field.Parent as TypeDeclarationSyntax)?.Identifier.Text}.{variable.Identifier.Text}", [.. names], labelAt > 0 ? [.. labels] : null));
-    if (labelAt > 0) Enums.Labelled.Add(enumName);
-    Enums.ByName[enumName] = $"global::{(NamespaceOf(field) is { } ens ? ens + "." : "")}{enumName}";
+    nameSets.Add((type, names));
 }
-// The plain enums: any other enum declared here (ArtifactType). A field of one is read as a value of the
-// enum's own type (EnumEvalTypes.ArtifactType): its number, printed as its name as C# prints it (a flags
-// value as its names joined: NIR, STABILIZED), so what reads it gets the enum back, typed, and a rule can
-// be about it by its type.
+
+// The plain enums: any enum declared here (ArtifactType). A context field of one is filled from its name or number.
 foreach (var e in roots.SelectMany(r => r.DescendantNodes().OfType<EnumDeclarationSyntax>()))
-    if (!Enums.ByName.ContainsKey(e.Identifier.Text))
-    {
-        var outer = e.Ancestors().OfType<TypeDeclarationSyntax>().Reverse().Select(t => t.Identifier.Text + ".");
-        Enums.Plain[e.Identifier.Text] = $"global::{(NamespaceOf(e) is { } pns ? pns + "." : "")}{string.Concat(outer)}{e.Identifier.Text}";
-    }
+{
+    var outer = e.Ancestors().OfType<TypeDeclarationSyntax>().Reverse().Select(t => t.Identifier.Text + ".");
+    Enums.Plain[e.Identifier.Text] = $"global::{(NamespaceOf(e) is { } pns ? pns + "." : "")}{string.Concat(outer)}{e.Identifier.Text}";
+}
 
 // The lens sets: a type marked [LensSet], a lens per record nested in it (BoardLenses.Mesh: the mesh
 // lens). Its first parameter is what it draws; the rest are its arguments, in order. They live in its
@@ -160,12 +98,6 @@ var lensSets = new List<(string Name, string? Namespace, List<RecordDeclarationS
 foreach (var type in roots.SelectMany(r => r.DescendantNodes().OfType<TypeDeclarationSyntax>()))
     if (type.Parent is not TypeDeclarationSyntax && Attribute(type.AttributeLists, "LensSet") is not null)
         lensSets.Add((type.Identifier.Text, NamespaceOf(type), [.. type.Members.OfType<RecordDeclarationSyntax>()]));
-var kindNames = nodeSets.SelectMany(s => s.Kinds).Select(k => k.Identifier.Text).ToHashSet();
-// Each kind has an id type of its own, {Kind}Id: a NodeId only a check makes. A parameter of one is a
-// node of that kind, checked where the id comes in (the wire, a cast), never again.
-foreach (var (set, ns, kinds) in nodeSets)
-    foreach (var k in kinds)
-        KindIds.Of[k.Identifier.Text + "Id"] = (k.Identifier.Text, $"global::{(ns is null ? "" : ns + ".")}{set}Kinds.{k.Identifier.Text}");
 
 //- the commands nothing handles: a command whose type no `case` or pattern names anywhere is
 // dropped when pushed, and only the app's log would say so. A warning, not an error: one may be
@@ -193,21 +125,19 @@ foreach (var (set, _, commands) in sets)
             Console.Error.WriteLine($"{Where(c)}: warning CMDGEN5: {set}.{c.Identifier.Text} has no [Description]: a palette or a client sees only its name.");
     }
 
-// The types declared here, by name: what a field's type is looked up by.
-var typesHere = roots.SelectMany(r => r.DescendantNodes().OfType<TypeDeclarationSyntax>())
-    .GroupBy(t => t.Identifier.Text).ToDictionary(g => g.Key, g => g.First());
 bool failed = false;
 void Fail(SyntaxNode at, string message)
 {
     Console.Error.WriteLine($"{Where(at)}: error CMDGEN30: {message}");
     failed = true;
 }
-//- the context: what each command reads from it, [Context.DependsOn<T>(Role)] on its record, any type in
-// a role (This when none is said). Its field is named by the type, its name with Id or Key cut from its
-// end (PanelId, CaseKey: Panel, Case), and the role (PanelFrom); on the wire, panel, panel_from. A node
-// (NodeId, or a kind's id) is its handle, "#7", checked against the tree; any other type is its own JSON.
-// Or a field the app declares itself, in its own part of Context (public string CaseId { get; init; }),
-// named: [Context.DependsOn(nameof(Context.CaseId))]; its type is the declaration's, on the wire case_id.
+//- the context: what each command reads from it. [Context.DependsOn(N.Panel, Role.From)]: a node of a name (a
+// constant of a [NodeNames] class), in a role (This when none is said), its field named by the constant and the
+// role (PanelFrom), on the wire panel_from, its handle "#7" checked to name a node of that name.
+// [Context.DependsOn<T>(Role)]: a value of any type, its field named by the type, its name with Id or Key cut from
+// its end (NodeId: Node; CaseKey: Case), a NodeId its handle, any other type its own JSON. Or a field the app
+// declares itself, in its own part of Context (public string CaseId { get; init; }), named:
+// [Context.DependsOn(nameof(Context.CaseId))]; its type is the declaration's, on the wire case_id.
 // The Context is every field some command declares, each once, in the order first declared.
 var declaredFields = new Dictionary<string, string>();   // the app's own fields of Context: name → type
 foreach (var record in roots.SelectMany(r => r.DescendantNodes().OfType<RecordDeclarationSyntax>()))
@@ -220,87 +150,78 @@ foreach (var (set, _, commands) in sets)
     foreach (var c in commands)
     {
         var fields = new List<(string Field, string Wire, string Type, string? Kind, bool Node)>();
+        void Declare((string Field, string Wire, string Type, string? Kind, bool Node) f, AttributeSyntax a)
+        {
+            if (fields.Any(x => x.Field == f.Field)) { Fail(a, $"{set}.{c.Identifier.Text} depends on {f.Field} twice."); return; }
+            fields.Add(f);
+            if (contextFields.FindIndex(x => x.Field == f.Field) is var at and >= 0)
+            {
+                if (contextFields[at].Type != f.Type || contextFields[at].Kind != f.Kind)
+                    Fail(a, $"{f.Field} is a {contextFields[at].Kind ?? contextFields[at].Type} to one command and a {f.Kind ?? f.Type} to {set}.{c.Identifier.Text}.");
+            }
+            else contextFields.Add(f);
+        }
         foreach (var a in c.AttributeLists.SelectMany(l => l.Attributes).Where(a => IsNamed(a, "DependsOn")))
         {
+            var attrArgs = a.ArgumentList?.Arguments ?? default;
+            var roleText = (a.Name is GenericNameSyntax ? attrArgs.FirstOrDefault() : attrArgs.Skip(1).FirstOrDefault())?.Expression.ToString();
+            var role = roleText is { } r ? r[(r.LastIndexOf('.') + 1)..] : "This";
+            if (role is not ("This" or "From" or "To")) { Fail(a, $"{set}.{c.Identifier.Text}: {role} is no Role: This, From or To."); continue; }
+            var suffix = role == "This" ? "" : role;
             var type = a.Name.DescendantNodesAndSelf().OfType<GenericNameSyntax>().FirstOrDefault()?.TypeArgumentList.Arguments.FirstOrDefault()?.ToString();
             if (type is null)
             {
+                var said = attrArgs.FirstOrDefault()?.Expression;
+                // a node of a name: N.Panel, a constant of a [NodeNames] class
+                if (said is MemberAccessExpressionSyntax { Name.Identifier.Text: var constant } && nodeNames.TryGetValue(constant, out var nodeName))
+                {
+                    var nodeField = constant + suffix;
+                    Declare((nodeField, Snake(nodeField), "global::Bibui.Commands.NodeId", Quote(nodeName), true), a);
+                    continue;
+                }
                 // a field of the app's own, named: nameof(Context.CaseId), or "CaseId"
-                var said = a.ArgumentList?.Arguments.FirstOrDefault()?.Expression;
                 var name = said switch
                 {
                     InvocationExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.Text: "nameof" } } call => LastName(call.ArgumentList.Arguments[0].Expression.ToString()),
                     LiteralExpressionSyntax literal => literal.Token.ValueText,
                     _ => null,
                 };
-                if (name is null) { Fail(a, $"{set}.{c.Identifier.Text}: DependsOn says what it reads by a type argument ([Context.DependsOn<PanelId>]) or a field of Context ([Context.DependsOn(nameof(Context.CaseId))])."); continue; }
+                if (name is null) { Fail(a, $"{set}.{c.Identifier.Text}: DependsOn says what it reads by a node's name ([Context.DependsOn(N.Panel)]), a type argument ([Context.DependsOn<NodeId>]) or a field of Context ([Context.DependsOn(nameof(Context.CaseId))])."); continue; }
                 if (!declaredFields.TryGetValue(name, out var declared)) { Fail(a, $"{set}.{c.Identifier.Text}: {name} is no field of Context: declare it in the app's part of Context (public string {name} {{ get; init; }})."); continue; }
-                var own = (name, Snake(name), declared, (string?)null, declared == "NodeId");
-                if (fields.Any(x => x.Field == name)) { Fail(a, $"{set}.{c.Identifier.Text} depends on {name} twice."); continue; }
-                fields.Add(own);
-                if (contextFields.FindIndex(x => x.Field == name) < 0) contextFields.Add(own);
+                Declare((name, Snake(name), declared, null, declared == "NodeId"), a);
                 continue;
             }
-            var role = a.ArgumentList?.Arguments.FirstOrDefault()?.Expression.ToString() is { } r ? r[(r.LastIndexOf('.') + 1)..] : "This";
-            if (role is not ("This" or "From" or "To")) { Fail(a, $"{set}.{c.Identifier.Text}: {role} is no Role: This, From or To."); continue; }
-            string? kind = KindIds.Of.TryGetValue(type, out var id) ? id.Kind : null;
-            bool node = kind is not null || type == "NodeId";
+            bool node = type == "NodeId";
             // The type's own name: without its namespace, its type arguments, ? or [], capitalised (string: String).
             var named = LastName(type.Split('<', '[', '?')[0]);
             named = char.ToUpperInvariant(named[0]) + named[1..];
-            var stem = kind ?? (named.EndsWith("Key") && named.Length > 3 ? named[..^3] : named.EndsWith("Id") && named.Length > 2 ? named[..^2] : named);
-            var field = stem + (role == "This" ? "" : role);
-            var f = (field, Snake(field), type, kind is null ? null : Quote(Snake(kind)), node);
-            if (fields.Any(x => x.Field == field)) { Fail(a, $"{set}.{c.Identifier.Text} depends on {field} twice."); continue; }
-            fields.Add(f);
-            if (contextFields.FindIndex(x => x.Field == field) is var at and >= 0)
-            {
-                if (contextFields[at].Type != type) Fail(a, $"{field} is a {contextFields[at].Type} to one command and a {type} to {set}.{c.Identifier.Text}.");
-            }
-            else contextFields.Add(f);
+            var stem = named.EndsWith("Key") && named.Length > 3 ? named[..^3] : named.EndsWith("Id") && named.Length > 2 ? named[..^2] : named;
+            var field = stem + suffix;
+            Declare((field, Snake(field), node ? "global::Bibui.Commands.NodeId" : type, null, node), a);
         }
         dependsOn[c] = fields;
     }
 
-// A row's commands are pushed as they are (OpInfo.Cmd), in the context where the row is drawn: one that
-// takes arguments has no value to push, so it is no row's.
-foreach (var (_, _, kinds) in nodeSets)
-    foreach (var k in kinds)
-        foreach (var arg in Attribute(k.AttributeLists, "Row")?.ArgumentList?.Arguments ?? default)
+// A menu's commands are pushed as they are (OpInfo.Cmd), in the context where the menu is drawn: one that takes
+// arguments has no value to push, so it is no name's row's.
+foreach (var (_, names) in nameSets)
+    foreach (var (_, _, decl) in names)
+        foreach (var arg in Attribute(decl.AttributeLists, "Row")?.ArgumentList?.Arguments ?? default)
             if (arg.Expression is TypeOfExpressionSyntax { Type: var rowType }
                 && rowType.ToString()[(rowType.ToString().LastIndexOf('.') + 1)..] is var command
-                && sets.SelectMany(x => x.Commands).FirstOrDefault(c => c.Identifier.Text == command) is { ParameterList.Parameters.Count: > 0 } taking)
-                Fail(arg, $"{k.Identifier.Text}'s row names {rowType}, which takes arguments: a row's command takes none, and reads what it needs from the context ([Context.DependsOn]).");
+                && sets.SelectMany(x => x.Commands).FirstOrDefault(c => c.Identifier.Text == command) is { ParameterList.Parameters.Count: > 0 })
+                Fail(arg, $"{decl.Declaration.Variables[0].Identifier.Text}'s row names {rowType}, which takes arguments: a menu's command takes none, and reads what it needs from the context ([Context.DependsOn]).");
 
 if (failed) return 1;
-// What cmdgen writes a shape and a reader for: each row kind's record. The model reads a
-// node's row by its shape (a list in a row stepped into by its path), which is its kind's shape, each
-// field a type of its own (its name, kind.field; whether it is editable; its choices). A field that is a
-// child kind is the tree's, not the row's: not in the shape.
-var rowTypes = new List<TypeDeclarationSyntax>();
-var rowRecordKind = new Dictionary<TypeDeclarationSyntax, string>();   // a row kind's record → its kind's name
-foreach (var k in nodeSets.SelectMany(n => n.Kinds))
-{
-    if (!IsRowKind(k)) continue;
-    TypeDeclarationSyntax? rowType = null;
-    if (typesHere.TryGetValue(k.Identifier.Text, out var declared)) rowType = declared;
-    if (rowType is null) continue;
-    rowRecordKind[rowType] = Snake(k.Identifier.Text);
-    if (!rowTypes.Contains(rowType)) rowTypes.Add(rowType);
-}
 
 //- the file
 var code = new StringBuilder();
 code.AppendLine("""
-    // <auto-generated/> by cmdgen (Bibui.Commands), from the [CommandSet]s. Do not edit.
+    // <auto-generated/> by cmdgen (Bibui.Commands), from the [CommandSet]s, [NodeNames] and [LensSet]s. Do not edit.
     #nullable enable
     using System.Text.Json.Serialization;
     using Bibui.Commands;
     """);
-// The usings of the files that declare node sets: a key's type is written as it is there (BibuiStr).
-foreach (var u in roots.Where(r => r.DescendantNodes().OfType<TypeDeclarationSyntax>().Any(t => Attribute(t.AttributeLists, "NodeSet") is not null || rowTypes.Contains(t)))
-             .SelectMany(r => r.Usings).Select(u => u.ToString()).Distinct())
-    if (u != "using System.Text.Json.Serialization;" && u != "using Bibui.Commands;") code.AppendLine(u);
 // The context's type, as the generated code names it: in the first set's namespace.
 string ctxType = sets.Count == 0 ? "" : $"global::{(sets[0].Namespace is { } cns ? cns + "." : "")}Context";
 foreach (var (set, ns, commands) in sets)
@@ -372,7 +293,7 @@ foreach (var (set, ns, commands) in sets)
         var flags = string.Join(" | ", new[] { ("ReadsOnly", "OpFlags.ReadOnly") }
             .Where(f => Attribute(c.AttributeLists, f.Item1) is not null).Select(f => f.Item2).DefaultIfEmpty("OpFlags.None"));
         var argInfos = string.Join(", ", (c.ParameterList?.Parameters ?? default).Select(p =>
-            $"new(\"{p.Identifier.Text}\", \"{p.Type}\", {Text(Attribute(p.AttributeLists, "Description")) ?? "\"\""}, {ParamKind(p) ?? "null"})"));
+            $"new(\"{p.Identifier.Text}\", \"{p.Type}\", {Text(Attribute(p.AttributeLists, "Description")) ?? "\"\""})"));
         var shortText = Text(Attribute(c.AttributeLists, "Short"));
         var icon = Text(Attribute(c.AttributeLists, "Icon"));
         // What it reads from the context, by its fields' wire names; and the command itself when it takes no
@@ -425,8 +346,9 @@ foreach (var (set, ns, commands) in sets)
     if (ns is not null) code.AppendLine("}");
 }
 
+
 // The context: one struct for the app, beside its first set. Its fields are what the commands declare
-// they read, and View; DependsOn is nested in it, so a command says [Context.DependsOn<PanelId>]. Its
+// they read, and View; DependsOn is nested in it, so a command says [Context.DependsOn(N.Panel)]. Its
 // functions are switches over the fields by their wire names: the library knows a field only by name.
 const string Ti = "global::System.Text.Json.Serialization.Metadata.JsonTypeInfo";
 if (sets.Count > 0)
@@ -450,18 +372,23 @@ if (sets.Count > 0)
             code.AppendLine($"    public {f.Type} {f.Field} {{ get; init; }}");
     code.AppendLine("""
 
-            /// <summary>What a command reads from the context: a <typeparamref name="T"/> in <paramref name="role"/>, its field named by the type (PanelId: Panel, PanelFrom; CaseKey: Case).</summary>
+            /// <summary>What a command reads from the context: a <typeparamref name="T"/> in <paramref name="role"/>, its field named by the type (NodeId: Node; CaseKey: Case, CaseFrom).</summary>
             [global::System.AttributeUsage(global::System.AttributeTargets.Class, AllowMultiple = true)]
             public sealed class DependsOnAttribute<T>(global::Bibui.Commands.Role role = global::Bibui.Commands.Role.This) : global::System.Attribute
             {
                 public global::Bibui.Commands.Role Role { get; } = role;
             }
 
-            /// <summary>What a command reads from the context: a field the app declares in its own part of Context, by name (nameof(Context.CaseId)); on the wire, case_id.</summary>
+            /// <summary>
+            /// What a command reads from the context: a node of a name, in <paramref name="role"/> (N.Panel: Panel; N.Panel,
+            /// Role.From: PanelFrom), checked to have that name where it comes in; or a field the app declares in its own
+            /// part of Context, by name (nameof(Context.CaseId)). On the wire, panel_from, case_id.
+            /// </summary>
             [global::System.AttributeUsage(global::System.AttributeTargets.Class, AllowMultiple = true)]
-            public sealed class DependsOnAttribute(string field) : global::System.Attribute
+            public sealed class DependsOnAttribute(string field, global::Bibui.Commands.Role role = global::Bibui.Commands.Role.This) : global::System.Attribute
             {
                 public string Field { get; } = field;
+                public global::Bibui.Commands.Role Role { get; } = role;
             }
 
             /// <summary>Its functions, for library code that knows a field only by its wire name: the model's, a test port's.</summary>
@@ -490,7 +417,8 @@ if (sets.Count > 0)
         code.AppendLine($"                case \"{f.Wire}\":");
         if (f.Node)
         {
-            var value = f.Kind is null ? "global::Bibui.Commands.Nodes.SlotOf(tree, id) != 0 ? id : default" : $"{f.Type}.From(tree, id)";
+            var value = f.Kind is null ? "global::Bibui.Commands.Nodes.Holds(tree, id) ? id : default"
+                : $"global::Bibui.Commands.Nodes.FromId(tree, id).Name == {f.Kind} ? id : default";
             var what = f.Kind is null ? "no node" : $"no {f.Kind.Trim('"').Replace('_', ' ')}";
             code.AppendLine($"                {{");
             code.AppendLine($"                    if (!NodeIn(v, out var id)) return $\"{f.Wire}: a node is named by its id, a string like \\\"#4\\\".\";");
@@ -521,7 +449,7 @@ if (sets.Count > 0)
         """);
     foreach (var f in contextFields)
         code.AppendLine(f.Node
-            ? $"                case \"{f.Wire}\": if (!c.{f.Field}.IsNone) json.WriteString(\"{f.Wire}\", c.{f.Field}{(f.Kind is null ? "" : ".Id")}.ToString()); break;"
+            ? $"                case \"{f.Wire}\": if (!c.{f.Field}.IsNone) json.WriteString(\"{f.Wire}\", c.{f.Field}.ToString()); break;"
             : $"                case \"{f.Wire}\": if (!global::System.Collections.Generic.EqualityComparer<{f.Type}>.Default.Equals(c.{f.Field}, default!)) {{ json.WritePropertyName(\"{f.Wire}\"); global::System.Text.Json.JsonSerializer.Serialize(json, c.{f.Field}, ({Ti}<{f.Type}>)ContextFieldsJson.Default.GetTypeInfo(typeof({f.Type}))!); }} break;");
     code.AppendLine("""
                         default: break;
@@ -551,7 +479,7 @@ if (sets.Count > 0)
     {
         if (f.Node) continue;
         var t = f.Type.TrimEnd('?');
-        string? enumFull = Enums.ByName.TryGetValue(LastName(t), out var ef) ? ef : Enums.Plain.TryGetValue(LastName(t), out var pf) ? pf : null;
+        string? enumFull = Enums.Plain.TryGetValue(LastName(t), out var pf) ? pf : null;
         string? set = t switch
         {
             "string" => $"if (v.Kind != {Ek}.Text) return false; c = c with {{ {f.Field} = v.AsText }}; return true;",
@@ -584,409 +512,61 @@ if (sets.Count > 0)
     if (sets[0].Namespace is not null) code.AppendLine("}");
 }
 
-foreach (var (set, ns, kinds) in nodeSets)
-{
-    code.AppendLine();
-    if (ns is not null) code.AppendLine($"namespace {ns}\n{{");
 
-    // The kinds: each one's index (what a tree node's Kind holds, and its table's place in the tree's
-    // tables: the root's is the library's, Kinds.Root; the rest follow from Kinds.FirstApp), a row kind's
-    // table, then each kind's KindInfo and the schema. The KindInfos come before the schema: a static field
-    // is set in the order written.
-    var rowKinds = kinds.Where(IsRowKind).ToList();
-    var indexOf = new Dictionary<string, int>();
-    int nextIndex = 2;   // Kinds.FirstApp
-    foreach (var k in kinds) indexOf[k.Identifier.Text] = k.Identifier.Text == "Root" ? 1 : nextIndex++;
-    code.AppendLine($$"""
-        /// <summary>The kinds of <see cref="{{set}}"/>: each one's index (a tree node's Kind; its table's place), a row kind's table, and the schema (model.schema). Written from their records.</summary>
-        public static class {{set}}Kinds
-        {
-        """);
-    foreach (var k in kinds) code.AppendLine($"    public const ushort {k.Identifier.Text} = {indexOf[k.Identifier.Text]};");
-    code.AppendLine("\n    /// <summary>Each kind's name: what an expression steps to it by (it.case), and the port's.</summary>\n    public static class Names\n    {");
-    foreach (var k in kinds) code.AppendLine($"        public const string {k.Identifier.Text} = \"{Snake(k.Identifier.Text)}\";");
-    code.AppendLine("    }");
-    foreach (var k in rowKinds)
-    {
-        var kn = k.Identifier.Text;
-        RowModule(code, $"{set}.{kn}", IdType(kn), k,
-            [.. (k.ParameterList?.Parameters ?? default).Where(p => IsRowField(k, p))], [.. (k.ParameterList?.Parameters ?? default).Where(p => !IsPlaced(placedBy, kn, p))], kindNames);
-    }
-    foreach (var k in kinds)
-    {
-        var name = k.Identifier.Text;
-        var label = Text(Attribute(k.AttributeLists, "Label")) ?? Quote(Label(name));
-        var description = Text(Attribute(k.AttributeLists, "Description")) ?? "\"\"";
-        var children = new List<string>();
-        foreach (var p in k.ParameterList?.Parameters ?? default)
-        {
-            var (value, _, _, _) = Field(p, kindNames);
-            bool many = Attribute(p.AttributeLists, "Many") is not null;
-            bool editable = Attribute(p.AttributeLists, "Editable") is not null;
-            if (editable && (value == "None" || many))
-                Console.Error.WriteLine($"{Where(p)}: warning CMDGEN10: {name}.{p.Identifier.Text} is [Editable], but it is a child node, not a field: only a field's value is set (node.set), or typed into in place.");
-            if (value == "None")
-            {
-                children.Add($"new({set}Kinds.{TypeName(p)}, {(many ? "true" : "false")})");
-                if (Snake(p.Identifier.Text) != Snake(TypeName(p)))
-                    Console.Error.WriteLine($"{Where(p)}: warning CMDGEN7: {name}.{p.Identifier.Text} is a {TypeName(p)} under the key \"{Snake(p.Identifier.Text)}\": a child's key is its kind, \"{Snake(TypeName(p))}\". Name the parameter {TypeName(p)}.");
-            }
-        }
-        // Its row: [Row(nameof(Note), typeof(Cmd.Picture_Clear), …)], a field by its key, a command by its
-        // entry in its set's table (what a row pushes: OpInfo.Cmd); a command no set
-        // declares, or a key the kind does not hold, is said.
-        var row = new List<string>();
-        var keys = (k.ParameterList?.Parameters ?? default).Select(q => q.Identifier.Text).ToHashSet();
-        foreach (var arg in Attribute(k.AttributeLists, "Row")?.ArgumentList?.Arguments ?? default)
-        {
-            if (arg.Expression is TypeOfExpressionSyntax { Type: var rowType })
-            {
-                var command = rowType.ToString()[(rowType.ToString().LastIndexOf('.') + 1)..];
-                var declaring = sets.FirstOrDefault(s => s.Commands.Any(c => c.Identifier.Text == command));
-                if (declaring.Commands is null)
-                {
-                    Console.Error.WriteLine($"{Where(arg)}: warning CMDGEN9: {name}'s row names {rowType}, which no [CommandSet] declares.");
-                    continue;
-                }
-                int index = declaring.Commands.FindIndex(c => c.Identifier.Text == command);
-                row.Add($"new({Quote(WireName(command))}, global::{(declaring.Namespace is { } dns ? dns + "." : "")}{declaring.Name}Ops.All[{index}])");
-            }
-            else if (arg.Expression is InvocationExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.Text: "nameof" } } nameOf)
-            {
-                var key = nameOf.ArgumentList.Arguments[0].Expression.ToString();
-                key = key[(key.LastIndexOf('.') + 1)..];
-                if (!keys.Contains(key))
-                    Console.Error.WriteLine($"{Where(arg)}: warning CMDGEN9: {name}'s row names the key {key}, which {name} does not hold.");
-                row.Add($"new({Quote(Snake(key))}, null)");
-            }
-        }
-        var kindIcon = Text(Attribute(k.AttributeLists, "Icon"));
-        var info = new List<string> { $"Index = {name}", $"Name = {Quote(Snake(name))}", $"Label = {label}", $"Description = {description}" };
-        if (IsRowKind(k))
-        {
-            // Its rows, for code that holds only a node's id: by its id type, found by the node's kind (From).
-            bool anyNode = !KindIds.Of.ContainsKey(name + "Id");
-            // Its id from the node's: the caller asked this kind because the node is of it.
-            var id = anyNode ? "node" : $"{name}Id.Known(node)";
-            var shape = name + "Eval";
-            info.Add($"Shape = {shape}.Type, NewTable = New{name}Table");
-            info.Add($"ReadRow = (t, node, path) => {shape}.Read({name}Table(t).FromId({id}), path)");
-            info.Add($"WriteRow = (t, node, key, value) => {{ if (!{name}With(t, {name}Table(t).FromId({id}), key, value, out var row)) return false; {name}Table(t).SetRow({id}, row); return true; }}");
-            if (!anyNode) info.Add($"AddRow = (t, node) => {name}Table(t).AddRow({id}, {name}Default)");
-            info.Add($"RemoveRow = (t, node) => {name}Table(t).RemoveRow({id})");
-            info.Add($"DiffRow = (t, node, since, into) => {{ {name}Table(t).FromIdAt({id}, since, out var before); {name}Diff(before, {name}Table(t).FromId({id}), into); }}");
-        }
-        if (children.Count > 0) info.Add($"Children = [{string.Join(", ", children)}]");
-        if (row.Count > 0) info.Add($"Row = [{string.Join(", ", row)}]");
-        if (kindIcon is not null) info.Add($"Icon = {kindIcon}");
-        code.AppendLine($"\n    static readonly global::Bibui.Commands.KindInfo {name}Info = new()\n    {{\n        {string.Join(",\n        ", info)},\n    }};");
-    }
-    code.AppendLine($$"""
-
-            /// <summary>The kinds, with the library's (the root's place): what code that holds only an id reads a node through.</summary>
-            public static readonly global::Bibui.Commands.Schema Schema = global::Bibui.Commands.Schemas.Make({{string.Join(", ", kinds.Select(k => k.Identifier.Text + "Info"))}});
-
-            /// <summary>
-            /// A tree to start a model with (Model's tree): its root and its tables.
-            /// </summary>
-            public static global::Bibui.Commands.ModelStore NewTree()
-            {
-                var t = global::Bibui.Commands.Nodes.NewTree(gen: 1);
-                TablesOf(t);
-        """);
-    code.AppendLine($$"""
-                return t;
-            }
-
-            /// <summary><paramref name="t"/>'s tables, by kind index: made the first time a tree is asked for them (a tree made without them, a test's), and shared by its generations from then on.</summary>
-            public static object?[] TablesOf(global::Bibui.Commands.ModelStore t) => global::Bibui.Commands.Schemas.TablesOf(Schema, t);
-        }
-        """);
-
-    // The model's tables, typed: a field per row kind, its table in the tree (what a command reads and writes
-    // rows through: tables.Cases.FromId(id)).
-    // Each kind's id type, and its JSON (written as its NodeId, #4; read checked against the model's tree).
-    foreach (var k in kinds)
-    {
-        var kn = k.Identifier.Text;
-        if (!KindIds.Of.ContainsKey(kn + "Id")) continue;
-        var rowType = IsRowKind(k) ? $"{set}.{kn}" : null;
-        code.AppendLine($$"""
-
-            /// <summary>
-            /// A {{Snake(kn)}}'s id: a NodeId only a check makes (From, At; New makes the node), so it names a
-            /// {{Snake(kn)}}, or one since released (its row then reads as the default, and a write is refused).
-            /// An id is given once and its node's kind never changes, so the check holds for good. default is none.
-            /// </summary>
-            public readonly record struct {{kn}}Id
-            {
-                public readonly global::Bibui.Commands.NodeId Id;
-                {{kn}}Id(global::Bibui.Commands.NodeId id) => Id = id;
-
-                /// <summary>The id of a node already known to be a {{Snake(kn)}}: for its kind's row functions (KindInfo), which are only asked about a node of their kind.</summary>
-                internal static {{kn}}Id Known(global::Bibui.Commands.NodeId node) => new(node);
-
-                /// <summary>The id, when <paramref name="t"/> holds a {{Snake(kn)}} by it; none for another kind's, or one it does not hold.</summary>
-                public static {{kn}}Id From(global::Bibui.Commands.ModelStore t, global::Bibui.Commands.NodeId id) =>
-                    global::Bibui.Commands.Nodes.HasKind(t, id, {{set}}Kinds.{{kn}}) ? new(id) : default;
-
-                /// <summary>The id of the node in <paramref name="slot"/>, when it is a {{Snake(kn)}}; none for any other.</summary>
-                public static {{kn}}Id At(global::Bibui.Commands.ModelStore t, int slot) =>
-                    slot != 0 && global::Bibui.Commands.Nodes.At(t, slot) is { Kind: {{set}}Kinds.{{kn}} } n ? new(n.Id) : default;
-
-                /// <summary>A new {{Snake(kn)}}, the last child of <paramref name="parent"/>: its id.</summary>
-                public static {{kn}}Id New(global::Bibui.Commands.ModelStore t, int parent) =>
-                    new(global::Bibui.Commands.Nodes.IdOf(t, global::Bibui.Commands.Nodes.New(t, parent, {{set}}Kinds.{{kn}})));
-
-                /// <summary>A new {{Snake(kn)}}, the last child of the node <paramref name="parent"/>: its id; none, and nothing made, for a parent gone.</summary>
-                public static {{kn}}Id New(global::Bibui.Commands.ModelStore t, global::Bibui.Commands.NodeId parent) =>
-                    global::Bibui.Commands.Nodes.SlotOf(t, parent) is var p and not 0 ? New(t, p) : default;
-
-                /// <summary>Its slot in <paramref name="t"/>; 0 once it is released.</summary>
-                public int SlotIn(global::Bibui.Commands.ModelStore t) => global::Bibui.Commands.Nodes.SlotOf(t, Id);
-
-                /// <summary>Its node's id: every {{Snake(kn)}}'s id is a node's, so code about nodes takes one as it is.</summary>
-                public static implicit operator global::Bibui.Commands.NodeId({{kn}}Id id) => id.Id;
-
-                /// <summary>None: no {{Snake(kn)}} (default): what First and Next give past the last.</summary>
-                public bool IsNone => Id.IsNone;
-
-                /// <summary>The first {{Snake(kn)}} under <paramref name="parent"/>; none for none, or a parent gone. With Next: <c>for (var x = {{kn}}Id.First(t, parent); !x.IsNone; x = x.Next(t))</c>.</summary>
-                public static {{kn}}Id First(global::Bibui.Commands.ModelStore t, global::Bibui.Commands.NodeId parent) =>
-                    global::Bibui.Commands.Nodes.SlotOf(t, parent) is var p and not 0 ? At(t, global::Bibui.Commands.Nodes.Child(t, p, {{set}}Kinds.{{kn}})) : default;
-
-                /// <summary>The next {{Snake(kn)}} under its parent; none past the last, or once it is released.</summary>
-                public {{kn}}Id Next(global::Bibui.Commands.ModelStore t) =>
-                    SlotIn(t) is var s and not 0 ? At(t, global::Bibui.Commands.Nodes.NextOfKind(t, s)) : default;
-            """);
-        if (rowType is not null)
-            code.AppendLine($$"""
-
-                    /// <summary>Its row in <paramref name="store"/>: its newest; the default row for none, or once it is released.</summary>
-                    public {{rowType}} RowFromId(global::Bibui.Commands.ModelStore store) => {{set}}Kinds.{{kn}}Table(store).FromId(this);
-
-                    /// <summary>Writes <paramref name="row"/> as its newest in <paramref name="store"/> (nothing once it is released).</summary>
-                    public void Modify(global::Bibui.Commands.ModelStore store, in {{rowType}} row) => {{set}}Kinds.{{kn}}Table(store).SetRow(this, row);
-                """);
-        // A getter per field of its row, as Salsa's are (case_id.modes(db)): its newest row's field, the
-        // record's default once it is released. No setters: a write goes through Modify, the row whole.
-        // A field named as a member the id has already (Next, First) gets none: read it from RowFromId.
-        string[] idMembers = ["Id", "Known", "From", "At", "New", "SlotIn", "IsNone", "First", "Next", "RowFromId", "Modify", "ToString", "Equals", "GetHashCode"];
-        if (rowType is not null)
-            foreach (var p in (k.ParameterList?.Parameters ?? default).Where(p => IsRowField(k, p)))
-            {
-                var field = p.Identifier.Text;
-                if (idMembers.Contains(field))
-                {
-                    Console.Error.WriteLine($"{Where(p)}: warning CMDGEN32: {kn}.{field} has no getter on {kn}Id: the id has a member of that name. Read it from RowFromId.");
-                    continue;
-                }
-                code.AppendLine($"\n        /// <summary>Its {Snake(field)}: its newest row's; the default once it is released.</summary>");
-                code.AppendLine($"        public {p.Type} {field}(global::Bibui.Commands.ModelStore store) => {set}Kinds.{kn}Table(store).FromId(this).{field};");
-            }
-        code.AppendLine($$"""
-
-                public override string ToString() => Id.ToString();
-            }
-
-            /// <summary>A {{kn}}Id in JSON: its NodeId's text (#4), read only as a {{Snake(kn)}} of the tree <c>tree</c> gives.</summary>
-            public sealed class {{kn}}IdJson(global::System.Func<global::Bibui.Commands.ModelStore> tree) : global::System.Text.Json.Serialization.JsonConverter<{{kn}}Id>
-            {
-                public override {{kn}}Id Read(ref global::System.Text.Json.Utf8JsonReader reader, global::System.Type type, global::System.Text.Json.JsonSerializerOptions options) =>
-                    reader.TokenType == global::System.Text.Json.JsonTokenType.String && global::Bibui.Commands.NodeId.TryParse(reader.GetString(), out var id)
-                        ? {{kn}}Id.From(tree(), id) is { IsNone: false } known ? known : throw new global::System.Text.Json.JsonException($"{id} names no {{Snake(kn)}} (another kind's node, or none).")
-                        : throw new global::System.Text.Json.JsonException("A {{Snake(kn)}} is named by its id, a string like \"#4\".");
-
-                public override void Write(global::System.Text.Json.Utf8JsonWriter writer, {{kn}}Id value, global::System.Text.Json.JsonSerializerOptions options) =>
-                    writer.WriteStringValue(value.Id.ToString());
-            }
-            """);
-    }
-    code.AppendLine($"\n/// <summary>The id types' JSON, read against the tree <paramref name=\"tree\"/> gives: what a command's JSON context is given, so a command naming a node of another kind is refused as it is read.</summary>");
-    code.AppendLine($"public static class {set}IdsJson\n{{");
-    code.AppendLine($"    public static global::System.Text.Json.Serialization.JsonConverter[] For(global::System.Func<global::Bibui.Commands.ModelStore> tree) => [{string.Join(", ", kinds.Where(k => KindIds.Of.ContainsKey(k.Identifier.Text + "Id")).Select(k => $"new {k.Identifier.Text}IdJson(tree)"))}];");
-    code.AppendLine("}");
-    code.AppendLine($"\n/// <summary>The model's tables of <see cref=\"{set}\"/>'s row kinds, typed: a command reads and writes rows through them.</summary>");
-    code.AppendLine($"public readonly struct {set}Tables\n{{");
-    foreach (var r in rowKinds) code.AppendLine($"    public readonly global::Bibui.Commands.Table<{RowType(set, r.Identifier.Text)}, {IdType(r.Identifier.Text)}> {Plural(r.Identifier.Text)};");
-    code.AppendLine($"\n    /// <summary>The tables of <paramref name=\"t\"/>'s model.</summary>\n    public {set}Tables(global::Bibui.Commands.ModelStore t)\n    {{");
-    foreach (var r in rowKinds) code.AppendLine($"        {Plural(r.Identifier.Text)} = (global::Bibui.Commands.Table<{RowType(set, r.Identifier.Text)}, {IdType(r.Identifier.Text)}>){set}Kinds.TablesOf(t)[{set}Kinds.{r.Identifier.Text}]!;");
-    code.AppendLine("    }\n}");
-
-    if (ns is not null) code.AppendLine("}");
-}
-
+//- the app's names: per [NodeNames] class, its Meta, a NodeMeta per constant, in the order declared. A [Row]'s
+// command by its entry in its set's table.
 const string Ev = "global::Bibui.Commands";
-
-var fieldNamesWritten = new HashSet<string>();   // a type's field names are written once, however many roots reach it
-
-//- the shapes: a row kind's record. cmdgen follows its fields to every type reachable from it and writes, in a
-// static class beside it (ViewEval), each one's shape as data (an EvalType: its Members; a collection's PartType)
-// and a typed reader per type, following a path of steps (Step: a member, an element, a count) to a leaf. The model
-// reads a row by this generated shape and these readers, not by reflection. A collection is what C# itself counts
-// and indexes: an array, a
-// List/IReadOnlyList/IList, or a type of the layer's own with a Count or Length and an int indexer.
-// Nothing is written into the data's own types: they stay data.
-foreach (var root in rowTypes)
+foreach (var (type, names) in nameSets)
 {
-    var rootName = root.Identifier.Text;
-    // Every record reachable from the root, in the order reached; the collections' element types.
-    var records = new List<TypeDeclarationSyntax> { root };
-    var lists = new List<string>();   // a collection's element type, as written: one list type each
-    for (int r = 0; r < records.Count; r++)
-        foreach (var (_, type, _) in FieldsOf(records[r]))
-        {
-            var t = type.TrimEnd('?');
-            if (kindNames.Contains(LastName(t))) continue;   // a child kind: the tree's
-            if (EvalLeaf(t) is not null) continue;
-            if (CollectionOf(t, typesHere) is var (element, _))
-            {
-                if (!lists.Contains(element)) lists.Add(element);
-                if (EvalLeaf(element) is null && typesHere.TryGetValue(LastName(element), out var e) && !records.Contains(e)) records.Add(e);
-                continue;
-            }
-            if (typesHere.TryGetValue(LastName(t), out var d) && !records.Contains(d)) records.Add(d);
-            // Anything else (a type from elsewhere: a dictionary, a Random) is not read, and not in the shape.
-        }
-
-    string TypeOf(string t) => EvalLeaf(t.TrimEnd('?')) is { } leaf ? leaf == "EnumName" ? $"global::EnumEvalTypes.{Enums.Use(LastName(t.TrimEnd('?')))}" : $"{Ev}.EvalTypes.{(leaf == "Enum" ? "Text" : leaf)}"
-        : CollectionOf(t.TrimEnd('?'), typesHere) is var (element, _) ? $"L{lists.IndexOf(element)}"
-        : $"T_{LastName(t)}";
-    var desc = Text(Attribute(root.AttributeLists, "Description")) ?? "\"\"";
-    var ns = NamespaceOf(root);
+    var ns = NamespaceOf(type);
     if (ns is not null) code.AppendLine($"namespace {ns}\n{{");
-    code.AppendLine($$"""
-
-        /// <summary>{{rootName}}, a row kind's record, to the evaluator: the shape of every type reachable from it, and a reader along a path within it. cmdgen's, from its fields.</summary>
-        public static class {{rootName}}Eval
+    code.AppendLine();
+    code.AppendLine($"{string.Join(" ", type.Modifiers.Select(m => m.Text))} class {type.Identifier.Text}");
+    code.AppendLine("{");
+    code.AppendLine("    /// <summary>What each name is: the model's schema (Nodes.NewStore's), written from the constants' attributes.</summary>");
+    code.AppendLine($"    public static readonly {Ev}.NodeMeta[] Meta =");
+    code.AppendLine("    [");
+    foreach (var (field, name, decl) in names)
+    {
+        var label = Text(Attribute(decl.AttributeLists, "Label")) ?? Quote(Label(field));
+        var description = Text(Attribute(decl.AttributeLists, "Description")) ?? "\"\"";
+        var parts = new List<string> { $"Name = {field}", $"Label = {label}", $"Description = {description}" };
+        if (Attribute(decl.AttributeLists, "Value") is { Name: var valueName } && valueName.DescendantNodesAndSelf().OfType<GenericNameSyntax>().FirstOrDefault() is { } generic)
         {
-            /// <summary>Its type: its shape.</summary>
-            public static readonly {{Ev}}.EvalType Type;
-        """);
-    foreach (var rec in records) code.AppendLine($"    static readonly {Ev}.EvalType T_{rec.Identifier.Text};");
-    // A row kind's record: each leaf field's own type (case.title), whether a person or an agent may set it (node.set), and what it may be set to (an enum's names; every
-    // node of the kind a [Kind] id names).
-    bool rowRecord = rowRecordKind.TryGetValue(root, out var rowKindName);
-    var ownFields = FieldsOf(root).Where(f => IsRead(f.Type, typesHere) && !kindNames.Contains(LastName(f.Type))).ToList();
-    if (rowRecord)
-        foreach (var (field, type, at) in ownFields)
-        {
-            if (at is not ParameterSyntax p) continue;
-            if (EvalLeaf(type.TrimEnd('?')) is not { } leaf)
+            var t = LastName(generic.TypeArgumentList.Arguments[0].ToString());
+            var evalType = t switch
             {
-                // A list: its own type too (its name, its description), its parts the list's (PartType, set below).
-                if (CollectionOf(type.TrimEnd('?'), typesHere) is not null)
-                    code.AppendLine($"    static readonly {Ev}.EvalType F_{field} = new() {{ Name = {Quote($"{rowKindName}.{Snake(field)}")}, Description = {Text(Attribute(p.AttributeLists, "Description")) ?? "\"\""}, Kind = {Ev}.EvalKind.Parts }};");
-                continue;
-            }
-            var kindOf = leaf switch { "Int" => "Int", "Real" => "Real", "Bool" => "Bool", "Node" => "Address", "Expression" => "Opaque", _ => "Text" };
-            var fdesc = Text(Attribute(p.AttributeLists, "Description")) ?? "\"\"";
-            var fname = Quote($"{rowKindName}.{Snake(field)}");
-            var extra = new List<string>();
-            if (Attribute(p.AttributeLists, "Editable") is not null) extra.Add("Editable = true");
-            if (leaf == "Node") extra.Add($"Read = {Ev}.ModelEval.ReadNode, Text = {Ev}.EvalTypes.Node.Text");
-            if (leaf == "Expression") extra.Add($"Text = {Ev}.EvalTypes.Expression.Text");
-            if (leaf == "Enum")
-            {
-                var e = Enums.ByName[LastName(type)];
-                extra.Add($"Choices = {Ev}.ModelEval.Names({fname}, {fdesc}, {e}Names.All)");
-                if (Enums.Labelled.Contains(LastName(type))) extra.Add($"ChoiceLabels = {e}Names.Labels");
-            }
-            if (leaf == "Node" && KindIds.Of.TryGetValue(LastName(type), out var idOf))
-                extra.Add($"Choices = {Ev}.ModelEval.Every({idOf.Index})");
-            code.AppendLine($"    static readonly {Ev}.EvalType F_{field} = new() {{ Name = {fname}, Description = {fdesc}, Kind = {Ev}.EvalKind.{kindOf}{string.Concat(extra.Select(x => ", " + x))} }};");
+                "long" or "int" or "short" or "byte" or "Int64" or "Int32" => $"{Ev}.EvalTypes.Int",
+                "double" or "float" or "Double" or "Single" => $"{Ev}.EvalTypes.Real",
+                "string" or "String" => $"{Ev}.EvalTypes.Text",
+                "bool" or "Boolean" => $"{Ev}.EvalTypes.Bool",
+                "NodeId" => $"{Ev}.EvalTypes.Node",
+                "Expr" => null,
+                _ => "?",
+            };
+            if (evalType == "?") Console.Error.WriteLine($"{Where(decl)}: warning CMDGEN12: {field}'s [Value<{t}>]: a value is a long, double, string, bool, NodeId or Expr; taken as any expression.");
+            else if (evalType is not null) parts.Add($"ValueType = {evalType}");
         }
-    for (int i = 0; i < lists.Count; i++) code.AppendLine($"    static readonly {Ev}.EvalType L{i};");
-    code.AppendLine($"\n    static {rootName}Eval()\n    {{");
-    foreach (var rec in records)
-    {
-        var recDesc = Text(Attribute(rec.AttributeLists, "Description")) ?? "\"\"";
-        code.AppendLine($"        T_{rec.Identifier.Text} = new() {{ Name = \"{Snake(rec.Identifier.Text)}\", Description = {recDesc}, Kind = {Ev}.EvalKind.Parts }};");
-        TypeNames.Of[rec.Identifier.Text] = Snake(rec.Identifier.Text);
-    }
-    for (int i = 0; i < lists.Count; i++)
-        code.AppendLine($"        L{i} = new() {{ Name = \"{Snake(LastName(lists[i]))}[]\", Kind = {Ev}.EvalKind.Parts, PartType = {TypeOf(lists[i])} }};");
-    foreach (var rec in records)
-    {
-        // A field of a type cmdgen does not read is left out of the shape: said (once, however many rows hold
-        // its record), so a member missing in an expression is not a mystery.
-        foreach (var (field, type, at) in FieldsOf(rec))
-            if (!IsRead(type, typesHere) && !kindNames.Contains(LastName(type)) && Warned.Dropped.Add($"{rec.Identifier.Text}.{field}"))
-                Console.Error.WriteLine($"{Where(at)}: warning CMDGEN22: {rec.Identifier.Text}.{field} is a {type}, which cmdgen does not read (a number, a bool, a text, an enum, a list, or a type declared here): an expression does not see it.");
-        var fs = FieldsOf(rec).Where(f => IsRead(f.Type, typesHere) && !kindNames.Contains(LastName(f.Type))).ToList();
-        var r = $"T_{rec.Identifier.Text}";
-        bool own = rowRecord && rec == root;
-        string MemberType((string Name, string Type, SyntaxNode At) f) =>
-            own && f.At is ParameterSyntax && (EvalLeaf(f.Type.TrimEnd('?')) is not null || CollectionOf(f.Type.TrimEnd('?'), typesHere) is not null) ? $"F_{f.Name}" : TypeOf(f.Type);
-        code.AppendLine($"        {r}.Members = [{string.Join(", ", fs.Select(f => $"(\"{Snake(f.Name)}\", {MemberType(f)})"))}];");
-        code.AppendLine($"        {r}.Fields = [{string.Join(", ", fs.Select(f => $"\"{Snake(f.Name)}\""))}];");
-        // A field's name on screen: its [Label], else its key.
-        var labelled = fs.Select((f, i) => (i, Label: f.At is ParameterSyntax lp ? Text(Attribute(lp.AttributeLists, "Label")) : null)).Where(x => x.Label is not null).ToList();
-        code.AppendLine(labelled.Count == 0 ? $"        {r}.PartName = i => {r}.Members[i].Name;"
-            : $"        {r}.PartName = i => i switch {{ {string.Concat(labelled.Select(x => $"{x.i} => {x.Label}, "))}_ => {r}.Members[i].Name }};");
-    }
-    if (rowRecord)
-        foreach (var (field, type, at) in ownFields)
-            if (at is ParameterSyntax && EvalLeaf(type.TrimEnd('?')) is null && CollectionOf(type.TrimEnd('?'), typesHere) is var (element, _))
-                code.AppendLine($"        F_{field}.PartType = L{lists.IndexOf(element)}.PartType;");
-    code.AppendLine($"        Type = T_{rootName};\n    }}");
-    code.AppendLine($"\n    /// <summary>What is at <paramref name=\"path\"/> in <paramref name=\"root\"/>: a number, a text, a count; none for a path it has not.</summary>");
-    code.AppendLine($"    public static {Ev}.Value Read(in {Qualified(root)} root, global::System.ReadOnlySpan<{Ev}.Step> path) => Read_{rootName}(root, path);");
-    foreach (var rec in records)
-    {
-        var name = rec.Identifier.Text;
-        code.AppendLine($$"""
-
-                static {{Ev}}.Value Read_{{name}}(in {{Qualified(rec)}} v, global::System.ReadOnlySpan<{{Ev}}.Step> p)
-                {
-                    if (p.Length == 0 || p[0].Kind != {{Ev}}.StepKind.Member) return {{Ev}}.Value.None;
-                    switch (p[0].At)
-                    {
-            """);
-        var fs = FieldsOf(rec).Where(f => IsRead(f.Type, typesHere) && !kindNames.Contains(LastName(f.Type))).ToList();
-        for (int m = 0; m < fs.Count; m++)
+        if (Attribute(decl.AttributeLists, "Editable") is not null) parts.Add("Editable = true");
+        var row = new List<string>();
+        foreach (var arg in Attribute(decl.AttributeLists, "Row")?.ArgumentList?.Arguments ?? default)
         {
-            var (field, type, _) = fs[m];
-            var t = type.TrimEnd('?');
-            bool nullable = type.EndsWith('?') || !IsValueType(t, typesHere);
-            if (EvalLeaf(t) is not null)
+            if (arg.Expression is not TypeOfExpressionSyntax { Type: var rowType }) continue;
+            var command = rowType.ToString()[(rowType.ToString().LastIndexOf('.') + 1)..];
+            var declaring = sets.FirstOrDefault(s => s.Commands.Any(c => c.Identifier.Text == command));
+            if (declaring.Commands is null)
             {
-                code.AppendLine($"            case {m}: return p.Length == 1 ? {LeafRead(t, $"v.{field}")} : {Ev}.Value.None;");
+                Console.Error.WriteLine($"{Where(arg)}: warning CMDGEN9: {field}'s row names {rowType}, which no [CommandSet] declares.");
                 continue;
             }
-            if (CollectionOf(t, typesHere) is var (element, count))
-            {
-                var at = "c[(int)p[1].At]";
-                var next = EvalLeaf(element) is not null ? $"p.Length == 2 ? {LeafRead(element, at)} : {Ev}.Value.None" : $"Read_{LastName(element)}({at}, p[2..])";
-                code.AppendLine($$"""
-                                case {{m}}:
-                                {
-                                    var c = v.{{field}};
-                                    if ({{(nullable ? "c is null || " : "")}}p.Length < 2) return {{Ev}}.Value.None;
-                                    if (p[1].Kind == {{Ev}}.StepKind.Count) return p.Length == 2 ? {{Ev}}.Value.Of((long)c.{{count}}) : {{Ev}}.Value.None;
-                                    if (p[1].Kind != {{Ev}}.StepKind.Element || p[1].At >= c.{{count}}) return {{Ev}}.Value.None;
-                                    return {{next}};
-                                }
-                    """);
-                continue;
-            }
-            code.AppendLine(nullable
-                ? $"            case {m}: return v.{field} is {{ }} r{m} ? Read_{LastName(t)}(r{m}, p[1..]) : {Ev}.Value.None;"
-                : $"            case {m}: return Read_{LastName(t)}(v.{field}, p[1..]);");
+            int index = declaring.Commands.FindIndex(c => c.Identifier.Text == command);
+            row.Add($"global::{(declaring.Namespace is { } dns ? dns + "." : "")}{declaring.Name}Ops.All[{index}]");
         }
-        code.AppendLine($"            default: return {Ev}.Value.None;\n        }}\n    }}");
+        if (row.Count > 0) parts.Add($"Row = [{string.Join(", ", row)}]");
+        code.AppendLine($"        new() {{ {string.Join(", ", parts)} }},");
     }
+    code.AppendLine("    ];");
     code.AppendLine("}");
-    // Each reachable record's field names, as the evaluator names them, for code that steps to one
-    // without spelling it (VesselPathFields.Parent): a class of constants beside the type, not in it.
-    foreach (var rec in records)
-    {
-        if (!fieldNamesWritten.Add(rec.Identifier.Text)) continue;
-        code.AppendLine($"\n/// <summary>{rec.Identifier.Text}'s fields, by the names the evaluator reads them by.</summary>");
-        code.AppendLine($"public static class {rec.Identifier.Text}Fields\n{{");
-        foreach (var f in FieldsOf(rec).Where(f => IsRead(f.Type, typesHere) && !kindNames.Contains(LastName(f.Type)))) code.AppendLine($"    public const string {f.Name} = \"{Snake(f.Name)}\";");
-        code.AppendLine("}");
-    }
     if (ns is not null) code.AppendLine("}");
 }
 
@@ -1041,54 +621,6 @@ foreach (var (lensSet, ns, lenses) in lensSets)
     if (ns is not null) code.AppendLine("}");
 }
 
-//- the enums of the enum tables: a value per row, and its name (BodyNames), what a field of it is kept as.
-foreach (var (enumName, ns, table, names, labels) in enumTables)
-{
-    if (ns is not null) code.AppendLine($"namespace {ns}\n{{");
-    code.AppendLine();
-    code.AppendLine($"/// <summary>The values of <see cref=\"{table}\"/>, a row each, in its order: its rows are indexed by it.</summary>");
-    code.AppendLine($"public enum {enumName} {{ {string.Join(", ", names.Select(Pascal))} }}");
-    code.AppendLine();
-    code.AppendLine($"/// <summary>Each <see cref=\"{enumName}\"/>'s name: what a field of it is kept as, and picked from.</summary>");
-    code.AppendLine($"public static class {enumName}Names");
-    code.AppendLine("{");
-    code.AppendLine($"    public static readonly string[] All = [{string.Join(", ", names.Select(Quote))}];");
-    if (labels is not null) code.AppendLine($"    /// <summary>How a person reads each, in the same order: the table's Label column.</summary>\n    public static readonly string[] Labels = [{string.Join(", ", labels.Select(Quote))}];");
-    code.AppendLine($"    public static string Name({enumName} value) => All[(int)value];");
-    code.AppendLine($"    /// <summary>The value named <paramref name=\"name\"/>; the first for a name it has not.</summary>");
-    code.AppendLine($"    public static {enumName} Of(string name) => global::System.Array.IndexOf(All, name) is var i and >= 0 ? ({enumName})i : default;");
-    code.AppendLine("}");
-    if (ns is not null) code.AppendLine("}");
-}
-
-//- the plain enums' types: a value of one holds its number, and prints as its name.
-if (Enums.Used.Count > 0)
-{
-    code.AppendLine();
-    code.AppendLine("/// <summary>The evaluator's type of each enum declared here without a table: a value of one holds its number, and prints as its name (a flags value: its names, joined).</summary>");
-    code.AppendLine("public static class EnumEvalTypes");
-    code.AppendLine("{");
-    foreach (var (name, full) in Enums.Plain.Where(e => Enums.Used.Contains(e.Key)))
-    {
-        TypeNames.Of[name] = Snake(name);
-        code.AppendLine($"    public static readonly global::Bibui.Commands.EvalType {name} = new() {{ Name = \"{Snake(name)}\", Kind = global::Bibui.Commands.EvalKind.Int, Text = (in global::Bibui.Commands.Value v) => (({full})v.At).ToString() }};");
-    }
-    code.AppendLine("}");
-}
-
-//- the names of the types an expression's values are of, by their C# names: what a rule about a type is keyed by
-// (UIView.TypeRules[EvalTypeNames.BlobKey]), without spelling the name the evaluator gives it.
-if (TypeNames.Of.Count > 0)
-{
-    code.AppendLine();
-    code.AppendLine("/// <summary>The evaluator's name of each type in a row, by its C# name: what a rule about the type is keyed by.</summary>");
-    code.AppendLine("public static class EvalTypeNames");
-    code.AppendLine("{");
-    foreach (var (name, snake) in TypeNames.Of.OrderBy(t => t.Key, StringComparer.Ordinal))
-        code.AppendLine($"    public const string {name} = \"{snake}\";");
-    code.AppendLine("}");
-}
-
 var text = code.ToString();
 if (!File.Exists(output) || File.ReadAllText(output) != text)
 {
@@ -1096,182 +628,6 @@ if (!File.Exists(output) || File.ReadAllText(output) != text)
     File.WriteAllText(output, text);
 }
 return 0;
-
-// A row kind's record type, and the id type its table is keyed by: its kind's id.
-static string RowType(string set, string kind) => $"{set}.{kind}";
-static string IdType(string kind) => KindIds.Of.ContainsKey(kind + "Id") ? kind + "Id" : "global::Bibui.Commands.NodeId";
-
-// A row kind's part of its module: the default row a miss reads as (its declared defaults; a text's is ""),
-// a new table (its rows read and written whole, a write a new version), the fields of two rows that differ,
-// and a field by key, read and set: for code that holds only an id (the evaluator, an outline, node.set).
-// A row's leaves at a path are its record's shape's reader ({Record}Eval.Read).
-static void RowModule(StringBuilder code, string row, string tid, RecordDeclarationSyntax k, List<ParameterSyntax> fields, List<ParameterSyntax> declared, HashSet<string> kindNames)
-{
-    const string C = "global::Bibui.Commands";
-    var name = k.Identifier.Text;
-    var shape = row[(row.LastIndexOf('.') + 1)..] + "Eval";
-    string Default(ParameterSyntax p)
-    {
-        var (value, type, _, _) = Field(p, kindNames);
-        if (value == "None") return "default!";   // a child kind the record declares: the tree's, never in a row
-        var fallback = Text(Attribute(p.AttributeLists, "DefaultValue"));
-        if (fallback is not null && Enums.ByName.ContainsKey(TypeName(p))) fallback = Enums.Qualify(fallback);
-        return fallback is not null ? $"({type})({fallback})" : type == "string" ? "\"\"" : "default!";   // a list, an expression: none until written
-    }
-    string Of(ParameterSyntax p, string access)
-    {
-        var (value, _, _, write) = Field(p, kindNames);
-        return $"{C}.Value.{(value == "Object" ? "OfObject" : "Of")}({write.Replace("value", access)})";
-    }
-    code.AppendLine($$"""
-
-            //- {{Snake(name)}}: what a node with no row reads as (the declared defaults), its table (by {{tid}}), the
-            // fields of two rows that differ, and its fields by key
-            public static readonly {{row}} {{name}}Default = new({{string.Join(", ", declared.Select(Default))}});
-            static {{C}}.Table<{{row}}, {{tid}}> New{{name}}Table({{C}}.ModelClock clock) => new() { Clock = clock, Default = {{name}}Default };
-            internal static {{C}}.Table<{{row}}, {{tid}}> {{name}}Table({{C}}.ModelStore t) => ({{C}}.Table<{{row}}, {{tid}}>)TablesOf(t)[{{name}}]!;
-        """);
-    code.AppendLine($"    static void {name}Diff(in {row} a, in {row} b, global::System.Collections.Generic.List<(string, {C}.Value, {C}.Value)> into)");
-    code.AppendLine("    {");
-    foreach (var p in fields)
-    {
-        var (_, type, _, _) = Field(p, kindNames);
-        var f = p.Identifier.Text;
-        code.AppendLine($"        if (!global::System.Collections.Generic.EqualityComparer<{type}>.Default.Equals(a.{f}, b.{f})) into.Add((\"{Snake(f)}\", {Of(p, $"a.{f}")}, {Of(p, $"b.{f}")}));");
-    }
-    code.AppendLine("    }");
-    code.AppendLine();
-    code.AppendLine($"    static {C}.Value {name}Field(in {row} r, string key) => key switch");
-    code.AppendLine("    {");
-    foreach (var p in fields) code.AppendLine($"        \"{Snake(p.Identifier.Text)}\" => {Of(p, $"r.{p.Identifier.Text}")},");
-    code.AppendLine($"        _ => {C}.Value.None,");
-    code.AppendLine("    };");
-    code.AppendLine();
-    code.AppendLine($"    static bool {name}With({C}.ModelStore t, in {row} r, string key, in {C}.Value v, out {row} with)");
-    code.AppendLine("    {");
-    code.AppendLine("        with = r;");
-    code.AppendLine("        switch (key)");
-    code.AppendLine("        {");
-    foreach (var p in fields)
-    {
-        var (value, type, read, _) = Field(p, kindNames);
-        // a Value of the field's kind, read as the field's type: an enum's, one of its names; a typed id's, a node of that kind
-        var (check, get) = value switch
-        {
-            "Int" => ($"v.Kind == {C}.EvalKind.Int", "v.AsInt"),
-            "Float" => ($"v.Kind is {C}.EvalKind.Real or {C}.EvalKind.Int", "v.AsReal"),
-            "Bool" => ($"v.Kind == {C}.EvalKind.Bool", "v.AsBool"),
-            "String" when Enums.ByName.ContainsKey(TypeName(p)) => ($"v.Kind == {C}.EvalKind.Text && global::System.Array.IndexOf({type}Names.All, v.AsText) >= 0", "v.AsText"),
-            "String" => ($"v.Kind == {C}.EvalKind.Text", "v.AsText"),
-            "Id" => ($"v.Type == {C}.EvalTypes.Node && !{type}.From(t, v.AsNodeId).IsNone", $"{type}.From(t, v.AsNodeId)"),
-            "Handle" => ($"v.Type == {C}.EvalTypes.Node", "v.AsNodeId"),
-            "Expr" => ($"v.Type == {C}.EvalTypes.Expression", $"(v.Holder as {C}.Expr)"),
-            _ => ($"v.Type == {C}.EvalTypes.Object", "v.Holder"),
-        };
-        code.AppendLine($"            case \"{Snake(p.Identifier.Text)}\": if (!({check})) return false; with = r with {{ {p.Identifier.Text} = {string.Format(read, get)}{(value is "Object" or "Expr" ? "!" : "")} }}; return true;");
-    }
-    code.AppendLine("            default: return false;");
-    code.AppendLine("        }");
-    code.AppendLine("    }");
-}
-
-// A type's name as code outside it writes it: its enclosing types first (Node.Case).
-static string Qualified(TypeDeclarationSyntax t)
-{
-    var name = t.Identifier.Text;
-    for (var p = t.Parent as TypeDeclarationSyntax; p is not null; p = p.Parent as TypeDeclarationSyntax) name = p.Identifier.Text + "." + name;
-    return name;
-}
-
-// A row kind's table's name among the model's tables: Case's is Cases.
-static string Plural(string name) => name.EndsWith('s') ? name : name.EndsWith('x') ? name + "es" : name.EndsWith('y') ? name[..^1] + "ies" : name + "s";
-
-// A kind with fields is a row kind: its record is its row (Tables.cs), its fields a table's; the node in
-// the tree is its id, kind and links (and its children).
-bool IsRowKind(RecordDeclarationSyntax k) => (k.ParameterList?.Parameters ?? default).Any(p => IsRowField(k, p));
-
-// A field of a row kind's row: a parameter that is a value (not a child kind, nor one made by an [In]).
-bool IsRowField(RecordDeclarationSyntax k, ParameterSyntax p) =>
-    !IsPlaced(placedBy, k.Identifier.Text, p) && Field(p, kindNames).Value != "None";
-
-// A parameter cmdgen made from a child's [In]: a child, not a field of a row kind.
-static bool IsPlaced(Dictionary<string, HashSet<string>> placedBy, string kind, ParameterSyntax p) =>
-    placedBy.TryGetValue(kind, out var made) && made.Contains(p.Identifier.Text);
-
-// A type's fields, as the evaluator reads them: a record's positional ones, then its public instance fields.
-static List<(string Name, string Type, SyntaxNode At)> FieldsOf(TypeDeclarationSyntax t)
-{
-    var members = new List<(string Name, string Type, SyntaxNode At)>();
-    if (t is RecordDeclarationSyntax { ParameterList: { } positional })
-        foreach (var p in positional.Parameters) members.Add((p.Identifier.Text, p.Type!.ToString(), p));
-    foreach (var f in t.Members.OfType<FieldDeclarationSyntax>())
-    {
-        if (!f.Modifiers.Any(m => m.IsKind(SyntaxKind.PublicKeyword)) || f.Modifiers.Any(m => m.IsKind(SyntaxKind.StaticKeyword) || m.IsKind(SyntaxKind.ConstKeyword))) continue;
-        foreach (var v in f.Declaration.Variables) members.Add((v.Identifier.Text, f.Declaration.Type.ToString(), v));
-    }
-    return members;
-}
-
-// A leaf type's EvalTypes field (Int, Real, Bool, Text; a model node's id, Node; an expression held as
-// a value, Expression; an enum table's enum, Enum, and a plain enum, EnumName: a text, its value's name);
-// null for anything else.
-static string? EvalLeaf(string t) => t switch
-{
-    "long" or "int" or "short" or "byte" or "uint" => "Int",
-    "double" or "float" => "Real",
-    "bool" => "Bool",
-    "string" => "Text",
-    "NodeId" or "global::Bibui.Commands.NodeId" or "Bibui.Commands.NodeId" => "Node",
-    _ when KindIds.Of.ContainsKey(LastName(t)) => "Node",   // a {Kind}Id: its NodeId
-    "Expr" or "global::Bibui.Commands.Expr" or "Bibui.Commands.Expr" => "Expression",
-    _ when Enums.ByName.ContainsKey(LastName(t)) => "Enum",   // an enum table's: read as its value's name
-    _ when Enums.Plain.ContainsKey(LastName(t)) => "EnumName",   // a plain enum's: read as a value of its own type
-    _ => null,
-};
-
-// A leaf read as a Value.
-static string LeafRead(string t, string access) => EvalLeaf(t) switch
-{
-    "Int" => $"global::Bibui.Commands.Value.Of((long){access})",
-    "Real" => $"global::Bibui.Commands.Value.Of((double){access})",
-    "Node" when KindIds.Of.ContainsKey(LastName(t)) => $"global::Bibui.Commands.Value.Of({access}.Id)",
-    "Bool" or "Node" or "Expression" => $"global::Bibui.Commands.Value.Of({access})",
-    "Enum" => $"global::Bibui.Commands.Value.Of({Enums.ByName[LastName(t)]}Names.Name({access}))",
-    "EnumName" => $"new global::Bibui.Commands.Value(global::EnumEvalTypes.{Enums.Use(LastName(t))}, (long){access}, 0, 0, null)",
-    _ => $"global::Bibui.Commands.Value.Of({access} ?? \"\")",
-};
-
-// A collection's element type and what counts it: an array (Length), a List/IReadOnlyList/IList (Count),
-// or a type declared here with a Count or Length and an int indexer (its element, the indexer's type).
-static (string Element, string Count)? CollectionOf(string t, Dictionary<string, TypeDeclarationSyntax> declared)
-{
-    if (t.EndsWith("[]")) return (t[..^2], "Length");
-    if (t.IndexOf('<') is var lt and > 0 && t.EndsWith('>') && LastName(t[..lt]) is "List" or "IReadOnlyList" or "IList") return (t[(lt + 1)..^1], "Count");
-    if (!declared.TryGetValue(LastName(t), out var d)) return null;
-    var indexer = d.Members.OfType<IndexerDeclarationSyntax>().FirstOrDefault(i => i.ParameterList.Parameters is [{ Type: { } pt }] && pt.ToString() is "int" or "long");
-    if (indexer is null) return null;
-    var count = d.Members.SelectMany(m => m switch
-    {
-        FieldDeclarationSyntax f => f.Declaration.Variables.Select(v => v.Identifier.Text),
-        PropertyDeclarationSyntax p => [p.Identifier.Text],
-        _ => [],
-    }).FirstOrDefault(n => n is "Count" or "Length");
-    if (count is null) return null;
-    var element = indexer.Type is RefTypeSyntax rt ? rt.Type.ToString() : indexer.Type.ToString();
-    return (element, count);
-}
-
-// Whether a field of this type is read: a leaf, a collection, or a type declared here.
-static bool IsRead(string type, Dictionary<string, TypeDeclarationSyntax> declared)
-{
-    var t = type.TrimEnd('?');
-    return EvalLeaf(t) is not null || CollectionOf(t, declared) is not null || declared.ContainsKey(LastName(t));
-}
-
-// Whether a type is a value type (a struct, a leaf but a text), so never null.
-static bool IsValueType(string t, Dictionary<string, TypeDeclarationSyntax> declared) =>
-    EvalLeaf(t) is { } leaf ? leaf is not ("Text" or "Expression")
-    : declared.TryGetValue(LastName(t), out var d) && (d is StructDeclarationSyntax || d is RecordDeclarationSyntax r && r.ClassOrStructKeyword.IsKind(SyntaxKind.StructKeyword));
 
 // A type's name without its qualifier and nullability: Tests.Queue.Job? is Job.
 static string LastName(string type) => type.TrimEnd('?') is var t ? t[(t.LastIndexOf('.') + 1)..] : type;
@@ -1286,45 +642,6 @@ static AttributeSyntax? Attribute(SyntaxList<AttributeListSyntax> lists, string 
 static bool IsNamed(AttributeSyntax a, string name) =>
     (a.Name.ToString() is var full && full.IndexOf('<') is var lt and >= 0 ? full[..lt] : full) is var n
     && (n == name || n == name + "Attribute" || n.EndsWith("." + name) || n.EndsWith("." + name + "Attribute"));
-
-// A key's value kind (a ValueKind name, None for a child kind), its C# type, how its getter turns the
-// stored value into that type ({0} is the read), and how the setter's value goes in.
-static (string Value, string Type, string Read, string Write) Field(ParameterSyntax p, HashSet<string> kinds)
-{
-    var t = TypeName(p);
-    return t switch
-    {
-        _ when kinds.Contains(t) => ("None", t, "{0}", "value"),
-        // A node of a kind, by its id type (ItemId): checked as it is set, kept as the typed id.
-        _ when KindIds.Of.ContainsKey(t) => ("Id", t, "{0}", "value.Id"),
-        // A value of an enum table's enum (Body): kept as its name, read back as the value.
-        _ when Enums.ByName.TryGetValue(t, out var e) => ("String", e, e + "Names.Of({0})", e + "Names.Name(value)"),
-        "long" or "Int64" => ("Int", "long", "{0}", "value"),
-        "int" or "Int32" => ("Int", "int", "(int){0}", "(long)value"),
-        "double" or "Double" => ("Float", "double", "{0}", "value"),
-        "float" or "Single" => ("Float", "float", "(float){0}", "(double)value"),
-        "bool" or "Boolean" => ("Bool", "bool", "{0}", "value"),
-        "string" or "String" => ("String", "string", "{0}", "value"),
-        // A node, by its id, of any kind (a typed id, CaseId, says which).
-        "NodeId" => ("Handle", "global::Bibui.Commands.NodeId", "{0}", "value"),
-        // An expression, kept as written (a view's lens, a card's query): evaluated by what reads it.
-        "Expr" => ("Expr", "global::Bibui.Commands.Expr", "{0}", "value"),
-        // Anything else: an object the node owns and that is changed in place (a text buffer).
-        _ => ("Object", t, "({0} as " + t + ")", "value"),
-    };
-}
-
-// A parameter's type as written, without a trailing '?' and a qualifier: Picture? is Picture.
-static string TypeName(ParameterSyntax p)
-{
-    var t = (p.Type?.ToString() ?? "").TrimEnd('?');
-    return t.Contains('.') ? t[(t.LastIndexOf('.') + 1)..] : t;
-}
-
-
-// The node kind of a parameter, as a C# string literal ("panel"): its type's, a {Kind}Id; or null.
-static string? ParamKind(ParameterSyntax p) =>
-    KindIds.Of.TryGetValue(TypeName(p), out var id) ? Quote(Snake(id.Kind)) : null;
 
 // An attribute's first argument as written (a string literal, a constant), to copy into the table; or null.
 static string? Text(AttributeSyntax? attribute) => attribute?.ArgumentList?.Arguments.FirstOrDefault()?.Expression.ToString();
@@ -1349,13 +666,10 @@ static string Snake(string part)
     return s.ToString();
 }
 
-// An enum table row's name as the enum's value: "card" is Card, "two_words" TwoWords.
-static string Pascal(string name) => string.Concat(name.Split('_', StringSplitOptions.RemoveEmptyEntries).Select(w => char.ToUpperInvariant(w[0]) + w[1..]));
-
 // Counter_IncrementBy is CounterIncrementBy.
 static string MethodName(string type) => type.Replace("_", "");
 
-// A command's label when it has no [Label]: Counter_IncrementBy is "Counter increment by".
+// A label when there is no [Label]: Counter_IncrementBy is "Counter increment by"; PlayerTime "Player time".
 static string Label(string type)
 {
     var words = WireName(type).Replace('.', ' ').Replace('_', ' ');
@@ -1372,37 +686,8 @@ static string Argument(ParameterSyntax p)
     return SyntaxFacts.GetKeywordKind(name) != SyntaxKind.None ? "@" + name : name;
 }
 
-// The enums the enum tables declare, by name: what a field of one is (Field), qualified as written out
-// (global::Body), so a member of the same name (BoardNode.Body) does not hide it.
-// The id types cmdgen writes: CaseId → (Case, its kind's index as code writes it).
-static class KindIds
-{
-    public static readonly Dictionary<string, (string Kind, string Index)> Of = new();
-}
-
-// The names the evaluator's types are given, by their C# names: written as EvalTypeNames.
-static class TypeNames
-{
-    public static readonly Dictionary<string, string> Of = new();
-}
-
-// What has been warned about already: a record's dropped field, once.
-static class Warned
-{
-    public static readonly HashSet<string> Dropped = new();
-}
-
+// The enums declared here, by name: their full names, what a context field of one is filled with.
 static class Enums
 {
-    public static readonly Dictionary<string, string> ByName = new();
-    public static readonly HashSet<string> Labelled = new();   // those whose table has a Label column
-    public static readonly Dictionary<string, string> Plain = new();   // the enums declared here without a table, by name: their full names
-    public static readonly HashSet<string> Used = new();   // those a field read is of: their types are written
-
-    /// <summary>A plain enum, as a field read uses it: its type is written. Its name.</summary>
-    public static string Use(string name) { Used.Add(name); return name; }
-
-    /// <summary>A value of one as written (Body.Card), qualified: global::Body.Card.</summary>
-    public static string Qualify(string value) =>
-        value.IndexOf('.') is var dot and > 0 && ByName.TryGetValue(value[..dot], out var full) ? full + value[dot..] : value;
+    public static readonly Dictionary<string, string> Plain = new();
 }
