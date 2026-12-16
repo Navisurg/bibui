@@ -20,12 +20,14 @@ public static class PortTool
           list                          the running apps' sockets
           tree [--id <id>] [--depth N]  the UI tree as an outline; --json for the answer's JSON
           find <text>                   nodes whose id or text holds the text
-          get [path] [--depth N] [--since G] [--describe]
+          get [path] [--depth N] [--since G] [--describe] [--outline]
                                         the app's model at path, as text: a node a line, its name,
                                         its id (#50) and its value, its children braced under it.
                                         A path is a root (retained, scratch) or an id (#50), then
                                         children's names or ids (retained/page/panel); none, every
-                                        root. --since marks with * what changed after generation G;
+                                        root (scratch's ids are below 0, #-7; it has no generations).
+                                        --outline is the default, kept for old scripts. --since marks
+                                        with * what changed after generation G (a … N past --depth too);
                                         --describe says what each name is, whether it is
                                         [editable], and → the commands a menu on it offers
           log [since]                   the commands logged after generation since: what a replay runs
@@ -90,7 +92,7 @@ public static class PortTool
                 case "--id": id = Value(); break;
                 case "--depth": depth = int.TryParse(Value(), out var d) && d >= 0 ? d : -1; break;
                 case "--json": json = true; break;
-                case "--outline": break;   // the model is answered as text: an outline always
+                case "--outline": break;   // accepted: the model is answered as an outline always (said in the help)
                 case "--describe": describe = true; break;
                 case "--since": since = long.TryParse(Value(), out var g) && g >= 0 ? g : -1; break;
                 case "--repeat": repeat = int.TryParse(Value(), out var r) && r > 0 ? r : -1; break;

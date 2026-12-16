@@ -131,6 +131,14 @@ void Fail(SyntaxNode at, string message)
     Console.Error.WriteLine($"{Where(at)}: error CMDGEN30: {message}");
     failed = true;
 }
+
+// A name is one thing: two constants of the app's [NodeNames] classes with the same name would give it two metadata, the
+// last kept by the store without a word.
+var namedBy = new Dictionary<string, string>();   // a name → the constant that names it (N.View)
+foreach (var (type, names) in nameSets)
+    foreach (var (field, name, decl) in names)
+        if (namedBy.TryGetValue(name, out var first)) Fail(decl, $"{type.Identifier.Text}.{field} is \"{name}\", as {first} is: a name is said once.");
+        else namedBy[name] = $"{type.Identifier.Text}.{field}";
 //- the context: what each command reads from it. [Context.DependsOn(N.Panel, Role.From)]: a node of a name (a
 // constant of a [NodeNames] class), in a role (This when none is said), its field named by the constant and the
 // role (PanelFrom), on the wire panel_from, its handle "#7" checked to name a node of that name.

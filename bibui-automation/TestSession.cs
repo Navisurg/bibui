@@ -278,18 +278,21 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
         if (answering && _cmdFrom >= 0 && _model is not null)
         {
             // What the command (or the input) did: the generation it was pulled at and the one the model is at now
-            // (equal: nothing changed; what did, a client reads, model.get since from), and what the commands
-            // answered (an eval's value), joined in the order they ran; then the outputs are this answer's, and go.
+            // (equal: nothing changed; what did, a client reads, model.get since from), what the commands
+            // answered (an eval's value), joined in the order they ran, and why any did nothing (error); then the
+            // outputs and refusals are this answer's, and go.
             _answer.ResetWrittenCount();
             _answerJson.Reset(_answer);
             _answerJson.WriteStartObject();
             _answerJson.WriteNumber("from", _cmdFrom);
             _answerJson.WriteNumber("gen", _model.Gen);
             if (_model.Outputs.Count > 0) _answerJson.WriteString("output", string.Concat(_model.Outputs));
+            if (_model.Refusals.Count > 0) _answerJson.WriteString("error", string.Join("; ", _model.Refusals));   // why a command did nothing
             _answerJson.WriteEndObject();
             _answerJson.Flush();
             Port.ResultCmd(_answer.WrittenSpan);
             _model.Outputs.Clear();
+            _model.Refusals.Clear();
             _cmdFrom = -1;
         }
         Port.AnswerCmds(answering);
