@@ -24,18 +24,17 @@ static class TextUndoTests
 
     public static void Register(Action<string, Action> run)
     {
-        run("Undo: a focused field that edits takes Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y, and with no history, no undo memory or an empty arena, changes nothing", () =>
+        run("Undo: a focused field that edits takes Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y, and with no history, none allowed or none yet, changes nothing", () =>
         {
             foreach (bool attached in new[] { false, true })
             foreach (var field in Fields)
             {
-                var arena = attached ? Arena.Create(64 * 1024) : default;
                 var edit = TextEditState.ZeroEditState();
-                edit.UndoArena = arena;
+                if (attached) (edit.UndoMaxBlocks, edit.UndoBlockSize) = (16, 64 * 1024);
                 var (runtime, text, left, _) = Mount(field, edit, initial: "abc");
                 Key1(runtime, Key.End);
                 Key1(runtime, Key.Left, KeyModifiers.Shift);   // a selection, to keep; moves record nothing
-                string what = attached ? $"{field}, empty arena" : $"{field}, ZeroEditState";
+                string what = attached ? $"{field}, allowed, none yet" : $"{field}, ZeroEditState";
                 Expect(what, "abc", 2, 3, text, edit);
                 foreach (var (key, held, _) in UndoKeys)
                 {
@@ -44,7 +43,7 @@ static class TextUndoTests
                     if (left.Count != 0)
                         throw new Exception($"{what}, {held}+{key}: expected the field to take it, but {string.Join(",", left)} left");
                 }
-                arena.Release();
+                TextEditState.ClearUndo(edit);
             }
         });
 
@@ -73,9 +72,8 @@ static class TextUndoTests
         {
             foreach (var field in Fields)
             {
-                var arena = Arena.Create(1 << 20);
                 var edit = TextEditState.ZeroEditState();
-                edit.UndoArena = arena;
+                (edit.UndoMaxBlocks, edit.UndoBlockSize) = (16, 64 * 1024);
                 var (runtime, text, left, _) = Mount(field, edit);
                 runtime.OS.GetClipboardText = () => "XY";
 
@@ -119,7 +117,49 @@ static class TextUndoTests
                 Expect($"{field}, a new edit", "Z!hello world", 2, 2, text, edit);
                 Redo("Z!hello world", 2, 2, "after a new edit");
                 Undo("Zhello world", 1, 1, "the new edit");
-                arena.Release();
+                TextEditState.ClearUndo(edit);
+            }
+        });
+
+        run("Undo: past the most blocks allowed the oldest steps go, and the newest still undo and redo", () =>
+        {
+            foreach (var field in Fields)
+            {
+                // A block of 64 bytes holds one step's 30 chars of text; two
+                // blocks hold the two newest pastes and no more.
+                var edit = TextEditState.ZeroEditState();
+                (edit.UndoMaxBlocks, edit.UndoBlockSize) = (2, 64);
+                var (runtime, text, left, _) = Mount(field, edit);
+                string clipboard = "";
+                runtime.OS.GetClipboardText = () => clipboard;
+                string a = new('a', 30), p1 = new('1', 30), p2 = new('2', 30), p3 = new('3', 30);
+
+                Type(runtime, a);
+                foreach (string paste in new[] { p1, p2, p3 })
+                {
+                    clipboard = paste;
+                    Key1(runtime, Key.A, KeyModifiers.Ctrl);
+                    Key1(runtime, Key.V, KeyModifiers.Ctrl);   // a step that stores 30 chars
+                }
+                Expect($"{field}, pasted", p3, 30, 30, text, edit);
+
+                Key1(runtime, Key.Z, KeyModifiers.Ctrl);
+                Expect($"{field}, undo the third paste", p2, 30, 0, text, edit);
+                Key1(runtime, Key.Z, KeyModifiers.Ctrl);
+                Expect($"{field}, undo the second paste", p1, 30, 0, text, edit);
+                Key1(runtime, Key.Z, KeyModifiers.Ctrl);
+                Expect($"{field}, the first paste and the typing are gone", p1, 30, 0, text, edit);
+                Key1(runtime, Key.Y, KeyModifiers.Ctrl);
+                Expect($"{field}, redo the second paste", p2, 30, 30, text, edit);
+                Key1(runtime, Key.Y, KeyModifiers.Ctrl);
+                Expect($"{field}, redo the third paste", p3, 30, 30, text, edit);
+
+                int blocks = 0;
+                for (UndoBlock? b = edit.UndoBlocks; b is not null; b = b.Next) blocks++;
+                if (blocks > 2) throw new Exception($"{field}: {blocks} blocks, past the 2 allowed");
+                if (edit.UndoReleased is not null)
+                    throw new Exception($"{field}: the field left evicted blocks unreleased");
+                TextEditState.ClearUndo(edit);
             }
         });
 
@@ -127,22 +167,20 @@ static class TextUndoTests
         {
             foreach (var field in Fields)
             {
-                var arena = Arena.Create(1 << 20);
                 var edit = TextEditState.ZeroEditState();
-                edit.UndoArena = arena;
+                (edit.UndoMaxBlocks, edit.UndoBlockSize) = (16, 64 * 1024);
                 var (runtime, text, left, focus) = Mount(field, edit);
                 Type(runtime, "abc def");
                 Key1(runtime, Key.Z, KeyModifiers.Ctrl);       // something on each stack
                 Expect($"{field}, undone", "abc ", 4, 4, text, edit);
-                if (edit.UndoStack is null || edit.RedoStack is null) throw new Exception($"{field}: expected history on both stacks");
+                if (edit.UndoBlocks is not { UndoStack: not null, RedoStack: not null })
+                    throw new Exception($"{field}: expected history on both stacks");
 
                 focus.Value = false;
                 runtime.Step();
                 runtime.Step();
-                if (edit.UndoStack != null || edit.RedoStack != null)
+                if (edit.UndoBlocks is not null || edit.UndoReleased is not null)
                     throw new Exception($"{field}: the history outlived the session");
-                if (arena.Pos != 0) throw new Exception($"{field}: the undo arena was not rewound ({arena.Pos} bytes)");
-                if (!edit.UndoArena.Is(arena)) throw new Exception($"{field}: clearing let go of the arena");
 
                 focus.Value = true;
                 runtime.Step();
@@ -150,7 +188,7 @@ static class TextUndoTests
                 Key1(runtime, Key.Y, KeyModifiers.Ctrl);
                 Expect($"{field}, undo and redo after focus returns", "abc ", 4, 4, text, edit);
                 if (left.Count != 0) throw new Exception($"{field}: Ctrl+Y after focus returns was left to the app");
-                arena.Release();
+                TextEditState.ClearUndo(edit);
             }
         });
     }

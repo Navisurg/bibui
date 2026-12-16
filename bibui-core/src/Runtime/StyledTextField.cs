@@ -290,6 +290,7 @@ public static class StyledTextFieldExtensions
             edit.Mark = op.NewMark;
             ev.Eat();
         }
+        TextEditState.ReleaseUndo(edit);   // the ops are applied: no text read from an evicted block
         return edited;
     }
 

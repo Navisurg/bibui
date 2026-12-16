@@ -252,6 +252,7 @@ public static class TextField
             edit.Mark = op.NewMark;
             ev.Eat();
         }
+        TextEditState.ReleaseUndo(edit);   // the ops are applied: no text read from an evicted block
         return edited;
     }
 
