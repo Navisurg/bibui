@@ -10,6 +10,13 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
+  <!-- And BibuiApp.cs itself, on a window of the test's own (Loop.cs): the loop
+       every package runs, tested without a compositor. -->
+  <ItemGroup>
+    <Using Include="Bibui.App.TestWindow" Alias="AppWindow" />
+    <Using Include="Bibui.App.TestRenderer" Alias="AppRenderer" />
+    <Compile Include="../../bibui-apps/BibuiApp.cs" Link="BibuiApp.cs" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../bibui-apps/silk-skia-gl/bibui-app-silk-skia-gl.csproj" Aliases="SilkSkiaGl" />
     <ProjectReference Include="../../bibui-apps/silk-skia-cpu/bibui-app-silk-skia-cpu.csproj" Aliases="SilkSkiaCpu" />

@@ -219,24 +219,25 @@ The contract every platform keeps, and what it means today:
 1. **A platform answers the OS itself whenever it reads events** (`GetEvents`):
    a ping, a configure, a release, input. That never needs an app frame.
 2. **An app frame is one function** (`BibuiApp.Frame`, the loop's body),
-   drawn when there is a reason (a requested frame or input) and the platform
-   says it is ready. On Wayland "ready" is `wl_surface.frame`: every swap has
-   had its callback, or a configure waits to be acked. A swap chain's
-   waitable object on Windows and a display link on macOS are the same
-   signal, for later platforms. *Only Wayland has a ready signal today*; the
-   Silk platform is always ready and sleeps to the display's rate
-   (`PacesFrames` is false).
+   run whenever there is a reason (a requested frame or input), on every
+   platform, whether or not the window is shown. The loop is the same on
+   every platform.
 3. **Normally the loop calls the frame.** Only while the OS holds the loop
    (live resize on Windows and macOS) does the platform call it itself,
-   through `OnRefresh`. The Wayland platform never does: a configure asks the
-   loop for a frame.
-4. **Vsync comes from the ready signal, not from blocking in a swap.** The
-   Wayland window swaps with interval 0, and draws at most one frame per
-   compositor refresh. *Silk still sleeps to the refresh rate.*
-5. **Hidden, nothing is drawn.** A compositor sends no frame callbacks to a
-   window it does not show, so the Wayland window draws nothing and keeps
-   answering pings. Requests made meanwhile become one frame, with the input
-   gathered meanwhile, when it is shown again. *Wayland only today.*
+   through `OnRefresh`. The Wayland platform calls `OnRefresh` for a
+   configure or a new scale, from `GetEvents`.
+4. **The pace is the loop's; the platform decides only whether a frame is
+   shown.** Every loop sleeps to the display's refresh rate
+   (`runtime.SleepUntilNextFrame`), and every window swaps with interval 0.
+   The Wayland window shows a frame only when every swap has had its
+   `wl_surface.frame` callback, or a configure waits to be acked; a frame
+   drawn before then stays drawn in the framebuffer and is not shown. A swap
+   chain's waitable object on Windows and a display link on macOS would gate
+   presenting the same way, for later platforms.
+5. **Hidden, frames are built and not shown.** A compositor sends no frame
+   callbacks to a window it does not show, so the Wayland window builds and
+   draws every frame owed, shows none, and keeps answering pings. Shown
+   again, the next frame it runs is shown.
 
 #### Layers
 
@@ -298,9 +299,9 @@ itself, so it has two:
     frame ends, a failed swap being thrown once by the next `GetEvents`; and
     it is destroyed before the surface. The driver owns the buffers and
     attaches and commits one at each swap, so nothing of theirs is tracked
-    here. The swap interval is 0: the window paces itself on
-    `wl_surface.frame`, so a hidden window's swap never blocks and its pings
-    are answered. The window's GL framebuffer is a `GlTarget`
+    here. The swap interval is 0, and a frame is swapped only once the last
+    swap's `wl_surface.frame` has come, so a hidden window's swap never
+    blocks and its pings are answered. The window's GL framebuffer is a `GlTarget`
     (`bibui-gl`), whose loader is `eglGetProcAddress`. `Bibui.App.Wayland`
     draws it with the GL renderer (`bibui-gl`). A renderer that draws on the
     CPU draws into a `GlCpuFramebuffer` instead, whose memory (one arena per

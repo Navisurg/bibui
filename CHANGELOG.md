@@ -150,6 +150,18 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
 
 ### Changed
 
+- **Breaking: a frame owed is always built; the Wayland window decides only
+  whether it is shown** (#189). `WaylandWindow.GetEvents(wait: false)` no
+  longer waits for the compositor's frame callback: it dispatches and
+  returns. `WaylandWindow.EndDraw` swaps only when the last swap's callback
+  has come or a configure waits to be acked; otherwise the frame stays drawn
+  in `window.Gl` and is not shown. A hidden window builds every frame owed,
+  so a test client's command or a background result is answered while it is
+  hidden. The loop sleeps to the refresh rate on every platform
+  (`runtime.SleepUntilNextFrame`). `PacesFrames` is gone from `SilkWindow`
+  and `WaylandWindow`: a loop that branched on it runs the Silk loop. With
+  `app.Frame` set, a Wayland configure now draws the frame from `GetEvents`,
+  as a Silk refresh does.
 - **A paste reads text only when text is offered** (#190). The runtime
   reads the clipboard's text into `PasteData` only when the offered types
   include text (`text/plain`, with or without parameters, `UTF8_STRING`,
