@@ -20,18 +20,20 @@ public static class PortTool
           list                          the running apps' sockets
           tree [--id <id>] [--depth N]  the UI tree as an outline; --json for the answer's JSON
           find <text>                   nodes whose id or text holds the text
-          get [path] [--depth N]        the app's model at path (panels/23#7, panels/7, focused),
-                                        path@gen for an older generation; JSON, or with --outline
-                                        a line per node: its handle and its values beside it, an
-                                        editable one in [brackets], and under it (row:) what it
-                                        shows on screen: [key] an editable field, text → command a
-                                        button; each at <handle>/<key or command>
-          log [since]                   the commands that made the model's generations after since
+          get [path] [--depth N] [--since G] [--describe]
+                                        the app's model at path, as text: a node a line, its name,
+                                        its id (#50) and its value, its children braced under it.
+                                        A path is a root (retained, scratch) or an id (#50), then
+                                        children's names or ids (retained/page/panel); none, every
+                                        root. --since marks with * what changed after generation G;
+                                        --describe says what each name is, whether it is
+                                        [editable], and → the commands a menu on it offers
+          log [since]                   the commands logged after generation since: what a replay runs
           text                          the app as text, drawn through its lenses (as its screen is,
                                         through theirs): its model, and what it has open; for an
                                         app that answers it
-          schema                        what each kind of node in the model is, its keys, and its row
-                                        (what a node of it presents and offers); --json for the list
+          schema                        what each name in the model is, its value, whether it is
+                                        editable, and the commands a menu on it offers; --json for the list
           ops                           the app's commands: what each one does, and what it takes; --json for the list
           click <id> [--right|--middle] scroll into view if hidden, then click at the centre
           hover <id>                    the same, a move without a press
@@ -42,7 +44,7 @@ public static class PortTool
           type <text>                   type into what has the keyboard
           key <key> [--ctrl --shift --alt --super] [--repeat N]
                                         press and release a key (Enter, Tab, Left, A, ...)
-          cmd <name> [key=value...]     an app command, answering what it changed in the model
+          cmd <name> [key=value...]     an app command, answering the generation it left the model at
                                         (--json: as JSON): {"$cmd":name, key:value...}; numbers, true,
                                         false, null and JSON values ({..} [..] "..") as such; an
                                         argument the app takes as text or an expression as written,
@@ -52,24 +54,18 @@ public static class PortTool
                                         model, answered as text through its lenses (cmd eval expr=...)
           screenshot <path> [--id <id>] the frame on screen as a PNG the app writes; one node's rect with --id
 
-        The model is a tree of nodes, each with a key, maybe a value, and children. A node is
-        named by its handle, slot#id ("5#5"): its slot is where it lives, its id who it is. A
-        slot is reused once its node is gone, an id never is, so a handle to a gone node
-        resolves to nothing, never to another node. Ids increase in the order nodes are made:
-        of two nodes, the one with the smaller id was made first. Handles last as long as the
-        app runs. A key the schema declares and no command has written yet is shown as its
-        zero, marked absent. cmd's argument names match without case (panel=5#5 is Panel).
+        The model is a tree of nodes, each a name, maybe a value (an expression), and children,
+        under its roots: retained (the document, logged), scratch (what is drawn and not kept).
+        A node is named by its id (#50), never given twice, so an id of a gone node resolves to
+        nothing. Ids increase in the order nodes are made. cmd's argument names match without
+        case (node=#50 is Node). Set a node with node.set Node=#50 Value=<expression>, or a child
+        of it by name with Key=title.
 
-        A path for get is keys from the root (panels/panel), ids (panels/5) or handles
-        (panels/5#5, or a handle alone: 5#5), optionally ending in @gen (panels@3); a path of
-        @gen alone is the whole model then.
-
-        cmd answers what it changed in the model, generation by generation: + added (with its
-        values), - removed, ~ changed (old → new), ↕ moved; "no change" when nothing did. A
-        click, key, type, drag, scroll or hover that changed the model says so the same way.
-        With --json, cmd prints the answer as it came: {"from":40,"gen":41,"diff":[...]}.
-        A command that answers (eval) prints what it answered after what it changed, and no
-        "no change" when it changed nothing.
+        cmd answers the generation it left the model at: "gen 40 → 41" when it changed the
+        model, "gen 41: no change" when it did not; what changed, get --since 40 marks. A click,
+        key, type, drag, scroll or hover that changed the model says so the same way. With
+        --json, cmd prints the answer as it came: {"from":40,"gen":41}. A command that answers
+        (eval) prints what it answered after it.
 
         With no --app or --socket, the only app running.
         Coordinates are logical pixels from the window's top-left.
@@ -80,7 +76,8 @@ public static class PortTool
         //- options, anywhere; the rest is the command and its arguments
         string? app = null, id = null;
         int depth = int.MaxValue, repeat = 1;
-        bool json = false, outline = false;
+        bool json = false, describe = false;
+        long since = -1;
         string button = "left";
         var modifiers = new List<string>();
         var rest = new List<string>();
@@ -93,7 +90,9 @@ public static class PortTool
                 case "--id": id = Value(); break;
                 case "--depth": depth = int.TryParse(Value(), out var d) && d >= 0 ? d : -1; break;
                 case "--json": json = true; break;
-                case "--outline": outline = true; break;
+                case "--outline": break;   // the model is answered as text: an outline always
+                case "--describe": describe = true; break;
+                case "--since": since = long.TryParse(Value(), out var g) && g >= 0 ? g : -1; break;
                 case "--repeat": repeat = int.TryParse(Value(), out var r) && r > 0 ? r : -1; break;
                 case "--right" or "--middle": button = args[i][2..]; break;
                 case "--ctrl" or "--shift" or "--alt" or "--super": modifiers.Add(args[i][2..]); break;
@@ -120,7 +119,7 @@ public static class PortTool
             }
 
             using var port = new Port(Port.SocketFor(app));
-            return Command(port, command, argv, id, depth, json, outline, button, modifiers, repeat, output, error);
+            return Command(port, command, argv, id, depth, json, since, describe, button, modifiers, repeat, output, error);
         }
         catch (PortException e) { return Fail(error, e.Message); }
         catch (SocketException e) { return Fail(error, $"The app's socket: {e.Message}"); }
@@ -129,7 +128,7 @@ public static class PortTool
     }
 
     // One command on a connected port: its answer printed, 0; or the reason, 1.
-    private static int Command(Port port, string command, List<string> argv, string? id, int depth, bool json, bool outline,
+    private static int Command(Port port, string command, List<string> argv, string? id, int depth, bool json, long since, bool describe,
         string button, List<string> modifiers, int repeat, TextWriter output, TextWriter error)
     {
         bool Number(string text, out float value) => float.TryParse(text, CultureInfo.InvariantCulture, out value);
@@ -162,34 +161,29 @@ public static class PortTool
             case "get":
                 var get = new JsonObject { ["$cmd"] = "model.get", ["path"] = argv.Count > 0 ? argv[0] : "" };
                 if (depth != int.MaxValue) get["depth"] = depth;
+                if (since >= 0) get["since"] = since;
+                if (describe) get["describe"] = true;
                 var got = port.Ask(get);
-                if (!outline) { output.WriteLine(got?.ToJsonString(Port.Relaxed)); return 0; }
+                if (json) { output.WriteLine(got?.ToJsonString(Port.Relaxed)); return 0; }
                 output.WriteLine($"gen {got?["gen"]}");
-                if (got?["ui"] is { } ui) output.WriteLine($"({ui})");
-                if (got?["node"] is { } top) ModelOutline(output, top, 0);
+                output.Write(got?["text"]?.GetValue<string>());
                 return 0;
             case "text":
                 output.Write(port.Ask("""{"$cmd":"model.text"}""")?["text"]?.GetValue<string>());
                 return 0;
             case "schema" when json: output.WriteLine(port.Ask("""{"$cmd":"model.schema"}""")?.ToJsonString(Port.Relaxed)); return 0;
             case "schema":
-                foreach (var kind in port.Ask("""{"$cmd":"model.schema"}""") as JsonArray ?? [])
+                foreach (var name in port.Ask("""{"$cmd":"model.schema"}""") as JsonArray ?? [])
                 {
-                    output.WriteLine($"{kind!["kind"]}  {kind["label"]}");
-                    output.WriteLine($"    {kind["description"]}");
-                    foreach (var child in kind["children"] as JsonArray ?? [])
-                    {
-                        var value = child!["ref"] is { } to ? $"{child["value"]} → {to}" : child["value"]!.ToString();
-                        output.WriteLine($"    {child["key"]}: {value}{(child["many"]?.GetValue<bool>() == true ? ", many" : "")}  {child["description"]}");
-                    }
-                    // Its row: what a node of it presents and offers, as declared.
-                    if (kind["row"] is JsonArray { Count: > 0 } row)
-                        output.WriteLine($"    row: {string.Join("   ", row.Select(e => e!["command"] is { } c ? $"{e["text"]} → {c}" : $"[{e["field"]}]"))}");
+                    output.WriteLine($"{name!["name"]}  {name["label"]}{(name["value"] is { } v ? $"  [{v}]" : "")}{(name["editable"]?.GetValue<bool>() == true ? "  [editable]" : "")}");
+                    output.WriteLine($"    {name["description"]}");
+                    if (name["row"] is JsonArray { Count: > 0 } row)
+                        output.WriteLine($"    row: {string.Join("   ", row.Select(e => $"{e!["text"]} → {e["command"]}"))}");
                 }
                 return 0;
             case "log":
                 var log = new JsonObject { ["$cmd"] = "model.log" };
-                if (argv.Count > 0 && long.TryParse(argv[0], out var since)) log["since"] = since;
+                if (argv.Count > 0 && long.TryParse(argv[0], out var logSince)) log["since"] = logSince;
                 output.WriteLine(port.Ask(log)?.ToJsonString(Port.Relaxed));
                 return 0;
             case "ops" when json: output.WriteLine(port.Ask("""{"$cmd":"test.ops"}""")?.ToJsonString(Port.Relaxed)); return 0;
@@ -352,101 +346,26 @@ public static class PortTool
         return null;
     }
 
-    // What the requests changed in the model, as lines: "gen 40 → 41", then "+ panel 6#6 in panels
-    // 3#3   submits 1" (added, with its values), "- panel 6#6 from panels 3#3" (removed), "~ focused
-    // 4#4 in root 1#1: 6#6 → 5#5" (changed), "↕ panel 2#2 in panels 3#3" (moved). An unchanged model
-    // says "no change" when always, and nothing otherwise (a hover that did nothing says nothing).
+    // What the requests did to the model: "gen 40 → 41" when they changed it, "gen 41: no change" when they did not
+    // (only when always: a hover that did nothing says nothing); then what the commands answered (an eval's value).
     private static void PrintMade(TextWriter output, List<JsonObject> made, bool always)
     {
         long from = -1, gen = -1;
-        var lines = new List<string>();
-        var answered = new System.Text.StringBuilder();   // what the commands answered (an eval's value), after what they changed
+        var answered = new System.Text.StringBuilder();
+        var errors = new List<string>();
         foreach (var answer in made)
         {
             if (from < 0) from = answer["from"]?.GetValue<long>() ?? -1;
             gen = answer["gen"]?.GetValue<long>() ?? gen;
-            if (answer["error"] is { } why) lines.Add($"  ({why})");
+            if (answer["error"] is { } why) errors.Add($"  ({why})");
             if (answer["output"] is JsonValue said && said.TryGetValue<string>(out var text)) answered.Append(text);
-            foreach (var e in answer["diff"] as JsonArray ?? [])
-            {
-                string node = $"{e!["key"]} {e["handle"]}", parent = $"{e["parentKey"]} {e["parent"]}";
-                lines.Add(e["op"]?.ToString() switch
-                {
-                    "add" => $"+ {node} in {parent}{Values(e)}",
-                    "remove" => $"- {node} from {parent}",
-                    "change" => $"~ {e["key"]} in {parent}: {Shown(e["old"])} → {Shown(e["new"])}",   // a value: its own handle says nothing
-                    _ => $"↕ {node} in {parent}",
-                });
-            }
         }
         made.Clear();
         if (from < 0) return;
-        if (lines.Count > 0)
-        {
-            output.WriteLine($"gen {from} → {gen}");
-            foreach (var line in lines) output.WriteLine(line);
-        }
+        if (gen != from) output.WriteLine($"gen {from} → {gen}");
         else if (always && answered.Length == 0) output.WriteLine($"gen {gen}: no change");
+        foreach (var line in errors) output.WriteLine(line);
         output.Write(answered.ToString());
-
-        static string Shown(JsonNode? v) => v is null ? "(none)" : v is JsonValue s && s.TryGetValue<string>(out var text) && !text.Contains('#') ? $"\"{text}\"" : v.ToJsonString().Trim('"');
-
-        // An added node's own value and its children's, beside it: "   seed 42".
-        static string Values(JsonNode e)
-        {
-            var parts = new List<string>();
-            if (e["value"] is { } v) parts.Add(Shown(v));
-            foreach (var c in e["children"] as JsonArray ?? [])
-                parts.Add(c!["value"] is { } cv ? $"{c["key"]} {Shown(cv)}" : $"{c["key"]} {c["handle"]}");
-            return parts.Count == 0 ? "" : "   " + string.Join("   ", parts);
-        }
-    }
-
-    // A model.get answer as an outline: a line per node that holds other nodes, with its handle
-    // (what commands take) and its plain values beside it (panel 5#5   submits 1). Handles read
-    // "→ 5#5", keys nothing has written "(absent)", a handle to a gone node "(gone)", children
-    // past --depth "… N more".
-    private static void ModelOutline(TextWriter output, JsonNode node, int level, string place = "")
-    {
-        var line = new StringBuilder(new string(' ', 2 * level));
-        line.Append(Plain(node) ?? $"{node["key"]} {node["handle"]}{place}");
-        var nested = new List<JsonNode>();
-        foreach (var child in node["children"] as JsonArray ?? [])
-        {
-            if (Plain(child!) is { } plain) line.Append("   ").Append(plain);
-            else nested.Add(child!);
-        }
-        if (node["children"] is JsonValue more) line.Append($"   … {more} more");
-        output.WriteLine(line);
-        // Its row: what it shows, left to right: [key] a field typed into, key a field shown, text →
-        // command a button; each at <handle>/<key or command>.
-        if (node["row"] is JsonArray { Count: > 0 } row)
-            output.WriteLine($"{new string(' ', 2 * level)}  row: {string.Join("   ", row.Select(e => e!["command"] is { } command ? $"{e["text"]} → {command}"
-                : e["editable"]?.GetValue<bool>() == true ? $"[{e["field"]}]" : $"{e["field"]}"))}   (at {node["handle"]}/<key or command>)");
-        // A node among others of its key (a list) says its place: "(2 of 3)".
-        foreach (var child in nested)
-        {
-            int of = nested.Count(c => c["key"]?.ToString() == child["key"]?.ToString());
-            int at = nested.Where(c => c["key"]?.ToString() == child["key"]?.ToString()).ToList().IndexOf(child) + 1;
-            ModelOutline(output, child, level + 1, of > 1 ? $" ({at} of {of})" : "");
-        }
-
-        // A node with a value and no children, or an absent one, as "key value"; null otherwise.
-        static string? Plain(JsonNode n)
-        {
-            if (n["children"] is not null) return null;
-            bool absent = n["absent"]?.GetValue<bool>() == true;
-            var value = n["value"] switch
-            {
-                null => null,
-                var v when n["kind"]?.ToString() == "handle" => $"→ {v}{(n["gone"]?.GetValue<bool>() == true ? " (gone)" : "")}",
-                JsonValue v when v.TryGetValue<string>(out var text) => $"\"{text}\"",
-                var v => v.ToJsonString(),
-            };
-            if (value is null && !absent) return null;
-            var key = n["editable"]?.GetValue<bool>() == true ? $"[{n["key"]}]" : $"{n["key"]}";   // [key]: editable
-            return $"{key}{(value is null ? "" : " " + value)}{(absent ? " (absent)" : "")}";
-        }
     }
 
     // A field of an argument's schema. A schema need not be an object: an argument whose type

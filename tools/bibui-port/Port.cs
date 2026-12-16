@@ -120,13 +120,13 @@ public sealed class Port : IDisposable
     {
         var answer = JsonNode.Parse(Send(line))!;
         if (answer["ok"]?.GetValue<bool>() != true) throw new PortException(answer["error"]?.GetValue<string>() ?? "Refused.");
-        if (answer["result"] is JsonObject { } result && result["diff"] is not null) Made.Add(result);
+        if (answer["result"] is JsonObject { } result && result["gen"] is not null && result["from"] is not null) Made.Add(result);
         return answer["result"];
     }
 
     /// <summary>
     /// What the requests asked since it was last cleared did to the app's model: each answer that
-    /// said (a command's, or a frame of input's), <c>{"from":40,"gen":41,"diff":[...]}</c>, in order.
+    /// said (a command's, or a frame of input's), <c>{"from":40,"gen":41}</c>, in order.
     /// </summary>
     public readonly List<JsonObject> Made = [];
 
