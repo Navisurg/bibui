@@ -219,24 +219,32 @@ The contract every platform keeps, and what it means today:
 1. **A platform answers the OS itself whenever it reads events** (`GetEvents`):
    a ping, a configure, a release, input. That never needs an app frame.
 2. **An app frame is one function** (`BibuiApp.Frame`, the loop's body),
-   drawn when there is a reason (a requested frame or input) and the platform
-   says it is ready. On Wayland "ready" is `wl_surface.frame`: every swap has
-   had its callback, or a configure waits to be acked. A swap chain's
-   waitable object on Windows and a display link on macOS are the same
-   signal, for later platforms. *Only Wayland has a ready signal today*; the
-   Silk platform is always ready and sleeps to the display's rate
-   (`PacesFrames` is false).
+   built for a reason. Input, a configure, or a request from outside a build
+   (a client, a worker, through `Wake`) is built at once, whether or not the
+   window is shown. A request the build makes (an animation's next frame,
+   `runtime.RequestedFromOutside` false) is built once the platform has shown
+   the last frame. With no reason the loop waits in `GetEvents(wait: true)`.
+   The loop is the same on every platform.
 3. **Normally the loop calls the frame.** Only while the OS holds the loop
    (live resize on Windows and macOS) does the platform call it itself,
-   through `OnRefresh`. The Wayland platform never does: a configure asks the
-   loop for a frame.
-4. **Vsync comes from the ready signal, not from blocking in a swap.** The
-   Wayland window swaps with interval 0, and draws at most one frame per
-   compositor refresh. *Silk still sleeps to the refresh rate.*
-5. **Hidden, nothing is drawn.** A compositor sends no frame callbacks to a
-   window it does not show, so the Wayland window draws nothing and keeps
-   answering pings. Requests made meanwhile become one frame, with the input
-   gathered meanwhile, when it is shown again. *Wayland only today.*
+   through `OnRefresh`. The Wayland platform calls `OnRefresh` for a
+   configure or a new scale, from `GetEvents`.
+4. **The platform asks for a frame when it can show one.** On Wayland the
+   ask is the last swap's `wl_surface.frame` callback. A frame drawn before
+   it waits in the framebuffer and is swapped when it comes, with no build;
+   otherwise the ask ends the loop's wait, and a frame the build asked for is
+   built and swapped at once. So an animation runs at the compositor's pace,
+   and nothing sleeps on a clock. A frame waits while two generations differ,
+   `ProducedGen` and `ShownGen` (`WaylandWindow.FrameWaits`). A swap chain's
+   waitable object on Windows and a display link on macOS are the same ask,
+   for later platforms. *The Silk platform has no ask yet*: each frame sleeps
+   out its time at the refresh rate after its swap, standing in for a vsync.
+5. **Hidden, frames are built for outside reasons and not shown.** A
+   compositor sends no frame callbacks to a window it does not show, so the
+   Wayland window builds for input and outside requests (a test client is
+   answered), shows nothing, stops building for its animations, and keeps
+   answering pings. Shown again, the callback comes and the frame drawn
+   meanwhile is shown at once.
 
 #### Layers
 
@@ -298,9 +306,9 @@ itself, so it has two:
     frame ends, a failed swap being thrown once by the next `GetEvents`; and
     it is destroyed before the surface. The driver owns the buffers and
     attaches and commits one at each swap, so nothing of theirs is tracked
-    here. The swap interval is 0: the window paces itself on
-    `wl_surface.frame`, so a hidden window's swap never blocks and its pings
-    are answered. The window's GL framebuffer is a `GlTarget`
+    here. The swap interval is 0, and a frame is swapped only once the last
+    swap's `wl_surface.frame` has come, so a hidden window's swap never
+    blocks and its pings are answered. The window's GL framebuffer is a `GlTarget`
     (`bibui-gl`), whose loader is `eglGetProcAddress`. `Bibui.App.Wayland`
     draws it with the GL renderer (`bibui-gl`). A renderer that draws on the
     CPU draws into a `GlCpuFramebuffer` instead, whose memory (one arena per

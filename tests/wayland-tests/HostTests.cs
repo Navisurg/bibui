@@ -17,54 +17,67 @@ internal static unsafe class HostTests
 {
     public static void Register(Harness t)
     {
-        // ── When a frame is drawn ────────────────────────────────────────────
+        // ── When a frame is shown ────────────────────────────────────────────
 
-        t.Run("frames: ready and a reason draws; ready and no reason is idle; not ready draws nothing", () =>
+        t.Run("frames: a frame that waits is swapped once the last swap is answered, or for a configure; nothing else is", () =>
         {
-            Assert.Eq(FrameStep.Draw, WaylandWindow.FrameStepFor(reason: true, swapGen: 4, frameDoneGen: 4, configureToAck: false), "every swap answered");
-            Assert.Eq(FrameStep.Idle, WaylandWindow.FrameStepFor(reason: false, swapGen: 4, frameDoneGen: 4, configureToAck: false), "nothing to draw: idle");
-            Assert.Eq(FrameStep.Wait, WaylandWindow.FrameStepFor(reason: true, swapGen: 5, frameDoneGen: 4, configureToAck: false), "a swap unanswered: wait");
-            Assert.Eq(FrameStep.Idle, WaylandWindow.FrameStepFor(reason: false, swapGen: 5, frameDoneGen: 4, configureToAck: false), "unanswered and no reason: idle");
-            Assert.Eq(FrameStep.Draw, WaylandWindow.FrameStepFor(reason: true, swapGen: 0, frameDoneGen: 0, configureToAck: true), "the first frame, after the first configure");
-            Assert.Eq(FrameStep.Draw, WaylandWindow.FrameStepFor(reason: true, swapGen: 9, frameDoneGen: 8, configureToAck: true), "a new size is drawn at once, answered or not");
-            Assert.Eq(FrameStep.Draw, WaylandWindow.FrameStepFor(reason: true, uint.MaxValue, uint.MaxValue, configureToAck: false), "generations compare equal across wrap-around");
+            Assert.Eq(PresentStep.Show, WaylandWindow.PresentStepFor(5, 4, 4, configureToAck: false, closing: false), "drawn, every swap answered: shown at once, or on the ask without a build");
+            Assert.Eq(PresentStep.Skip, WaylandWindow.PresentStepFor(5, 4, 3, configureToAck: false, closing: false), "drawn before the last swap is answered: it waits for the ask");
+            Assert.Eq(PresentStep.Skip, WaylandWindow.PresentStepFor(4, 4, 4, configureToAck: false, closing: false), "nothing drawn waits: the ask swaps nothing");
+            Assert.Eq(PresentStep.Show, WaylandWindow.PresentStepFor(1, 0, 0, configureToAck: true, closing: false), "the first frame, after the first configure");
+            Assert.Eq(PresentStep.Show, WaylandWindow.PresentStepFor(5, 4, 3, configureToAck: true, closing: false), "a new size is shown at once, answered or not");
+            Assert.Eq(PresentStep.Skip, WaylandWindow.PresentStepFor(5, 4, 4, configureToAck: false, closing: true), "closing: drawn, not shown");
+            Assert.Eq(PresentStep.Skip, WaylandWindow.PresentStepFor(5, 4, 3, configureToAck: true, closing: true), "closing, with a configure to ack");
+            Assert.Eq(PresentStep.Show, WaylandWindow.PresentStepFor(0, uint.MaxValue, uint.MaxValue, configureToAck: false, closing: false), "generations compare across wrap-around");
         });
 
-        t.Run("frames: many requests while not ready (hidden) are one frame once ready", () =>
+        t.Run("frames: a hidden window's frames wait as one; the ask shows it without a build, then the next may be built", () =>
         {
-            // The loop as BibuiApp runs it, over the two generations: 50 rounds
-            // of requests while the compositor answers nothing, then one answer.
-            uint swapGen = 1, frameDoneGen = 0;
-            int drawn = 0;
-            for (int round = 0; round < 50; round++)
-                if (WaylandWindow.FrameStepFor(reason: true, swapGen, frameDoneGen, configureToAck: false) == FrameStep.Draw) { drawn++; swapGen++; }
-            Assert.Eq(0, drawn, "nothing drawn while the swap is unanswered");
-            frameDoneGen++; // the callback's only write: it is shown again
-            for (int round = 0; round < 50; round++)
-                if (WaylandWindow.FrameStepFor(reason: true, swapGen, frameDoneGen, configureToAck: false) == FrameStep.Draw) { drawn++; swapGen++; }
-            Assert.Eq(1, drawn, "one frame, then it waits for that frame's callback");
-            Assert.Eq(FrameStep.Idle, WaylandWindow.FrameStepFor(reason: false, swapGen, ++frameDoneGen, configureToAck: false), "answered, and nothing more asked: idle, no callback asked");
+            // Present's and the ask's steps over the generations, as the window
+            // runs them. One frame shown, then hidden: its callback does not come.
+            var p = default(FramePacing);
+            FramePacing.Drawn(ref p);
+            FramePacing.AfterSwap(ref p, succeeded: true);
+            int swaps = 0;
+            for (int frame = 0; frame < 50; frame++)
+            {
+                FramePacing.Drawn(ref p);
+                if (WaylandWindow.PresentStepFor(p.ProducedGen, p.SwapGen, p.ShownGen, false, false) == PresentStep.Skip) continue;
+                swaps++;
+                FramePacing.AfterSwap(ref p, succeeded: true);
+            }
+            Assert.Eq(0, swaps, "50 frames built while hidden (outside reasons), none swapped");
+            Assert.Eq((2u, 1u, 0u), (p.ProducedGen, p.SwapGen, p.ShownGen), "one frame waits, the last drawn");
+            Assert.True(FramePacing.FrameWaits(p), "so a frame the build asks for (an animation) waits");
+            FramePacing.Answered(ref p); // shown again: the callback comes, the compositor's ask
+            Assert.Eq(PresentStep.Show, WaylandWindow.PresentStepFor(p.ProducedGen, p.SwapGen, p.ShownGen, false, false), "the ask swaps the frame that waits, with no build");
+            FramePacing.AfterSwap(ref p, succeeded: true);
+            Assert.True(FramePacing.FrameWaits(p), "swapped, not yet answered: the animation still waits");
+            FramePacing.Answered(ref p);
+            Assert.True(!FramePacing.FrameWaits(p), "answered: the compositor has used the last one, and the animation's next frame is built");
+            Assert.Eq(PresentStep.Skip, WaylandWindow.PresentStepFor(p.ProducedGen, p.SwapGen, p.ShownGen, false, false), "and the ask swaps nothing itself");
         });
 
         t.Run("frames: a swap counts only when it succeeded and asked for its callback", () =>
         {
             var p = default(FramePacing);
+            FramePacing.Drawn(ref p);
             FramePacing.AfterSwap(ref p, succeeded: false);
-            Assert.Eq((0u, 0u), (p.SwapGen, p.FrameDoneGen), "a failed swap counts nothing");
-            Assert.Eq(FrameStep.Draw, WaylandWindow.FrameStepFor(true, p.SwapGen, p.FrameDoneGen, false), "so the window is still ready, and throws the error instead of waiting");
+            Assert.Eq((1u, 0u, 0u), (p.ProducedGen, p.SwapGen, p.ShownGen), "a failed swap counts nothing");
+            Assert.Eq(PresentStep.Show, WaylandWindow.PresentStepFor(p.ProducedGen, p.SwapGen, p.ShownGen, false, false), "so the frame still waits to be shown, and GetEvents throws the error");
             FramePacing.AfterSwap(ref p, succeeded: true);
-            Assert.Eq((1u, 0u), (p.SwapGen, p.FrameDoneGen), "a swap that showed a frame: one callback pending");
-            Assert.Eq(FrameStep.Wait, WaylandWindow.FrameStepFor(true, p.SwapGen, p.FrameDoneGen, false), "not ready until it is answered");
+            Assert.Eq((1u, 1u, 0u), (p.ProducedGen, p.SwapGen, p.ShownGen), "a swap that showed a frame: one callback pending");
+            FramePacing.Drawn(ref p);
+            Assert.Eq(PresentStep.Skip, WaylandWindow.PresentStepFor(p.ProducedGen, p.SwapGen, p.ShownGen, false, false), "a frame drawn before it is answered waits");
             FramePacing.Answered(ref p);
-            Assert.Eq(FrameStep.Draw, WaylandWindow.FrameStepFor(true, p.SwapGen, p.FrameDoneGen, false), "answered: ready");
+            Assert.Eq(PresentStep.Show, WaylandWindow.PresentStepFor(p.ProducedGen, p.SwapGen, p.ShownGen, false, false), "answered: shown");
         });
 
-        t.Run("frames: a pending callback the window drops counts as answered; done never passes swap", () =>
+        t.Run("frames: a pending callback the window drops counts as answered; each generation is at most one ahead of the next", () =>
         {
-            // Present's steps over the generations, through every sequence of
-            // swaps (ok or failed), answers and configures, as the window runs
-            // them: drop what is pending before a swap, count the swap if it
-            // succeeded; answer only what is pending.
+            // Present's and the ask's steps over the generations, through every
+            // sequence of draws, swaps (ok or failed), answers and configures,
+            // as the window runs them.
             var rng = new Random(141);
             var p = default(FramePacing);
             int drops = 0;
@@ -72,27 +85,35 @@ internal static unsafe class HostTests
             {
                 switch (rng.Next(4))
                 {
-                    case 0: // Present, ready or for a configure
-                    case 1:
+                    case 0: // Present for a configure: drop what is pending, swap
+                        FramePacing.Drawn(ref p);
                         if (FramePacing.Pending(p)) { FramePacing.Answered(ref p); drops++; }
                         FramePacing.AfterSwap(ref p, succeeded: rng.Next(10) != 0);
                         break;
-                    case 2: // the compositor answers, if anything is pending
+                    case 1: // Present
+                        FramePacing.Drawn(ref p);
+                        if (WaylandWindow.PresentStepFor(p.ProducedGen, p.SwapGen, p.ShownGen, false, false) == PresentStep.Show)
+                            FramePacing.AfterSwap(ref p, succeeded: rng.Next(10) != 0);
+                        break;
+                    case 2: // the compositor answers, if anything is pending; the ask
                         if (FramePacing.Pending(p)) FramePacing.Answered(ref p);
+                        if (WaylandWindow.PresentStepFor(p.ProducedGen, p.SwapGen, p.ShownGen, false, false) == PresentStep.Show)
+                            FramePacing.AfterSwap(ref p, succeeded: rng.Next(10) != 0);
                         break;
                     case 3: // Dispose's drop, without disposing
                         if (FramePacing.Pending(p)) { FramePacing.Answered(ref p); drops++; }
                         break;
                 }
-                uint behind = p.SwapGen - p.FrameDoneGen;
-                Assert.True(behind <= 1, $"at most one callback pending, and done never passes swap (step {step}: swap {p.SwapGen}, done {p.FrameDoneGen})");
+                Assert.True(p.ProducedGen - p.SwapGen <= 1 && p.SwapGen - p.ShownGen <= 1,
+                    $"each at most one ahead (step {step}: produced {p.ProducedGen}, swap {p.SwapGen}, shown {p.ShownGen})");
             }
             Assert.True(drops > 0, "drops happened");
-            // A dropped callback leaves the window ready at once.
+            // A dropped callback leaves nothing waiting.
             var q = default(FramePacing);
+            FramePacing.Drawn(ref q);
             FramePacing.AfterSwap(ref q, succeeded: true);
             FramePacing.Answered(ref q); // dropped
-            Assert.Eq(FrameStep.Draw, WaylandWindow.FrameStepFor(true, q.SwapGen, q.FrameDoneGen, false), "nothing waits for a dropped callback");
+            Assert.True(!FramePacing.FrameWaits(q), "nothing waits for a dropped callback");
         });
 
         // ── The node arena ───────────────────────────────────────────────────

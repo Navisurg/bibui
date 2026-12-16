@@ -69,16 +69,17 @@ Where they differ:
 
 - **The Silk packages** open the window with GLFW and present through OpenGL.
   `SilkSkiaCpu` and `SilkManaged` draw on the CPU into memory, which is then
-  shown on the window's GL framebuffer. The runtime paces the loop to the
-  monitor's refresh rate; `app.Frame` keeps the window drawing while it is
+  shown on the window's GL framebuffer. Each frame sleeps out its time at the
+  monitor's refresh rate after its swap; `app.Frame` keeps the window drawing while it is
   resized on Windows and macOS, where the OS holds the loop.
 - **The Wayland package** talks to the compositor directly, with no GLFW and
   no Silk.NET, and draws on the GPU: the window is an OpenGL ES 3.0 context
   on EGL, and bibui's GL renderer (`Bibui.Gl`'s `GlRenderer`) draws the
   frame on it, blending text in linear light and the rest in sRGB values, as
-  Skia does. The compositor's frame callback paces the loop, as vsync would,
-  and a configure or a new scale draws a frame. A hidden window draws nothing
-  until it is shown. The
+  Skia does. The compositor's frame callback asks for each frame, so an
+  animation runs at the compositor's pace, and a configure or a new scale
+  draws a frame. A hidden window still builds for input and outside requests,
+  so a test client is answered, and its animations stop until it is shown. The
   compositor groups and themes windows by an application id:
   `new BibuiAppOptions { AppId = "dev.example.app" }`.
   It publishes with Native AOT as one binary whose native dependencies are
@@ -144,16 +145,16 @@ The window knows no runtime: the loop wires its wake and clipboard to the
 runtime, hands the runtime its `Frame` and events each frame, and tells it when
 to wait. Without input or a frame owed, `GetEvents(wait: true)` blocks; with a
 frame owed, the runtime sleeps until it is due and `GetEvents(wait: false)`
-takes what came meanwhile. A Wayland window paces the loop itself
-(`window.PacesFrames`): its `GetEvents(wait: false)` returns once the window
-is ready, when the compositor has answered the last swap's frame callback, so
-the loop does not sleep; a reason that came during `GetEvents(wait: true)` is
-drawn after a `GetEvents(wait: false)` (`if (idle && window.PacesFrames)
-continue;` after the check above). Hidden, it draws nothing and still answers
-the compositor. A renderer draws into
+takes what came meanwhile. On Wayland nothing sleeps: input and requests from
+outside a build (`runtime.RequestedFromOutside`) are built at once, and a
+request the build made waits, in `GetEvents(wait: true)`, while
+`window.FrameWaits`, until the compositor's frame callback shows the last
+frame. `WaylandWindow.EndDraw` swaps a frame at once when the compositor has
+answered the last swap, else the frame waits and `GetEvents` swaps it when
+the answer comes. The `WaylandWindow` summary shows that loop. A renderer
+draws into
 `window.Gl` (or into a `GlCpuFramebuffer` on it) between
 `WaylandWindow.BeginDraw` and `EndDraw`. `window.OnRefresh` is what the
-window calls on a resize: the frame (build and draw), or `runtime.RequestFrame`
-(always, on Wayland: the loop draws once the window is ready).
+window calls on a resize: the frame (build and draw), or `runtime.RequestFrame`.
 
 More at https://github.com/Navisurg/bibui.

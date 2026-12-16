@@ -39,6 +39,8 @@ public sealed partial class BibuiApp
         WaylandWindow.EndDraw(Window);
     }
 
+    private partial bool FrameWaits() => Window.FrameWaits;
+
     private partial DrawToPixels ScreenshotDraw() => (_screenshots ??= new ManagedRenderer()).Draw;
 
     private partial void DisposeRenderer()

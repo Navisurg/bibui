@@ -14,8 +14,8 @@ namespace Bibui.Core.Runtime;
 ///
 /// <para>One thread: the app's loop, which applies input, builds and draws. The
 /// only members safe from any other thread are <see cref="RequestFrame"/> and
-/// what it calls (<see cref="OS"/>'s <see cref="OSWindow.Wake"/>), and <see cref="FramesRequested"/> and
-/// <see cref="FrameCount"/>, which read counters.</para>
+/// what it calls (<see cref="OS"/>'s <see cref="OSWindow.Wake"/>), and <see cref="FramesRequested"/>,
+/// <see cref="RequestedFromOutside"/> and <see cref="FrameCount"/>, which read counters.</para>
 /// </summary>
 public sealed partial class BibuiRuntime
 {
@@ -121,6 +121,25 @@ public sealed partial class BibuiRuntime
     /// </summary>
     public int FramesRequested => Volatile.Read(ref _framesRequested);
 
+    // The thread building a frame, from BeginBuild to the end of EndBuild; 0
+    // between builds. The loop's. RequestFrame compares it with its own thread:
+    // a request made by the build is the build's own (an animation's next
+    // frame); any other comes from outside.
+    private int _buildThread;
+
+    // Requests from outside a build, counted by RequestFrame on any thread
+    // (rule S6); ConsumeFrame, on the loop, catches _outsideTaken up.
+    private int _outsideRequests, _outsideTaken;
+
+    /// <summary>
+    /// A frame was requested from outside a build (a client, a worker, the
+    /// window) since the loop last took one (<see cref="ConsumeFrame"/>). A
+    /// request a build makes, such as an animation's next frame, counts only in
+    /// <see cref="FramesRequested"/>. A loop builds for a request from outside
+    /// at once; for the build's own, once the window has shown the last frame.
+    /// </summary>
+    public bool RequestedFromOutside => Volatile.Read(ref _outsideRequests) != _outsideTaken;
+
     /// <summary>
     /// Asks for the next few frames to run.
     ///
@@ -141,6 +160,8 @@ public sealed partial class BibuiRuntime
     public void RequestFrame()
     {
         Interlocked.Exchange(ref _framesRequested, FramesPerRequest);
+        if (Volatile.Read(ref _buildThread) != Environment.CurrentManagedThreadId)
+            Interlocked.Increment(ref _outsideRequests);
         OS.Wake?.Invoke();
     }
 
@@ -166,6 +187,7 @@ public sealed partial class BibuiRuntime
     /// <summary>Called by the loop's owner as a frame starts, before it is built. Saturates at zero.</summary>
     public void ConsumeFrame()
     {
+        _outsideTaken = Volatile.Read(ref _outsideRequests);
         int n;
         do
         {
@@ -226,6 +248,7 @@ public sealed partial class BibuiRuntime
         if (window.Width != Window.Width || window.Height != Window.Height || window.Scale != Window.Scale)
             _lastTree = null;
         Window = window;
+        Volatile.Write(ref _buildThread, Environment.CurrentManagedThreadId);
 
         if (events is not null) ApplyInput(events);
         _frameTheme = PaintedTheme(_theme);
@@ -325,6 +348,7 @@ public sealed partial class BibuiRuntime
 
         SweepFrame();       // sweep whatever nobody asked for this frame
         ClearFrameEvents(); // per-frame events: drop the leftovers
+        Volatile.Write(ref _buildThread, 0);
         Interlocked.Increment(ref _frames);
     }
 

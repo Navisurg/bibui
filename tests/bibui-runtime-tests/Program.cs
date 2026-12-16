@@ -728,6 +728,35 @@ Run("An animation that leaves the screen stops asking for frames", () =>
         $"a spinner that is no longer drawn must stop asking, asked for {runtime.FramesRequested}");
 });
 
+Run("RequestFrame: a request from outside a build is one until a frame starts; one the build makes is not", () =>
+{
+    // The loop builds for a request from outside (a client, a worker) at once,
+    // and for the build's own (an animation) once the window has shown the
+    // last frame: the runtime tells them apart by the thread building.
+    bool ask = false;
+    var runtime = BibuiRuntime.Create();
+    runtime.SetBuild(() =>
+    {
+        if (ask) runtime.RequestFrame();
+        return runtime.Text("x".ToArray());
+    }, window: TestBuild.Window(100, 100));
+    runtime.ConsumeFrame();
+    IsTrue(!runtime.RequestedFromOutside, "none at the start");
+    runtime.RequestFrame();
+    IsTrue(runtime.RequestedFromOutside && runtime.FramesRequested > 0, "a request outside a build is from outside");
+    runtime.ConsumeFrame();
+    IsTrue(!runtime.RequestedFromOutside, "taken by the frame that starts");
+    ask = true;
+    runtime.Step();
+    IsTrue(!runtime.RequestedFromOutside && runtime.FramesRequested > 0, "a request the build makes owes frames, and is not from outside");
+    var worker = new Thread(runtime.RequestFrame);
+    runtime.BeginBuild(TestBuild.Window(100, 100));
+    worker.Start();
+    worker.Join();
+    runtime.EndBuild();
+    IsTrue(runtime.RequestedFromOutside, "a request from another thread during a build is from outside");
+});
+
 Run("A settled UI asks for no further frames", () =>
 {
     // The property the whole draw-on-demand loop rests on: with nothing moving,
