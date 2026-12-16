@@ -16,7 +16,7 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
   `Paste` go hot. A drop is an `Edit` with `Paste` and `Source =
   DataSource.Drop`; its `PasteData` is its `text/uri-list`, else its text,
   and `MimeTypesFromEvent` gives its types (`OSWindow.GetDropTypes`).
-  `UriList.PathsFromText` makes a URI list local paths. New window events
+  `UriList.PathsFromText` (in `Bibui.Stdlib`) makes a URI list local paths. New window events
   `DragEnter`, `DragLeave` and `Drop` carry no position: the drag's motion is
   the pointer's. The Wayland host relays the whole drag; the Silk host only
   the drop, with its paths as a URI list; the browser host none.

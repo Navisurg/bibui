@@ -4,6 +4,7 @@ using Bibui.Core.Draw;
 using Bibui.Core.Imaging;
 using Bibui.Core.Runtime;
 using Bibui.Core.TextEdit;
+using Bibui.Stdlib;
 
 namespace ComponentGallery;
 

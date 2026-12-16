@@ -2,12 +2,12 @@ using System.Globalization;
 using System.Text;
 using System.Text.Unicode;
 
-namespace Bibui.Core;
+namespace Bibui.Stdlib;
 
 /// <summary>
-/// A <c>text/uri-list</c> (RFC 2483), as a drop or a paste of files carries it
-/// in <c>PasteData</c>, made local paths. Here, beside the paste, so an app and
-/// any platform can use it; reading the files is the app's.
+/// A <c>text/uri-list</c> (RFC 2483), as a drop or a paste of files carries it,
+/// made local paths. In stdlib, so an app and any platform can use it; reading
+/// the files is the app's.
 /// </summary>
 public static class UriList
 {

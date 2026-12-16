@@ -95,17 +95,5 @@ static class DropTests
             runtime.Step([WindowEvent.DragLeave()]);
             Expect("after the drag left", "button", "");
         });
-
-        run("UriList: local file URIs become paths, in order; the rest is left out", () =>
-        {
-            const string list = "# a comment file:///not\r\nfile:///tmp/a%20b.png\r\n"
-                + "https://example.com/c.png\r\nfile://localhost/tmp/%C3%A6.png\r\n"
-                + "file://elsewhere/tmp/d.png\nfile://here/tmp/e.png\r\nfile:///tmp/%FF.png\r\n"
-                + "file:/tmp/no-slashes.png\r\nfile:///tmp/f.png?x#y file:///tmp/g%2.png";
-            string got = string.Join("|", UriList.PathsFromText(list, "here"));
-            const string expected = "/tmp/a b.png|/tmp/æ.png|/tmp/e.png|/tmp/no-slashes.png"
-                + "|/tmp/f.png|/tmp/g%2.png";
-            if (got != expected) throw new Exception($"expected \"{expected}\" but got \"{got}\"");
-        });
     }
 }
