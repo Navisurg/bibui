@@ -20,16 +20,15 @@ public static class PortTool
           list                          the running apps' sockets
           tree [--id <id>] [--depth N]  the UI tree as an outline; --json for the answer's JSON
           find <text>                   nodes whose id or text holds the text
-          get [path] [--depth N] [--since G] [--describe] [--outline]
+          get [path] [--depth N] [--describe] [--outline]
                                         the app's model at path, as text: a node a line, its name,
                                         its id (#50) and its value, its children braced under it.
                                         A path is a root's name (scratch, or one of the app's: get
                                         with no path shows them all) or an id (#50), then children's
                                         names or ids (<root>/page/panel); none, every root
-                                        (scratch's ids are below 0, #-7; it has no generations).
-                                        --outline is the default, kept for old scripts. --since marks
-                                        with * what changed after generation G (a … N past --depth too);
-                                        --describe says what each name is, whether it is
+                                        (scratch's ids are below 0, #-7). What a command changed: get
+                                        the same path before it and after. --outline is the default,
+                                        kept for old scripts. --describe says what each name is, whether it is
                                         [editable], and → the commands a menu on it offers
           log [since]                   the commands logged after generation since: what a replay runs
           text                          the app as text, drawn through its lenses (as its screen is,
@@ -59,14 +58,15 @@ public static class PortTool
 
         The model is a tree of nodes, each a name, maybe a value (an expression), and children,
         under its roots: scratch, built in (what is drawn and not kept), and the app's, each by its
-        name (its document, its settings: logged, so a command that writes one is in the log).
+        name (its document, its settings: logged and saved). Every command run is in the log.
         A node is named by its id (#50), never given twice, so an id of a gone node resolves to
         nothing. Ids increase in the order nodes are made. cmd's argument names match without
         case (node=#50 is Node). Set a node with node.set Node=#50 Value=<expression>, or a child
         of it by name with Key=title.
 
-        cmd answers the generation it left the model at: "gen 40 → 41" when it changed the
-        model, "gen 41: no change" when it did not; what changed, get --since 40 marks. A click,
+        cmd answers the generation it left the model at: "gen 40 → 41" (every command run is one,
+        and logged); "gen 41: no change" when it was refused, with why. What it changed: get the
+        same path before and after. A click,
         key, type, drag, scroll or hover that changed the model says so the same way. With
         --json, cmd prints the answer as it came: {"from":40,"gen":41}. A command that answers
         (eval) prints what it answered after it.
@@ -81,7 +81,6 @@ public static class PortTool
         string? app = null, id = null;
         int depth = int.MaxValue, repeat = 1;
         bool json = false, describe = false;
-        long since = -1;
         string button = "left";
         var modifiers = new List<string>();
         var rest = new List<string>();
@@ -96,7 +95,6 @@ public static class PortTool
                 case "--json": json = true; break;
                 case "--outline": break;   // accepted: the model is answered as an outline always (said in the help)
                 case "--describe": describe = true; break;
-                case "--since": since = long.TryParse(Value(), out var g) && g >= 0 ? g : -1; break;
                 case "--repeat": repeat = int.TryParse(Value(), out var r) && r > 0 ? r : -1; break;
                 case "--right" or "--middle": button = args[i][2..]; break;
                 case "--ctrl" or "--shift" or "--alt" or "--super": modifiers.Add(args[i][2..]); break;
@@ -123,7 +121,7 @@ public static class PortTool
             }
 
             using var port = new Port(Port.SocketFor(app));
-            return Command(port, command, argv, id, depth, json, since, describe, button, modifiers, repeat, output, error);
+            return Command(port, command, argv, id, depth, json, describe, button, modifiers, repeat, output, error);
         }
         catch (PortException e) { return Fail(error, e.Message); }
         catch (SocketException e) { return Fail(error, $"The app's socket: {e.Message}"); }
@@ -132,7 +130,7 @@ public static class PortTool
     }
 
     // One command on a connected port: its answer printed, 0; or the reason, 1.
-    private static int Command(Port port, string command, List<string> argv, string? id, int depth, bool json, long since, bool describe,
+    private static int Command(Port port, string command, List<string> argv, string? id, int depth, bool json, bool describe,
         string button, List<string> modifiers, int repeat, TextWriter output, TextWriter error)
     {
         bool Number(string text, out float value) => float.TryParse(text, CultureInfo.InvariantCulture, out value);
@@ -165,7 +163,6 @@ public static class PortTool
             case "get":
                 var get = new JsonObject { ["$cmd"] = "model.get", ["path"] = argv.Count > 0 ? argv[0] : "" };
                 if (depth != int.MaxValue) get["depth"] = depth;
-                if (since >= 0) get["since"] = since;
                 if (describe) get["describe"] = true;
                 var got = port.Ask(get);
                 if (json) { output.WriteLine(got?.ToJsonString(Port.Relaxed)); return 0; }

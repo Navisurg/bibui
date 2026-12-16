@@ -194,16 +194,15 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
         if (verb == "model.get")
         {
             // The tree as text, from a path (a root's name, a node's id, then children's names or ids; none: every root),
-            // as deep as asked, what changed since a generation marked, each name described if asked.
+            // as deep as asked, each name described if asked.
             string path = root.TryGetProperty("path", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString()! : "";
             int depth = root.TryGetProperty("depth", out var d) && d.TryGetInt32(out var n) ? n : int.MaxValue;
-            long since = root.TryGetProperty("since", out var s) && s.TryGetInt64(out var g) ? g : -1;
             bool describe = root.TryGetProperty("describe", out var e) && e.ValueKind == JsonValueKind.True;
-            var how = new ModelText.Outline(Depth: depth, Since: since, Describe: describe);
+            var how = new ModelText.Outline(Depth: depth, Describe: describe);
             _outline.Clear();
             if (path.Length == 0)
                 foreach (var r in model.Tree.Roots) ModelText.Write(_outline, model.Tree, r.Node, how);
-            else if (ModelText.NodeFromPath(model.Tree, path) is var node && node != Nodes.Nil) ModelText.Write(_outline, model.Tree, node, how);
+            else if (ModelText.NodeFromPath(model.Tree, path) is { } node) ModelText.Write(_outline, model.Tree, node, how);
             else error = $"No node at '{path}': a path is a root ({string.Join(", ", model.Tree.Roots.Select(r => r.Name))}) or a node's id (#50), then children's names or ids.";
             if (error is null)
             {
