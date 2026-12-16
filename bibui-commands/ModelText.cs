@@ -17,13 +17,17 @@ namespace Bibui.Commands;
 // Its name; its id (#15), in an outline only: on disk a node is new when it is read, so its id is the store's then; its
 // value after a colon, as the expression prints (Exprs.Text) and the parser reads it back (ExpParser). An outline may
 // mark what changed since a generation (*: the node's own Gen is newer; its subtree's is said by the * of what is under
-// it), say what each name is (--describe: its label, description, and what a menu on it offers), and stop at a depth
-// (… N under it).
+// it, or, past the depth, by a * on the … N that stands for it), say what each name is (--describe: its label,
+// description, and what a menu on it offers), and stop at a depth (… N under it). Scratch has no generations: nothing
+// in it is marked. A line that starts with // is a comment, skipped when read.
 
 public static class ModelText
 {
-    /// <summary>How an outline is written: ids, how deep, what changed since, and whether each name is described.</summary>
-    public readonly record struct Outline(bool Ids = true, int Depth = int.MaxValue, long Since = -1, bool Describe = false);
+    /// <summary>How an outline is written: ids, how deep, what changed since, and whether each name is described. <c>new Outline()</c> is every default: ids, all of it, nothing marked or described.</summary>
+    public readonly record struct Outline(bool Ids = true, int Depth = int.MaxValue, long Since = -1, bool Describe = false)
+    {
+        public Outline() : this(true, int.MaxValue, -1, false) { }
+    }
 
     /// <summary><paramref name="node"/> and what is under it, as text, into <paramref name="into"/>.</summary>
     public static void Write(StringBuilder into, ModelStore m, ModelNode node, in Outline how, int level = 0)
@@ -33,7 +37,7 @@ public static class ModelText
         if (how.Ids) into.Append(" #").Append(node.Id.Value);
         if (node.Value is { } value) into.Append(": ").Append(Exprs.Text(value));
         if (how.Since >= 0 && node.Gen > how.Since) into.Append(" *");
-        if (how.Describe && Nodes.MetaOf(m, node) is { } meta) Describe(into, meta);
+        if (how.Describe && Nodes.MetaOf(m, node) is var meta && meta != NodeMeta.None) Describe(into, meta);
         if (node.First == Nodes.Nil)
         {
             into.Append('\n');
@@ -41,7 +45,9 @@ public static class ModelText
         }
         if (level >= how.Depth)
         {
-            into.Append(" { … ").Append(Nodes.ChildCount(node)).Append(" }\n");
+            into.Append(" { … ").Append(Nodes.ChildCount(node));
+            if (how.Since >= 0 && node.TreeGen > how.Since) into.Append(" *");   // something under it changed
+            into.Append(" }\n");
             return;
         }
         into.Append(" {\n");
@@ -67,24 +73,26 @@ public static class ModelText
         return text.ToString();
     }
 
+    /// <summary>One node as read: how deep (0 under where it is read), its name and its value.</summary>
+    public readonly record struct Read(int Depth, string Name, Expr? Value);
+
     /// <summary>
-    /// <paramref name="text"/>, as Save writes it, read under <paramref name="parent"/> (after what is there): each line a
-    /// node made. Null, or why not: a line that is no node (its number), a value that does not parse (the parser's
-    /// description), braces that do not close. What was read before the line that does not is kept.
+    /// <paramref name="text"/>, as Save writes it, read into <paramref name="into"/>, a node a line in order, nothing made;
+    /// "" when it all reads, or why not: a line that is no node (its number: a name that does not read back, a value
+    /// that does not parse), a brace that closes nothing, braces left open.
     /// </summary>
-    public static string? Load(ModelStore m, ModelNode parent, string text)
+    public static string Parse(string text, List<Read> into)
     {
-        var at = parent;
-        int line = 0;
+        int depth = 0, line = 0;
         foreach (var raw in text.Split('\n'))
         {
             line++;
             var s = raw.Trim();
-            if (s.Length == 0) continue;
+            if (s.Length == 0 || s.StartsWith("//", StringComparison.Ordinal)) continue;
             if (s == "}")
             {
-                if (at == parent) return $"line {line}: a }} that closes nothing.";
-                at = at.Parent;
+                if (depth == 0) return $"line {line}: a }} that closes nothing.";
+                depth--;
                 continue;
             }
             bool opens = s.EndsWith('{');
@@ -93,7 +101,7 @@ public static class ModelText
             var head = colon < 0 ? s : s[..colon].TrimEnd();
             int hash = head.IndexOf(" #", StringComparison.Ordinal);
             var name = hash < 0 ? head : head[..hash];
-            if (name.Length == 0 || name.Contains(' ')) return $"line {line}: '{raw.Trim()}' is no node: a name, then : and its value.";
+            if (!Nodes.IsName(name)) return $"line {line}: '{raw.Trim()}' is no node: a name (letters, digits and _), then : and its value.";
             Expr? value = null;
             if (colon >= 0)
             {
@@ -101,29 +109,68 @@ public static class ModelText
                 value = ExpParser.Parse(written, out var error);
                 if (value is null) return $"line {line}: {ExpParser.Describe(written, error)}";
             }
-            var node = Nodes.New(m, at, name, value);
-            if (opens) at = node;
+            into.Add(new Read(depth, name, value));
+            if (opens) depth++;
         }
-        return at == parent ? null : "the text ends inside a node's braces.";
+        return depth == 0 ? "" : "the text ends inside a node's braces.";
     }
 
-    /// <summary>Each root with a file, written to it: what is under it, as Save writes it.</summary>
+    /// <summary>
+    /// <paramref name="text"/>, as Save writes it, read under <paramref name="parent"/> (after what is there): each line a
+    /// node made. "" when made, or why not (<see cref="Parse"/>): then nothing is made.
+    /// </summary>
+    public static string Load(ModelStore m, ModelNode parent, string text)
+    {
+        var read = new List<Read>();
+        var why = Parse(text, read);
+        if (why.Length > 0) return why;
+        Make(m, parent, read);
+        return "";
+    }
+
+    // The nodes read, made under parent, in order.
+    static void Make(ModelStore m, ModelNode parent, List<Read> read)
+    {
+        var at = parent;
+        int depth = 0;
+        ModelNode last = Nodes.Nil;
+        foreach (var r in read)
+        {
+            for (; depth < r.Depth; depth++) at = last;
+            for (; depth > r.Depth; depth--) at = at.Parent;
+            last = Nodes.New(m, at, r.Name, r.Value);
+        }
+    }
+
+    /// <summary>Each root with a file, written to it: what is under it, as Save writes it; written beside it first and moved over, so a file is whole or as it was.</summary>
     public static void SaveRoots(ModelStore m)
     {
         foreach (var root in m.Roots)
-            if (root.File is { } file) File.WriteAllText(file, Save(m, root.Node));
+            if (root.File is { } file)
+            {
+                var beside = file + ".new";
+                File.WriteAllText(beside, Save(m, root.Node));
+                File.Move(beside, file, overwrite: true);
+            }
     }
 
-    /// <summary>Each root with a file that is there, read from it in place of what it holds; null, or why one does not read.</summary>
-    public static string? LoadRoots(ModelStore m)
+    /// <summary>
+    /// Each root with a file that is there, read from it in place of what it holds: read first, and only what reads
+    /// whole replaces what was there. "" when every one read, or why one does not (its file, then why): that root is as it was.
+    /// </summary>
+    public static string LoadRoots(ModelStore m)
     {
+        var read = new List<Read>();
         foreach (var root in m.Roots)
         {
             if (root.File is not { } file || !File.Exists(file)) continue;
+            read.Clear();
+            var why = Parse(File.ReadAllText(file), read);
+            if (why.Length > 0) return $"{file}: {why}";
             Nodes.ReleaseChildren(m, root.Node);
-            if (Load(m, root.Node, File.ReadAllText(file)) is { } why) return $"{file}: {why}";
+            Make(m, root.Node, read);
         }
-        return null;
+        return "";
     }
 
     /// <summary>
