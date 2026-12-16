@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>drop-image</AssemblyName>
+    <RootNamespace>DropImage</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <!-- The window and renderer: a Bibui.App package, SilkSkiaGl unless -p:App=Wayland,
+       which shows the drag before the drop. -->
+  <Import Project="../BibuiApp.props" />
+  <ItemGroup>
+    <!-- Skia on the CPU draws the headless first frame. -->
+    <ProjectReference Include="../../bibui-raster-skia/bibui-raster-skia.csproj" />
+  </ItemGroup>
+</Project>

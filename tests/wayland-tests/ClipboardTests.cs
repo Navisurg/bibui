@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
+using Bibui.Core.Runtime.Platform;
 using Bibui.Platform.Wayland;
 using Bibui.Platform.Wayland.Protocol;
 using Bibui.Stdlib;
@@ -193,6 +194,71 @@ internal static unsafe class ClipboardTests
             Assert.Eq("7", Dead(o), "a second enter replaces the first drag");
             SelectionOffers.Clear(ref o.O, o.N);
             Assert.Eq("6,8", Dead(o), "teardown destroys every live offer");
+        });
+
+        t.Run("drag: enter and motion are the pointer's; a drop reads the URI list, then its "
+            + "offer goes; leave clears", () =>
+        {
+            var o = Offers();
+            var events = new List<WindowEvent>();
+            var c = new WaylandClipboard { Nodes = o.Nodes, Events = events };
+            string Events() => string.Join(",", events.Select(e =>
+                e.Kind == WindowEventKind.MouseMove ? $"move {e.X} {e.Y}" : e.Kind.ToString()));
+            int Drag(nint handle, params string[] mimes)
+            {
+                int offer = SelectionOffers.Introduced(ref c.Offers, c.Nodes, handle);
+                foreach (var m in mimes) Mime(o, offer, m);
+                SelectionOffers.Enter(ref c.Offers, o.N, offer);
+                return offer;
+            }
+            string Gone()
+            {
+                o.O = c.Offers;
+                string dead = Dead(o);
+                c.Offers = o.O;
+                return dead;
+            }
+
+            // A file manager's drag, as the compositor lists it, entered then moved.
+            int files = Drag(7, "x-special/gnome-icon-list", "text/uri-list",
+                "text/plain;charset=utf-8");
+            c.DragEntered(10f, 20f);
+            c.DragMoved(30.5f, 40f);
+            Assert.Eq("DragEnter,move 10 20,move 30.5 40", Events(), "enter and motion");
+            Assert.Eq("x-special/gnome-icon-list,text/uri-list,text/plain;charset=utf-8",
+                string.Join(",", c.DropTypes), "its types, in order");
+
+            // Dropped: the loop reads its URI list; the leave after says nothing.
+            events.Clear();
+            c.Dropped();
+            c.DragLeft();
+            SelectionOffers.Leave(ref c.Offers, o.N);
+            Assert.Eq("Drop", Events(), "the drop, and nothing of the leave");
+            Assert.True(c.Offers.Dropped == files && c.Offers.Dead == 0, "kept until read");
+            string Read(int offer, string[] types)
+                => Describe(WaylandClipboard.DropFromOffer(o.N[offer], types));
+            Assert.Eq("receive 7 text/uri-list", Read(files, c.DropTypes), "what the loop reads");
+            SelectionOffers.DropRead(ref c.Offers, o.N);
+            Assert.Eq("7", Gone(), "read and finished: it goes");
+            c.BeginFrame(taken: false);
+            Assert.Eq(3, c.DropTypes.Length, "its types until the runtime has taken the drop");
+            c.BeginFrame(taken: true);
+            Assert.Eq(0, c.DropTypes.Length, "then none");
+
+            // A drag of text only reads the text; one of a picture alone reads
+            // nothing. A drag that leaves says so, and its offer goes.
+            events.Clear();
+            int text = Drag(8, "TEXT/plain");
+            Assert.Eq("receive 8 TEXT/plain", Read(text, ["TEXT/plain"]), "text only");
+            int picture = Drag(9, "image/png");
+            Assert.Eq("Nothing", Read(picture, ["image/png"]), "no text");
+            c.DragEntered(1f, 2f);
+            c.DragLeft();
+            SelectionOffers.Leave(ref c.Offers, o.N);
+            Assert.Eq("DragEnter,move 1 2,DragLeave", Events(), "a drag that leaves");
+            Assert.Eq("8,9", Gone(), "its offers go");
+            c.BeginFrame(taken: true);
+            Assert.Eq(0, c.DropTypes.Length, "no drag, no types");
         });
 
         t.Run("clipboard offers: a dead offer's node is reused for the next, as new", () =>

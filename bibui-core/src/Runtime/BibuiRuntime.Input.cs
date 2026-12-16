@@ -27,6 +27,19 @@ public sealed partial class BibuiRuntime
     public OSWindow OS;
 
     /// <summary>
+    /// A drag from another app is over the window this frame, or was dropped
+    /// in it: from <see cref="WindowEventKind.DragEnter"/> to
+    /// <see cref="WindowEventKind.DragLeave"/>, or to the end of the frame of a
+    /// <see cref="WindowEventKind.Drop"/>. While it is, only a box that claims
+    /// <see cref="InteractionKinds.Paste"/> goes hot, so a box is a drop target
+    /// when it is <c>Hovering</c> and this is true.
+    /// </summary>
+    public bool Dragging => _dragging;
+
+    private bool _dragging;
+    private bool _dropped;   // this frame has a drop: Dragging ends with it
+
+    /// <summary>
     /// Queues events already translated, in order, for the frame built next: for
     /// a test or a tool that says exactly what happened (a press with a click
     /// count of 2, a press addressed to one box). What a keyboard and mouse did
@@ -159,6 +172,25 @@ public sealed partial class BibuiRuntime
                 {
                     var ev = PushEvent();
                     (ev.Kind, ev.Key) = (BibUiEventKind.Release, e.Key);
+                    break;
+                }
+                case WindowEventKind.DragEnter:
+                case WindowEventKind.DragLeave:
+                    (_dragging, _dropped) = (e.Kind == WindowEventKind.DragEnter, false);
+                    RequestFrame();
+                    break;
+
+                case WindowEventKind.Drop:
+                {
+                    // A paste for the hot box that takes one. Dragging holds
+                    // through this frame, so hot finds that box, and ends with
+                    // it. Line breaks are kept: they part a URI list.
+                    (_dragging, _dropped) = (true, true);
+                    var ev = PushEvent();
+                    (ev.Kind, ev.Flags) = (BibUiEventKind.Edit, TextActionFlags.Paste);
+                    ev.Source = DataSource.Drop;
+                    ev.PasteData = OS.GetDropText?.Invoke() is { Length: > 0 } text ? text : null;
+                    RequestFrame();
                     break;
                 }
             }

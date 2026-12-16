@@ -81,6 +81,14 @@ public enum InteractionKinds
     /// </summary>
     Keyboard = 1 << 10,
 
+    /// <summary>
+    /// The box takes a paste, as <see cref="Interaction.Pasted"/>: Ctrl+V while
+    /// it has focus, and a drop from another app while it is hot. During such a
+    /// drag (<c>BibuiRuntime.Dragging</c>) only boxes that claim this go hot.
+    /// A text field does not claim it: it takes Ctrl+V as a key.
+    /// </summary>
+    Paste = 1 << 11,
+
     Press = LeftPress | RightPress | MiddlePress,
     ViewScroll = ViewScrollX | ViewScrollY,
     Clamp = ClampX | ClampY,

@@ -49,6 +49,7 @@ public enum DataSource
 {
     None,       // the zero value: the event carries no data from outside
     Clipboard,  // a paste: what was copied
+    Drop,       // a paste: what was dragged from another app and dropped
 }
 
 /// <summary>
@@ -187,16 +188,21 @@ public sealed class BibUiEvent
     /// The text carried by a Paste event. The clipboard is read at the WM
     /// boundary and stashed here, so TextOp.FromStateAndEvent does no I/O.
     /// Null when the clipboard offers no text: a text field leaves such a paste
-    /// to the app.
+    /// to the app. For a drop, the text of its <c>text/uri-list</c> when it
+    /// offers one, else of its text, line breaks kept (<c>UriList</c> reads it).
     /// </summary>
     public string? PasteData { get; set; }
 
     /// <summary>
     /// Where the event's data comes from: <see cref="DataSource.Clipboard"/> for a
-    /// paste the runtime made from a key, <see cref="DataSource.None"/> for every
-    /// other event. What it offers is <see cref="MimeTypesFromEvent"/>.
+    /// paste the runtime made from a key, <see cref="DataSource.Drop"/> for one
+    /// it made from a drop, <see cref="DataSource.None"/> for every other event.
+    /// What it offers is <see cref="MimeTypesFromEvent"/>.
     /// </summary>
     public DataSource Source { get; set; }
+
+    /// <summary>The paste of a box that took none: never queued, so nothing writes it.</summary>
+    internal static readonly BibUiEvent NoPaste = new();
 
     /// <summary>Back to what <c>new()</c> gives, for the pool to hand out again.</summary>
     internal void Reset()
@@ -222,13 +228,14 @@ public sealed class BibUiEvent
     /// <summary>
     /// The MIME types the source of <paramref name="ev"/>'s data offers, in its
     /// owner's order: the clipboard's for a <see cref="DataSource.Clipboard"/>
-    /// event, read now through <paramref name="os"/>. Empty for any other event,
-    /// and on a host that cannot list them. The span is the platform's and lives
-    /// until the next frame.
+    /// event and the drop's for a <see cref="DataSource.Drop"/> one, read now
+    /// through <paramref name="os"/>. Empty for any other event, and on a host
+    /// that cannot list them. The span is the platform's and lives until the
+    /// next frame.
     /// </summary>
     public static ReadOnlySpan<string> MimeTypesFromEvent(in OSWindow os, BibUiEvent ev)
-        => ev.Source == DataSource.Clipboard && os.GetClipboardTypes is { } types
-            ? types() : default;
+        => ev.Source == DataSource.Clipboard && os.GetClipboardTypes is { } types ? types()
+            : ev.Source == DataSource.Drop && os.GetDropTypes is { } drop ? drop() : default;
 
     // ── Actions a keystroke and a menu item both ask for ─────────────────────
     // They accumulate onto the event rather than returning a fresh one, so the

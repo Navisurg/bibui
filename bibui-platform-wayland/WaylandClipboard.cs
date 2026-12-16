@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using Bibui.Core;
+using Bibui.Core.Runtime.Platform;
 using Bibui.Platform.Wayland.Protocol;
 using Bibui.Stdlib;
 
@@ -21,7 +23,7 @@ namespace Bibui.Platform.Wayland;
 /// types (<c>offer</c>), then names it the selection or a drag's
 /// (<c>selection</c>, <c>enter</c>). A new selection supersedes every offer
 /// but the drag's; a drag's offer lives until <c>leave</c> or the next
-/// <c>enter</c>.</para>
+/// <c>enter</c>, or once dropped until it is read and finished.</para>
 /// </summary>
 internal struct SelectionOffers
 {
@@ -45,6 +47,9 @@ internal struct SelectionOffers
 
     /// <summary>The drag-and-drop offer; 0 for none. Never pasted from.</summary>
     public int Drag;
+
+    /// <summary>The drag's offer once dropped, until the loop has read it; 0 for none.</summary>
+    public int Dropped;
 
     /// <summary>A node for a new offer, alive: one freed before, or else one pushed on <paramref name="nodes"/>, the window's node arena.</summary>
     public static int Introduced(ref SelectionOffers o, Arena nodes, nint handle)
@@ -93,7 +98,7 @@ internal struct SelectionOffers
     public static void Selection(ref SelectionOffers o, Span<WaylandUserData> nodes, int offer)
     {
         foreach (int i in Sll.Each(nodes, o.AliveFirst))
-            if (i != offer && i != o.Drag) Die(ref o, nodes, i);
+            if (i != offer && i != o.Drag && i != o.Dropped) Die(ref o, nodes, i);
         o.Current = offer;
     }
 
@@ -111,10 +116,28 @@ internal struct SelectionOffers
         o.Drag = 0;
     }
 
+    /// <summary>
+    /// The drag was dropped: its offer waits apart from any drag for the loop to
+    /// read it. False, and nothing moves, with no offer or one still unread.
+    /// </summary>
+    public static bool Drop(ref SelectionOffers o)
+    {
+        if (o.Drag == 0 || o.Dropped != 0) return false;
+        (o.Dropped, o.Drag) = (o.Drag, 0);
+        return true;
+    }
+
+    /// <summary>The drop was read and finished: its offer dies, unless it is selected.</summary>
+    public static void DropRead(ref SelectionOffers o, Span<WaylandUserData> nodes)
+    {
+        if (o.Dropped != 0 && o.Dropped != o.Current) Die(ref o, nodes, o.Dropped);
+        o.Dropped = 0;
+    }
+
     public static void Clear(ref SelectionOffers o, Span<WaylandUserData> nodes)
     {
         while (o.AliveFirst != 0) Die(ref o, nodes, o.AliveFirst);
-        o.Current = o.Drag = 0;
+        o.Current = o.Drag = o.Dropped = 0;
     }
 
     private static void Die(ref SelectionOffers o, Span<WaylandUserData> nodes, int offer)
@@ -194,10 +217,17 @@ internal struct Paste
 /// <item><b>No serial yet</b>: copy cannot set the session's selection without
 /// one, so the text stays in-process — pasted inside the app until the
 /// session's selection next changes.</item>
+/// <item><b>A drag from another app</b>: its enter and motion are reported as
+/// <see cref="WindowEventKind.DragEnter"/> and the pointer's
+/// <see cref="WindowEventKind.MouseMove"/>, and its offer is accepted as a
+/// copy whenever it lists a type: whether a box takes it is core's to decide
+/// at the drop. A drop is reported as <see cref="WindowEventKind.Drop"/>; the
+/// loop reads its text after the dispatch it came in, as a paste reads, and
+/// finishes it.</item>
 /// </list>
 ///
 /// <para>Primary selection (middle-click) is not here; see the follow-up on
-/// the board. Drag-and-drop offers are tracked only to be destroyed.</para>
+/// the board.</para>
 /// </summary>
 internal sealed unsafe class WaylandClipboard
 {
@@ -222,6 +252,21 @@ internal sealed unsafe class WaylandClipboard
     /// selection.
     /// </summary>
     public string[] SelectionTypes = [];
+
+    /// <summary>
+    /// What the window's drag offers and carries, made at its enter and at its
+    /// drop: what <c>GetDropTypes</c> and <c>GetDropText</c> answer. They go once
+    /// no drag is over the window and the runtime has taken the frame's events
+    /// (<see cref="BeginFrame"/>). The loop's.
+    /// </summary>
+    public string[] DropTypes = [];
+    public string DropText = "";
+
+    /// <summary>A drag is over the window, from enter to leave or drop. The loop's.</summary>
+    public bool DragOver;
+
+    /// <summary>The window's queue, where a drag's events go: set by the window.</summary>
+    public List<WindowEvent> Events = [];
 
     /// <summary>
     /// The window's node arena, where the offers and our source are (the
@@ -249,11 +294,16 @@ internal sealed unsafe class WaylandClipboard
     /// <summary>The selection's offer; the nil node's zero value when there is none, or no connection.</summary>
     public WaylandUserData Selection => Nodes.Capacity == 0 ? default : WaylandUserData.Nodes(Nodes)[Offers.Current];
 
-    /// <summary>A frame begins: the last frame's pastes are strings by now, and their arena goes.</summary>
-    public void BeginFrame()
+    /// <summary>
+    /// A frame begins: the last frame's pastes are strings by now, and their
+    /// arena goes; so does a drop's data, once the runtime has
+    /// <paramref name="taken"/> the events that held it.
+    /// </summary>
+    public void BeginFrame(bool taken)
     {
         Arena.Release();
         Arena = default;
+        if (taken && !DragOver) (DropTypes, DropText) = ([], "");
     }
 
     // ── Decisions: the clipboard's data → what to do ────────────────────────
@@ -264,6 +314,18 @@ internal sealed unsafe class WaylandClipboard
         if (OwnSelection.Holds(own)) return new Paste { Kind = PasteKind.Own, Mime = "" };
         if (!hasDevice || selection.MimeLength == 0) return new Paste { Mime = "" };
         return new Paste { Kind = PasteKind.Receive, Offer = selection.Proxy, Mime = Encoding.UTF8.GetString(SelectionOffers.PasteMime(ref selection)) };
+    }
+
+    /// <summary>
+    /// What a drop reads: its <c>text/uri-list</c> when <paramref name="types"/>
+    /// (the offer's) lists one, else its best text mime, else nothing.
+    /// </summary>
+    public static Paste DropFromOffer(in WaylandUserData offer, string[] types)
+    {
+        foreach (string type in types)
+            if (type.Equals("text/uri-list", StringComparison.OrdinalIgnoreCase))
+                return new Paste { Kind = PasteKind.Receive, Offer = offer.Proxy, Mime = type };
+        return PasteFromState(default, true, offer);
     }
 
     /// <summary>
@@ -409,6 +471,43 @@ internal sealed unsafe class WaylandClipboard
         DestroyDeadOffers();
     }
 
+    // A drag's events, after its offer's bookkeeping. The pointer is where the
+    // drag is: its moves are the pointer's.
+    internal void DragEntered(float x, float y)
+    {
+        DropTypes = TypesFromOffer(WaylandUserData.Nodes(Nodes)[Offers.Drag]);
+        (DropText, DragOver) = ("", true);
+        Events.Add(WindowEvent.DragEnter());
+        DragMoved(x, y);
+    }
+
+    internal void DragMoved(float x, float y)
+    {
+        if (!DragOver) return;
+        Events.Add(WindowEvent.Mouse(WindowEventKind.MouseMove, x, y, MouseButton.Unknown));
+    }
+
+    // Before the offer's bookkeeping. A dropped drag's leave says nothing.
+    internal void DragLeft()
+    {
+        if (DragOver) Events.Add(WindowEvent.DragLeave());
+        DragOver = false;
+    }
+
+    internal void Dropped()
+    {
+        if (!DragOver || !SelectionOffers.Drop(ref Offers)) return;
+        DragOver = false;
+        Events.Add(WindowEvent.Drop());
+    }
+
+    /// <summary>The loop has read and finished the drop: its offer goes.</summary>
+    public void DropRead()
+    {
+        SelectionOffers.DropRead(ref Offers, WaylandUserData.Nodes(Nodes));
+        DestroyDeadOffers();
+    }
+
     private void DestroyDeadOffers()
     {
         Span<WaylandUserData> nodes = WaylandUserData.Nodes(Nodes);
@@ -486,6 +585,7 @@ internal sealed unsafe class WaylandClipboard
     /// <summary>The seat is going: every offer and source goes, and the device; the manager stays for the next seat.</summary>
     public void DropDevice()
     {
+        DragLeft();
         SelectionOffers.Clear(ref Offers, WaylandUserData.Nodes(Nodes));
         DestroyDeadOffers();
         SelectionTypes = [];
@@ -513,7 +613,8 @@ internal sealed unsafe class WaylandClipboard
 
     private static readonly WlDataDevice.Listener* DeviceListener = WlDataDevice.Listener.Create(new()
     {
-        DataOffer = &OnDeviceDataOffer, Enter = &OnDeviceEnter, Leave = &OnDeviceLeave, Selection = &OnDeviceSelection,
+        DataOffer = &OnDeviceDataOffer, Enter = &OnDeviceEnter, Leave = &OnDeviceLeave,
+        Motion = &OnDeviceMotion, Drop = &OnDeviceDrop, Selection = &OnDeviceSelection,
     });
     private static readonly WlDataOffer.Listener* OfferListener = WlDataOffer.Listener.Create(new() { Offer = &OnOfferOffer });
     private static readonly WlDataSource.Listener* SourceListener =
@@ -556,12 +657,38 @@ internal sealed unsafe class WaylandClipboard
     private static void OnDeviceSelection(void* data, WlDataDevice device, WlDataOffer offer) =>
         Guard(data, offer, static (c, offer) => c.OnSelection(c.OfferOf(offer)));
 
+    // Accepted as a copy, as the first type it lists, whenever it lists one:
+    // without, no drop comes. Actions first: from version 3 a drop with none
+    // agreed is no drop.
     [UnmanagedCallersOnly]
     private static void OnDeviceEnter(void* data, WlDataDevice device, uint serial, WlSurface surface, WlFixed x, WlFixed y, WlDataOffer offer) =>
-        Guard(data, offer, static (c, offer) => c.OnEnter(c.OfferOf(offer)));
+        Guard(data, (offer, serial, x, y), static (c, a) =>
+        {
+            c.OnEnter(c.OfferOf(a.offer));
+            c.DragEntered((float)a.x.ToDouble(), (float)a.y.ToDouble());
+            if (c.DropTypes.Length == 0) return;
+            var copy = WlDataDeviceManager.DndAction.Copy;
+            if (a.offer.Version >= WlDataOffer.SetActionsSince) a.offer.SetActions(copy, copy);
+            a.offer.Accept(a.serial, c.DropTypes[0]);
+        });
 
     [UnmanagedCallersOnly]
-    private static void OnDeviceLeave(void* data, WlDataDevice device) => Guard(data, 0, static (c, _) => c.OnLeave());
+    private static void OnDeviceMotion(void* data, WlDataDevice device, uint time, WlFixed x,
+        WlFixed y) =>
+        Guard(data, (x, y), static (c, a) => c.DragMoved((float)a.x.ToDouble(),
+            (float)a.y.ToDouble()));
+
+    [UnmanagedCallersOnly]
+    private static void OnDeviceDrop(void* data, WlDataDevice device) =>
+        Guard(data, 0, static (c, _) => c.Dropped());
+
+    [UnmanagedCallersOnly]
+    private static void OnDeviceLeave(void* data, WlDataDevice device) =>
+        Guard(data, 0, static (c, _) =>
+        {
+            c.DragLeft();
+            c.OnLeave();
+        });
 
     // Our source's: its data is its node, and they write only there. The mime
     // is not kept: every type we offer is the same UTF-8. Nothing here throws.

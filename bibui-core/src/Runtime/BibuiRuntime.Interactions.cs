@@ -236,7 +236,9 @@ public sealed partial class BibuiRuntime
         Vector2 mousePos = new Vector2(mouseX, mouseY);
 
         // TODO(K): Maybe also scrollable
-        if ((claims & Pressable) != 0
+        // An outside drag can land only on what takes a paste; nothing else goes hot.
+        InteractionKinds hotKinds = _dragging ? InteractionKinds.Paste : Pressable;
+        if ((claims & hotKinds) != 0
             && Hit(mousePos, geometry, rect, size, transforms)
             && !IsUnderDropDown(box, mousePos)
             && (_hotId is null || _hotId == id)
@@ -322,6 +324,21 @@ public sealed partial class BibuiRuntime
                     pressed = ev.Kind == BibUiEventKind.MouseDown;
                 if (!pressed) _focusedNext = id;
             }
+        }
+
+        // A paste goes where its source points: Ctrl+V to the box with focus,
+        // a drop to the box the drag made hot.
+        bool pastes = (claims & InteractionKinds.Paste) != 0;
+        for (var ev = _firstEvent; ev is not null && pastes; ev = ev.Next)
+        {
+            if (ev.Consumed || ev.Kind != BibUiEventKind.Edit) continue;
+            if ((ev.Flags & TextActionFlags.Paste) == 0) continue;
+            bool target = ev.Source == DataSource.Drop ? interaction.Hovering
+                : id == _focused && id.Length > 0;
+            if (!target) continue;
+            interaction.Pasted = ev;
+            ev.Eat();
+            break;
         }
         return interaction;
     }
