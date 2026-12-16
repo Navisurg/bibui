@@ -228,11 +228,15 @@ public static class TextLayer
 
     /// <summary>
     /// Writes <paramref name="glyph"/>'s raster into <paramref name="into"/>,
-    /// row by row, <paramref name="stride"/> bytes apart: Width × Height bytes of
-    /// coverage (<see cref="GlyphFormat.Coverage"/>), rendered as its node says
-    /// (its strike, glyph, phase and hinting) with the text policy's flags. A node not
+    /// row by row, <paramref name="stride"/> bytes apart: Width × Height pixels
+    /// of its box's format, a byte of coverage (<see cref="GlyphFormat.Coverage"/>),
+    /// rendered as its node says (its strike, glyph, phase and hinting) with the
+    /// text policy's flags, or four of premultiplied colour
+    /// (<see cref="GlyphFormat.Color"/>), which the policy does not touch. A node not
     /// sized yet is sized by the same load (<see cref="GlyphBoxOf"/> then has
-    /// its box without loading). An empty glyph writes nothing. Returns false,
+    /// its box without loading); a node <see cref="GlyphBoxOf"/> has just
+    /// sized, with nothing of the text layer asked since, is rasterised from
+    /// the load that sized it. An empty glyph writes nothing. Returns false,
     /// and writes nothing, when the ref's
     /// node has been freed since (or it is the nil ref), or when the rows do
     /// not fit: <paramref name="stride"/> less than a row, or
@@ -247,7 +251,7 @@ public static class TextLayer
     {
         var n = TextEngine.GlyphNodeOf(f.Engine, glyph);
         if (n.Gen == 0) return false;
-        IntPtr loaded = n.Sized ? 0 : TextEngine.GlyphSize(n);
+        IntPtr loaded = n.Sized ? TextEngine.LoadedSlotOf(n) : TextEngine.GlyphSize(n);
         if (n.Format == GlyphFormat.Empty) return true;
         int rowBytes = n.Width * GlyphBox.BytesPerPixel(n.Format);
         if (stride < rowBytes || into.Length < (long)(n.Height - 1) * stride + rowBytes) return false;

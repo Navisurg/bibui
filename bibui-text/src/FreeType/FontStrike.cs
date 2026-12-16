@@ -49,6 +49,7 @@ public readonly struct FontStrike : IEquatable<FontStrike>
     public void Activate()
     {
         if (Font is null) return;
+        Font.Engine.LoadedGlyph = null;     // the caller loads next
         TextEngine.StrikeActivate(Font.Engine.StrikeNodeFrom(this));
     }
 

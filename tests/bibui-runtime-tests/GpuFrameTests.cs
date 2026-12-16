@@ -146,7 +146,7 @@ internal static unsafe partial class GpuFrameTests
                 var oldList = ListOf(fonts, o);
                 Build(f, oldList);
                 Check(f.Atlas.Misses == 1 && Count(f, GpuCommandKind.UploadAtlas) == 1, "the O: a miss, and its cell uploaded");
-                var page = new Page(f.Atlas.Side);
+                var page = new Page(f.Atlas.Coverage.Side);
                 page.Apply(f, (inst, _) => ExpectRaster(fonts, o, inst));
 
                 Build(f, oldList);
@@ -174,7 +174,7 @@ internal static unsafe partial class GpuFrameTests
             try
             {
                 // A page of 64 × 64 holds four cells of 32 px: 30 px glyphs fill it at once.
-                f.Atlas.Side = 64;
+                f.Atlas.Coverage.Side = 64;
                 var face = TextLayer.FaceBuiltIn(fonts, 400);
                 var strike = face.Strike(26f).Node!;
                 var glyphs = new List<GlyphRef>();
@@ -248,7 +248,7 @@ internal static unsafe partial class GpuFrameTests
                 Check(uploads == tops.Count, $"an upload a shelf ({uploads} for {tops.Count})");
                 Check(uploaded > 0 && uploaded <= cells, $"no more texels than the cells taken ({uploaded} of {cells})");
                 Check(uploaded * 4 < (long)(x1 - x0) * (y1 - y0), $"far fewer than the rect around them all ({uploaded} of {(x1 - x0) * (y1 - y0)})");
-                int sampled = new Page(f.Atlas.Side).Apply(f, (inst, n) => ExpectRaster(fonts, LiveInked(fonts, glyphs)[n], inst));
+                int sampled = new Page(f.Atlas.Coverage.Side).Apply(f, (inst, n) => ExpectRaster(fonts, LiveInked(fonts, glyphs)[n], inst));
                 Check(sampled > 0, "and every draw samples its glyph's raster");
             }
             finally { GpuFrame.Release(f); }
@@ -260,7 +260,7 @@ internal static unsafe partial class GpuFrameTests
             var f = new GpuFrame();
             try
             {
-                f.Atlas.Side = 256;
+                f.Atlas.Coverage.Side = 256;
                 var page = new Page(256);
                 var faces = new[] { TextLayer.FaceBuiltIn(fonts, 400), TextLayer.FaceBuiltIn(fonts, 600), fonts.Provider.Face(fonts.Engine.DefaultItalic) };
                 float[] sizes = [9f, 12.5f, 14f, 17f, 23.75f, 31f];

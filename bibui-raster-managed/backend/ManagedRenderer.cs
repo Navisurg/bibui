@@ -430,7 +430,8 @@ public sealed class ManagedRenderer : IDisposable
                 coverage = GlyphAtlas.Pixels(_atlas.Coverage);
             }
             var box = entry.Box;
-            if (box.Format == GlyphFormat.Empty) continue;
+            // Coverage only: the obsolete managed renderer draws no colour glyphs (#174).
+            if (box.Format != GlyphFormat.Coverage) continue;
             int x = (int)MathF.Floor(e.Position.X + SubpixelBias) + box.Left;
             int y = (int)MathF.Floor(e.Position.Y + 0.5f) - box.Top;
             if (x >= clip.Right || y >= clip.Bottom || x + box.Width <= clip.Left || y + box.Height <= clip.Top) continue;
