@@ -138,15 +138,13 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
 
 ### Changed
 
-- **A paste with no text offered is the app's** (#190). The runtime reads
-  the clipboard's text into `PasteData` only when the offered types include
-  text (`text/plain`, with or without parameters, `UTF8_STRING`, `TEXT` or
-  `STRING`), or when the host cannot list types (`GetClipboardTypes` null),
-  as before. Otherwise `PasteData` is null. A focused text field
-  (`TextField`, `MultilineTextField`, `StyledTextField`) takes a paste only
-  when `PasteData` has text; a paste of a screenshot, or of an empty
-  clipboard, now reaches the app in `UnconsumedEvents` instead of being
-  eaten by the field.
+- **A paste reads text only when text is offered** (#190). The runtime
+  reads the clipboard's text into `PasteData` only when the offered types
+  include text (`text/plain`, with or without parameters, `UTF8_STRING`,
+  `TEXT` or `STRING`), or when the host cannot list types
+  (`GetClipboardTypes` null), as before. Otherwise `PasteData` is null. A
+  focused text field still takes every paste: Ctrl+V pastes into what has
+  focus, and with no text it changes nothing.
 - **The GL atlas keeps no copy of its pages on the CPU** (#174): a new glyph
   is rasterised straight into the frame's upload bytes, and new cells side by
   side on a shelf are one upload. That saves 4 MiB for the coverage page and

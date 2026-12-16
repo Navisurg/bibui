@@ -134,8 +134,8 @@ public sealed partial class BibuiRuntime
                     {
                         ev.Source = DataSource.Clipboard;
                         // Text is read only when it is offered, so a paste of
-                        // anything else reaches the app with no text and no wait.
-                        // A host that cannot list the types reads it as before.
+                        // anything else costs no wait. A host that cannot list
+                        // the types reads it as before.
                         bool text = OS.GetClipboardTypes is null;
                         foreach (string m in BibUiEvent.MimeTypesFromEvent(OS, ev))
                         {

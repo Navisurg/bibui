@@ -275,9 +275,6 @@ public static class StyledTextFieldExtensions
                 ev.Eat();
                 continue;
             }
-            // A paste with no text is the app's, to read what was offered instead.
-            if ((ev.Flags & TextActionFlags.Paste) != 0 && string.IsNullOrEmpty(ev.PasteData))
-                continue;
             var op = TextOp.FromStateAndEvent(runtime.Fonts, font, text, edit, ev, charBuf);
             // NOTE(k): before the splice. CopyString is a slice of the text, and
             // a cut deletes what it copies in the same op.

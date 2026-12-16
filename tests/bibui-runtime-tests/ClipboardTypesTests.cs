@@ -5,16 +5,16 @@ using Bibui.Core.TextEdit;
 using Fields = Bibui.Core.Runtime.TextField;
 
 /// <summary>
-/// A paste and the types the clipboard offers (#190): a text field takes a
-/// paste only when there is text, and otherwise the app sees it, with where
-/// it came from and what was offered.
+/// A paste and the types the clipboard offers (#190): a focused text field
+/// takes every paste and inserts text when there is text; a paste nothing
+/// focused takes reaches the app, with where it came from and what was offered.
 /// </summary>
 static class ClipboardTypesTests
 {
     public static void Register(Action<string, Action> run)
     {
-        run("Paste: a focused field takes offered text; with no text offered the paste reaches the app, "
-            + "with its source and types", () =>
+        run("Paste: a focused field takes every paste and inserts offered text; with no field focused "
+            + "the paste reaches the app, with its source and types", () =>
         {
             foreach (var field in new[] { "line", "lines", "styled" })
             {
@@ -25,10 +25,11 @@ static class ClipboardTypesTests
                 // What each key-down the field left to the app said: its kind,
                 // source, the types it offers and its text.
                 var left = new List<string>();
+                bool focused = true;
                 runtime.SetBuild(() =>
                 {
                     var parent = runtime.BoxFromId("parent").Sized(Size.Px(300f), Size.Px(100f));
-                    runtime.Focus("field");
+                    runtime.Focus(focused ? "field" : "elsewhere");
                     using (runtime.Parent(parent))
                     using (runtime.SizeY(Fields.Rows(runtime, 3)))
                     {
@@ -73,17 +74,24 @@ static class ClipboardTypesTests
                 Paste();
                 Expect("UTF8_STRING offered", "hello!", "");
 
-                // A screenshot: no text, so the clipboard's text is not read,
-                // and the paste is the app's, with what was offered.
+                // A screenshot: no text, so the clipboard's text is not read.
+                // The focused field is what Ctrl+V pastes into: it takes the
+                // paste and changes nothing.
                 (offers, clipboard, reads) = (["image/png"], "stale", 0);
                 Paste();
-                Expect("only image/png offered", "hello!", "Edit Clipboard [image/png] null");
+                Expect("only image/png offered", "hello!", "");
                 if (reads != 0) throw new Exception($"{field}: the text was read {reads} times with none offered");
 
-                // An empty clipboard: the same, with nothing offered.
+                // With no field focused, the paste is the app's, with what was offered.
+                focused = false;
+                runtime.Step();
+                Paste();
+                Expect("unfocused, only image/png offered", "hello!", "Edit Clipboard [image/png] null");
                 offers = [];
                 Paste();
-                Expect("nothing offered", "hello!", "Edit Clipboard [] null");
+                Expect("unfocused, nothing offered", "hello!", "Edit Clipboard [] null");
+                focused = true;
+                runtime.Step();
 
                 // Any other event carries no data from outside, whatever the clipboard holds.
                 offers = ["image/png"];
