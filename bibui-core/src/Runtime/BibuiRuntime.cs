@@ -280,6 +280,7 @@ public sealed partial class BibuiRuntime
         // What the build decided is the next frame's focus.
         if (_focusedNext != _focused) RequestFrame();
         (_focusedLast, _focused, _focusedNext) = (_focused, _focusedNext, "");
+        if (_dropped) (_dragging, _dropped) = (false, false);   // a drop is its drag's last frame
         var t1 = Stopwatch.GetTimestamp();
         var interactiveBoxes = CollectInteractiveBoxes(tree, out bool transformed);
         // Every rect is solved before anything is recorded. A text measures

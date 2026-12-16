@@ -31,6 +31,20 @@ public struct OSWindow
     /// </summary>
     public GetClipboardTypesHook? GetClipboardTypes;
 
+    /// <summary>
+    /// The MIME types the drag over the window offers, while it is over it and
+    /// in the frame it is dropped in: read by <c>BibUiEvent.MimeTypesFromEvent</c>
+    /// for a drop, and by a box deciding how to look while it is dragged over.
+    /// </summary>
+    public GetDropTypesHook? GetDropTypes;
+
+    /// <summary>
+    /// The text of the drop the runtime is turning into a paste: read by the
+    /// platform at the drop, and asked for by the runtime once, for its
+    /// <c>PasteData</c>.
+    /// </summary>
+    public GetDropTextHook? GetDropText;
+
     /// <summary>Copy: called by a text field when it handles Ctrl+C or Ctrl+X.</summary>
     public SetClipboardTextHook? SetClipboardText;
 
@@ -57,6 +71,19 @@ public delegate string GetClipboardTextHook();
 /// clipboard's owner.
 /// </summary>
 public delegate ReadOnlySpan<string> GetClipboardTypesHook();
+
+/// <summary>
+/// The MIME types the drag over the window offers, in the order its owner listed
+/// them; empty with no drag. The span is the platform's and lives until the next
+/// frame. No round trip to the drag's owner.
+/// </summary>
+public delegate ReadOnlySpan<string> GetDropTypesHook();
+
+/// <summary>
+/// The text of the last drop: its <c>text/uri-list</c> when it offers one, else
+/// its text; empty with none. Valid in the frame the drop is delivered in.
+/// </summary>
+public delegate string GetDropTextHook();
 
 /// <summary>
 /// Puts <paramref name="text"/> on the clipboard, in whatever formats this OS

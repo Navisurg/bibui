@@ -9,6 +9,18 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
 
 ### Added
 
+- **Drag and drop as a paste** (#192): a box that claims
+  `InteractionKinds.Paste` takes a paste as `Interaction.Pasted`: Ctrl+V
+  while it has focus, and a drop from another app while it is hot. While
+  such a drag is over the window (`runtime.Dragging`), only boxes that claim
+  `Paste` go hot. A drop is an `Edit` with `Paste` and `Source =
+  DataSource.Drop`; its `PasteData` is its `text/uri-list`, else its text,
+  and `MimeTypesFromEvent` gives its types (`OSWindow.GetDropTypes`).
+  `UriList.PathsFromText` (in `Bibui.Stdlib`) makes a URI list local paths. New window events
+  `DragEnter`, `DragLeave` and `Drop` carry no position: the drag's motion is
+  the pointer's. The Wayland host relays the whole drag; the Silk host only
+  the drop, with its paths as a URI list; the browser host none.
+  The component gallery's Drop page shows a PNG dropped or pasted on one box.
 - **Where a paste comes from, and the types it offers** (#190): a paste
   now says it is one with `BibUiEvent.Source`, a `DataSource` that is
   `Clipboard` for a paste the runtime made from Ctrl+V and `None`, the zero

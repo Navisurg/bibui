@@ -762,6 +762,21 @@ foreach (var ev in runtime.UnconsumedEvents)
 }
 ```
 
+A box that takes data claims `InteractionKinds.Paste` instead, and gets the
+paste as `Interaction.Pasted`: Ctrl+V while it has focus, and a drop from
+another app while it is hot. A drop is the same paste with `Source` set to
+`DataSource.Drop`; its `PasteData` is the `text/uri-list` when one is offered
+(`UriList.PathsFromText` makes it paths), else its text. While such a drag is
+over the window, `runtime.Dragging` is true and only boxes that claim `Paste`
+go hot, so a box under the drag can show whether it takes what is offered:
+
+```csharp
+Box box = runtime.BoxFromId("drop", InteractionKinds.Keyboard | InteractionKinds.Paste);
+Interaction i = runtime.InteractionsFor(box);
+bool target = i.Hovering && runtime.Dragging;   // light up, from OS.GetDropTypes
+if (i.Pasted.Source != DataSource.None) Attach(UriList.PathsFromText(i.Pasted.PasteData));
+```
+
 ## Components are functions
 
 A component is a plain static function. It composes boxes and returns a

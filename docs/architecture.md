@@ -832,9 +832,10 @@ OS is reached through one layer, `OSWindow`. It says how such a feature is
 shaped, whatever the OS.
 
 NOTE: `OSWindow` exists with the hooks every platform already had:
-`GetClipboardText`, `SetClipboardText`, `SetCursor` and `Wake`, and
-`GetClipboardTypes` (#190). The other hooks below (clipboard data, drag and
-drop, the title) are the target, added by the features that need them.
+`GetClipboardText`, `SetClipboardText`, `SetCursor` and `Wake`,
+`GetClipboardTypes` (#190), and `GetDropTypes` and `GetDropText` (#192: a drop
+is a paste, see concepts.md). The other hooks below (clipboard data, the
+title) are the target, added by the features that need them.
 
 ### The two directions
 

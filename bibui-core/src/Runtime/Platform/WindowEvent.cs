@@ -16,6 +16,23 @@ public enum WindowEventKind
 
     /// <summary>Focus left the window. Whatever was held is not held any more.</summary>
     FocusLost,
+
+    /// <summary>
+    /// A drag from another app came over the window. Where the pointer is
+    /// comes as <see cref="MouseMove"/>; what it offers is
+    /// <see cref="OSWindow.GetDropTypes"/>.
+    /// </summary>
+    DragEnter,
+
+    /// <summary>The drag left the window, or was called off.</summary>
+    DragLeave,
+
+    /// <summary>
+    /// The drag was dropped where the pointer is. Its text is
+    /// <see cref="OSWindow.GetDropText"/>. A host that sees no drag before the
+    /// drop sends this alone.
+    /// </summary>
+    Drop,
 }
 
 /// <summary>
@@ -71,4 +88,7 @@ public readonly struct WindowEvent
     public static WindowEvent KeyRelease(Key key, KeyModifiers modifiers = KeyModifiers.None) => new() { Kind = WindowEventKind.KeyUp, Key = key, Modifiers = modifiers };
     public static WindowEvent Text(Rune codePoint) => new() { Kind = WindowEventKind.KeyChar, CodePoint = codePoint };
     public static WindowEvent FocusLost() => new() { Kind = WindowEventKind.FocusLost };
+    public static WindowEvent DragEnter() => new() { Kind = WindowEventKind.DragEnter };
+    public static WindowEvent DragLeave() => new() { Kind = WindowEventKind.DragLeave };
+    public static WindowEvent Drop() => new() { Kind = WindowEventKind.Drop };
 }

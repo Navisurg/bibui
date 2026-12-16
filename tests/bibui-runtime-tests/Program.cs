@@ -8769,6 +8769,9 @@ TextUndoTests.Register(Run);
 Console.WriteLine();
 Console.WriteLine("Paste and the clipboard's types");
 ClipboardTypesTests.Register(Run);
+Console.WriteLine();
+Console.WriteLine("Drag and drop as a paste");
+DropTests.Register(Run);
 
 // ── Key repeat ──────────────────────────────────────────────────────────────
 
