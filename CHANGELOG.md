@@ -79,10 +79,11 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
   they take events; buttons and everything else stay `Default`. See
   [the pointer's shape](docs/concepts.md#the-pointers-shape).
 - **Selecting and copying in the Markdown viewer** (#107): given a
-  `TextEditState` (`runtime.Markdown(..., selection: edit)`), its text is
-  selected by a drag, a double press (a word) or a triple press (a paragraph),
-  across blocks; Ctrl+A selects it all and Ctrl+C copies it as plain text.
-  Without one, the viewer is as it was.
+  `TextEditState` and events, as a read-only field takes them
+  (`runtime.Markdown(id, source, edit, TextField.MultiLineReadOnlyEvents)`), its
+  text is selected by a drag, a double press (a word) or a triple press (a
+  paragraph), across blocks; Ctrl+A selects it all and Ctrl+C copies it as
+  plain text. The overloads without one are as they were.
 - **`Bibui.Stdlib`**, a package of its own: the arena (`Arena`, `ArenaSlice<T>`,
   and `Arena.BytesSince`, the bytes pushed since a position as one slice),
   the thread's scratch arena (`Scratch`), and the functions intrusive lists

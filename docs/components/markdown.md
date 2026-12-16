@@ -4,7 +4,7 @@ A read-only Markdown viewer built from boxes and texts. It supports CommonMark
 blocks and inlines, with GFM tables, task items, strikethrough and bare-URL
 autolinks. A paragraph wraps as one paragraph across its styles: a bold word, a
 code span and plain text break together. Links and task boxes take the press and
-report it. Given a selection state, its text can be selected and copied. The
+report it. Given an edit state, its text can be selected and copied. The
 viewer never changes the source.
 
 ![markdown-basic](images/markdown-basic.png)
@@ -24,16 +24,33 @@ public static MarkdownWidget Markdown(
     BibuiStr source,
     float? width = null,
     ComponentSize textSize = ComponentSize.Md,
-    bool keepLineBreaks = false,
-    TextEditState? selection = null)
+    bool keepLineBreaks = false)
+
+public static MarkdownWidget Markdown(
+    this BibuiRuntime runtime,
+    string id,
+    BibuiStr source,
+    TextEditState edit,
+    uint events = TextField.MultiLineReadOnlyEvents,
+    float? width = null,
+    ComponentSize textSize = ComponentSize.Md,
+    bool keepLineBreaks = false)
 
 public static MarkdownWidget Markdown(
     this BibuiRuntime runtime,
     string id,
     MarkdownDocument document,
     float? width = null,
-    ComponentSize textSize = ComponentSize.Md,
-    TextEditState? selection = null)
+    ComponentSize textSize = ComponentSize.Md)
+
+public static MarkdownWidget Markdown(
+    this BibuiRuntime runtime,
+    string id,
+    MarkdownDocument document,
+    TextEditState edit,
+    uint events = TextField.MultiLineReadOnlyEvents,
+    float? width = null,
+    ComponentSize textSize = ComponentSize.Md)
 
 public static void ToggleTask(BibuiStr source, int offset);
 
@@ -52,7 +69,8 @@ public readonly record struct MarkdownWidget(Box Node, string? ClickedLink, int 
 | `width` | The viewer's width. With null, it is as wide as its parent, which must then have a width of its own. It is as tall as the document. |
 | `textSize` | Body text size. Headings use the steps above it. |
 | `keepLineBreaks` | Every line break in a paragraph breaks the line, as in mail and chat. Without it, as CommonMark has it, a line break is a space unless two spaces or a backslash end the line. `MarkdownDocument.Parse(text, keepLineBreaks)` parses the same way. |
-| `selection` | Makes the text selectable, the selection kept here (see *Selection*). With null, the viewer takes no press but its links' and task boxes'. |
+| `edit` | Makes the text selectable, the selection kept here (see *Selection*). Without it, the viewer takes no press but its links' and task boxes'. |
+| `events` | What the selectable viewer takes while focused, as a read-only field's: `Navigate` for Ctrl+A, `Copy` for Ctrl+C. With 0 it only shows the text. |
 
 Emphasis is set in the italic, strong emphasis in the semibold, and the two
 together in the semibold italic (`FontWeight.Italic`, `Bold` and
@@ -90,8 +108,9 @@ multi-line field's can:
   across lines and blocks. Shift with a press extends a selection that has focus.
 - A double press selects a word, and a triple press the paragraph or code
   block; dragged on, they select by words or paragraphs.
-- With focus, Ctrl+A selects everything, Ctrl+C copies the selection, and
-  Escape gives focus up. Nothing else is taken: the keys stay the app's.
+- With focus, Ctrl+A selects everything and Ctrl+C copies the selection, as
+  `events` allows, and Escape gives focus up. Nothing else is taken: the keys
+  stay the app's.
 - The selection is drawn behind the selected glyphs, dimmer without focus.
 - The pointer is an I-beam over its text (`CursorShape.Text`), as over a text
   field, and stays the default over links and task boxes.
@@ -108,9 +127,9 @@ clamped to the new text.
 
 - Each link and each task box claims `InteractionKinds.LeftPress`. A table wider
   than the viewer scrolls sideways (`ViewScrollX | ClampX | Clip`).
-- Given a selection, the viewer claims `LeftPress | Keyboard`, and asks after
+- Selectable, the viewer claims `LeftPress | Keyboard`, and asks after
   its links and task boxes, so their presses stay theirs. A press it takes is
-  drawn the next frame. Each line it draws is a retained box under its id.
+  drawn the next frame.
 - It returns a `MarkdownWidget`. `ClickedLink` is the destination of a link
   clicked this frame. `ToggledTask` is the source offset of a task box clicked
   this frame, or -1.

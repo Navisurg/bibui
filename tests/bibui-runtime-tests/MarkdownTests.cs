@@ -686,7 +686,7 @@ static class MarkdownTests
         return right;
     }
 
-    private static IEnumerable<UiNode> Descendants(UiNode node)
+    internal static IEnumerable<UiNode> Descendants(UiNode node)
     {
         for (var child = node.FirstChild; child is not null; child = child.Next == child ? null : child.Next)
         {
@@ -695,12 +695,12 @@ static class MarkdownTests
         }
     }
 
-    private static void IsTrue(bool value, string message)
+    internal static void IsTrue(bool value, string message)
     {
         if (!value) throw new Exception(message);
     }
 
-    private static void Equal<T>(T expected, T actual, string what)
+    internal static void Equal<T>(T expected, T actual, string what)
     {
         if (!Equals(expected, actual)) throw new Exception($"{what}: expected {expected} but got {actual}");
     }
