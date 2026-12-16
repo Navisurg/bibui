@@ -23,10 +23,10 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
   focus, and the app clears it with `TextEditState.ClearUndo(edit)` when it
   changes the text itself. At most `TextEditState.UndoMaxRecords` (512)
   steps are kept. `TextOp.FromStateAndEvent` now keeps the history, so the
-  op it returns is expected to be applied. New: `TextUndo`
-  (`UndoRecordFromEditState`, `UpdateUndoRecord`, `TextOpFromUndoRecord`), `UndoRecord`,
-  `UndoKind`, `TextEditState.ZeroEditState()` and the history's two stacks
-  (`UndoStack`, `RedoStack`, `UndoCount`). The component gallery's live text
+  op it returns is expected to be applied. New: `TextOp.FromUndoRecord`,
+  `TextUndo` (`UndoRecordFromEditState`, `UpdateUndoRecord`, `Reset`),
+  `UndoRecord`, `UndoKind`, `TextEditState.ZeroEditState()` and the
+  history's two stacks (`UndoStack`, `RedoStack`). The component gallery's live text
   fields have undo.
 - **The pointer's shape** (#178): `Box.Cursor` (`CursorShape`), and a
   cursor scope, `runtime.BeginCursor(shape)`/`EndCursor()` or

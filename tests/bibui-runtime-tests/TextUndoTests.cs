@@ -139,7 +139,7 @@ static class TextUndoTests
                 focus.Value = false;
                 runtime.Step();
                 runtime.Step();
-                if (edit.UndoStack != null || edit.RedoStack != null || edit.UndoCount != 0)
+                if (edit.UndoStack != null || edit.RedoStack != null)
                     throw new Exception($"{field}: the history outlived the session");
                 if (arena.Pos != 0) throw new Exception($"{field}: the undo arena was not rewound ({arena.Pos} bytes)");
                 if (!edit.UndoArena.Is(arena)) throw new Exception($"{field}: clearing let go of the arena");

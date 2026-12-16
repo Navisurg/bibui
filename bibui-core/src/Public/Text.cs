@@ -29,16 +29,17 @@ public ref struct TextOp
     /// <para><paramref name="buf"/> holds a typed code point, encoded: at least
     /// <see cref="MaxCharsPerCodePoint"/> chars.</para>
     ///
-    /// <para>With undo memory attached (<see cref="TextEditState.UndoArena"/>),
-    /// it also keeps <paramref name="state"/>'s history: an edit is recorded
-    /// (<see cref="TextUndo.UndoRecordFromEditState"/>), and an
+    /// <para>It also keeps <paramref name="state"/>'s undo history. An op that
+    /// changes the text is an edit, and its inverse goes on
+    /// <see cref="TextEditState.UndoStack"/>. A
     /// <see cref="BibUiEventKind.Undo"/> or <see cref="BibUiEventKind.Redo"/>
-    /// becomes the op that steps back or forward, the history moved as if it
-    /// were applied. So the op it returns is expected to be applied to
+    /// is the newest step of its stack as an op, and that op's inverse goes on
+    /// the other stack. So the op it returns is expected to be applied to
     /// <paramref name="str"/> and <paramref name="state"/> before the next
     /// call: an op dropped leaves the history out of step with the text. With
     /// nothing to undo or redo, Undo and Redo change nothing: no range, no
-    /// text, the caret and mark where they are.</para>
+    /// text, the caret and mark where they are. With no undo memory attached
+    /// (<see cref="TextEditState.UndoArena"/>), no history is kept.</para>
     /// </summary>
     public static TextOp FromStateAndEvent(Fonts fonts,
                                            in Font font,
@@ -47,86 +48,57 @@ public ref struct TextOp
                                            BibUiEvent ev,
                                            Span<char> buf)
     {
-        // Undo and redo — what the history says, and with no history, nothing.
-        // Before the edit's op: Ctrl+Shift+Z carries the shift's KeepMark,
-        // which is not a move.
         TextOp op = new();
-        op.NewCursor = state.Cursor;
         op.NewMark = state.Mark;
-        Arena arena = state.UndoArena;
-        switch (ev.Kind)
-        {
-            case BibUiEventKind.Undo:
-            {
-                UndoRecord? record = state.UndoStack;
-                if (record is null) return op;
-                if (record.Start + record.Length > str.Length)
-                {
-                    TextEditState.ClearUndo(state);   // the text changed outside the history
-                    return op;
-                }
-                Sll.Pop(ref state.UndoStack);
-                state.UndoCount--;
-                // NOTE(k): op's text is the record's old slice of the arena.
-                // Nothing writes over it: the inverse's text is pushed after it,
-                // and a rewind (ClearUndo) pushes nothing before op is applied.
-                op = TextUndo.TextOpFromUndoRecord(record, arena);
-                // The same record, as a fresh one, becomes op's inverse: a step
-                // of its own that puts back the caret this undo leaves.
-                (record.Cursor, record.Mark) = (record.AfterCursor, record.AfterMark);
-                (record.Kind, record.Start, record.Text, record.TextStart, record.TextLength) = (UndoKind.Replace, -1, default, 0, 0);
-                Sll.Push(ref state.RedoStack, record);
-                if (!TextUndo.UpdateUndoRecord(record, op, str, arena)) TextEditState.ClearUndo(state);   // the arena is full
-                // The next edit is a step of its own, not merged into the record undo now reaches.
-                if (state.UndoStack is { } newest) newest.Kind = UndoKind.Replace;
-                return op;
-            }
-            case BibUiEventKind.Redo:
-            {
-                UndoRecord? record = state.RedoStack;
-                if (record is null) return op;
-                if (record.Start + record.Length > str.Length)
-                {
-                    TextEditState.ClearUndo(state);   // the text changed outside the history
-                    return op;
-                }
-                Sll.Pop(ref state.RedoStack);
-                // NOTE(k): as for Undo, op's text is the record's old slice.
-                op = TextUndo.TextOpFromUndoRecord(record, arena);
-                (record.Cursor, record.Mark) = (record.AfterCursor, record.AfterMark);
-                (record.Kind, record.Start, record.Text, record.TextStart, record.TextLength) = (UndoKind.Replace, -1, default, 0, 0);
-                Sll.Push(ref state.UndoStack, record);
-                state.UndoCount++;
-                TextUndo.CapUndo(state);
-                if (!TextUndo.UpdateUndoRecord(record, op, str, arena)) TextEditState.ClearUndo(state);   // the arena is full
-                return op;
-            }
-            default:
-            {
-                op = EditFromStateAndEvent(fonts, font, str, state, ev, buf);
-                bool edits = op.Range.Item1 != op.Range.Item2 || op.ReplaceString.Length > 0;
-                if (arena.Capacity == 0 || !edits) return op;
-                UndoRecord record = TextUndo.UndoRecordFromEditState(state.UndoStack, state, op, str);
-                if (record != state.UndoStack)
-                {
-                    Sll.Push(ref state.UndoStack, record);
-                    state.UndoCount++;
-                    TextUndo.CapUndo(state);
-                }
-                if (!TextUndo.UpdateUndoRecord(record, op, str, arena)) TextEditState.ClearUndo(state);   // the arena is full: the history starts after this edit
-                TextUndo.FreeRecords(ref state.RedoStack);   // a new edit: nothing left to redo
-                return op;
-            }
-        }
-    }
 
-    // What an event other than Undo and Redo does, as FromStateAndEvent says;
-    // a pure computation that records nothing.
-    private static TextOp EditFromStateAndEvent(Fonts fonts, scoped in Font font, BibuiStr str, TextEditState state,
-        BibUiEvent ev, Span<char> buf)
-    {
-        TextOp op = new();
-        op.NewMark = state.Mark;
+        // Undo — not an edit, so the op is the history's newest step,
+        // returned as it is. The step goes to the redo stack as that op's
+        // inverse: a step of its own (UndoKind.None never merges) that puts
+        // back the caret the step's edit left. With nothing to step through,
+        // nothing changes; a step that runs past the text, which changed
+        // outside the history, clears the history.
+        if (ev.Kind == BibUiEventKind.Undo)
+        {
+            op.NewCursor = state.Cursor;
+            if (state.UndoStack is null) return op;
+            if (state.UndoStack.Start + state.UndoStack.Length > str.Length)
+            {
+                TextEditState.ClearUndo(state);
+                return op;
+            }
+            UndoRecord step = Sll.Pop(ref state.UndoStack)!;
+            // NOTE(k): undo's text is the step's old slice of the arena.
+            // Nothing writes over it before undo is applied: the inverse's
+            // text is pushed after it, and a rewind (ClearUndo) pushes nothing.
+            TextOp undo = TextOp.FromUndoRecord(step, state.UndoArena);
+            (int afterCursor, int afterMark) = (step.AfterCursor, step.AfterMark);
+            Sll.Push(ref state.RedoStack, TextUndo.Reset(step));
+            (step.Cursor, step.Mark) = (afterCursor, afterMark);
+            TextUndo.UpdateUndoRecord(step, undo, str, state);
+            // The next edit is a step of its own, not merged into the one undo now reaches.
+            if (state.UndoStack is { } newest) newest.Kind = UndoKind.Replace;
+            return undo;
+        }
+        // Redo: the same with the stacks swapped. The step's inverse on top
+        // of the undo stack never merges, so the next edit is its own step.
+        if (ev.Kind == BibUiEventKind.Redo)
+        {
+            op.NewCursor = state.Cursor;
+            if (state.RedoStack is null) return op;
+            if (state.RedoStack.Start + state.RedoStack.Length > str.Length)
+            {
+                TextEditState.ClearUndo(state);
+                return op;
+            }
+            UndoRecord step = Sll.Pop(ref state.RedoStack)!;
+            // NOTE(k): as for Undo, redo's text is the step's old slice.
+            TextOp redo = TextOp.FromUndoRecord(step, state.UndoArena);
+            (int afterCursor, int afterMark) = (step.AfterCursor, step.AfterMark);
+            Sll.Push(ref state.UndoStack, TextUndo.Reset(step));
+            (step.Cursor, step.Mark) = (afterCursor, afterMark);
+            TextUndo.UpdateUndoRecord(step, redo, str, state);
+            return redo;
+        }
 
         // Submit — done with this line: a line break at the cursor, and no
         // selection after it. The selected text is kept: ending a line is not
@@ -137,7 +109,7 @@ public ref struct TextOp
             op.ReplaceString = "\n";
             op.NewCursor     = state.Cursor + 1;
             op.NewMark       = op.NewCursor;
-            return op;
+            goto history;   // an edit: past the moves, to the history
         }
 
         // A move between lines: only a text with lines can say where that goes,
@@ -233,6 +205,32 @@ public ref struct TextOp
             op.NewMark       = op.NewCursor;
         }
 
+    // The history — only an op that changes the text is an edit. Its inverse
+    // is merged into the newest step or starts a new one; a new edit leaves
+    // nothing to redo. NOTE(k): the step goes on the stack before it is
+    // filled, so that an arena with no room for it clears it with the rest.
+    history:
+        if (op.Range.Item1 != op.Range.Item2 || op.ReplaceString.Length > 0)
+        {
+            UndoRecord step = TextUndo.UndoRecordFromEditState(state, op, str);  // the top, popped, to extend; or a fresh one
+            Sll.Push(ref state.UndoStack, step);
+            TextUndo.FreeRecords(ref state.RedoStack);
+            TextUndo.UpdateUndoRecord(step, op, str, state);
+        }
+        return op;
+    }
+
+    /// <summary>
+    /// The op <paramref name="record"/> stands for, its text read from
+    /// <paramref name="arena"/>: what applying it as an undo or a redo does.
+    /// </summary>
+    public static TextOp FromUndoRecord(UndoRecord record, Arena arena)
+    {
+        TextOp op = new();
+        op.Range = (record.Start, record.Start + record.Length);
+        op.ReplaceString = arena.Span(record.Text).Slice(record.TextStart, record.TextLength);
+        op.NewCursor = record.Cursor;
+        op.NewMark = record.Mark;
         return op;
     }
 }
@@ -306,24 +304,24 @@ public sealed class TextEditState
     public int UndoMaxRecords = 512;
 
     // ── The history: two stacks of records ───────────────────────────────────
-    // bibui's, all of it (TextUndo keeps it). Each stack is its top record,
-    // the newest, and the records' Next links chain down to older ones
-    // (Sll.Push and Sll.Pop). Undo and redo records are the same type. The
-    // protocol:
-    //   - undo pops UndoStack, applies the record as a TextOp, and pushes its
-    //     inverse on RedoStack;
-    //   - redo pops RedoStack, applies it, and pushes its inverse on UndoStack;
-    //   - a new edit merges its inverse into the top of UndoStack, or pushes
-    //     a new record, and empties RedoStack.
+    // bibui's, all of it (TextOp.FromStateAndEvent keeps it). Each stack is
+    // its top record, the newest, and the records' Next links chain down to
+    // older ones (Sll.Push and Sll.Pop). Undo and redo records are the same
+    // type. The protocol:
+    //   - undo pops UndoStack, returns the record as a TextOp, and pushes the
+    //     same record, made that op's inverse, on RedoStack;
+    //   - redo pops RedoStack, and the same with the stacks swapped;
+    //   - an edit pops the top of UndoStack to merge its inverse into, or takes
+    //     a fresh record, pushes it, and empties RedoStack.
     // NOTE(k): the UndoMaxRecords cap needs the oldest record, which a stack
-    // does not reach in constant time. So when UndoCount passes the cap, the
-    // oldest half is cut in one walk down the stack, and the walk's cost is
-    // amortised over the edits that filled it. Null: an empty stack, and both
-    // null is no history, which is also what an attached arena starts as.
+    // does not reach in constant time. So when an edit starts a step on a
+    // stack at the cap, the oldest half is cut in one walk down the stack,
+    // and the walk's cost is spread over the edits that filled it. Null: an
+    // empty stack, and both null is no history, which is also what an
+    // attached arena starts as.
 
     public UndoRecord? UndoStack;  // the step the next undo applies
     public UndoRecord? RedoStack;  // the step the next redo applies
-    public int UndoCount;          // records on UndoStack: what UndoMaxRecords bounds
 
     /// <summary>An edit state at the start of the text with no undo memory: the same as <c>new TextEditState()</c>.</summary>
     public static TextEditState ZeroEditState() => new();
@@ -340,7 +338,6 @@ public sealed class TextEditState
     {
         TextUndo.FreeRecords(ref edit.UndoStack);
         TextUndo.FreeRecords(ref edit.RedoStack);
-        edit.UndoCount = 0;
         edit.UndoArena.PopTo(0);
     }
 }
@@ -352,14 +349,19 @@ public sealed class TextEditState
 /// <see cref="Text"/>), and put the caret and mark back at
 /// <see cref="Cursor"/> and <see cref="Mark"/>. One text per record, only what
 /// goes in: undoing typing stores none, undoing a deletion stores what was
-/// deleted. <see cref="TextUndo.TextOpFromUndoRecord"/> reads it as a TextOp.
+/// deleted. <see cref="TextOp.FromUndoRecord"/> reads it as a TextOp.
+///
+/// <para>The zero value (<see cref="TextUndo.Reset"/>) holds no op: no range
+/// and no text. A record filled by <see cref="TextUndo.UpdateUndoRecord"/>
+/// always holds an edit, a range or a text, so a record with neither is
+/// fresh.</para>
 ///
 /// <para>Records are made per edit, not per frame (typed characters merge into
 /// one), and reused through <see cref="Free"/>: one is taken where it is
 /// needed with <c>Sll.Pop(ref UndoRecord.Free)</c> (and <see cref="FreeCount"/>
 /// counted down), or else <c>new</c>. A record dropped or cleared goes back on
-/// the free list while it holds fewer than <see cref="FreeMax"/>, and otherwise
-/// is left to the GC.</para>
+/// the free list, at the zero value, while it holds fewer than
+/// <see cref="FreeMax"/>, and otherwise is left to the GC.</para>
 /// </summary>
 public sealed class UndoRecord : ISllClassNode<UndoRecord>
 {
@@ -382,8 +384,8 @@ public sealed class UndoRecord : ISllClassNode<UndoRecord>
 
     public int Start;              // In chars: where the range it replaces starts
     public int Length;             // In chars: how much it replaces
-    public int Cursor;             // In chars: the caret to restore
-    public int Mark;               // In chars: the mark to restore
+    public int Cursor;             // In chars: the caret to restore; set by whoever makes the record fresh
+    public int Mark;               // In chars: the mark to restore; the same
 
     // On the edit state's UndoArena: room for the text, which takes
     // [TextStart, TextStart + TextLength) of it. Room on both sides, so a run
@@ -400,37 +402,37 @@ public sealed class UndoRecord : ISllClassNode<UndoRecord>
     public int AfterMark;
 
     // What edit made it: the next edit merges into it only if it is the same
-    // kind. Replace never merges.
+    // kind. None and Replace never merge.
     public UndoKind Kind;
 }
 
 /// <summary>The kind of edit an <see cref="UndoRecord"/> undoes; edits of one kind in a row merge into one step.</summary>
 public enum UndoKind
 {
-    None,       // nothing recorded
+    None,       // the zero value: an undo's or a redo's inverse; never merges
     Insert,     // one code point typed with no selection; runs merge
     Backspace,  // text removed before the caret, with no selection; runs merge
     Delete,     // text removed after the caret, with no selection; runs merge
-    Replace,    // anything else: a selection deleted or replaced, a paste, a cut, a step's inverse, or the newest record after an undo or a redo; never merges
+    Replace,    // anything else: a selection deleted or replaced, a paste, a cut, or the newest record after an undo; never merges
 }
 
 /// <summary>
-/// The undo history of a <see cref="TextEditState"/>, as three functions:
-/// which record an edit goes into, putting an op's inverse into a record, and
-/// a record as an op. <see cref="TextOp.FromStateAndEvent"/> joins them into
-/// recording, undo and redo. Its memory is the edit state's
-/// <see cref="TextEditState.UndoArena"/>, which only grows within a session;
-/// text a dropped record held stays on it until the session ends and
-/// <see cref="TextEditState.ClearUndo"/> rewinds it.
+/// The undo history of a <see cref="TextEditState"/>: which record an edit
+/// goes into, and putting an op's inverse into a record.
+/// <see cref="TextOp.FromStateAndEvent"/> joins them, with
+/// <see cref="TextOp.FromUndoRecord"/>, into recording, undo and redo. Its
+/// memory is the edit state's <see cref="TextEditState.UndoArena"/>, which
+/// only grows within a session; text a dropped record held stays on it until
+/// the session ends and <see cref="TextEditState.ClearUndo"/> rewinds it.
 /// </summary>
 public static class TextUndo
 {
     /// <summary>
     /// The record <paramref name="op"/>, an edit about to be applied to
     /// <paramref name="text"/> with <paramref name="state"/>'s caret and
-    /// selection, goes into: <paramref name="top"/>, the top of the undo
-    /// stack, or a new record (from <see cref="UndoRecord.Free"/>, or else
-    /// new) when any rule fires:
+    /// selection, goes into: the top of the undo stack, popped, or a fresh
+    /// record (from <see cref="UndoRecord.Free"/>, or else new) when any rule
+    /// fires:
     /// <list type="number">
     /// <item>it is a different kind of edit (<see cref="UndoKind"/>);</item>
     /// <item>it does not start where the top left the caret, with no
@@ -439,14 +441,17 @@ public static class TextUndo
     /// replaced, more than one code point put in;</item>
     /// <item>it types a non-space after a space, or a line break.</item>
     /// </list>
-    /// <para>It only decides, and pushes nothing: the caller pushes a record
-    /// that is not <paramref name="top"/>. A new record has its kind and the
-    /// caret to restore, and is filled by <see cref="UpdateUndoRecord"/>.</para>
+    /// <para>Never null, and the caller always pushes it. A fresh record holds
+    /// no op, only its kind and the caret to restore, and is filled by
+    /// <see cref="UpdateUndoRecord"/>. Where the stack grows, so is the cap: a
+    /// fresh record on a stack at <see cref="TextEditState.UndoMaxRecords"/>
+    /// cuts the stack's oldest half first.</para>
     /// </summary>
-    public static UndoRecord UndoRecordFromEditState(UndoRecord? top, TextEditState state, in TextOp op, BibuiStr text)
+    public static UndoRecord UndoRecordFromEditState(TextEditState state, in TextOp op, BibuiStr text)
     {
         int from = op.Range.Item1, to = op.Range.Item2;
         ReadOnlySpan<char> put = op.ReplaceString;
+        UndoRecord? top = state.UndoStack;
 
         // ── What kind of edit ────────────────────────────────────────────────
         bool selection = state.Cursor != state.Mark;
@@ -458,63 +463,87 @@ public static class TextUndo
             : put.IsEmpty && from == state.Cursor    ? UndoKind.Delete
             : UndoKind.Replace;
 
-        // ── The top, unless a rule starts a new record ───────────────────────
+        // ── The top, unless a rule starts a fresh record ─────────────────────
         bool fresh = top is null
             || kind == UndoKind.Replace                                            // 3: a step of its own
             || kind != top.Kind                                                    // 1: another kind of edit
             || state.Cursor != top.AfterCursor || state.Mark != top.AfterMark      // 2: not where it left the caret
             || (kind == UndoKind.Insert && WordOrLineStarts(text.Str, from, put)); // 4: a new word or line
-        if (!fresh && top is not null) return top;
+        if (!fresh) return Sll.Pop(ref state.UndoStack)!;
 
-        // A new record, from the free list (with no text: FreeRecords cleared
-        // it) or else new; Start -1 until UpdateUndoRecord fills it.
+        // ── The cap: a stack at it loses its oldest half, in one walk ────────
+        int max = state.UndoMaxRecords, keep = max / 2, count = 0;
+        UndoRecord? kept = null;   // the oldest record kept
+        for (UndoRecord? r = top; r is not null && count < max; r = r.Next)
+            if (++count == keep) kept = r;
+        if (count >= max)
+        {
+            if (kept is null) FreeRecords(ref state.UndoStack);
+            else
+            {
+                UndoRecord? cut = kept.Next;
+                kept.Next = null;
+                FreeRecords(ref cut);
+            }
+        }
+
+        // ── A fresh record, at the zero value off the free list, or else new ─
         UndoRecord? record = Sll.Pop(ref UndoRecord.Free);
         if (record is null) record = new UndoRecord();
         else UndoRecord.FreeCount--;
-        (record.Kind, record.Start, record.Cursor, record.Mark) = (kind, -1, state.Cursor, state.Mark);
+        (record.Kind, record.Cursor, record.Mark) = (kind, state.Cursor, state.Mark);
         return record;
     }
 
     /// <summary>
     /// Puts the inverse of <paramref name="op"/>, about to be applied to
     /// <paramref name="text"/>, into <paramref name="record"/>, its text on
-    /// <paramref name="arena"/>. A fresh record (<see cref="UndoRecord.Start"/>
-    /// -1) takes the whole inverse, the removed text read from
-    /// <paramref name="text"/>; otherwise by its kind, typing extends what undo
-    /// deletes, and Backspace and Delete put the removed text before or after
-    /// what undo puts back. False, with the record's text unchanged, when the
-    /// arena has no room for it.
+    /// <paramref name="state"/>'s <see cref="TextEditState.UndoArena"/>. A
+    /// fresh record (no range and no text) takes the whole inverse, the
+    /// removed text read from <paramref name="text"/>; otherwise by its kind,
+    /// typing extends what undo deletes, and Backspace and Delete put the
+    /// removed text before or after what undo puts back.
+    /// <para>When the arena has no room for it, or none at all (no arena
+    /// attached), the history is cleared: <paramref name="record"/> is on a
+    /// stack already, and goes with the rest.</para>
     /// </summary>
-    public static bool UpdateUndoRecord(UndoRecord record, in TextOp op, BibuiStr text, Arena arena)
+    public static void UpdateUndoRecord(UndoRecord record, in TextOp op, BibuiStr text, TextEditState state)
     {
+        Arena arena = state.UndoArena;
         int from = op.Range.Item1, to = op.Range.Item2;
         ReadOnlySpan<char> removed = text.Str[from..to];
-        if (record.Start < 0)
+        bool room;
+        if (record.Length == 0 && record.TextLength == 0)
         {
-            if (!TextIntoRecord(arena, record, removed, front: false)) return false;
+            room = TextIntoRecord(arena, record, removed, front: false);
             record.Start = from;
             record.Length = op.ReplaceString.Length;
         }
-        else if (record.Kind == UndoKind.Insert) record.Length += op.ReplaceString.Length;
+        else if (record.Kind == UndoKind.Insert)
+        {
+            room = true;
+            record.Length += op.ReplaceString.Length;
+        }
         else if (record.Kind == UndoKind.Backspace)
         {
-            if (!TextIntoRecord(arena, record, removed, front: true)) return false;
+            room = TextIntoRecord(arena, record, removed, front: true);
             record.Start = from;
         }
-        else if (!TextIntoRecord(arena, record, removed, front: false)) return false;
+        else room = TextIntoRecord(arena, record, removed, front: false);
         (record.AfterCursor, record.AfterMark) = (op.NewCursor, op.NewMark);
-        return true;
+        if (!room) TextEditState.ClearUndo(state);
     }
 
-    /// <summary>The op <paramref name="record"/> stands for, its text read from <paramref name="arena"/>: what applying it as an undo or a redo does.</summary>
-    public static TextOp TextOpFromUndoRecord(UndoRecord record, Arena arena)
+    /// <summary>
+    /// <paramref name="record"/> back at the zero value: no op, no text, no
+    /// kind; its link is the list's and is left as it is. Returns it.
+    /// </summary>
+    public static UndoRecord Reset(UndoRecord record)
     {
-        TextOp op = new();
-        op.Range = (record.Start, record.Start + record.Length);
-        op.ReplaceString = arena.Span(record.Text).Slice(record.TextStart, record.TextLength);
-        op.NewCursor = record.Cursor;
-        op.NewMark = record.Mark;
-        return op;
+        (record.Start, record.Length, record.Cursor, record.Mark) = (0, 0, 0, 0);
+        (record.Text, record.TextStart, record.TextLength) = (default, 0, 0);
+        (record.AfterCursor, record.AfterMark, record.Kind) = (0, 0, UndoKind.None);
+        return record;
     }
 
     // Rule 4: a line break, or a non-space typed after a space or a line break.
@@ -522,45 +551,27 @@ public static class TextUndo
         => put[0] is '\n' or '\r'
         || (at > 0 && char.IsWhiteSpace(text[at - 1]) && !char.IsWhiteSpace(put[0]));
 
-    // The records of a stack back on the free list while it has room, the rest
-    // to the GC; the stack left empty. A freed record lets go of its text,
-    // which stays on the arena until the session's rewind.
+    // The records of a stack back on the free list, at the zero value, while
+    // it has room, the rest to the GC; the stack left empty. A freed record
+    // lets go of its text, which stays on the arena until the session's rewind.
     internal static void FreeRecords(ref UndoRecord? stack)
     {
         while (UndoRecord.FreeCount < UndoRecord.FreeMax && Sll.Pop(ref stack) is { } record)
         {
-            (record.Text, record.TextStart, record.TextLength) = (default, 0, 0);
-            Sll.Push(ref UndoRecord.Free, record);
+            Sll.Push(ref UndoRecord.Free, Reset(record));
             UndoRecord.FreeCount++;
         }
         stack = null;
     }
 
-    // Past UndoMaxRecords, the oldest half goes in one walk down the stack.
-    internal static void CapUndo(TextEditState state)
-    {
-        if (state.UndoCount <= state.UndoMaxRecords) return;
-        int keep = state.UndoMaxRecords > 0 ? (state.UndoMaxRecords + 1) / 2 : 0;
-        if (keep == 0)
-        {
-            FreeRecords(ref state.UndoStack);
-            state.UndoCount = 0;
-            return;
-        }
-        UndoRecord last = state.UndoStack!;
-        for (int i = 1; i < keep; i++) last = last.Next!;
-        UndoRecord? cut = last.Next;
-        last.Next = null;
-        FreeRecords(ref cut);
-        state.UndoCount = keep;
-    }
-
     // Puts `add` into the record's text, before it or after it, moving the
     // text to a slice twice the size when its room runs out. False, with the
-    // record unchanged, when the arena has no room for that.
+    // record's text unchanged, when the arena has no room for that; with
+    // nothing to add, false only for an arena with no room at all (none
+    // attached), which keeps no history.
     private static bool TextIntoRecord(Arena arena, UndoRecord record, ReadOnlySpan<char> add, bool front)
     {
-        if (add.IsEmpty) return true;
+        if (add.IsEmpty) return Fits(arena, 0);
         int room = record.Text.Count;
         bool fits = front ? record.TextStart >= add.Length
                           : record.TextStart + record.TextLength + add.Length <= room;
