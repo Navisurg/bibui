@@ -81,6 +81,7 @@ internal static unsafe class ClipboardTests
         for (int dead; (dead = Sll.Pop(o.N, ref o.O.Dead)) != 0;)
         {
             handles.Add(o.N[dead].Proxy);
+            o.N[dead].Mimes.Release();
             Sll.Push(o.N, ref o.O.Free, dead);
         }
         return string.Join(",", handles.Order());
@@ -202,6 +203,30 @@ internal static unsafe class ClipboardTests
             Dead(o); // destroyed, as the clipboard does
             int two = SelectionOffers.Introduced(ref o.O, o.Nodes, 2);
             Assert.True(one == two && Node(o, two).Proxy == 2 && Node(o, two).MimeLength == 0, "the same node, as new");
+        });
+
+        t.Run("clipboard types: the selection's in its order, our own text's while it is ours, none without", () =>
+        {
+            var o = Offers();
+            string Types(in OwnSelection own) => string.Join(",",
+                WaylandClipboard.TypesFromState(own, WaylandClipboard.TypesFromOffer(Selection(o))).ToArray());
+            Assert.Eq("", Types(default), "no selection: none");
+
+            // A browser's picture, as its owner listed it, spelling kept.
+            int picture = Offer(o, 1, "image/png", "text/html", "TEXT/plain;charset=utf-8",
+                "UTF8_STRING");
+            SelectionOffers.Selection(ref o.O, o.N, picture);
+            Assert.Eq("image/png,text/html,TEXT/plain;charset=utf-8,UTF8_STRING", Types(default),
+                "the offer's, in order");
+
+            var own = Own("ours", 3);
+            Assert.Eq(string.Join(",", SelectionOffers.TextMimes), Types(own),
+                "our own text: the types we offer it as");
+            own.Text.Release();
+
+            SelectionOffers.Selection(ref o.O, o.N, 0);
+            Dead(o);
+            Assert.Eq("", Types(default), "the selection emptied: none");
         });
 
         // ── The pipe ─────────────────────────────────────────────────────────

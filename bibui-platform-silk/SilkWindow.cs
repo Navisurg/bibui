@@ -57,6 +57,7 @@ public sealed class SilkWindow : IDisposable
         OS = new OSWindow
         {
             GetClipboardText = GetClipboardText,
+            GetClipboardTypes = GetClipboardTypes,
             SetClipboardText = SetClipboardText,
             SetCursor = SetCursor,
             Wake = Wake,
@@ -123,6 +124,15 @@ public sealed class SilkWindow : IDisposable
 
     /// <summary>The system clipboard's text, or empty when it holds none (TextCopy; wl-clipboard on Wayland).</summary>
     public string GetClipboardText() => Clipboard.GetText() ?? "";
+
+    /// <summary>
+    /// The clipboard's types: text, while it holds some, and nothing else, as
+    /// its clipboard is text only. Knowing that means reading the text.
+    /// </summary>
+    public ReadOnlySpan<string> GetClipboardTypes()
+        => string.IsNullOrEmpty(Clipboard.GetText()) ? default : TextTypes;
+
+    private static readonly string[] TextTypes = ["text/plain;charset=utf-8"];
 
     /// <summary>Puts <paramref name="text"/> on the system clipboard.</summary>
     public void SetClipboardText(ReadOnlySpan<char> text) => Clipboard.SetText(new string(text));

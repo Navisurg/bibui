@@ -312,9 +312,13 @@ itself, so it has two:
     cursor is given them; so is the pointer, which input holds.
   - The clipboard's offers (`SelectionOffers`: alive, then dead until
     destroyed) each hold the best text type they list, as the offer spelled
-    it; the selection's becomes what to paste; the data device is made on
-    input's seat. The text we copied is kept once, as UTF-8 on an arena of
-    its own, which serves each `send` (`OwnSelection`); our source's sends
+    it, and every type they list, in order, on an arena of the offer's; the
+    selection's best text type becomes what to paste, and its types, made
+    strings once per selection change, what `GetClipboardTypes` answers
+    (`TypesFromState`: our own text types while we hold text); the data
+    device is made on input's seat. The text we copied is kept once, as
+    UTF-8 on an arena of its own, which serves each `send` (`OwnSelection`);
+    our source's sends
     and its cancel wait in its node, and the loop takes them after each
     dispatch. What a paste, a copy, a
     `send` and a selection change do is decided from that data by functions
@@ -828,9 +832,9 @@ OS is reached through one layer, `OSWindow`. It says how such a feature is
 shaped, whatever the OS.
 
 NOTE: `OSWindow` exists with the hooks every platform already had:
-`GetClipboardText`, `SetClipboardText`, `SetCursor` and `Wake`. The other hooks
-below (clipboard types, drag and drop, the title) are the target, added by the
-features that need them.
+`GetClipboardText`, `SetClipboardText`, `SetCursor` and `Wake`, and
+`GetClipboardTypes` (#190). The other hooks below (clipboard data, drag and
+drop, the title) are the target, added by the features that need them.
 
 ### The two directions
 

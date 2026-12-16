@@ -748,6 +748,20 @@ code may call it too, to copy text from a button
 (`runtime.OS.SetClipboardText?.Invoke(text)`). A hook a host cannot provide is
 null, and a runtime with no window has none.
 
+A paste is an `Edit` event with the `Paste` flag, and its `Source` is
+`DataSource.Clipboard`. A text field takes it when the clipboard offered text;
+otherwise it reaches the app, which asks what was offered and fetches what it
+wants itself:
+
+```csharp
+foreach (var ev in runtime.UnconsumedEvents)
+{
+    if (ev.Kind != BibUiEventKind.Edit || (ev.Flags & TextActionFlags.Paste) == 0) continue;
+    ReadOnlySpan<string> types = BibUiEvent.MimeTypesFromEvent(runtime.OS, ev);
+    if (types.Contains("image/png")) { AttachPastedPicture(); ev.Eat(); }
+}
+```
+
 ## Components are functions
 
 A component is a plain static function. It composes boxes and returns a

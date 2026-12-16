@@ -12,10 +12,10 @@ namespace Bibui.Platform.Wayland;
 /// the selection now. Each is a <see cref="WaylandUserData"/> node of kind
 /// <see cref="UserDataKind.Offer"/> on the window's node arena, its listener
 /// data its node, into which its callback writes the best text mime it lists,
-/// as it spelled it. An offer is on the <b>alive</b> list from
-/// <c>data_offer</c> until it is superseded, then on <b>dead</b> until the
-/// clipboard destroys it and frees its node onto <b>free</b>. Pure
-/// bookkeeping: destroying is the caller's.
+/// as it spelled it, and every type it lists, in order. An offer is on the
+/// <b>alive</b> list from <c>data_offer</c> until it is superseded, then on
+/// <b>dead</b> until the clipboard destroys it and frees its node onto
+/// <b>free</b>. Pure bookkeeping: destroying is the caller's.
 ///
 /// <para>The protocol introduces an offer (<c>data_offer</c>), lists its mime
 /// types (<c>offer</c>), then names it the selection or a drag's
@@ -27,6 +27,12 @@ internal struct SelectionOffers
 {
     /// <summary>The mime types we paste, best first. Matched without regard to case.</summary>
     public static readonly string[] TextMimes = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
+
+    /// <summary>
+    /// Room for an offer's types, each NUL-ended; a type listed past it is not
+    /// kept. Owners list a few hundred bytes.
+    /// </summary>
+    public const int MimeListBytes = 4096;
 
     public int AliveFirst, AliveLast;
     public int Dead;
@@ -51,7 +57,10 @@ internal struct SelectionOffers
             nodes.Push<WaylandUserData>(1);
             n = WaylandUserData.Nodes(nodes);
         }
-        n[offer] = new WaylandUserData { Kind = UserDataKind.Offer, Proxy = handle };
+        n[offer] = new WaylandUserData
+        {
+            Kind = UserDataKind.Offer, Proxy = handle, Mimes = Arena.Create(MimeListBytes),
+        };
         Dll.PushBack(n, ref o.AliveFirst, ref o.AliveLast, offer);
         return offer;
     }
@@ -67,9 +76,14 @@ internal struct SelectionOffers
         return TextMimes.Length;
     }
 
-    /// <summary>The offer's callback: it lists <paramref name="mime"/>, kept when it is a text type better than the best so far.</summary>
+    /// <summary>
+    /// The offer's callback: it lists <paramref name="mime"/>, added to its types,
+    /// and kept as the one to paste when it is a text type better than the best so far.
+    /// </summary>
     public static void MimeOffered(ref WaylandUserData offer, ReadOnlySpan<byte> mime)
     {
+        if (offer.Mimes.Capacity - offer.Mimes.Pos > (nuint)mime.Length)
+            mime.CopyTo(offer.Mimes.Push<byte>(mime.Length + 1)); // the push is zeroed: NUL-ended
         if (TextMimeRank(mime) >= TextMimeRank(PasteMime(ref offer))) return;
         mime.CopyTo(offer.Mime); // a text mime fits: it is one of TextMimes, in another case
         offer.MimeLength = mime.Length;
@@ -203,6 +217,13 @@ internal sealed unsafe class WaylandClipboard
     public SelectionOffers Offers;
 
     /// <summary>
+    /// The types the selection's offer lists, as strings: the loop's, made once
+    /// per selection change so asking for them allocates nothing. Empty with no
+    /// selection.
+    /// </summary>
+    public string[] SelectionTypes = [];
+
+    /// <summary>
     /// The window's node arena, where the offers and our source are (the
     /// window's; this part pushes its nodes on it): set by the window when it
     /// connects, the zero arena without a connection.
@@ -244,6 +265,30 @@ internal sealed unsafe class WaylandClipboard
         if (!hasDevice || selection.MimeLength == 0) return new Paste { Mime = "" };
         return new Paste { Kind = PasteKind.Receive, Offer = selection.Proxy, Mime = Encoding.UTF8.GetString(SelectionOffers.PasteMime(ref selection)) };
     }
+
+    /// <summary>
+    /// The types <paramref name="offer"/> lists, in its order, as it spelled
+    /// them; empty for the nil node.
+    /// </summary>
+    public static string[] TypesFromOffer(in WaylandUserData offer)
+    {
+        ReadOnlySpan<byte> list = offer.Mimes.Span(offer.Mimes.BytesSince(0));
+        var types = new string[list.Count((byte)0)];
+        for (int i = 0; i < types.Length; i++)
+        {
+            int end = list.IndexOf((byte)0);
+            types[i] = Encoding.UTF8.GetString(list[..end]);
+            list = list[(end + 1)..];
+        }
+        return types;
+    }
+
+    /// <summary>
+    /// What the clipboard offers now: our own text types while we hold text,
+    /// else the selection's.
+    /// </summary>
+    public static ReadOnlySpan<string> TypesFromState(in OwnSelection own, string[] selectionTypes)
+        => OwnSelection.Holds(own) ? SelectionOffers.TextMimes : selectionTypes;
 
     /// <summary>The session's selection changed: text kept in-process gives way to it; text the session holds as ours stands.</summary>
     public static OwnSelection OwnFromSelectionChange(OwnSelection own) => own.Source != 0 ? own : default;
@@ -348,6 +393,7 @@ internal sealed unsafe class WaylandClipboard
     {
         SelectionOffers.Selection(ref Offers, WaylandUserData.Nodes(Nodes), offer);
         DestroyDeadOffers();
+        SelectionTypes = TypesFromOffer(Selection);
         if (!OwnSelection.Holds(OwnFromSelectionChange(Own))) Disown();
     }
 
@@ -369,6 +415,7 @@ internal sealed unsafe class WaylandClipboard
         for (int dead; (dead = Sll.Pop(nodes, ref Offers.Dead)) != 0;)
         {
             new WlDataOffer(nodes[dead].Proxy).Destroy();
+            nodes[dead].Mimes.Release();
             Sll.Push(nodes, ref Offers.Free, dead);
         }
     }
@@ -441,6 +488,7 @@ internal sealed unsafe class WaylandClipboard
     {
         SelectionOffers.Clear(ref Offers, WaylandUserData.Nodes(Nodes));
         DestroyDeadOffers();
+        SelectionTypes = [];
         Disown();
         if (_device.IsNull) return;
         if (_device.Version >= WlDataDevice.ReleaseSince) _device.Release();
