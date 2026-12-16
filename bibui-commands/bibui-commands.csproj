@@ -23,6 +23,7 @@
 
   <ItemGroup>
     <!-- Built first, so its output can go into the package; not a reference. -->
+    <ProjectReference Include="../bibui-stdlib/bibui-stdlib.csproj" />
     <ProjectReference Include="../tools/cmdgen/cmdgen.csproj" ReferenceOutputAssembly="false" Private="false" />
   </ItemGroup>
 

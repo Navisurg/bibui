@@ -1,3 +1,4 @@
+using Bibui.Stdlib;
 namespace Bibui.Commands;
 
 // The model, to the evaluator: a space (SpaceKinds.Model) of nodes, read by name. Its roots are symbols (scratch,
@@ -21,13 +22,13 @@ public static class ModelEval
     public static readonly EvalType NodeType = new()
     {
         Name = "node", Description = "A node of the model: its children, by name.", Kind = EvalKind.Parts,
-        Member = (in Value of, string name) => NodeOf(of) is var n && n != Nodes.Nil
-            ? Nodes.Child(n, name) is var c && c != Nodes.Nil ? ValueOf(Store(), c) : Value.None with { Status = Status.NoMember }
+        Member = (in Value of, string name) => NodeOf(of) is { } n
+            ? Nodes.Child(n, name) is { } c ? ValueOf(Store(), c) : Value.None with { Status = Status.NoMember }
             : Value.None with { Status = Status.NodeGone },
-        Count = (in Value of) => Nodes.ChildCount(NodeOf(of)),
+        Count = (in Value of) => ChildCountOf(NodeOf(of)),
         Index = (in Value of, in Value at) => at is { Kind: EvalKind.Int, At: >= 0 } ? ValueOf(Store(), ChildAt(NodeOf(of), at.At)) : Value.None,
-        Text = (in Value v) => NodeOf(v) is var n && n != Nodes.Nil ? $"{n.Name} {n.Id}" : "none",
-        Label = (in Value v) => NodeOf(v) is var n && n != Nodes.Nil ? $"{n.Name} {n.Id}" : "none",
+        Text = (in Value v) => NodeOf(v) is { } n ? $"{n.Name} {n.Id}" : "none",
+        Label = (in Value v) => NodeOf(v) is { } n ? $"{n.Name} {n.Id}" : "none",
     };
 
     // The leaves an app marks editable, by what their value is: drawn with the edit lens, written as typed.
@@ -47,9 +48,15 @@ public static class ModelEval
         foreach (var root in store().Roots)
         {
             var name = root.Name;
-            ctx.Add(name, () => ValueOf(store(), Nodes.Root(store(), name)));
+            ctx.Add(name, () =>
+            {
+                var m = store();
+                foreach (var r in m.Roots)
+                    if (r.Name == name) return ValueOf(m, r.Node);
+                return Value.None;
+            });
         }
-        ctx.AddressLiterals[EvalTypes.Node] = at => Nodes.FromId(store(), at.AsNodeId) is var n && n != Nodes.Nil
+        ctx.AddressLiterals[EvalTypes.Node] = at => Nodes.FromId(store(), at.AsNodeId) is { } n
             ? ValueOf(store(), n) : Value.None with { Status = Status.NodeGone };
     }
 
@@ -57,13 +64,13 @@ public static class ModelEval
     public const int MaxThrough = 8;
 
     /// <summary><paramref name="node"/> as an expression reads it: a container, or its value (see above); none for nil.</summary>
-    public static Value ValueOf(ModelStore m, ModelNode node)
+    public static Value ValueOf(ModelStore m, ModelNode? node)
     {
         for (int through = 0; through <= MaxThrough; through++)
         {
-            if (node == Nodes.Nil) return Value.None;
+            if (node is null) return Value.None;
             var place = ValueId.FromModelNode(node.Id.Value);
-            if (node.Value is null || node.First != Nodes.Nil) return new Value(NodeType, 0, place, 0, node);
+            if (node.Value is null || node.First is not null) return new Value(NodeType, 0, place, 0, node);
             bool editable = Nodes.MetaOf(m, node).Editable;
             if (node.Value is not Expr.Lit lit)
                 return new Value(editable ? EditableExpr : EvalTypes.Expression, 0, place, 0, node.Value);
@@ -71,7 +78,7 @@ public static class ModelEval
             if (v.Type == EvalTypes.Node)   // a node literal: the node it names, read through
             {
                 node = Nodes.FromId(m, v.AsNodeId);
-                if (node == Nodes.Nil) return Value.None with { Status = Status.NodeGone };
+                if (node is null) return Value.None with { Status = Status.NodeGone };
                 continue;
             }
             var type = !editable ? v.Type : v.Kind switch
@@ -87,12 +94,12 @@ public static class ModelEval
         return Value.None with { Status = Status.TooDeep };
     }
 
-    /// <summary>The node <paramref name="v"/> is as a container (its Holder, while it still has the id the value names); nil for anything else, or a node released.</summary>
-    public static ModelNode NodeOf(in Value v) =>
-        v.Holder is ModelNode n && v.Id[0] == SpaceKinds.Model && n.Id.Value == v.Id[1] && n.Id.Value != 0 ? n : Nodes.Nil;
+    /// <summary>The node <paramref name="v"/> is as a container (its Holder, while it still has the id the value names); null for anything else, or a node released.</summary>
+    public static ModelNode? NodeOf(in Value v) =>
+        v.Holder is ModelNode n && v.Id[0] == SpaceKinds.Model && n.Id.Value == v.Id[1] && n.Id.Value != 0 ? n : null;
 
     /// <summary>Whether <paramref name="v"/> is a container node, as it is now.</summary>
-    public static bool IsNode(in Value v) => NodeOf(v) != Nodes.Nil;
+    public static bool IsNode(in Value v) => NodeOf(v) is not null;
 
     /// <summary>The id of the node a value's place is: a container's, a leaf's; none for anything else.</summary>
     public static NodeId IdOf(in Value v) => v.Id[0] == SpaceKinds.Model ? new(v.Id[1]) : default;
@@ -103,16 +110,21 @@ public static class ModelEval
     /// nothing made or written: a node gone, a name the app does not mark editable, a literal its value type does not
     /// take (NodeMetas.Takes); "" when written. Checked before anything is made.
     /// </summary>
-    public static string Set(ModelStore m, ModelNode node, string key, Expr? value)
+    public static string Set(ModelStore m, ModelNode? node, string key, Expr? value)
     {
-        if (node == Nodes.Nil) return "no such node: it is gone, or never was.";
+        if (node is null) return "no such node: it is gone, or never was.";
         var target = key.Length == 0 ? node : Nodes.Child(node, key);
         var name = key.Length == 0 ? node.Name : key;
         var meta = key.Length == 0 ? Nodes.MetaOf(m, node) : Nodes.MetaOfChild(m, node, key);
         if (!meta.Editable) return $"{name} is not editable: a command of the app's sets it.";
         if (!NodeMetas.Takes(meta, value)) return $"{name} takes a {meta.ValueType!.Name}.";
-        if (target == Nodes.Nil) target = Nodes.New(m, node, key);
-        Nodes.Set(m, target, value);
+        if (target is null)
+        {
+            target = Nodes.ModelNodeFromStore(m, node, key);
+            Dll.PushBack(ref node.First, ref node.Last, target);
+            target.Parent = node;
+        }
+        target.Value = value;
         return "";
     }
 
@@ -121,12 +133,20 @@ public static class ModelEval
 
     static readonly ModelStore NoStore = Nodes.NewStore();
 
-    // A node's at-th child; nil past the last.
-    static ModelNode ChildAt(ModelNode node, long at)
+    // How many children a node has: a node's count, as an array's.
+    static long ChildCountOf(ModelNode? node)
+    {
+        long n = 0;
+        for (var c = node?.First; c is not null; c = c.Next) n++;
+        return n;
+    }
+
+    // A node's at-th child; null past the last.
+    static ModelNode? ChildAt(ModelNode? node, long at)
     {
         long i = 0;
-        for (var c = node.First; c != Nodes.Nil; c = c.Next, i++)
+        for (var c = node?.First; c is not null; c = c.Next, i++)
             if (i == at) return c;
-        return Nodes.Nil;
+        return null;
     }
 }

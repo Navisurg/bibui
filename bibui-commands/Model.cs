@@ -2,6 +2,8 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 
+using Bibui.Stdlib;
+
 namespace Bibui.Commands;
 
 /// <summary>
@@ -179,8 +181,8 @@ public static class CmdJson
 /// <summary>
 /// One logged command, as the model's log holds it: the command (the app's or the library's), the context it ran in, the
 /// generation it made, and the generation of the command that pushed it (0 when it came from outside: a key, a click, a
-/// client). What it changed is not kept: the log is what a replay runs again, and what changed since a generation is
-/// the tree's to say (TreeGen).
+/// client). What it changed is not kept: the log is what a replay runs again; what a command changed, a reader sees by
+/// reading the tree before it and after.
 /// </summary>
 public readonly record struct LogEntry<TCtx>(long Gen, long CauseGen, Cmd Cmd, TCtx Ctx) where TCtx : struct;
 
@@ -188,8 +190,8 @@ public readonly record struct LogEntry<TCtx>(long Gen, long CauseGen, Cmd Cmd, T
 /// An app's model: its tree of facts (<see cref="Tree"/>), and the one place it changes. Commands
 /// are pushed from anywhere on the owner thread (the build, key bindings, a test port) and run
 /// together, in the order pushed, when the loop calls <see cref="Run"/>, usually at the top of a
-/// frame. A command that changed the tree publishes a generation; one that changed a logged root is
-/// kept in the log, in order, so a replay runs them again. The tree is one, written in place. The app's runtime
+/// frame. Every command publishes a generation and is kept in the log, in order, so a replay runs them again:
+/// one that writes only scratch (a menu opened, a player sought) too. The tree is one, written in place. The app's runtime
 /// (what it derives from the tree and keeps to draw it) is not here: the app holds the model, not
 /// the other way round. One thread runs it; nothing here is shared.
 /// <para>
@@ -202,7 +204,7 @@ public readonly record struct LogEntry<TCtx>(long Gen, long CauseGen, Cmd Cmd, T
 /// var ui = new Model&lt;Context&gt;(App.Apply, wake: runtime.RequestFrame, context: Context.Ops);
 /// using (ui.ContextScope(ui.GetCtx() with { Panel = p }))
 ///     ui.Push(new AppCmd.Panel_Close());   // queued with { Panel = p }
-/// ui.Run();                                // applied in that context, and published if it changed the tree
+/// ui.Run();                                // applied in that context, published and logged
 /// </code>
 /// </summary>
 /// <summary>
@@ -216,7 +218,7 @@ public sealed class Model<TCtx> where TCtx : struct
     /// <summary>The tree: read by anyone on the owner thread; its logged roots written only by the apply, inside <see cref="Run"/>.</summary>
     public readonly ModelStore Tree;
 
-    /// <summary>The last published generation; 0 before any command changed the tree. Readers compare it (a node's Gen, TreeGen).</summary>
+    /// <summary>The last published generation: one per command run; 0 before any ran. Readers compare it (a cache over the tree).</summary>
     public long Gen;
 
     /// <summary>The logged commands, in the order they ran: what a replay runs again. Written by <see cref="Run"/>.</summary>
@@ -356,10 +358,11 @@ public sealed class Model<TCtx> where TCtx : struct
 
     /// <summary>
     /// Runs what is pushed, one command at a time, in the order pushed, each in its context: on top of the
-    /// stack while it runs, and given to the apply. Each command that changed the tree publishes a generation,
-    /// and one that changed a logged root is kept in the log. Commands pushed while one runs (its follow-ups)
-    /// run in the same Run, after the batch they were pushed in, and remember which generation pushed them;
-    /// a follow-up of a command that changed nothing inherits that command's cause.
+    /// stack while it runs, and given to the apply. Each command publishes a generation and is kept in the log, but a
+    /// held query (its command is pushed again when answered, and logged then) and a built-in that was refused (it
+    /// wrote nothing). Commands pushed while one runs (its follow-ups) run in the
+    /// same Run, after the batch they were pushed in, and remember which generation pushed them; a follow-up of a
+    /// command that published nothing inherits that command's cause.
     /// </summary>
     public void Run()
     {
@@ -370,7 +373,7 @@ public sealed class Model<TCtx> where TCtx : struct
             {
                 var (cmd, ctx, cause) = _running[i];
                 int pushedBefore = _pending.Count;
-                long writes = Tree.Writes, logged = Tree.LoggedWrites;
+                bool logged = false;
                 using (ContextScope(ctx))
                 {
                     // The library's commands, the app's never seeing them; then the app's.
@@ -378,8 +381,10 @@ public sealed class Model<TCtx> where TCtx : struct
                     {
                         case BuiltinCmd.Node_Set set:
                         {
-                            var why = ModelEval.Set(Tree, Nodes.FromId(Tree, set.Node), set.Key, set.Value);
+                            var node = Nodes.FromId(Tree, set.Node);
+                            var why = ModelEval.Set(Tree, node, set.Key, set.Value);
                             if (why.Length > 0) Refusals.Add($"node.set {set.Node}: {why}");
+                            else logged = true;
                             break;
                         }
                         case BuiltinCmd.Node_New made:
@@ -387,29 +392,72 @@ public sealed class Model<TCtx> where TCtx : struct
                             var parent = Nodes.FromId(Tree, made.Node);
                             if (!Nodes.IsName(made.Name)) Refusals.Add($"node.new: '{made.Name}' is no name: a letter or _, then letters, digits and _.");
                             else if (!Nodes.RootOf(Tree, parent).Logged) Refusals.Add($"node.new: {made.Node} is {Placed(parent)}: a node is made only under a logged root.");
-                            else Nodes.New(Tree, parent, made.Name, made.Value);
+                            else
+                            {
+                                var node = Nodes.ModelNodeFromStore(Tree, parent!, made.Name, made.Value);
+                                Dll.PushBack(ref parent!.First, ref parent.Last, node);
+                                node.Parent = parent;
+                                logged = true;
+                            }
                             break;
                         }
                         case BuiltinCmd.Node_Delete gone:
                         {
                             var node = Nodes.FromId(Tree, gone.Node);
-                            if (Nodes.IsRoot(node) || !Nodes.RootOf(Tree, node).Logged) Refusals.Add($"node.delete: {gone.Node} is {Placed(node)}: only a node under a logged root is deleted.");
-                            else Nodes.Release(Tree, node);
+                            bool isRoot = node is { Parent: null };
+                            if (isRoot || !Nodes.RootOf(Tree, node).Logged) Refusals.Add($"node.delete: {gone.Node} is {Placed(node)}: only a node under a logged root is deleted.");
+                            else
+                            {
+                                Nodes.ReleaseModelNode(Tree, node);
+                                logged = true;
+                            }
                             break;
                         }
                         case BuiltinCmd.Node_Move move:
                         {
                             var (node, to, after) = (Nodes.FromId(Tree, move.Node), Nodes.FromId(Tree, move.To), Nodes.FromId(Tree, move.After));
-                            if (Nodes.IsRoot(node) || !Nodes.RootOf(Tree, node).Logged) Refusals.Add($"node.move: {move.Node} is {Placed(node)}: only a node under a logged root is moved.");
-                            else if ((!move.After.IsNone && after == Nodes.Nil) || !Nodes.Move(Tree, node, to, move.After.IsNone ? null : after))
+                            bool isRoot = node is { Parent: null };
+                            if (node is null || isRoot || !Nodes.RootOf(Tree, node).Logged)
+                            {
+                                Refusals.Add($"node.move: {move.Node} is {Placed(node)}: only a node under a logged root is moved.");
+                                break;
+                            }
+                            // To in the node's root and not under the node; After, when given, a child of To and not the node
+                            bool under = false;
+                            for (var up = to; up is not null; up = up.Parent) under |= up == node;
+                            bool sameRoot = to is not null && Nodes.RootOf(Tree, to) == Nodes.RootOf(Tree, node);
+                            bool afterFits = move.After.IsNone || (after is not null && after != node && after.Parent == to);
+                            if (to is null || under || !sameRoot || !afterFits)
+                            {
                                 Refusals.Add($"node.move: {move.Node} does not go to {move.To} after {(move.After.IsNone ? "its last" : move.After.ToString())}: To must be in its root and not under it, After a child of To.");
+                                break;
+                            }
+                            var from = node.Parent!;
+                            Dll.Remove(ref from.First, ref from.Last, node);
+                            node.Parent = to;
+                            if (after is null) Dll.PushBack(ref to.First, ref to.Last, node);
+                            else
+                            {
+                                // after a child: Dll has no insert in the middle, so its links here
+                                var next = after.Next;
+                                (node.Prev, node.Next) = (after, next);
+                                after.Next = node;
+                                if (next is not null) next.Prev = node;
+                                else to.Last = node;
+                            }
+                            logged = true;
                             break;
                         }
-                        default: _apply(Tree, cmd, ctx, new Pushes<TCtx>(this)); break;
+                        default:
+                        {
+                            _apply(Tree, cmd, ctx, new Pushes<TCtx>(this));
+                            logged = cmd is not Query<TCtx>;
+                            break;
+                        }
                     }
                 }
                 long by = cause;
-                if (Tree.Writes != writes) by = Publish(cmd, ctx, cause, logged: Tree.LoggedWrites != logged);
+                if (logged) by = Publish(cmd, ctx, cause);
                 for (int k = pushedBefore; k < _pending.Count; k++) _pending[k] = _pending[k] with { Cause = by };
             }
             _running.Clear();
@@ -417,14 +465,14 @@ public sealed class Model<TCtx> where TCtx : struct
     }
 
     // Where a node is, for a refusal: gone, a root, or under which root.
-    string Placed(ModelNode node) =>
-        node == Nodes.Nil ? "gone" : Nodes.IsRoot(node) ? $"the root {node.Name}" : $"under {Nodes.RootOf(Tree, node).Name}";
+    string Placed(ModelNode? node) =>
+        node is null ? "gone" : node.Parent is null ? $"the root {node.Name}" : $"under {Nodes.RootOf(Tree, node).Name}";
 
-    // Publishes the generation written, logged when the command wrote a logged root, and opens the next.
-    private long Publish(Cmd cmd, in TCtx ctx, long cause, bool logged)
+    // Publishes the generation written, logs the command, and opens the next generation.
+    private long Publish(Cmd cmd, in TCtx ctx, long cause)
     {
         Gen = Tree.Gen;
-        if (logged) Log.Add(new LogEntry<TCtx>(Gen, cause, cmd, ctx));
+        Log.Add(new LogEntry<TCtx>(Gen, cause, cmd, ctx));
         Tree.Gen = Gen + 1;
         return Gen;
     }

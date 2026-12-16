@@ -1,3 +1,4 @@
+using Bibui.Stdlib;
 using System.Text;
 
 namespace Bibui.Commands;
@@ -16,42 +17,40 @@ namespace Bibui.Commands;
 //
 // Its name; its id (#15), in an outline only: on disk a node is new when it is read, so its id is the store's then; its
 // value after a colon, as the expression prints (Exprs.Text) and the parser reads it back (ExpParser). An outline may
-// mark what changed since a generation (*: the node's own Gen is newer; its subtree's is said by the * of what is under
-// it, or, past the depth, by a * on the … N that stands for it), say what each name is (--describe: its label,
-// description, and what a menu on it offers), and stop at a depth (… N under it). Scratch has no generations: nothing
-// in it is marked. A line that starts with // is a comment, skipped when read.
+// say what each name is (--describe: its label, description, and what a menu on it offers), and stop at a depth (… N
+// under it). What a command changed, a reader sees by getting a subtree before it and after. A line that starts with
+// // is a comment, skipped when read.
 
 public static class ModelText
 {
-    /// <summary>How an outline is written: ids, how deep, what changed since, and whether each name is described. <c>new Outline()</c> is every default: ids, all of it, nothing marked or described.</summary>
-    public readonly record struct Outline(bool Ids = true, int Depth = int.MaxValue, long Since = -1, bool Describe = false)
+    /// <summary>How an outline is written: ids, how deep, and whether each name is described. <c>new Outline()</c> is every default: ids, all of it, nothing described.</summary>
+    public readonly record struct Outline(bool Ids = true, int Depth = int.MaxValue, bool Describe = false)
     {
-        public Outline() : this(true, int.MaxValue, -1, false) { }
+        public Outline() : this(true, int.MaxValue, false) { }
     }
 
     /// <summary><paramref name="node"/> and what is under it, as text, into <paramref name="into"/>.</summary>
-    public static void Write(StringBuilder into, ModelStore m, ModelNode node, in Outline how, int level = 0)
+    public static void Write(StringBuilder into, ModelStore m, ModelNode? node, in Outline how, int level = 0)
     {
-        if (node == Nodes.Nil) return;
+        if (node is null) return;
         into.Append(' ', 2 * level).Append(node.Name);
         if (how.Ids) into.Append(" #").Append(node.Id.Value);
         if (node.Value is { } value) into.Append(": ").Append(Exprs.Text(value));
-        if (how.Since >= 0 && node.Gen > how.Since) into.Append(" *");
         if (how.Describe && Nodes.MetaOf(m, node) is var meta && meta != NodeMeta.None) Describe(into, meta);
-        if (node.First == Nodes.Nil)
+        if (node.First is null)
         {
             into.Append('\n');
             return;
         }
         if (level >= how.Depth)
         {
-            into.Append(" { … ").Append(Nodes.ChildCount(node));
-            if (how.Since >= 0 && node.TreeGen > how.Since) into.Append(" *");   // something under it changed
-            into.Append(" }\n");
+            int count = 0;
+            for (var c = node.First; c is not null; c = c.Next) count++;
+            into.Append(" { … ").Append(count).Append(" }\n");
             return;
         }
         into.Append(" {\n");
-        for (var c = node.First; c != Nodes.Nil; c = c.Next) Write(into, m, c, how, level + 1);
+        for (var c = node.First; c is not null; c = c.Next) Write(into, m, c, how, level + 1);
         into.Append(' ', 2 * level).Append("}\n");
     }
 
@@ -69,7 +68,7 @@ public static class ModelText
     public static string Save(ModelStore m, ModelNode root)
     {
         var text = new StringBuilder();
-        for (var c = root.First; c != Nodes.Nil; c = c.Next) Write(text, m, c, new Outline(Ids: false));
+        for (var c = root.First; c is not null; c = c.Next) Write(text, m, c, new Outline(Ids: false));
         return text.ToString();
     }
 
@@ -133,12 +132,14 @@ public static class ModelText
     {
         var at = parent;
         int depth = 0;
-        ModelNode last = Nodes.Nil;
+        ModelNode last = parent;
         foreach (var r in read)
         {
             for (; depth < r.Depth; depth++) at = last;
-            for (; depth > r.Depth; depth--) at = at.Parent;
-            last = Nodes.New(m, at, r.Name, r.Value);
+            for (; depth > r.Depth; depth--) at = at.Parent!;
+            last = Nodes.ModelNodeFromStore(m, at, r.Name, r.Value);
+            Dll.PushBack(ref at.First, ref at.Last, last);
+            last.Parent = at;
         }
     }
 
@@ -167,7 +168,7 @@ public static class ModelText
             read.Clear();
             var why = Parse(File.ReadAllText(file), read);
             if (why.Length > 0) return $"{file}: {why}";
-            Nodes.ReleaseChildren(m, root.Node);
+            while (root.Node.First is { } first) Nodes.ReleaseModelNode(m, first);
             Make(m, root.Node, read);
         }
         return "";
@@ -175,18 +176,24 @@ public static class ModelText
 
     /// <summary>
     /// The node a path names: its first step a root's name or a node's id (#50), then each a child's name (its first of
-    /// that name) or id; nil for none. An empty path is nil.
+    /// that name) or id; null for none. An empty path is null.
     /// </summary>
-    public static ModelNode NodeFromPath(ModelStore m, string path)
+    public static ModelNode? NodeFromPath(ModelStore m, string path)
     {
-        var node = Nodes.Nil;
+        ModelNode? node = null;
         bool first = true;
         foreach (var step in path.Split('/', StringSplitOptions.RemoveEmptyEntries))
         {
-            if (NodeId.TryParse(step, out var id)) node = Nodes.FromId(m, id) is var n && (first || n.Parent == node) ? n : Nodes.Nil;
-            else node = first ? Nodes.Root(m, step) : Nodes.Child(node, step);
+            if (NodeId.TryParse(step, out var id)) node = Nodes.FromId(m, id) is { } n && (first || n.Parent == node) ? n : null;
+            else if (!first) node = Nodes.Child(node, step);
+            else
+            {
+                node = null;
+                foreach (var r in m.Roots)
+                    if (r.Name == step) node = r.Node;
+            }
             first = false;
-            if (node == Nodes.Nil) return node;
+            if (node is null) return null;
         }
         return node;
     }

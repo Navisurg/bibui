@@ -16,6 +16,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../bibui-commands/bibui-commands.csproj" />
+    <ProjectReference Include="../../bibui-stdlib/bibui-stdlib.csproj" />
     <ProjectReference Include="../../tools/cmdgen/cmdgen.csproj" ReferenceOutputAssembly="false" Private="false" />
   </ItemGroup>
   <PropertyGroup>

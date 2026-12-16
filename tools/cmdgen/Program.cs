@@ -426,7 +426,7 @@ if (sets.Count > 0)
         if (f.Node)
         {
             var value = f.Kind is null ? "global::Bibui.Commands.Nodes.Holds(tree, id) ? id : default"
-                : $"global::Bibui.Commands.Nodes.FromId(tree, id).Name == {f.Kind} ? id : default";
+                : $"global::Bibui.Commands.Nodes.FromId(tree, id)?.Name == {f.Kind} ? id : default";
             var what = f.Kind is null ? "no node" : $"no {f.Kind.Trim('"').Replace('_', ' ')}";
             code.AppendLine($"                {{");
             code.AppendLine($"                    if (!NodeIn(v, out var id)) return $\"{f.Wire}: a node is named by its id, a string like \\\"#4\\\".\";");
