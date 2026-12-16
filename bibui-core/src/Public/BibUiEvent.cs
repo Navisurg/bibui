@@ -42,6 +42,16 @@ public enum BibUiEventKind
 }
 
 /// <summary>
+/// Where the data an event carries comes from, in bibui's terms. The zero value
+/// is an event that carries none.
+/// </summary>
+public enum DataSource
+{
+    None,       // the zero value: the event carries no data from outside
+    Clipboard,  // a paste: what was copied
+}
+
+/// <summary>
 /// One input event carrying both the raw OS info (Key, modifiers, Char, mouse
 /// button and position) and the already-translated editing intent (Flags, Delta,
 /// CodePoint), so that no consumer translates a second time: global handlers read
@@ -176,8 +186,17 @@ public sealed class BibUiEvent
     /// <summary>
     /// The text carried by a Paste event. The clipboard is read at the WM
     /// boundary and stashed here, so TextOp.FromStateAndEvent does no I/O.
+    /// Null when the clipboard offers no text: a text field leaves such a paste
+    /// to the app.
     /// </summary>
     public string? PasteData { get; set; }
+
+    /// <summary>
+    /// Where the event's data comes from: <see cref="DataSource.Clipboard"/> for a
+    /// paste the runtime made from a key, <see cref="DataSource.None"/> for every
+    /// other event. What it offers is <see cref="MimeTypesFromEvent"/>.
+    /// </summary>
+    public DataSource Source { get; set; }
 
     /// <summary>Back to what <c>new()</c> gives, for the pool to hand out again.</summary>
     internal void Reset()
@@ -186,6 +205,7 @@ public sealed class BibUiEvent
         Key = Key.Unknown; Modifiers = KeyModifiers.None; Char = null; Repeat = false;
         Button = MouseButton.Unknown; X = Y = ScrollX = ScrollY = 0f; ClickCount = 1; TargetId = null;
         Flags = 0; Delta = DeltaY = 0; CodePoint = 0; PasteData = null;
+        Source = DataSource.None;
     }
 
     /// <summary>Everything but the list link and the consumed flag, from <paramref name="from"/>.</summary>
@@ -196,7 +216,19 @@ public sealed class BibUiEvent
         Button = from.Button; X = from.X; Y = from.Y; ScrollX = from.ScrollX; ScrollY = from.ScrollY;
         ClickCount = from.ClickCount; TargetId = from.TargetId;
         Flags = from.Flags; Delta = from.Delta; DeltaY = from.DeltaY; CodePoint = from.CodePoint; PasteData = from.PasteData;
+        Source = from.Source;
     }
+
+    /// <summary>
+    /// The MIME types the source of <paramref name="ev"/>'s data offers, in its
+    /// owner's order: the clipboard's for a <see cref="DataSource.Clipboard"/>
+    /// event, read now through <paramref name="os"/>. Empty for any other event,
+    /// and on a host that cannot list them. The span is the platform's and lives
+    /// until the next frame.
+    /// </summary>
+    public static ReadOnlySpan<string> MimeTypesFromEvent(in OSWindow os, BibUiEvent ev)
+        => ev.Source == DataSource.Clipboard && os.GetClipboardTypes is { } types
+            ? types() : default;
 
     // ── Actions a keystroke and a menu item both ask for ─────────────────────
     // They accumulate onto the event rather than returning a fresh one, so the

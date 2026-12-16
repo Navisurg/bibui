@@ -9,6 +9,19 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
 
 ### Added
 
+- **Where a paste comes from, and the types it offers** (#190): a paste
+  now says it is one with `BibUiEvent.Source`, a `DataSource` that is
+  `Clipboard` for a paste the runtime made from Ctrl+V and `None`, the zero
+  value, for every other event. `OSWindow.GetClipboardTypes`
+  (`GetClipboardTypesHook`) lists the MIME types the clipboard offers now,
+  in its owner's order, and `BibUiEvent.MimeTypesFromEvent(os, ev)` gives
+  an event's: the clipboard's for a paste, empty for anything else or on a
+  host that cannot list them. An app that takes pictures sees `image/png`
+  among them and reads it by its own means. The Wayland host
+  lists the selection's types, or the text types it offers its own copy as;
+  the Silk host lists `text/plain;charset=utf-8` while the clipboard holds
+  text; the browser host lists none (the hook is null). bibui reads no
+  data other than text.
 - **Undo and redo in the text fields** (#177): `BibUiEventKind.Undo`
   (Ctrl+Z) and `BibUiEventKind.Redo` (Ctrl+Shift+Z, Ctrl+Y; Super reads as
   Ctrl), key-downs both; before, these keys arrived as `Press`. A focused
@@ -125,6 +138,13 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
 
 ### Changed
 
+- **A paste reads text only when text is offered** (#190). The runtime
+  reads the clipboard's text into `PasteData` only when the offered types
+  include text (`text/plain`, with or without parameters, `UTF8_STRING`,
+  `TEXT` or `STRING`), or when the host cannot list types
+  (`GetClipboardTypes` null), as before. Otherwise `PasteData` is null. A
+  focused text field still takes every paste: Ctrl+V pastes into what has
+  focus, and with no text it changes nothing.
 - **The GL atlas keeps no copy of its pages on the CPU** (#174): a new glyph
   is rasterised straight into the frame's upload bytes, and new cells side by
   side on a shelf are one upload. That saves 4 MiB for the coverage page and

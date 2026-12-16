@@ -131,7 +131,21 @@ public sealed partial class BibuiRuntime
                     // FromKey decided it is a paste; the clipboard is read here, by
                     // the runtime that holds the hook, and only for a paste.
                     if ((ev.Flags & TextActionFlags.Paste) != 0)
-                        ev.Paste(OS.GetClipboardText?.Invoke());
+                    {
+                        ev.Source = DataSource.Clipboard;
+                        // Text is read only when it is offered, so a paste of
+                        // anything else costs no wait. A host that cannot list
+                        // the types reads it as before.
+                        bool text = OS.GetClipboardTypes is null;
+                        foreach (string m in BibUiEvent.MimeTypesFromEvent(OS, ev))
+                        {
+                            int end = m.IndexOf(';');   // a charset or other parameter
+                            var type = m.AsSpan(0, end < 0 ? m.Length : end).Trim();
+                            text |= type.Equals("text/plain", StringComparison.OrdinalIgnoreCase)
+                                || m is "UTF8_STRING" or "TEXT" or "STRING";
+                        }
+                        if (text) ev.Paste(OS.GetClipboardText?.Invoke());
+                    }
                     // FromKey decided on Ctrl and Shift; the event reports all that
                     // was held, Alt and Super included.
                     ev.Modifiers = held;

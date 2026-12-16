@@ -277,6 +277,7 @@ public sealed unsafe class WaylandWindow : IDisposable
         OS = new OSWindow
         {
             GetClipboardText = GetClipboardText,
+            GetClipboardTypes = GetClipboardTypes,
             SetClipboardText = SetClipboardText,
             SetCursor = SetCursor,
             Wake = Wake,
@@ -371,6 +372,14 @@ public sealed unsafe class WaylandWindow : IDisposable
         }
         finally { ClipboardPipe.Close(read.Fd); }
     }
+
+    /// <summary>
+    /// The types the selection offers now, in the order its owner listed them,
+    /// as the compositor announced them: no round trip. While the selection is
+    /// our own text, the text types we offer it as.
+    /// </summary>
+    public ReadOnlySpan<string> GetClipboardTypes()
+        => WaylandClipboard.TypesFromState(_clipboard.Own, _clipboard.SelectionTypes);
 
     /// <summary>Takes the selection with <paramref name="text"/>, offered as UTF-8 text.</summary>
     public void SetClipboardText(ReadOnlySpan<char> text)
