@@ -19,9 +19,8 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
   host that cannot list them. An app that takes pictures sees `image/png`
   among them and reads it by its own means. The Wayland host
   lists the selection's types, or the text types it offers its own copy as;
-  the Silk host lists `text/plain;charset=utf-8` while the clipboard holds
-  text; the browser host lists none (the hook is null). bibui reads no
-  data other than text.
+  the Silk and browser hosts list none (the hook is null), and a paste
+  there reads the text as before. bibui reads no data other than text.
 - **Undo and redo in the text fields** (#177): `BibUiEventKind.Undo`
   (Ctrl+Z) and `BibUiEventKind.Redo` (Ctrl+Shift+Z, Ctrl+Y; Super reads as
   Ctrl), key-downs both; before, these keys arrived as `Press`. A focused
