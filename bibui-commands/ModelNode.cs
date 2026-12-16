@@ -11,16 +11,17 @@ namespace Bibui.Commands;
 // writes it with Nodes.Set; an expression reads it the same way ($50.title: ModelEval).
 //
 // The tree has several roots, each a ModelRoot: its name is a path's first step, and it says whether what is
-// written under it is logged (a command that wrote it is in the log) and where it is saved. retained holds the
-// document (pages, panels, views, their lens calls), logged; an app may add its own (a theme, saved to its file).
-// scratch is built in: what is drawn and not kept (UI state, the views of what is drawn at a place that is no view),
-// written by drawing every frame: not logged, not saved, and outside the clock (below).
+// written under it is logged (a command that wrote it is in the log) and where it is saved. scratch is the one
+// built in: what is drawn and not kept (UI state, the views of what is drawn at a place that is no view), written by
+// drawing every frame: not logged, not saved, and outside the clock (below). Every other root is the app's, added by
+// name at its setup (AddRoot) and found by name (Root): its document, its settings, each logged or not, each with its
+// file or none. The library knows none of their names, and treats them all alike.
 //
 // Nodes come from a pool: a released node goes on the free list, through Next, and is taken again before a new one
 // is made. An id is never given twice, so a stale NodeId finds nothing, never the node its object holds next. The
-// ids are the store's, one space over all roots: a node in scratch may name one in retained by its id ($50).
+// ids are the store's, one space over all roots: a node in scratch may name one in another root by its id ($50).
 // Scratch's ids count down from -1, the other roots' up from 1: what drawing makes never takes an id a command's
-// node would have had, so a replay of the log gives the retained nodes the ids they had.
+// node would have had, so a replay of the log, after the same setup, gives the logged roots' nodes the ids they had.
 //
 // Generations (rule S6): the store's Gen is the generation being written; every write stamps the node it changes
 // with it (Gen) and lifts TreeGen up through its parents, so "has anything under here changed since g" is one
@@ -111,9 +112,6 @@ public sealed class NodeIdJson : JsonConverter<NodeId>
 
 public static class Nodes
 {
-    /// <summary>The document's root: logged and saved.</summary>
-    public const string Retained = "retained";
-
     /// <summary>What is drawn and not kept: UI state, the views of what is drawn at a place that is no view. Built in: not logged, not saved, no generations.</summary>
     public const string Scratch = "scratch";
 
@@ -133,18 +131,21 @@ public static class Nodes
         return nil;
     }
 
-    /// <summary>A store with scratch, built in, and retained (logged), knowing the app's names by <paramref name="meta"/>.</summary>
+    /// <summary>A store with scratch, built in, and no other root (the app adds its own: <see cref="AddRoot"/>), knowing the app's names by <paramref name="meta"/>.</summary>
     public static ModelStore NewStore(NodeMeta[]? meta = null)
     {
         var m = new ModelStore { Meta = meta ?? [] };
         foreach (var each in m.Meta) m.MetaByName[each.Name] = each;
         m.Scratch = new ModelRoot { Name = Scratch, Node = Take(m, Scratch, null, scratch: true) };
         m.Roots.Add(m.Scratch);
-        AddRoot(m, Retained, logged: true);
         return m;
     }
 
-    /// <summary>A root of its own (a theme, saved to its file), its node empty; the one there when it has one already.</summary>
+    /// <summary>
+    /// An app's root (its document, its settings, saved to its file), its node empty; the one there when it has one
+    /// already. Added at the app's setup, before any command runs and in the same order every time: a root's node takes
+    /// an id as any node does, so a replay finds the ids it logged.
+    /// </summary>
     public static ModelNode AddRoot(ModelStore m, string name, bool logged, string? file = null)
     {
         foreach (var r in m.Roots)

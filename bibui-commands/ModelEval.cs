@@ -1,7 +1,7 @@
 namespace Bibui.Commands;
 
-// The model, to the evaluator: a space (SpaceKinds.Model) of nodes, read by name. Its roots are symbols (retained,
-// scratch), and a node literal, $15, is the node with id 15: a node's id is its name in any expression, stable as long
+// The model, to the evaluator: a space (SpaceKinds.Model) of nodes, read by name. Its roots are symbols (scratch,
+// and the app's), and a node literal, $15, is the node with id 15: a node's id is its name in any expression, stable as long
 // as the node lives. What a node is to an expression is what it holds:
 //
 //   a container   a node with children, or with no value: its parts are its children, in order; of.name is its first
@@ -39,7 +39,7 @@ public static class ModelEval
 
     /// <summary>
     /// Names the model in <paramref name="ctx"/>: each root of the store <paramref name="store"/> gives, by its name
-    /// (retained, scratch), and its node literals ($15), each the node it names, read when evaluated.
+    /// (scratch, and the app's: added before this is called), and its node literals ($15), each the node it names, read when evaluated.
     /// </summary>
     public static void AddSymbols(EvalContext ctx, Func<ModelStore> store)
     {

@@ -23,9 +23,10 @@ public static class PortTool
           get [path] [--depth N] [--since G] [--describe] [--outline]
                                         the app's model at path, as text: a node a line, its name,
                                         its id (#50) and its value, its children braced under it.
-                                        A path is a root (retained, scratch) or an id (#50), then
-                                        children's names or ids (retained/page/panel); none, every
-                                        root (scratch's ids are below 0, #-7; it has no generations).
+                                        A path is a root's name (scratch, or one of the app's: get
+                                        with no path shows them all) or an id (#50), then children's
+                                        names or ids (<root>/page/panel); none, every root
+                                        (scratch's ids are below 0, #-7; it has no generations).
                                         --outline is the default, kept for old scripts. --since marks
                                         with * what changed after generation G (a … N past --depth too);
                                         --describe says what each name is, whether it is
@@ -57,7 +58,8 @@ public static class PortTool
           screenshot <path> [--id <id>] the frame on screen as a PNG the app writes; one node's rect with --id
 
         The model is a tree of nodes, each a name, maybe a value (an expression), and children,
-        under its roots: retained (the document, logged), scratch (what is drawn and not kept).
+        under its roots: scratch, built in (what is drawn and not kept), and the app's, each by its
+        name (its document, its settings: logged, so a command that writes one is in the log).
         A node is named by its id (#50), never given twice, so an id of a gone node resolves to
         nothing. Ids increase in the order nodes are made. cmd's argument names match without
         case (node=#50 is Node). Set a node with node.set Node=#50 Value=<expression>, or a child

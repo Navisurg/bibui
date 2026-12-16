@@ -65,14 +65,20 @@ Run("Model: a command that only answers publishes nothing, its output kept until
 });
 
 
-// The tests' names: what a shelf's nodes are called, and what each is (cmdgen's N.Meta, from the declarations below).
-static ModelStore Shelf() => Nodes.NewStore(N.Meta);
+// The tests' names: what a shelf's nodes are called, and what each is (cmdgen's N.Meta, from the declarations below);
+// its one logged root, shelf, added by name as an app adds its own.
+static ModelStore Shelf()
+{
+    var t = Nodes.NewStore(N.Meta);
+    Nodes.AddRoot(t, N.Shelf, logged: true);
+    return t;
+}
 
-// A count, as the tests' apply keeps it: a node `count` under retained, its value a number. Increment adds, set
+// A count, as the tests' apply keeps it: a node `count` under shelf, its value a number. Increment adds, set
 // sets, reset pushes a set of 0 (a follow-up), peek reads and changes nothing, scratch writes only scratch.
 static void Count(ModelStore t, Cmd cmd, in Context ctx, Pushes<Context> m)
 {
-    var count = Nodes.ChildOrNew(t, Nodes.Root(t, Nodes.Retained), N.Count);
+    var count = Nodes.ChildOrNew(t, Nodes.Root(t, N.Shelf), N.Count);
     long n = Nodes.IntOf(count);
     switch (cmd)
     {
@@ -84,13 +90,13 @@ static void Count(ModelStore t, Cmd cmd, in Context ctx, Pushes<Context> m)
     }
 }
 
-static long CountOf(ModelStore t) => Nodes.IntOf(Nodes.Child(Nodes.Root(t, Nodes.Retained), N.Count));
+static long CountOf(ModelStore t) => Nodes.IntOf(Nodes.Child(Nodes.Root(t, N.Shelf), N.Count));
 
-// A shelf: lists under retained, its items, each with a name: what the tree tests read.
+// A shelf: lists under its root, its items, each with a name: what the tree tests read.
 static (ModelStore T, ModelNode Lists, ModelNode A, ModelNode B) ShelfWithItems()
 {
     var t = Shelf();
-    var lists = Nodes.New(t, Nodes.Root(t, Nodes.Retained), N.Lists);
+    var lists = Nodes.New(t, Nodes.Root(t, N.Shelf), N.Lists);
     Nodes.New(t, lists, N.Title, Exprs.Lit("shopping"));
     var a = Nodes.New(t, lists, N.Item);
     Nodes.New(t, a, N.Name, Exprs.Lit("pear"));
@@ -148,7 +154,7 @@ Run("Model: a command that writes only scratch publishes nothing, and is not log
     model.Cmds.CounterIncrementBy(1);
     model.Cmds.CounterScratch();
     model.Run();
-    Eq(1L, model.Gen, "only the retained write published: scratch is outside the clock");
+    Eq(1L, model.Gen, "only the shelf write published: scratch is outside the clock");
     Eq("counter.increment_by", string.Join(",", model.Log.Select(e => TestCmdOps.Of((TestCmd)e.Cmd).Wire)), "only the logged root's in the log: what a replay runs");
     Eq(1L, Nodes.IntOf(Nodes.Child(Nodes.Root(model.Tree, Nodes.Scratch), N.Count)), "scratch written");
 });
@@ -182,7 +188,7 @@ Run("Model: a read moves no generation", () =>
     model.Do(new TestCmd.Counter_IncrementBy(1));
     long gen = model.Gen;
     Reading(model.Tree);
-    Eval.Run(Parsed("retained.count"));
+    Eval.Run(Parsed("shelf.count"));
     model.Do(new TestCmd.Counter_Peek());
     Eq(gen, model.Gen, "a read and a command that wrote nothing: not moved");
 });
@@ -216,21 +222,21 @@ Run("Tree: released, a node and all under it are gone, their ids stale for good;
     var c = Nodes.New(t, lists, N.Item);
     Eq(true, c.Id.Value > idName.Value, "a node from the pool gets an id never given");
     Eq(Nodes.Nil, Nodes.FromId(t, idA), "and the old id still finds nothing");
-    Nodes.Release(t, Nodes.Root(t, Nodes.Retained));
-    Eq(true, Nodes.Holds(t, Nodes.Root(t, Nodes.Retained).Id), "a root is never released");
+    Nodes.Release(t, Nodes.Root(t, N.Shelf));
+    Eq(true, Nodes.Holds(t, Nodes.Root(t, N.Shelf).Id), "a root is never released");
 });
 
 Run("Tree: a move takes a node and all under it to another parent, after a child; never under itself", () =>
 {
     var (t, lists, a, b) = ShelfWithItems();
-    var other = Nodes.New(t, Nodes.Root(t, Nodes.Retained), N.Lists);
+    var other = Nodes.New(t, Nodes.Root(t, N.Shelf), N.Lists);
     Nodes.Move(t, b, other);
     Eq(("title item", "item"), (Kids(lists), Kids(other)), "moved");
     Eq("plum", Nodes.TextOf(Nodes.Child(b, N.Name)), "its children with it");
     Nodes.Move(t, a, other, after: Nodes.Nil);
     Eq("item item", Kids(other), "after nil: last");
     Nodes.Move(t, other, Nodes.Child(a, N.Name));
-    Eq(Nodes.Root(t, Nodes.Retained), other.Parent, "under itself: nothing");
+    Eq(Nodes.Root(t, N.Shelf), other.Parent, "under itself: nothing");
 });
 
 Run("Tree: a write stamps its node with the generation being written, and lifts TreeGen to its root", () =>
@@ -240,7 +246,7 @@ Run("Tree: a write stamps its node with the generation being written, and lifts 
     t.Gen = before + 5;
     var name = Nodes.Child(a, N.Name);
     Nodes.Set(t, name, Exprs.Lit("apple"));
-    Eq((before + 5, before + 5, before + 5, before + 5), (name.Gen, a.TreeGen, lists.TreeGen, Nodes.Root(t, Nodes.Retained).TreeGen), "its own Gen, and TreeGen up to the root");
+    Eq((before + 5, before + 5, before + 5, before + 5), (name.Gen, a.TreeGen, lists.TreeGen, Nodes.Root(t, N.Shelf).TreeGen), "its own Gen, and TreeGen up to the root");
     Eq(before, b.TreeGen, "a sibling: untouched");
     Eq(before, a.Gen, "its parent's own Gen: its children did not change");
     Nodes.New(t, b, N.Name, Exprs.Lit("x"));
@@ -251,8 +257,9 @@ Run("Tree: a write stamps its node with the generation being written, and lifts 
 Run("Tree: roots by name, each logged or not; one of the app's own added, its node found by name", () =>
 {
     var t = Shelf();
-    Eq("scratch retained", string.Join(" ", t.Roots.Select(r => r.Name)), "the two: scratch built in, first");
-    Eq((false, true), (t.Roots[0].Logged, t.Roots[1].Logged), "scratch not logged, retained logged");
+    Eq("scratch", string.Join(" ", Nodes.NewStore(N.Meta).Roots.Select(r => r.Name)), "a new store: scratch alone, built in");
+    Eq("scratch shelf", string.Join(" ", t.Roots.Select(r => r.Name)), "the app's after it, added by name");
+    Eq((false, true), (t.Roots[0].Logged, t.Roots[1].Logged), "scratch not logged, shelf logged");
     Eq(t.Scratch, t.Roots[0], "scratch is the store's own");
     var theme = Nodes.AddRoot(t, "theme", logged: true, file: "theme.model");
     Eq(theme, Nodes.Root(t, "theme"), "found by name");
@@ -282,18 +289,18 @@ Run("ModelEval: a root by its name, a node by its id; a container's members its 
 {
     var (t, lists, a, b) = ShelfWithItems();
     Reading(t);
-    Eq("\"shopping\"", Exprs.ValueText(Eval.Run(Parsed("retained.lists.title"))), "a leaf: its literal");
-    Eq(3L, Eval.Count(Eval.Run(Parsed("retained.lists"))), "a container's parts: its children");
-    Eq("\"plum\"", Exprs.ValueText(Eval.Run(Parsed("retained.lists[2].name"))), "by place");
+    Eq("\"shopping\"", Exprs.ValueText(Eval.Run(Parsed("shelf.lists.title"))), "a leaf: its literal");
+    Eq(3L, Eval.Count(Eval.Run(Parsed("shelf.lists"))), "a container's parts: its children");
+    Eq("\"plum\"", Exprs.ValueText(Eval.Run(Parsed("shelf.lists[2].name"))), "by place");
     Eq("\"plum\"", Exprs.ValueText(Eval.Run(Parsed($"${b.Id.Value}.name"))), "a node by its id");
-    var title = Eval.Run(Parsed("retained.lists.title"));
+    var title = Eval.Run(Parsed("shelf.lists.title"));
     Eq(Nodes.Child(lists, N.Title).Id, ModelEval.IdOf(title), "a leaf's place: its node");
-    Eq(true, ModelEval.IsNode(Eval.Run(Parsed("retained.lists"))), "a container: a node");
+    Eq(true, ModelEval.IsNode(Eval.Run(Parsed("shelf.lists"))), "a container: a node");
     Eq(false, ModelEval.IsNode(title), "a leaf: its value, no node");
-    Nodes.New(t, lists, N.Rule, Exprs.Name("retained").Get("lists").Get("item"));
-    Eq("retained.lists.item", Exprs.ValueText(Eval.Run(Parsed("retained.lists.rule"))), "an expression: held as written, never evaluated");
+    Nodes.New(t, lists, N.Rule, Exprs.Name("shelf").Get("lists").Get("item"));
+    Eq("shelf.lists.item", Exprs.ValueText(Eval.Run(Parsed("shelf.lists.rule"))), "an expression: held as written, never evaluated");
     Nodes.New(t, lists, N.Framed, Exprs.Lit(Value.Of(a.Id)));
-    Eq("\"pear\"", Exprs.ValueText(Eval.Run(Parsed("retained.lists.framed.name"))), "a node literal: read through, as the node it names");
+    Eq("\"pear\"", Exprs.ValueText(Eval.Run(Parsed("shelf.lists.framed.name"))), "a node literal: read through, as the node it names");
     var gone = a.Id;
     Nodes.Release(t, a);
     Eq($"none: ${gone.Value} is gone", Exprs.ValueText(Eval.Run(Parsed($"${gone.Value}.name"))), "an id gone: none, and why");
@@ -305,7 +312,7 @@ Run("ModelEval: an editable name's leaf is of an editable type, written where it
     Reading(t);
     var name = Eval.Run(Parsed($"${a.Id.Value}.name"));
     Eq(true, name.Type!.Editable, "name: editable");
-    Eq(false, Eval.Run(Parsed("retained.lists.title")).Type!.Editable, "title: not");
+    Eq(false, Eval.Run(Parsed("shelf.lists.title")).Type!.Editable, "title: not");
     var written = new List<string>();
     Eval.Current!.WriteSpace = (in Value at, in Value to) => { written.Add($"{ModelEval.IdOf(at)} {Exprs.ValueText(to)}"); return true; };
     Eq(true, Eval.Write(name, Value.Of("apple")), "written through the context's write");
@@ -317,8 +324,8 @@ Run("node.set, node.new, node.delete, node.move: built-ins over names; a set onl
 {
     var model = new Model<Context>((_, _, in _, _) => { }, tree: Shelf());
     var t = model.Tree;
-    var retained = Nodes.Root(t, Nodes.Retained);
-    var lists = Nodes.New(t, retained, N.Lists);
+    var shelf = Nodes.Root(t, N.Shelf);
+    var lists = Nodes.New(t, shelf, N.Lists);
     var wire = CmdJson.For(Json.Default.Options, TestCmdOps.All);
     void Send(string json) { model.Push(JsonSerializer.Deserialize(json, wire)!); model.Run(); }
 
@@ -344,18 +351,18 @@ Run("node.set, node.new, node.delete, node.move: built-ins over names; a set onl
     model.SetNode(Nodes.ChildOrNew(t, item, N.Weight).Id, Exprs.Lit(2L));
     model.Run();
     Eq(2.0, Nodes.RealOf(Nodes.Child(item, N.Weight)), "a real's name takes an int literal");
-    model.SetNode(Nodes.Child(item, N.Weight).Id, Exprs.Name("retained").Get("lists").Get("item").Get("weight"));
+    model.SetNode(Nodes.Child(item, N.Weight).Id, Exprs.Name("shelf").Get("lists").Get("item").Get("weight"));
     model.Run();
-    Eq("retained.lists.item.weight", Exprs.Text(Nodes.Child(item, N.Weight).Value!), "any other expression: kept as written");
+    Eq("shelf.lists.item.weight", Exprs.Text(Nodes.Child(item, N.Weight).Value!), "any other expression: kept as written");
 
-    var other = Nodes.New(t, retained, N.Lists);
+    var other = Nodes.New(t, shelf, N.Lists);
     Send($"{{\"$cmd\":\"node.move\",\"Node\":\"{item.Id}\",\"To\":\"{other.Id}\"}}");
     Eq(other, item.Parent, "node.move");
     var gone = item.Id;
     Send($"{{\"$cmd\":\"node.delete\",\"Node\":\"{gone}\"}}");
     Eq(false, Nodes.Holds(t, gone), "node.delete");
-    Send($"{{\"$cmd\":\"node.delete\",\"Node\":\"{retained.Id}\"}}");
-    Eq(true, Nodes.Holds(t, retained.Id), "a root: not deleted");
+    Send($"{{\"$cmd\":\"node.delete\",\"Node\":\"{shelf.Id}\"}}");
+    Eq(true, Nodes.Holds(t, shelf.Id), "a root: not deleted");
 });
 
 Run("ModelText: an outline, a node a line, ids, values as written, what changed since marked; saved without ids, read back the same", () =>
@@ -376,12 +383,12 @@ Run("ModelText: an outline, a node a line, ids, values as written, what changed 
     ModelText.Write(text, t, Nodes.Child(a, N.Name), new ModelText.Outline(Describe: true));
     Eq(true, text.ToString().Contains("// Name: What it is called. [editable] [text]"), $"described: {text}");
 
-    var saved = ModelText.Save(t, Nodes.Root(t, Nodes.Retained));
+    var saved = ModelText.Save(t, Nodes.Root(t, N.Shelf));
     Eq(false, saved.Contains('#'), "saved: no ids");
     var copy = Shelf();
-    Eq("", ModelText.Load(copy, Nodes.Root(copy, Nodes.Retained), saved), "read back");
-    Eq(saved, ModelText.Save(copy, Nodes.Root(copy, Nodes.Retained)), "the same text again");
-    Eq("apple", Nodes.TextOf(Nodes.Child(Nodes.NextNamed(Nodes.Child(Nodes.Child(Nodes.Root(copy, Nodes.Retained), N.Lists), N.Item)) == Nodes.Nil ? Nodes.Child(Nodes.Child(Nodes.Root(copy, Nodes.Retained), N.Lists), N.Item) : Nodes.Child(Nodes.Child(Nodes.Root(copy, Nodes.Retained), N.Lists), N.Item), N.Name)), "its values");
+    Eq("", ModelText.Load(copy, Nodes.Root(copy, N.Shelf), saved), "read back");
+    Eq(saved, ModelText.Save(copy, Nodes.Root(copy, N.Shelf)), "the same text again");
+    Eq("apple", Nodes.TextOf(Nodes.Child(Nodes.NextNamed(Nodes.Child(Nodes.Child(Nodes.Root(copy, N.Shelf), N.Lists), N.Item)) == Nodes.Nil ? Nodes.Child(Nodes.Child(Nodes.Root(copy, N.Shelf), N.Lists), N.Item) : Nodes.Child(Nodes.Child(Nodes.Root(copy, N.Shelf), N.Lists), N.Item), N.Name)), "its values");
     Eq(true, ModelText.Load(copy, Nodes.Root(copy, Nodes.Scratch), "item: f(") is { } why && why.StartsWith("line 1:"), "a value that does not parse: why, by its line");
     Eq(true, ModelText.Load(copy, Nodes.Root(copy, Nodes.Scratch), "item {\n").Length > 0, "braces left open: said");
 });
@@ -390,19 +397,19 @@ Run("Tree: scratch's ids count down from -1, apart from the rest: drawing takes 
 {
     var drawn = Shelf();
     var quiet = Shelf();
-    var first = Nodes.New(drawn, Nodes.Root(drawn, Nodes.Retained), N.Lists);
+    var first = Nodes.New(drawn, Nodes.Root(drawn, N.Shelf), N.Lists);
     var x = Nodes.New(drawn, Nodes.Root(drawn, Nodes.Scratch), N.Count, Exprs.Lit(1L));
-    var second = Nodes.New(drawn, Nodes.Root(drawn, Nodes.Retained), N.Lists);
-    Nodes.New(quiet, Nodes.Root(quiet, Nodes.Retained), N.Lists);
-    var again = Nodes.New(quiet, Nodes.Root(quiet, Nodes.Retained), N.Lists);
+    var second = Nodes.New(drawn, Nodes.Root(drawn, N.Shelf), N.Lists);
+    Nodes.New(quiet, Nodes.Root(quiet, N.Shelf), N.Lists);
+    var again = Nodes.New(quiet, Nodes.Root(quiet, N.Shelf), N.Lists);
     Eq(true, x.Id.Value < 0 && Nodes.Root(drawn, Nodes.Scratch).Id.Value < 0, $"scratch's below 0: {x.Id}");
-    Eq(again.Id, second.Id, "the retained node's id whether scratch was drawn or not");
+    Eq(again.Id, second.Id, "the shelf node's id whether scratch was drawn or not");
     Eq(true, first.Id.Value > 0, "the rest's above 0");
     Eq(true, NodeId.TryParse("#-7", out var back) && back == new NodeId(-7), "#-7 reads");
     Eq(x, Nodes.FromId(drawn, x.Id), "found by its id");
 });
 
-Run("Model: a replay of the log gives the retained nodes the ids they had, whatever scratch was drawn", () =>
+Run("Model: a replay of the log gives the logged nodes the ids they had, whatever scratch was drawn", () =>
 {
     var live = new Model<Context>(Count, tree: Shelf());
     live.Cmds.CounterScratch();   // scratch first: its node takes no id the count would have had
@@ -411,7 +418,7 @@ Run("Model: a replay of the log gives the retained nodes the ids they had, whate
     var replayed = new Model<Context>(Count, tree: Shelf());
     foreach (var entry in live.Log) replayed.Push(entry.Cmd, entry.Ctx);
     replayed.Run();
-    var (a, b) = (Nodes.Child(Nodes.Root(live.Tree, Nodes.Retained), N.Count), Nodes.Child(Nodes.Root(replayed.Tree, Nodes.Retained), N.Count));
+    var (a, b) = (Nodes.Child(Nodes.Root(live.Tree, N.Shelf), N.Count), Nodes.Child(Nodes.Root(replayed.Tree, N.Shelf), N.Count));
     Eq((a.Id, 2L), (b.Id, Nodes.IntOf(b)), "the same id, the same value");
 });
 
@@ -428,12 +435,12 @@ Run("Tree: a write under scratch stamps nothing and counts as no write", () =>
 Run("Tree: a move is refused for an after that is no child of its new parent, the node itself, or another root; it lifts TreeGen", () =>
 {
     var (t, lists, a, b) = ShelfWithItems();
-    var other = Nodes.New(t, Nodes.Root(t, Nodes.Retained), N.Lists);
+    var other = Nodes.New(t, Nodes.Root(t, N.Shelf), N.Lists);
     var inOther = Nodes.New(t, other, N.Item);
     Eq(false, Nodes.Move(t, b, other, after: a), "after a node of another parent: refused");
     Eq(false, Nodes.Move(t, b, lists, after: b), "after itself: refused");
     Eq(false, Nodes.Move(t, b, Nodes.Root(t, Nodes.Scratch)), "into another root: refused");
-    Eq(false, Nodes.Move(t, Nodes.Root(t, Nodes.Retained), other), "a root: refused");
+    Eq(false, Nodes.Move(t, Nodes.Root(t, N.Shelf), other), "a root: refused");
     Eq(("title item item", "item"), (Kids(lists), Kids(other)), "nothing moved");
     Eq((lists, Nodes.Nil), (b.Parent, b.Next), "its links as they were");
     t.Gen += 3;
@@ -488,10 +495,10 @@ Run("node.new, node.delete, node.move: only under a logged root, a name that rea
     model.Push(new BuiltinCmd.Node_New { Node = scratch.Id, Name = N.Item });                 // scratch is drawing's
     model.Push(new BuiltinCmd.Node_New { Node = lists.Id, Name = "two words" });              // no name
     model.Push(new BuiltinCmd.Node_Delete { Node = drawn.Id });                               // scratch's
-    model.Push(new BuiltinCmd.Node_Move { Node = drawn.Id, To = lists.Id });                  // scratch into retained
+    model.Push(new BuiltinCmd.Node_Move { Node = drawn.Id, To = lists.Id });                  // scratch into shelf
     model.Push(new BuiltinCmd.Node_Move { Node = b.Id, To = lists.Id, After = b.Id });        // after itself
     model.Push(new BuiltinCmd.Node_Move { Node = b.Id, To = lists.Id, After = new NodeId(9999) });   // after a node gone
-    model.Push(new BuiltinCmd.Node_Delete { Node = Nodes.Root(t, Nodes.Retained).Id });       // a root
+    model.Push(new BuiltinCmd.Node_Delete { Node = Nodes.Root(t, N.Shelf).Id });       // a root
     model.Run();
     Eq(7, model.Refusals.Count, string.Join("\n", model.Refusals));
     Eq((0L, "title item item", 1), (model.Gen, Kids(lists), Nodes.ChildCount(scratch)), "nothing changed");
@@ -557,11 +564,11 @@ Run("ModelText: a root's file read whole or not at all; saved whole, beside it f
 Run("ModelText: a path, a root's name or a node's id, then children's names or ids", () =>
 {
     var (t, lists, a, b) = ShelfWithItems();
-    Eq(lists, ModelText.NodeFromPath(t, "retained/lists"), "by names");
-    Eq(Nodes.Child(b, N.Name), ModelText.NodeFromPath(t, $"retained/lists/{b.Id}/name"), "an id among its children");
+    Eq(lists, ModelText.NodeFromPath(t, "shelf/lists"), "by names");
+    Eq(Nodes.Child(b, N.Name), ModelText.NodeFromPath(t, $"shelf/lists/{b.Id}/name"), "an id among its children");
     Eq(a, ModelText.NodeFromPath(t, a.Id.ToString()), "an id alone");
-    Eq(Nodes.Nil, ModelText.NodeFromPath(t, "retained/nope"), "a name it has not: nil");
-    Eq(Nodes.Nil, ModelText.NodeFromPath(t, $"retained/{a.Id}"), "an id that is not a child there: nil");
+    Eq(Nodes.Nil, ModelText.NodeFromPath(t, "shelf/nope"), "a name it has not: nil");
+    Eq(Nodes.Nil, ModelText.NodeFromPath(t, $"shelf/{a.Id}"), "an id that is not a child there: nil");
 });
 
 Run("Context: a scope puts a context on top until it ends; one built from the top keeps what outer scopes set", () =>
@@ -686,7 +693,7 @@ Run("Context: the log writes each command as a client sends it, its declared fie
 {
     var (t, _, na, nb) = ShelfWithItems();
     var (a, b) = (na.Id, nb.Id);
-    var model = new Model<Context>((tree, _, in _, _) => Nodes.SetChild(tree, Nodes.Root(tree, Nodes.Retained), N.Count, Exprs.Lit(1L)), tree: t, context: Context.Ops);
+    var model = new Model<Context>((tree, _, in _, _) => Nodes.SetChild(tree, Nodes.Root(tree, N.Shelf), N.Count, Exprs.Lit(1L)), tree: t, context: Context.Ops);
     using (model.ContextScope(model.GetCtx() with { Item = a, ItemFrom = a, ItemTo = b }))
         model.Push(new TestCmd.Item_Swap());
     model.Run();
@@ -763,7 +770,7 @@ Run("Lenses: called, the value seen through the lens; lenses stack; arguments sp
     lenses.ByName.Add(tableLens.Name, tableLens);
     lenses.ByName.Add(crop.Name, crop);
     foreach (var lens in lenses.ByName.Values) ctx.Add(lens.Name, new Value(lenses.Callable, 0, 0, 0, lens));
-    var items = Exprs.Name("retained").Get("lists");
+    var items = Exprs.Name("shelf").Get("lists");
 
     // A lens: the same value, its type carrying the lens, its kind and steps what it shows'.
     var table = Eval.Run(Exprs.Call("table", items, Exprs.It.Get("name")));
@@ -771,7 +778,7 @@ Run("Lenses: called, the value seen through the lens; lenses stack; arguments sp
     Eq(3L, table.Type!.Count!(table), "its steps are what it shows'");
     Eq("table", table.Type.Lens!.Func.Name, "its lens");
     Eq("it.name", Exprs.Text(table.Type.Lens.PerPart[0]), "its columns: its per-part arguments");
-    Eq("table(retained.lists, it.name)", Exprs.Text(table.Type.Lens.Call), "the call as written, kept");
+    Eq("table(shelf.lists, it.name)", Exprs.Text(table.Type.Lens.Call), "the call as written, kept");
     var call = Exprs.Call("table", items, Exprs.It.Get("name"));
     int made = lenses.LensedTypes.Count;
     var once = Eval.Run(call);
@@ -1105,25 +1112,25 @@ string Said(EvalContext ctx, string text) => Exprs.ValueText(Eval.Run(Parsed(tex
 Run("Status: a name nothing registered", () =>
 {
     var ctx = StatusShelf();
-    Eq("none: shelf is no name", Said(ctx, "shelf.lists"), "the first step's why, through the steps after it");
+    Eq("none: cupboard is no name", Said(ctx, "cupboard.lists"), "the first step's why, through the steps after it");
 });
 
 Run("Status: a member the node does not have", () =>
 {
     var ctx = StatusShelf();
-    Eq("none: retained.lists.titel is no member", Said(ctx, "retained.lists.titel"), "no member, by its name");
+    Eq("none: shelf.lists.titel is no member", Said(ctx, "shelf.lists.titel"), "no member, by its name");
 });
 
 Run("Status: a part that is not there", () =>
 {
     var ctx = StatusShelf();
-    Eq("none: retained.lists[7] is no part", Said(ctx, "retained.lists[7].name"), "past the last");
+    Eq("none: shelf.lists[7] is no part", Said(ctx, "shelf.lists[7].name"), "past the last");
 });
 
 Run("Status: a call of what cannot be called", () =>
 {
     var ctx = StatusShelf();
-    Eq("none: retained(1) is not a function", Said(ctx, "retained(1)"), "a node is not a function");
+    Eq("none: shelf(1) is not a function", Said(ctx, "shelf(1)"), "a node is not a function");
 });
 
 Run("Status: pending stays pending through the steps and conditions after it", () =>
@@ -1194,6 +1201,9 @@ partial class Json : JsonSerializerContext;
 [NodeNames]
 public static partial class N
 {
+    [Description("The tests' logged root: what a shelf holds.")]
+    public const string Shelf = "shelf";
+
     [Description("A count: the tests' apply's.")] [Value<long>]
     public const string Count = "count";
 
