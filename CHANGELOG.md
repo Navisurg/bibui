@@ -9,6 +9,29 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
 
 ### Added
 
+- **Undo and redo in the text fields** (#177): `BibUiEventKind.Undo`
+  (Ctrl+Z) and `BibUiEventKind.Redo` (Ctrl+Shift+Z, Ctrl+Y; Super reads as
+  Ctrl), key-downs both; before, these keys arrived as `Press`. A focused
+  text field that edits takes them (they are in `SingleLineEvents` and
+  `MultiLineEvents`); read-only and unfocused fields leave them to the app.
+  The history is the app's to allow, with two numbers on `TextEditState`:
+  `UndoMaxBlocks` and `UndoBlockSize` (16 and 64 KB: 1 MB). With 0 blocks,
+  the zero value, or no edit yet, undo and redo change nothing. Typed
+  characters merge into one step per word; a run of Backspace or Delete is
+  one step; a paste, a cut, a selection replaced and any edit after a caret
+  move are steps of their own. The history lives in blocks, each an arena
+  with an undo and a redo stack, made as the edits need them; past
+  `UndoMaxBlocks` the oldest block goes with the oldest steps. A history
+  lasts one editing session: a field clears it, releasing its blocks, when
+  it loses focus, and the app calls `TextEditState.ClearUndo(edit)` when it
+  changes the text itself or drops a focused edit state. Evicted blocks wait
+  for `TextEditState.ReleaseUndo(edit)`, which the fields call once their
+  ops are applied. `TextOp.FromStateAndEvent` now keeps the history, so the
+  op it returns is expected to be applied. New: `TextOp.FromUndoRecord`,
+  `TextUndo` (`UndoBlockFor`, `UndoRecordFromEditState`,
+  `UpdateUndoRecord`), `UndoBlock`, `UndoRecord`, `UndoKind` and
+  `TextEditState.ZeroEditState()`. The component gallery's live text fields
+  have undo.
 - **Colour glyphs on the GL renderer** (#174). Emoji (CBDT bitmaps, as Noto
   Color Emoji has) and COLRv0 glyphs are drawn in their own colours by
   `GlRenderer`, at the text's size and on its line, as Skia draws them.
@@ -20,7 +43,6 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
   every quarter-pixel phase. The GL atlas keeps them on a page of their own
   (RGBA8). A glyph that is not in colour draws as before. The obsolete
   managed renderer draws no colour glyphs.
-
 - **The pointer's shape** (#178): `Box.Cursor` (`CursorShape`), and a
   cursor scope, `runtime.BeginCursor(shape)`/`EndCursor()` or
   `using (runtime.Cursor(shape))`, from which a box takes its `Cursor` when
