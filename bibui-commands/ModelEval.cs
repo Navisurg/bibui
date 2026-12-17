@@ -11,8 +11,8 @@ namespace Bibui.Commands;
 //                 node literal is read through, as the node it names; any other expression is held as it is written,
 //                 not evaluated (the model never evaluates: a view's shows is its expression)
 //
-// Either way the value's place is its node (ValueId.FromModelNode), so what edits it (Eval.Write) writes there. A leaf of
-// a name the app marks editable is of an editable type: it is drawn with the edit lens, and written as typed.
+// Either way the value's place is its node (ValueId.FromModelNode), so what edits it (Eval.Write) writes there. Every
+// leaf is of an editable type: drawn as one to edit, written as typed (node.set). Metadata describes; it checks nothing.
 //
 // Nothing here is particular to an app: any app's tree reads the same.
 
@@ -31,7 +31,7 @@ public static class ModelEval
         Label = (in Value v) => NodeOf(v) is { } n ? $"{n.Name} {n.Id}" : "none",
     };
 
-    // The leaves an app marks editable, by what their value is: drawn with the edit lens, written as typed.
+    // A leaf, by what its value is: drawn as one to edit, written as typed.
     static readonly EvalType EditableInt = new() { Name = "i64", Kind = EvalKind.Int, Editable = true };
     static readonly EvalType EditableReal = new() { Name = "f64", Kind = EvalKind.Real, Editable = true };
     static readonly EvalType EditableBool = new() { Name = "bool", Kind = EvalKind.Bool, Editable = true };
@@ -66,9 +66,8 @@ public static class ModelEval
             if (node is null) return Value.None;
             var place = ValueId.FromModelNode(node.Id.Value);
             if (node.Value is null || node.First is not null) return new Value(NodeType, 0, place, 0, node);
-            bool editable = Nodes.MetaOf(m, node).Editable;
             if (node.Value is not Expr.Lit lit)
-                return new Value(editable ? EditableExpr : EvalTypes.Expression, 0, place, 0, node.Value);
+                return new Value(EditableExpr, 0, place, 0, node.Value);
             var v = lit.Value;
             if (v.Type == EvalTypes.Node)   // a node literal: the node it names, read through
             {
@@ -76,7 +75,7 @@ public static class ModelEval
                 if (node is null) return Value.None with { Status = Status.NodeGone };
                 continue;
             }
-            var type = !editable ? v.Type : v.Kind switch
+            var type = v.Kind switch
             {
                 EvalKind.Int => EditableInt,
                 EvalKind.Real => EditableReal,
@@ -101,18 +100,13 @@ public static class ModelEval
 
     /// <summary>
     /// What node.set does: <paramref name="node"/>, or with <paramref name="key"/> its child of that name (made when it
-    /// has none), says <paramref name="value"/> from here on, kept as written (the model never evaluates). Why not, and
-    /// nothing made or written: a node gone, a name the app does not mark editable, a literal its value type does not
-    /// take (NodeMetas.Takes); "" when written. Checked before anything is made.
+    /// has none), says <paramref name="value"/> from here on, kept as written (the model never evaluates). Why not: a
+    /// node gone; "" when written. Nothing is checked against the name's metadata: it describes.
     /// </summary>
     public static string Set(ModelStore m, ModelNode? node, string key, Expr? value)
     {
         if (node is null) return "no such node: it is gone, or never was.";
         var target = key.Length == 0 ? node : Nodes.Child(node, key);
-        var name = key.Length == 0 ? node.Name : key;
-        var meta = key.Length == 0 ? Nodes.MetaOf(m, node) : Nodes.MetaOfChild(m, node, key);
-        if (!meta.Editable) return $"{name} is not editable: a command of the app's sets it.";
-        if (!NodeMetas.Takes(meta, value)) return $"{name} takes a {meta.ValueType!.Name}.";
         if (target is null)
         {
             target = Nodes.ModelNodeFromParent(m, node, key);

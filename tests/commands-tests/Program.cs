@@ -284,13 +284,13 @@ Run("ModelEval: a root by its name, a node by its id; a container's members its 
     Eq($"none: ${gone.Value} is gone", Exprs.ValueText(Eval.Run(Parsed($"${gone.Value}.name"))), "an id gone: none, and why");
 });
 
-Run("ModelEval: an editable name's leaf is of an editable type, written where it is; another's is not", () =>
+Run("ModelEval: every leaf is of an editable type, written where it is: metadata checks nothing", () =>
 {
     var (t, _, a, _) = ShelfWithItems();
     Reading(t);
     var name = Eval.Run(Parsed($"${a.Id.Value}.name"));
     Eq(true, name.Type!.Editable, "name: editable");
-    Eq(false, Eval.Run(Parsed("shelf.lists.title")).Type!.Editable, "title: not");
+    Eq(true, Eval.Run(Parsed("shelf.lists.title")).Type!.Editable, "title, which the metadata says nothing of: editable too");
     var written = new List<string>();
     Eval.Current!.WriteSpace = (in Value at, in Value to) => { written.Add($"{ModelEval.IdOf(at)} {Exprs.ValueText(to)}"); return true; };
     Eq(true, Eval.Write(name, Value.Of("apple")), "written through the context's write");
@@ -298,7 +298,7 @@ Run("ModelEval: an editable name's leaf is of an editable type, written where it
     Eq(false, Eval.Write(Value.Of(3), Value.Of(4)), "a number worked out: no place, nothing written");
 });
 
-Run("node.set, node.new, node.delete, node.move: built-ins over names; a set only where the name is editable, a literal of its type", () =>
+Run("node.set, node.new, node.delete, node.move: built-ins over names; a set written as given, whatever the name", () =>
 {
     var model = new Model<Context>((_, _, in _, _) => { }, store: Shelf());
     var t = model.Store;
@@ -318,14 +318,13 @@ Run("node.set, node.new, node.delete, node.move: built-ins over names; a set onl
     Eq("plum", TextOf(name), "the node itself");
     Eq(true, model.Log[^1].Cmd is BuiltinCmd.Node_Set, "logged as the library's");
 
-    long gen = model.Gen;
-    model.SetNode(name.Id, Exprs.Lit(3L));                          // not its type
-    model.SetNode(New(t, lists, N.Title, Exprs.Lit("x")).Id, Exprs.Lit("y"));   // not editable
-    model.Push(new BuiltinCmd.Node_Set { Node = item.Id, Key = "title", Value = Exprs.Lit("z") });   // a child whose name is not editable
-    model.SetNode(new NodeId(9999), Exprs.Lit("x"));                // a node gone
-    gen = model.Gen;
+    model.SetNode(name.Id, Exprs.Lit(3L));                          // another kind than the metadata's: written as given
+    model.Push(new BuiltinCmd.Node_Set { Node = item.Id, Key = "title", Value = Exprs.Lit("z") });   // any name
     model.Run();
-    Eq(gen, model.Gen, "each refused: nothing written");
+    Eq((3L, "z"), (Nodes.LiteralOf(name).AsInt, TextOf(Nodes.Child(item, N.Title))), "written as given: the metadata describes, it checks nothing");
+    model.SetNode(new NodeId(9999), Exprs.Lit("x"));                // a node gone
+    model.Run();
+    Eq(true, model.Refusals[^1].Contains("no such node"), "a node gone: refused");
     model.SetNode(ChildOrNew(t, item, N.Weight).Id, Exprs.Lit(2L));
     model.Run();
     Eq(2.0, Nodes.LiteralOf(Nodes.Child(item, N.Weight)).AsReal, "a real's name takes an int literal");
@@ -357,7 +356,7 @@ Run("ModelText: an outline, a node a line, ids, values as written; saved without
     Eq($"lists #{lists.Id.Value} {{ … 3 }}\n", text.ToString(), "past its depth: how many under it");
     text.Clear();
     ModelText.Write(text, t, Nodes.Child(a, N.Name), new ModelText.Outline(Describe: true));
-    Eq(true, text.ToString().Contains("// Name: What it is called. [editable] [text]"), $"described: {text}");
+    Eq(true, text.ToString().Contains("// Name: What it is called."), $"described: {text}");
 
     var saved = ModelText.Save(t, Subtree(t, N.Shelf));
     Eq(false, saved.Contains('#'), "saved: no ids");
@@ -416,20 +415,6 @@ Run("ModelEval: a node literal read through at most a few times: a node that nam
     model.SetNode(note.Id, Parsed($"${note.Id.Value}"));   // node.set #16 Value=$16
     model.Run();
     Eq(Status.TooDeep, Eval.Run(Parsed($"${note.Id.Value}")).Status, "set from outside: still none, no overflow");
-});
-
-Run("node.set with a key: checked before anything is made; refused, it writes nothing, publishes nothing, logs nothing, and says why", () =>
-{
-    var (t, lists, a, _) = ShelfWithItems();
-    var model = new Model<Context>((_, _, in _, _) => { }, store: t);
-    long gen = model.Gen;
-    int log = model.Log.Count;
-    model.Push(new BuiltinCmd.Node_Set { Node = lists.Id, Key = N.Weight, Value = Exprs.Lit("heavy") });   // weight takes a real
-    model.Push(new BuiltinCmd.Node_Set { Node = lists.Id, Key = N.Title, Value = Exprs.Lit("x") });        // title is not editable
-    model.Run();
-    Eq(((ModelNode?)null, gen, log), (Nodes.Child(lists, N.Weight), model.Gen, model.Log.Count), "no child made, no generation, no log");
-    Eq(2, model.Refusals.Count, $"each said: {string.Join(" | ", model.Refusals)}");
-    Eq(true, model.Refusals[0].Contains("weight takes a f64") && model.Refusals[1].Contains("title is not editable"), string.Join(" | ", model.Refusals));
 });
 
 Run("node.new, node.delete, node.move: only in a subtree outside scratch, never a subtree itself, a name that reads back; refused, they say why", () =>
@@ -1145,15 +1130,15 @@ public static class N
     public static readonly NodeMeta[] Meta =
     [
         new() { Name = Shelf, Label = "Shelf", Description = "The tests' logged root: what a shelf holds." },
-        new() { Name = Count, Label = "Count", Description = "A count: the tests' apply's.", ValueType = EvalTypes.Int },
+        new() { Name = Count, Label = "Count", Description = "A count: the tests' apply's." },
         new() { Name = Lists, Label = "Lists", Description = "The items, in order, and a title among them." },
-        new() { Name = Title, Label = "Title", Description = "What the list is called.", ValueType = EvalTypes.Text },
+        new() { Name = Title, Label = "Title", Description = "What the list is called." },
         new() { Name = Item, Label = "Shelf item", Description = "An item.", Row = [TestCmdOps.Of(new TestCmd.Item_Mark())] },
-        new() { Name = Name, Label = "Name", Description = "What it is called.", Editable = true, ValueType = EvalTypes.Text },
-        new() { Name = Weight, Label = "Weight", Description = "How much it counts.", Editable = true, ValueType = EvalTypes.Real },
+        new() { Name = Name, Label = "Name", Description = "What it is called." },
+        new() { Name = Weight, Label = "Weight", Description = "How much it counts." },
         new() { Name = Rule, Label = "Rule", Description = "Which item to pick: an expression, kept as written." },
-        new() { Name = Framed, Label = "Framed", Description = "The item a list frames.", ValueType = EvalTypes.Node },
-        new() { Name = Note, Label = "Note", Description = "A note: anything, an expression, set from outside.", Editable = true },
+        new() { Name = Framed, Label = "Framed", Description = "The item a list frames." },
+        new() { Name = Note, Label = "Note", Description = "A note: anything, an expression, set from outside." },
         new() { Name = Bitmap, Label = "Bitmap", Description = "A picture.", Params = [new() { Name = "w", Description = "Its width." }, new() { Name = "h", Description = "Its height." }, new() { Name = "fmt", Description = "Its format." }] },
     ];
 }

@@ -82,8 +82,7 @@ public abstract record BuiltinCmd : Cmd
 
     /// <summary>
     /// Sets a node's value to <see cref="Value"/>, kept as written: the node itself, or with <see cref="Key"/> its child
-    /// of that name (made when it has none). Refused, nothing made, for a node gone, a name the app does not mark
-    /// editable, or a literal its value type does not take (ModelEval.Set). The generic setter, for what knows a node
+    /// of that name (made when it has none). Refused, nothing made, for a node gone (ModelEval.Set). The generic setter, for what knows a node
     /// only by its place (a drawer, an agent): code that knows what it writes pushes a command of its own.
     /// </summary>
     public sealed record Node_Set : BuiltinCmd
@@ -119,7 +118,7 @@ public abstract record BuiltinCmd : Cmd
     public static readonly OpInfo[] Ops =
     [
         new("node.set", "Set node",
-            "Sets a node's value, kept as written: the node itself, or with Key its child of that name (made when it has none). Nothing for a node gone, a name the app does not mark editable, or a literal its value type does not take.",
+            "Sets a node's value, kept as written: the node itself, or with Key its child of that name (made when it has none). Nothing for a node gone.",
             OpKind.Command, OpFlags.None, typeof(Node_Set),
             [new("Node", "NodeId", "The node, or its parent when Key names a child."),
              new("Key", "string", "A child's name (title); empty: the node itself."),

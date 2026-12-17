@@ -64,8 +64,6 @@ public static class ModelJson
             json.WriteString("name", meta.Name);
             json.WriteString("label", meta.Label);
             json.WriteString("description", meta.Description);
-            if (meta.ValueType is { } type) json.WriteString("value", type.Name);
-            if (meta.Editable) json.WriteBoolean("editable", true);
             if (meta.Row.Length > 0)
             {
                 json.WriteStartArray("row");

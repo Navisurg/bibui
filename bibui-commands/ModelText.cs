@@ -54,13 +54,11 @@ public static class ModelText
         into.Append(' ', 2 * level).Append("}\n");
     }
 
-    // What a name is, after its line: // its label: its description [editable] [value type] → the commands a menu on it offers.
+    // What a name is, after its line: // its label: its description → the commands a menu on it offers.
     static void Describe(StringBuilder into, NodeMeta meta)
     {
         into.Append("   // ").Append(meta.Label);
         if (meta.Description.Length > 0) into.Append(": ").Append(meta.Description);
-        if (meta.Editable) into.Append(" [editable]");
-        if (meta.ValueType is { } type) into.Append(" [").Append(type.Name).Append(']');
         foreach (var op in meta.Row) into.Append(" → ").Append(op.Wire);
     }
 

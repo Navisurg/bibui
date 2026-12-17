@@ -29,8 +29,8 @@ public static class PortTool
                                         (<subtree>/page/panel); none, every subtree
                                         (scratch's ids are below 0, #-7). What a command changed: get
                                         the same path before it and after. --outline is the default,
-                                        kept for old scripts. --describe says what each name is, whether it is
-                                        [editable], and → the commands a menu on it offers
+                                        kept for old scripts. --describe says what each name is, and → the
+                                        commands a menu on it offers
           log [since]                   the commands logged after generation since: what a replay runs
           text                          the app as text, drawn through its lenses (as its screen is,
                                         through theirs): its model, and what it has open; for an
@@ -178,7 +178,7 @@ public static class PortTool
             case "schema":
                 foreach (var name in port.Ask("""{"$cmd":"model.schema"}""") as JsonArray ?? [])
                 {
-                    output.WriteLine($"{name!["name"]}  {name["label"]}{(name["value"] is { } v ? $"  [{v}]" : "")}{(name["editable"]?.GetValue<bool>() == true ? "  [editable]" : "")}");
+                    output.WriteLine($"{name!["name"]}  {name["label"]}");
                     output.WriteLine($"    {name["description"]}");
                     if (name["row"] is JsonArray { Count: > 0 } row)
                         output.WriteLine($"    row: {string.Join("   ", row.Select(e => $"{e!["text"]} → {e["command"]}"))}");

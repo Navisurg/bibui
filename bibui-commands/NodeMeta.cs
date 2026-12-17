@@ -11,12 +11,10 @@ public sealed class NodeMeta
     public string Name = "";
     public string Label = "";           // a few words for people: a menu's line, an editor's field
     public string Description = "";     // what it is: for an agent (the outline's --describe), a tooltip
-    public EvalType? ValueType;         // what its value is (its editor, and what node.set takes as a literal; null: any expression
-    public bool Editable;               // node.set may write it
     public NodeMeta[] Params = [];      // the children a node of it has by its parameters, in order (a drawer's: what its call's arguments past the first are named)
     public OpInfo[] Row = [];           // the commands a menu on it offers
 
-    /// <summary>A name the app says nothing of: no label, not editable, no row.</summary>
+    /// <summary>A name the app says nothing of: no label, no parameters, no row.</summary>
     public static readonly NodeMeta None = new();
 }
 
@@ -30,21 +28,5 @@ public static class NodeMetas
     {
         foreach (var op in meta.Row)
             if (op.Cmd is not null && (offered is null || offered(op))) into.Add(op);
-    }
-
-    /// <summary>Whether <paramref name="value"/> is one a node of <paramref name="meta"/> may say: any expression, unless its value type is known and the expression is a literal of another kind.</summary>
-    public static bool Takes(NodeMeta meta, Expr? value)
-    {
-        if (meta.ValueType is not { } type || value is not Expr.Lit lit) return true;
-        var v = lit.Value;
-        if (type == EvalTypes.Node) return v.Type == EvalTypes.Node;
-        return type.Kind switch
-        {
-            EvalKind.Int => v.Kind is EvalKind.Int,
-            EvalKind.Real => v.Kind is EvalKind.Real or EvalKind.Int,
-            EvalKind.Text => v.Kind is EvalKind.Text,
-            EvalKind.Bool => v.Kind is EvalKind.Bool,
-            _ => true,
-        };
     }
 }
