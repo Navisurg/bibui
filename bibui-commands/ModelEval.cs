@@ -1,7 +1,7 @@
 using Bibui.Stdlib;
 namespace Bibui.Commands;
 
-// The model, to the evaluator: a space (SpaceKinds.Model) of nodes, read by name. Its roots are symbols (scratch,
+// The model, to the evaluator: a space (SpaceKinds.Model) of nodes, read by name. The subtrees under its root are symbols (scratch,
 // and the app's), and a node literal, $15, is the node with id 15: a node's id is its name in any expression, stable as long
 // as the node lives. What a node is to an expression is what it holds:
 //
@@ -39,22 +39,17 @@ public static class ModelEval
     static readonly EvalType EditableExpr = new() { Name = "expr", Kind = EvalKind.Opaque, Editable = true, Text = EvalTypes.Expression.Text };
 
     /// <summary>
-    /// Names the model in <paramref name="ctx"/>: each root of the store <paramref name="store"/> gives, by its name
-    /// (scratch, and the app's: added before this is called), and its node literals ($15), each the node it names, read when evaluated.
+    /// Names the model in <paramref name="ctx"/>: each subtree under the root of the store <paramref name="store"/> gives,
+    /// by its name (scratch, and the app's: made before this is called), and its node literals ($15), each the node it
+    /// names, read when evaluated.
     /// </summary>
     public static void AddSymbols(EvalContext ctx, Func<ModelStore> store)
     {
         ctx.Model = store;
-        foreach (var root in store().Roots)
+        for (var subtree = store().Root.First; subtree is not null; subtree = subtree.Next)
         {
-            var name = root.Name;
-            ctx.Add(name, () =>
-            {
-                var m = store();
-                foreach (var r in m.Roots)
-                    if (r.Name == name) return ValueOf(m, r.Node);
-                return Value.None;
-            });
+            var name = subtree.Name;
+            ctx.Add(name, () => store() is var m && Nodes.Child(m.Root, name) is { } found ? ValueOf(m, found) : Value.None);
         }
         ctx.AddressLiterals[EvalTypes.Node] = at => Nodes.FromId(store(), at.AsNodeId) is { } n
             ? ValueOf(store(), n) : Value.None with { Status = Status.NodeGone };
@@ -120,9 +115,7 @@ public static class ModelEval
         if (!NodeMetas.Takes(meta, value)) return $"{name} takes a {meta.ValueType!.Name}.";
         if (target is null)
         {
-            target = Nodes.ModelNodeFromStore(m, node, key);
-            Dll.PushBack(ref node.First, ref node.Last, target);
-            target.Parent = node;
+            target = Nodes.ModelNodeFromParent(m, node, key);
         }
         target.Value = value;
         return "";

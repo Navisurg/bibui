@@ -15,7 +15,7 @@ namespace Bibui.Commands;
 public abstract record Cmd;
 
 /// <summary>
-/// A model's one state change: <paramref name="cmd"/> applied to <paramref name="tree"/>, in place:
+/// A model's one state change: <paramref name="cmd"/> applied to <paramref name="store"/>, in place:
 /// the only thing it writes, in the context it was pushed in (<paramref name="ctx"/>: which panel, which
 /// case; its arguments say what to do). It may push follow-ups through <paramref name="push"/>; they run
 /// in the same <see cref="Model{TCtx}.Run"/>, after this batch, in this command's context unless given
@@ -24,7 +24,7 @@ public abstract record Cmd;
 /// generations. A command that must also act on the app's runtime is the rare one: the app's apply
 /// captures what it needs, and says so where it does.
 /// </summary>
-public delegate void Apply<TCtx>(ModelStore tree, Cmd cmd, in TCtx ctx, Pushes<TCtx> push) where TCtx : struct;
+public delegate void Apply<TCtx>(ModelStore store, Cmd cmd, in TCtx ctx, Pushes<TCtx> push) where TCtx : struct;
 
 /// <summary>
 /// Where commands are pushed, and what they answer: what an apply is given for its follow-ups and
@@ -93,7 +93,7 @@ public abstract record BuiltinCmd : Cmd
         public Expr? Value;        // what it says: an expression, its text on the wire
     }
 
-    /// <summary>Makes a node named <see cref="Name"/>, saying <see cref="Value"/>, the last child of <see cref="Node"/>. Refused under a node gone or not under a logged root (scratch is drawing's), or a name that does not read back from text.</summary>
+    /// <summary>Makes a node named <see cref="Name"/>, saying <see cref="Value"/>, the last child of <see cref="Node"/>. Refused under a node gone, the root itself (its subtrees are the app's setup's) or scratch (drawing's), or a name that does not read back from text.</summary>
     public sealed record Node_New : BuiltinCmd
     {
         public NodeId Node;        // its parent
@@ -101,13 +101,13 @@ public abstract record BuiltinCmd : Cmd
         public Expr? Value;
     }
 
-    /// <summary>Releases a node and everything under it. Refused for a node gone, a root, or one not under a logged root.</summary>
+    /// <summary>Releases a node and everything under it. Refused for a node gone, a subtree itself (the root's child), or one in scratch.</summary>
     public sealed record Node_Delete : BuiltinCmd
     {
         public NodeId Node;
     }
 
-    /// <summary>Moves a node, everything under it with it, to be <see cref="To"/>'s child after <see cref="After"/> (its last when none). Refused for a node gone, a root, one not under a logged root, a place under the node itself or under another root, or an After that is no child of To.</summary>
+    /// <summary>Moves a node, everything under it with it, to be <see cref="To"/>'s child after <see cref="After"/> (its last when none). Refused for a node gone, a subtree itself, one in scratch, a place under the node itself or in another subtree, or an After that is no child of To.</summary>
     public sealed record Node_Move : BuiltinCmd
     {
         public NodeId Node;
@@ -124,12 +124,12 @@ public abstract record BuiltinCmd : Cmd
             [new("Node", "NodeId", "The node, or its parent when Key names a child."),
              new("Key", "string", "A child's name (title); empty: the node itself."),
              new("Value", "Expr", "An expression, its text: a literal (2, \"text\", true, $7) or any other, kept as written.")]),
-        new("node.new", "New node", "Makes a node, the last child of Node: named Name (letters, digits and _), saying Value. Only under a logged root.",
+        new("node.new", "New node", "Makes a node, the last child of Node: named Name (letters, digits and _), saying Value. Only in a subtree outside scratch.",
             OpKind.Command, OpFlags.None, typeof(Node_New),
             [new("Node", "NodeId", "Its parent."), new("Name", "string", "What it is: view, title."), new("Value", "Expr", "What it says; none for a container.")]),
-        new("node.delete", "Delete node", "Releases a node and everything under it; not a root, and only under a logged root.",
+        new("node.delete", "Delete node", "Releases a node and everything under it; not a subtree itself, and only outside scratch.",
             OpKind.Command, OpFlags.None, typeof(Node_Delete), [new("Node", "NodeId", "The node.")]),
-        new("node.move", "Move node", "Moves a node, all under it, to be To's child after After (a child of To; none: last), in the same logged root.",
+        new("node.move", "Move node", "Moves a node, all under it, to be To's child after After (a child of To; none: last), in the same subtree, outside scratch.",
             OpKind.Command, OpFlags.None, typeof(Node_Move),
             [new("Node", "NodeId", "The node."), new("To", "NodeId", "Its new parent."), new("After", "NodeId", "The child it goes after; none: last.")]),
     ];
@@ -187,7 +187,7 @@ public static class CmdJson
 public readonly record struct LogEntry<TCtx>(long Gen, long CauseGen, Cmd Cmd, TCtx Ctx) where TCtx : struct;
 
 /// <summary>
-/// An app's model: its tree of facts (<see cref="Tree"/>), and the one place it changes. Commands
+/// An app's model: its tree of facts (<see cref="Store"/>), and the one place it changes. Commands
 /// are pushed from anywhere on the owner thread (the build, key bindings, a test port) and run
 /// together, in the order pushed, when the loop calls <see cref="Run"/>, usually at the top of a
 /// frame. Every command publishes a generation and is kept in the log, in order, so a replay runs them again:
@@ -215,8 +215,8 @@ public sealed record Query<TCtx>(Cmd Held, TCtx Ctx) : Cmd where TCtx : struct;
 
 public sealed class Model<TCtx> where TCtx : struct
 {
-    /// <summary>The tree: read by anyone on the owner thread; its logged roots written only by the apply, inside <see cref="Run"/>.</summary>
-    public readonly ModelStore Tree;
+    /// <summary>The tree: read by anyone on the owner thread; outside scratch written only by the apply, inside <see cref="Run"/>.</summary>
+    public readonly ModelStore Store;
 
     /// <summary>The last published generation: one per command run; 0 before any ran. Readers compare it (a cache over the tree).</summary>
     public long Gen;
@@ -254,16 +254,16 @@ public sealed class Model<TCtx> where TCtx : struct
     private int _top;
 
     /// <summary>
-    /// A model. <paramref name="wake"/> is called on every push. It starts from <paramref name="tree"/>
+    /// A model. <paramref name="wake"/> is called on every push. It starts from <paramref name="store"/>
     /// (Nodes.NewStore with the app's names, cmdgen's N.Meta), or an empty one. <paramref name="context"/> is the
     /// app's context functions (cmdgen's Context.Ops); <paramref name="opOf"/>, a command's entry (cmdgen's ops'
     /// Of): with both, a command pushed lacking a value of its context is queued as a <see cref="Query{TCtx}"/>.
     /// </summary>
-    public Model(Apply<TCtx> apply, Action? wake = null, ModelStore? tree = null, ContextOps<TCtx>? context = null,
+    public Model(Apply<TCtx> apply, Action? wake = null, ModelStore? store = null, ContextOps<TCtx>? context = null,
         Func<Cmd, OpInfo?>? opOf = null)
     {
         (_apply, _wake, Context, OpOf) = (apply, wake, context, opOf);
-        Tree = tree ?? Nodes.NewStore();
+        Store = store ?? Nodes.NewStore();
         Offers = op =>
         {
             if (Context is not { } ops) return true;
@@ -381,55 +381,51 @@ public sealed class Model<TCtx> where TCtx : struct
                     {
                         case BuiltinCmd.Node_Set set:
                         {
-                            var node = Nodes.FromId(Tree, set.Node);
-                            var why = ModelEval.Set(Tree, node, set.Key, set.Value);
+                            var node = Nodes.FromId(Store, set.Node);
+                            var why = ModelEval.Set(Store, node, set.Key, set.Value);
                             if (why.Length > 0) Refusals.Add($"node.set {set.Node}: {why}");
                             else logged = true;
                             break;
                         }
                         case BuiltinCmd.Node_New made:
                         {
-                            var parent = Nodes.FromId(Tree, made.Node);
+                            var parent = Nodes.FromId(Store, made.Node);
                             if (!Nodes.IsName(made.Name)) Refusals.Add($"node.new: '{made.Name}' is no name: a letter or _, then letters, digits and _.");
-                            else if (!Nodes.RootOf(Tree, parent).Logged) Refusals.Add($"node.new: {made.Node} is {Placed(parent)}: a node is made only under a logged root.");
+                            else if (Nodes.SubtreeOf(Store, parent) is null || Nodes.InScratch(Store, parent)) Refusals.Add($"node.new: {made.Node} is {Placed(parent)}: a node is made only in a subtree outside scratch.");
                             else
                             {
-                                var node = Nodes.ModelNodeFromStore(Tree, parent!, made.Name, made.Value);
-                                Dll.PushBack(ref parent!.First, ref parent.Last, node);
-                                node.Parent = parent;
+                                Nodes.ModelNodeFromParent(Store, parent!, made.Name, made.Value);
                                 logged = true;
                             }
                             break;
                         }
                         case BuiltinCmd.Node_Delete gone:
                         {
-                            var node = Nodes.FromId(Tree, gone.Node);
-                            bool isRoot = node is { Parent: null };
-                            if (isRoot || !Nodes.RootOf(Tree, node).Logged) Refusals.Add($"node.delete: {gone.Node} is {Placed(node)}: only a node under a logged root is deleted.");
+                            var node = Nodes.FromId(Store, gone.Node);
+                            if (!InASubtree(node)) Refusals.Add($"node.delete: {gone.Node} is {Placed(node)}: only a node in a subtree outside scratch is deleted, never a subtree itself.");
                             else
                             {
-                                Nodes.ReleaseModelNode(Tree, node);
+                                Nodes.ReleaseModelNode(Store, node);
                                 logged = true;
                             }
                             break;
                         }
                         case BuiltinCmd.Node_Move move:
                         {
-                            var (node, to, after) = (Nodes.FromId(Tree, move.Node), Nodes.FromId(Tree, move.To), Nodes.FromId(Tree, move.After));
-                            bool isRoot = node is { Parent: null };
-                            if (node is null || isRoot || !Nodes.RootOf(Tree, node).Logged)
+                            var (node, to, after) = (Nodes.FromId(Store, move.Node), Nodes.FromId(Store, move.To), Nodes.FromId(Store, move.After));
+                            if (node is null || !InASubtree(node))
                             {
-                                Refusals.Add($"node.move: {move.Node} is {Placed(node)}: only a node under a logged root is moved.");
+                                Refusals.Add($"node.move: {move.Node} is {Placed(node)}: only a node in a subtree outside scratch is moved, never a subtree itself.");
                                 break;
                             }
-                            // To in the node's root and not under the node; After, when given, a child of To and not the node
+                            // To in the node's subtree and not under the node; After, when given, a child of To and not the node
                             bool under = false;
                             for (var up = to; up is not null; up = up.Parent) under |= up == node;
-                            bool sameRoot = to is not null && Nodes.RootOf(Tree, to) == Nodes.RootOf(Tree, node);
+                            bool sameSubtree = to is not null && Nodes.SubtreeOf(Store, to) == Nodes.SubtreeOf(Store, node);
                             bool afterFits = move.After.IsNone || (after is not null && after != node && after.Parent == to);
-                            if (to is null || under || !sameRoot || !afterFits)
+                            if (to is null || under || !sameSubtree || !afterFits)
                             {
-                                Refusals.Add($"node.move: {move.Node} does not go to {move.To} after {(move.After.IsNone ? "its last" : move.After.ToString())}: To must be in its root and not under it, After a child of To.");
+                                Refusals.Add($"node.move: {move.Node} does not go to {move.To} after {(move.After.IsNone ? "its last" : move.After.ToString())}: To must be in its subtree and not under it, After a child of To.");
                                 break;
                             }
                             var from = node.Parent!;
@@ -450,7 +446,7 @@ public sealed class Model<TCtx> where TCtx : struct
                         }
                         default:
                         {
-                            _apply(Tree, cmd, ctx, new Pushes<TCtx>(this));
+                            _apply(Store, cmd, ctx, new Pushes<TCtx>(this));
                             logged = cmd is not Query<TCtx>;
                             break;
                         }
@@ -464,16 +460,24 @@ public sealed class Model<TCtx> where TCtx : struct
         }
     }
 
-    // Where a node is, for a refusal: gone, a root, or under which root.
+    // Whether a built-in may delete or move node: one in a subtree outside scratch, not the subtree itself.
+    bool InASubtree(ModelNode? node) =>
+        node?.Parent is { } parent && parent != Store.Root && Nodes.SubtreeOf(Store, node) is not null && !Nodes.InScratch(Store, node);
+
+    // Where a node is, for a refusal: gone, the root, a subtree, or in which subtree.
     string Placed(ModelNode? node) =>
-        node is null ? "gone" : node.Parent is null ? $"the root {node.Name}" : $"under {Nodes.RootOf(Tree, node).Name}";
+        node is null ? "gone"
+        : node == Store.Root ? "the root"
+        : node.Parent == Store.Root ? $"the subtree {node.Name}"
+        : Nodes.SubtreeOf(Store, node) is { } subtree ? $"in {subtree.Name}"
+        : "in no tree";
 
     // Publishes the generation written, logs the command, and opens the next generation.
     private long Publish(Cmd cmd, in TCtx ctx, long cause)
     {
-        Gen = Tree.Gen;
+        Gen = Store.Gen;
         Log.Add(new LogEntry<TCtx>(Gen, cause, cmd, ctx));
-        Tree.Gen = Gen + 1;
+        Store.Gen = Gen + 1;
         return Gen;
     }
 }

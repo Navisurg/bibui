@@ -11,19 +11,19 @@ namespace Bibui.Commands;
 // has is what the commands that write it give it. Code reads a node by following its links and writes its fields
 // directly; an expression reads it by name ($50.title: ModelEval).
 //
-// The tree has several roots, each a ModelRoot: its name is a path's first step, and it says whether what is
-// written under it is logged and where it is saved. scratch is the one built in: what is drawn and not kept (UI
-// state, the views of what is drawn at a place that is no view), written by drawing every frame: not logged, not
-// saved. Every other root is the app's, added by name at its setup (AddRoot): its document, its settings, each logged
-// or not, each with its file or none. The library knows none of their names, and treats them all alike.
+// The tree has one root, the store's: every child of it is a subtree of its own, a path's first step. scratch is the
+// one built in: what is drawn and not kept (UI state, the views of what is drawn at a place that is no view), written
+// by drawing every frame, and the one the built-in commands keep out of. Every other child is the app's, made at its
+// setup: its document, its settings, each saved to a file of the app's choosing (ModelText on that subtree). The
+// library knows none of their names, and treats them all alike.
 //
 // A parent's children are a doubly linked list (bibui-stdlib's Dll: PushBack, PushFront, Remove, on the parent's
 // First and Last); "no node" is null. Ids are the one thing the library keeps for the code that writes the tree: a
-// node comes from the store (ModelNodeFromStore: fresh or off the free list, the caller need not know which) with an id
-// never given before, and goes back to it (ReleaseModelNode: its id, and its subtree's, find nothing from then on). One id space over all
-// roots: a node in scratch may name one in another root by its id ($50). Scratch's ids count down from -1, the other
-// roots' up from 1: what drawing makes never takes an id a command's node would have had, so a replay of the log,
-// after the same setup, gives the logged roots' nodes the ids they had.
+// node comes from the store (ModelNodeFromParent: fresh or off the free list, the caller need not know which, made its parent's last child) with an id
+// never given before, and goes back to it (ReleaseModelNode: its id, and its subtree's, find nothing from then on). One id space over the
+// whole tree: a node in scratch may name one elsewhere by its id ($50). Scratch's ids count down from -1, the rest's
+// up from 1: what drawing makes never takes an id a command's node would have had, so a replay of the log, after the
+// same setup, gives the nodes outside scratch the ids they had.
 //
 // Generations (rule S6) are the commands': each command run is one, and the log's entry is stamped with it
 // (Model.Run). A node keeps none: who wants to know what a command changed reads the tree before it and after.
@@ -33,9 +33,9 @@ namespace Bibui.Commands;
 // lens's parameter (the store's lens table), not the app's names: a player's shows is editable, a view's is not.
 
 /// <summary>
-/// One node. Written on the model's thread, by a command (a logged root's) or by drawing (scratch's): its fields
+/// One node. Written on the model's thread, by a command or by drawing (scratch's): its fields
 /// directly, its links with bibui-stdlib's Dll on its parent's First and Last (and its Parent beside), its id only by
-/// the store (ModelNodeFromStore, ReleaseModelNode). Read by anyone on that thread. "No node" is null.
+/// the store (ModelNodeFromParent, ReleaseModelNode). Read by anyone on that thread. "No node" is null.
 /// </summary>
 public sealed class ModelNode : IDllClassNode<ModelNode>
 {
@@ -47,26 +47,13 @@ public sealed class ModelNode : IDllClassNode<ModelNode>
     public ModelNode? Prev { get; set; }
 }
 
-/// <summary>A root of the tree: its node, its name (a path's first step), whether a write under it is logged, and its file.</summary>
-public sealed class ModelRoot
-{
-    public string Name = "";
-    public ModelNode Node = null!;  // never released
-    public bool Logged;             // what is under it is the commands' to write, and kept by the log
-    public string? File;            // where it is saved and loaded from (ModelText); null: never saved
-
-    /// <summary>No root: what <see cref="Nodes.RootOf"/> finds for null, or a node not in the tree.</summary>
-    public static readonly ModelRoot None = new() { Node = new ModelNode() };
-}
-
 /// <summary>
-/// The model's state behind one handle: its roots, its clock, its ids and its pool, and the app's metadata. On the
+/// The model's state behind one handle: its tree, its clock, its ids and its pool, and the app's metadata. On the
 /// model's thread: its ids and pool written only by <see cref="Nodes"/>, its clock by the model (Model.Run).
 /// </summary>
 public sealed class ModelStore
 {
-    public readonly List<ModelRoot> Roots = new();               // every root, scratch first
-    public ModelRoot Scratch = ModelRoot.None;                   // the built-in one: not logged, not saved, no generations
+    public ModelNode Root = null!;                               // the tree: its children each a subtree (scratch, the app's); never released
     public long Gen = 1;                                         // the generation being written: the next command's (Model.Run)
     public long NextId = 1;                                      // the id the next node outside scratch gets
     public long NextScratchId = -1;                              // the id the next node in scratch gets: down from -1
@@ -110,49 +97,53 @@ public sealed class NodeIdJson : JsonConverter<NodeId>
 
 public static class Nodes
 {
-    /// <summary>What is drawn and not kept: UI state, the views of what is drawn at a place that is no view. Built in: not logged, not saved, no generations.</summary>
+    /// <summary>The tree's root: the store's, never released.</summary>
+    public const string Root = "root";
+
+    /// <summary>What is drawn and not kept: UI state, the views of what is drawn at a place that is no view. Built in, the root's first child: never saved, kept out of by the built-in commands, its ids its own.</summary>
     public const string Scratch = "scratch";
 
     /// <summary>A lens call: its value the lens's name, its children its arguments, each named by its parameter.</summary>
     public const string LensCall = "lens_call";
 
-    /// <summary>A store with scratch, built in, and no other root (the app adds its own: <see cref="AddRoot"/>), knowing the app's names by <paramref name="meta"/>.</summary>
+    /// <summary>
+    /// A store: its root, and under it scratch, built in; nothing else (the app makes its own subtrees under the root at
+    /// its setup, before any command runs and in the same order every time, so a replay finds the ids it logged).
+    /// Knowing the app's names by <paramref name="meta"/>.
+    /// </summary>
     public static ModelStore NewStore(NodeMeta[]? meta = null)
     {
         var m = new ModelStore { Meta = meta ?? [] };
         foreach (var each in m.Meta) m.MetaByName[each.Name] = each;
-        m.Scratch = new ModelRoot { Name = Scratch, Node = Take(m, Scratch, null, scratch: true) };
-        m.Roots.Add(m.Scratch);
+        m.Root = Take(m, Root, null, scratch: false);
+        var scratch = Take(m, Scratch, null, scratch: true);   // not ModelNodeFromParent: the root is not scratch, its child is
+        Dll.PushBack(ref m.Root.First, ref m.Root.Last, scratch);
+        scratch.Parent = m.Root;
         return m;
     }
 
-    /// <summary>
-    /// An app's root (its document, its settings, saved to its file), its node empty; the one there when it has one
-    /// already. Added at the app's setup, before any command runs and in the same order every time: a root's node takes
-    /// an id as any node does, so a replay finds the ids it logged.
-    /// </summary>
-    public static ModelNode AddRoot(ModelStore m, string name, bool logged, string? file = null)
-    {
-        foreach (var r in m.Roots)
-            if (r.Name == name) return r.Node;
-        var node = Take(m, name, null, scratch: false);
-        m.Roots.Add(new ModelRoot { Name = name, Node = node, Logged = logged, File = file });
-        return node;
-    }
+    /// <summary>The root's child scratch: what is drawn and not kept.</summary>
+    public static ModelNode ScratchOf(ModelStore m) => Child(m.Root, Scratch)!;
 
     //- the store's: a node in and out, by id
 
     /// <summary>
-    /// A node from the store, named <paramref name="name"/>, saying <paramref name="value"/>, for the tree
-    /// <paramref name="under"/> is in: an id never given before (scratch's from its own count), no links. The
-    /// caller places it (Dll.PushBack on the parent's children, and its Parent).
+    /// A node taken from the store (fresh or off the free list: the caller need not know which), named
+    /// <paramref name="name"/>, saying <paramref name="value"/>, given its id (scratch's from its own count), and made
+    /// <paramref name="parent"/>'s last child. Any other place (first, after a sibling) is the caller's: Dll on the
+    /// parent's children, and the node's Parent.
     /// </summary>
-    public static ModelNode ModelNodeFromStore(ModelStore m, ModelNode under, string name, Expr? value = null) =>
-        Take(m, name, value, scratch: TopOf(under) == m.Scratch.Node);
+    public static ModelNode ModelNodeFromParent(ModelStore m, ModelNode parent, string name, Expr? value = null)
+    {
+        var node = Take(m, name, value, scratch: InScratch(m, parent));
+        Dll.PushBack(ref parent.First, ref parent.Last, node);
+        node.Parent = parent;
+        return node;
+    }
 
     /// <summary>
     /// <paramref name="node"/> back to the store, everything under it with it: taken out of its parent's children, their
-    /// ids find nothing from here on, and the nodes go on the free list. Nothing for null, or a root.
+    /// ids find nothing from here on, and the nodes go on the free list. Nothing for null, or the root.
     /// </summary>
     public static void ReleaseModelNode(ModelStore m, ModelNode? node)
     {
@@ -206,22 +197,16 @@ public static class Nodes
     /// <summary>The literal a node's value is; none for null, no value, or an expression that is no literal: read as what it holds (AsInt, AsText, AsNodeId).</summary>
     public static Value LiteralOf(ModelNode? node) => node?.Value is Expr.Lit lit ? lit.Value : Value.None;
 
-    /// <summary>The root <paramref name="node"/> is under, or is; <see cref="ModelRoot.None"/> for null, or a node not in the tree.</summary>
-    public static ModelRoot RootOf(ModelStore m, ModelNode? node)
+    /// <summary>The root's child <paramref name="node"/> is under, or is (scratch, an app's subtree); null for null, the root, or a node not in the tree.</summary>
+    public static ModelNode? SubtreeOf(ModelStore m, ModelNode? node)
     {
-        if (node is null) return ModelRoot.None;
-        var top = TopOf(node);
-        foreach (var r in m.Roots)
-            if (r.Node == top) return r;
-        return ModelRoot.None;
+        for (; node is not null; node = node.Parent)
+            if (node.Parent == m.Root) return node;
+        return null;
     }
 
-    // The node at the top of node's tree: its root's, for a node in the tree.
-    static ModelNode TopOf(ModelNode node)
-    {
-        while (node.Parent is { } up) node = up;
-        return node;
-    }
+    /// <summary>Whether <paramref name="node"/> is scratch or under it.</summary>
+    public static bool InScratch(ModelStore m, ModelNode? node) => SubtreeOf(m, node)?.Name == Scratch;
 
     /// <summary>The metadata of <paramref name="node"/>'s name; <see cref="NodeMeta.None"/> for null, or a name the app has none for.</summary>
     public static NodeMeta MetaOf(ModelStore m, ModelNode? node) => node is null ? NodeMeta.None : MetaOfChild(m, node.Parent, node.Name);

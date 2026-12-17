@@ -3,7 +3,7 @@ using System.Text;
 
 namespace Bibui.Commands;
 
-// The tree as text, and back: what a client reads (model.get's outline), what a root is saved as, and what a test
+// The tree as text, and back: what a client reads (model.get's outline), what a subtree is saved as, and what a test
 // compares. A node a line, its children indented under it in braces:
 //
 //   page #15 {
@@ -64,11 +64,11 @@ public static class ModelText
         foreach (var op in meta.Row) into.Append(" → ").Append(op.Wire);
     }
 
-    /// <summary>The children of a root as saved: no ids, no marks.</summary>
-    public static string Save(ModelStore m, ModelNode root)
+    /// <summary>The children of a node (a subtree of the app's) as saved: no ids, no marks.</summary>
+    public static string Save(ModelStore m, ModelNode node)
     {
         var text = new StringBuilder();
-        for (var c = root.First; c is not null; c = c.Next) Write(text, m, c, new Outline(Ids: false));
+        for (var c = node.First; c is not null; c = c.Next) Write(text, m, c, new Outline(Ids: false));
         return text.ToString();
     }
 
@@ -137,46 +137,37 @@ public static class ModelText
         {
             for (; depth < r.Depth; depth++) at = last;
             for (; depth > r.Depth; depth--) at = at.Parent!;
-            last = Nodes.ModelNodeFromStore(m, at, r.Name, r.Value);
-            Dll.PushBack(ref at.First, ref at.Last, last);
-            last.Parent = at;
+            last = Nodes.ModelNodeFromParent(m, at, r.Name, r.Value);
         }
     }
 
-    /// <summary>Each root with a file, written to it: what is under it, as Save writes it; written beside it first and moved over, so a file is whole or as it was.</summary>
-    public static void SaveRoots(ModelStore m)
+    /// <summary>What is under <paramref name="node"/> (a subtree of the app's), written to <paramref name="file"/> as Save writes it: beside it first and moved over, so the file is whole or as it was.</summary>
+    public static void SaveFile(ModelStore m, ModelNode node, string file)
     {
-        foreach (var root in m.Roots)
-            if (root.File is { } file)
-            {
-                var beside = file + ".new";
-                File.WriteAllText(beside, Save(m, root.Node));
-                File.Move(beside, file, overwrite: true);
-            }
+        var beside = file + ".new";
+        File.WriteAllText(beside, Save(m, node));
+        File.Move(beside, file, overwrite: true);
     }
 
     /// <summary>
-    /// Each root with a file that is there, read from it in place of what it holds: read first, and only what reads
-    /// whole replaces what was there. "" when every one read, or why one does not (its file, then why): that root is as it was.
+    /// <paramref name="file"/> read into <paramref name="node"/> in place of what it holds: read first, and only what
+    /// reads whole replaces what was there. "" when read, or why not (the file, then why): the node is as it was. Nothing
+    /// for a file that is not there.
     /// </summary>
-    public static string LoadRoots(ModelStore m)
+    public static string LoadFile(ModelStore m, ModelNode node, string file)
     {
+        if (!File.Exists(file)) return "";
         var read = new List<Read>();
-        foreach (var root in m.Roots)
-        {
-            if (root.File is not { } file || !File.Exists(file)) continue;
-            read.Clear();
-            var why = Parse(File.ReadAllText(file), read);
-            if (why.Length > 0) return $"{file}: {why}";
-            while (root.Node.First is { } first) Nodes.ReleaseModelNode(m, first);
-            Make(m, root.Node, read);
-        }
+        var why = Parse(File.ReadAllText(file), read);
+        if (why.Length > 0) return $"{file}: {why}";
+        while (node.First is { } first) Nodes.ReleaseModelNode(m, first);
+        Make(m, node, read);
         return "";
     }
 
     /// <summary>
-    /// The node a path names: its first step a root's name or a node's id (#50), then each a child's name (its first of
-    /// that name) or id; null for none. An empty path is null.
+    /// The node a path names: its first step a subtree's name (a child of the root: scratch, an app's) or a node's id
+    /// (#50), then each a child's name (its first of that name) or id; null for none. An empty path is null.
     /// </summary>
     public static ModelNode? NodeFromPath(ModelStore m, string path)
     {
@@ -185,13 +176,7 @@ public static class ModelText
         foreach (var step in path.Split('/', StringSplitOptions.RemoveEmptyEntries))
         {
             if (NodeId.TryParse(step, out var id)) node = Nodes.FromId(m, id) is { } n && (first || n.Parent == node) ? n : null;
-            else if (!first) node = Nodes.Child(node, step);
-            else
-            {
-                node = null;
-                foreach (var r in m.Roots)
-                    if (r.Name == step) node = r.Node;
-            }
+            else node = Nodes.Child(first ? m.Root : node, step);
             first = false;
             if (node is null) return null;
         }
