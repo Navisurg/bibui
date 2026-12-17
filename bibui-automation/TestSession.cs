@@ -140,7 +140,7 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
         if (op is null || op.Context.Length == 0) return null;
         if (_model?.Context is { } context)
         {
-            if (context.Read(op, root, _model.Tree, ref ctx) is { } why) return $"{op.Wire}: {why}";
+            if (context.Read(op, root, _model.Store, ref ctx) is { } why) return $"{op.Wire}: {why}";
             foreach (var field in op.Context)
                 if (Model<TCtx>.IsNode(field) && context.Lacks(ctx, field.Name))
                     return $"{op.Wire} reads {field.Name} from the context: send it beside its arguments (\"{field.Name}\": \"#4\").";
@@ -193,7 +193,8 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
         string? error = null;
         if (verb == "model.get")
         {
-            // The tree as text, from a path (a root's name, a node's id, then children's names or ids; none: every root),
+            // The tree as text, from a path (a subtree's name, a node's id, then children's names or ids; none: every
+            // subtree under the root),
             // as deep as asked, each name described if asked.
             string path = root.TryGetProperty("path", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString()! : "";
             int depth = root.TryGetProperty("depth", out var d) && d.TryGetInt32(out var n) ? n : int.MaxValue;
@@ -201,9 +202,15 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
             var how = new ModelText.Outline(Depth: depth, Describe: describe);
             _outline.Clear();
             if (path.Length == 0)
-                foreach (var r in model.Tree.Roots) ModelText.Write(_outline, model.Tree, r.Node, how);
-            else if (ModelText.NodeFromPath(model.Tree, path) is { } node) ModelText.Write(_outline, model.Tree, node, how);
-            else error = $"No node at '{path}': a path is a root ({string.Join(", ", model.Tree.Roots.Select(r => r.Name))}) or a node's id (#50), then children's names or ids.";
+                for (var subtree = model.Store.Root.First; subtree is not null; subtree = subtree.Next) ModelText.Write(_outline, model.Store, subtree, how);
+            else if (ModelText.NodeFromPath(model.Store, path) is { } node) ModelText.Write(_outline, model.Store, node, how);
+            else
+            {
+                var names = new StringBuilder();
+                for (var subtree = model.Store.Root.First; subtree is not null; subtree = subtree.Next)
+                    names.Append(names.Length > 0 ? ", " : "").Append(subtree.Name);
+                error = $"No node at '{path}': a path is a subtree under the root ({names}) or a node's id (#50), then children's names or ids.";
+            }
             if (error is null)
             {
                 _answerJson.WriteStartObject();
@@ -227,7 +234,7 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
                 _answerJson.WriteEndObject();
             }
         }
-        else ModelJson.Schema(_answerJson, model.Tree);
+        else ModelJson.Schema(_answerJson, model.Store);
         _answerJson.Flush();
         if (error is not null) Port.RefuseCmd(error);
         else Port.ResultCmd(_answer.WrittenSpan);
