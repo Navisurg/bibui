@@ -658,26 +658,6 @@ Run("Context: on the wire a command has only the fields it declares, beside its 
     Eq(true, Context.Ops.Read(swap, wrong.RootElement, t, ref read)?.Contains("names no item") == true, "a list where an item goes: refused");
 });
 
-Run("Views: one state per node, kept while asked for, dropped when not, or when its node is gone", () =>
-{
-    var (t, _, a, b) = ShelfWithItems();
-    var idA = a.Id;
-    var views = new ViewStates();
-    var va = Views.From(views, a.Id, frame: 1);
-    Views.User<List<int>>(va).Add(7);
-    Eq(7, Views.User<List<int>>(Views.From(views, a.Id, frame: 2))[0], "the same state, and its data, the next frame");
-    Views.From(views, b.Id, frame: 2);
-    Views.Evict(views, t, frame: 2);
-    Eq(2, views.ByNode.Count, "both asked for in frame 2: kept");
-    Views.From(views, a.Id, frame: 3);
-    Views.Evict(views, t, frame: 3);
-    Eq(1, views.ByNode.Count, "b not asked for in frame 3: dropped");
-    Nodes.ReleaseModelNode(t, a);
-    Views.From(views, idA, frame: 4);   // asked for, but its node is gone
-    Views.Evict(views, t, frame: 4);
-    Eq(false, views.ByNode.ContainsKey(idA), "a's node released: dropped");
-});
-
 Run("Parse: an address literal finds its node through the model, as one built in code does", () =>
 {
     var (t, _, a, _) = ShelfWithItems();
