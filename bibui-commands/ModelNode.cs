@@ -28,9 +28,9 @@ namespace Bibui.Commands;
 // Generations (rule S6) are the commands': each command run is one, and the log's entry is stamped with it
 // (Model.Run). A node keeps none: who wants to know what a command changed reads the tree before it and after.
 
-// A lens call is a node named lens_call, its value the lens's name; its arguments are its children, each named by its
-// parameter (range's lo, hi), a parameter that repeats once per argument. What an argument's name is comes from the
-// lens's parameter (the store's lens table), not the app's names: a player's shows is editable, a view's is not.
+// A call is reflected into a node (ModelNodeFromCall): named as its callee, its first argument its expression, each
+// other argument a child named by the parameter names given (bitmap's w, h, fmt), a last one that repeats once per
+// argument. What such a child is comes from its parent name's metadata (NodeMeta.Params), not its own name's.
 
 /// <summary>
 /// One node. Written on the model's thread, by a command or by drawing (scratch's): its fields
