@@ -17,19 +17,11 @@
 //
 // And the app's context: the environment a command runs in (which panel, which case), apart from its
 // arguments (what to do). A command declares what it reads, [Context.DependsOn(N.Panel, Role.From)] (a
-// node of a name) or [Context.DependsOn<CaseKey>] (a value of a type), and the Context is a field per name
+// node of a name, a constant of the app's) or [Context.DependsOn<CaseKey>] (a value of a type), and the Context is a field per name
 // or type and role some command declares (Panel, PanelFrom), and View: one struct, the model's stack's
 // (Model<Context>). Beside it, its functions (Context.Ops): what a command lacks, and its declared fields on
 // the wire. In the table, each command's declared fields (OpInfo.Context), and for one without arguments,
 // the command itself (OpInfo.Cmd): what a menu's button pushes, in the context where it is drawn.
-//
-// The app's names: a class marked [NodeNames], its `public const string` fields the names of the model's
-// nodes (View = "view"). It writes the class's Meta, a NodeMeta per name: its label ([Label]), description
-// ([Description]), value type ([Value<T>]), whether it is editable ([Editable]), and the commands a menu on
-// it offers ([Row(typeof(...))]).
-//
-// The lenses: a type marked [LensSet], a lens per record nested in it: its LensFunc, a typed call, and a
-// LensParamOf per parameter.
 //
 // It warns of a command no `case` or pattern names, which nothing would handle (CMDGEN4),
 // and of one without a [Description], which a palette or a client can only show by name
@@ -68,21 +60,13 @@ foreach (var record in roots.SelectMany(r => r.DescendantNodes().OfType<RecordDe
     if (set >= 0) sets[set].Commands.AddRange(record.Members.OfType<RecordDeclarationSyntax>());
 }
 
-//- the app's names: each [NodeNames] class, its constants (View = "view"); a name by its constant's identifier
-var nameSets = new List<(TypeDeclarationSyntax Type, List<(string Field, string Name, FieldDeclarationSyntax Decl)> Names)>();
+//- the app's names: the constants of its classes (N.Panel = "panel"), what [Context.DependsOn(N.Panel)] names a
+// node by; a name by its constant's identifier
 var nodeNames = new Dictionary<string, string>();   // a constant's identifier (Panel) → its name ("panel")
 foreach (var type in roots.SelectMany(r => r.DescendantNodes().OfType<TypeDeclarationSyntax>()))
-{
-    if (type.Parent is TypeDeclarationSyntax || Attribute(type.AttributeLists, "NodeNames") is null) continue;
-    var names = new List<(string Field, string Name, FieldDeclarationSyntax Decl)>();
     foreach (var field in type.Members.OfType<FieldDeclarationSyntax>())
         if (field.Modifiers.Any(m => m.Text == "const") && field.Declaration.Variables is [{ Initializer.Value: LiteralExpressionSyntax { Token.Value: string name } } v])
-        {
-            names.Add((v.Identifier.Text, name, field));
-            nodeNames[v.Identifier.Text] = name;
-        }
-    nameSets.Add((type, names));
-}
+            nodeNames.TryAdd(v.Identifier.Text, name);
 
 // The plain enums: any enum declared here (ArtifactType). A context field of one is filled from its name or number.
 foreach (var e in roots.SelectMany(r => r.DescendantNodes().OfType<EnumDeclarationSyntax>()))
@@ -90,14 +74,6 @@ foreach (var e in roots.SelectMany(r => r.DescendantNodes().OfType<EnumDeclarati
     var outer = e.Ancestors().OfType<TypeDeclarationSyntax>().Reverse().Select(t => t.Identifier.Text + ".");
     Enums.Plain[e.Identifier.Text] = $"global::{(NamespaceOf(e) is { } pns ? pns + "." : "")}{string.Concat(outer)}{e.Identifier.Text}";
 }
-
-// The lens sets: a type marked [LensSet], a lens per record nested in it (BoardLenses.Mesh: the mesh
-// lens). Its first parameter is what it draws; the rest are its arguments, in order. They live in its
-// call and nowhere else, so a view is fully said by its call.
-var lensSets = new List<(string Name, string? Namespace, List<RecordDeclarationSyntax> Lenses)>();
-foreach (var type in roots.SelectMany(r => r.DescendantNodes().OfType<TypeDeclarationSyntax>()))
-    if (type.Parent is not TypeDeclarationSyntax && Attribute(type.AttributeLists, "LensSet") is not null)
-        lensSets.Add((type.Identifier.Text, NamespaceOf(type), [.. type.Members.OfType<RecordDeclarationSyntax>()]));
 
 //- the commands nothing handles: a command whose type no `case` or pattern names anywhere is
 // dropped when pushed, and only the app's log would say so. A warning, not an error: one may be
@@ -132,15 +108,8 @@ void Fail(SyntaxNode at, string message)
     failed = true;
 }
 
-// A name is one thing: two constants of the app's [NodeNames] classes with the same name would give it two metadata, the
-// last kept by the store without a word.
-var namedBy = new Dictionary<string, string>();   // a name → the constant that names it (N.View)
-foreach (var (type, names) in nameSets)
-    foreach (var (field, name, decl) in names)
-        if (namedBy.TryGetValue(name, out var first)) Fail(decl, $"{type.Identifier.Text}.{field} is \"{name}\", as {first} is: a name is said once.");
-        else namedBy[name] = $"{type.Identifier.Text}.{field}";
 //- the context: what each command reads from it. [Context.DependsOn(N.Panel, Role.From)]: a node of a name (a
-// constant of a [NodeNames] class), in a role (This when none is said), its field named by the constant and the
+// constant of the app's), in a role (This when none is said), its field named by the constant and the
 // role (PanelFrom), on the wire panel_from, its handle "#7" checked to name a node of that name.
 // [Context.DependsOn<T>(Role)]: a value of any type, its field named by the type, its name with Id or Key cut from
 // its end (NodeId: Node; CaseKey: Case), a NodeId its handle, any other type its own JSON. Or a field the app
@@ -180,7 +149,7 @@ foreach (var (set, _, commands) in sets)
             if (type is null)
             {
                 var said = attrArgs.FirstOrDefault()?.Expression;
-                // a node of a name: N.Panel, a constant of a [NodeNames] class
+                // a node of a name: N.Panel, a constant of the app's
                 if (said is MemberAccessExpressionSyntax { Name.Identifier.Text: var constant } && nodeNames.TryGetValue(constant, out var nodeName))
                 {
                     var nodeField = constant + suffix;
@@ -210,22 +179,12 @@ foreach (var (set, _, commands) in sets)
         dependsOn[c] = fields;
     }
 
-// A menu's commands are pushed as they are (OpInfo.Cmd), in the context where the menu is drawn: one that takes
-// arguments has no value to push, so it is no name's row's.
-foreach (var (_, names) in nameSets)
-    foreach (var (_, _, decl) in names)
-        foreach (var arg in Attribute(decl.AttributeLists, "Row")?.ArgumentList?.Arguments ?? default)
-            if (arg.Expression is TypeOfExpressionSyntax { Type: var rowType }
-                && rowType.ToString()[(rowType.ToString().LastIndexOf('.') + 1)..] is var command
-                && sets.SelectMany(x => x.Commands).FirstOrDefault(c => c.Identifier.Text == command) is { ParameterList.Parameters.Count: > 0 })
-                Fail(arg, $"{decl.Declaration.Variables[0].Identifier.Text}'s row names {rowType}, which takes arguments: a menu's command takes none, and reads what it needs from the context ([Context.DependsOn]).");
-
 if (failed) return 1;
 
 //- the file
 var code = new StringBuilder();
 code.AppendLine("""
-    // <auto-generated/> by cmdgen (Bibui.Commands), from the [CommandSet]s, [NodeNames] and [LensSet]s. Do not edit.
+    // <auto-generated/> by cmdgen (Bibui.Commands), from the [CommandSet]s. Do not edit.
     #nullable enable
     using System.Text.Json.Serialization;
     using Bibui.Commands;
@@ -520,114 +479,6 @@ if (sets.Count > 0)
     if (sets[0].Namespace is not null) code.AppendLine("}");
 }
 
-
-//- the app's names: per [NodeNames] class, its Meta, a NodeMeta per constant, in the order declared. A [Row]'s
-// command by its entry in its set's table.
-const string Ev = "global::Bibui.Commands";
-foreach (var (type, names) in nameSets)
-{
-    var ns = NamespaceOf(type);
-    if (ns is not null) code.AppendLine($"namespace {ns}\n{{");
-    code.AppendLine();
-    code.AppendLine($"{string.Join(" ", type.Modifiers.Select(m => m.Text))} class {type.Identifier.Text}");
-    code.AppendLine("{");
-    code.AppendLine("    /// <summary>What each name is: the model's schema (Nodes.NewStore's), written from the constants' attributes.</summary>");
-    code.AppendLine($"    public static readonly {Ev}.NodeMeta[] Meta =");
-    code.AppendLine("    [");
-    foreach (var (field, name, decl) in names)
-    {
-        var label = Text(Attribute(decl.AttributeLists, "Label")) ?? Quote(Label(field));
-        var description = Text(Attribute(decl.AttributeLists, "Description")) ?? "\"\"";
-        var parts = new List<string> { $"Name = {field}", $"Label = {label}", $"Description = {description}" };
-        if (Attribute(decl.AttributeLists, "Value") is { Name: var valueName } && valueName.DescendantNodesAndSelf().OfType<GenericNameSyntax>().FirstOrDefault() is { } generic)
-        {
-            var t = LastName(generic.TypeArgumentList.Arguments[0].ToString());
-            var evalType = t switch
-            {
-                "long" or "int" or "short" or "byte" or "Int64" or "Int32" => $"{Ev}.EvalTypes.Int",
-                "double" or "float" or "Double" or "Single" => $"{Ev}.EvalTypes.Real",
-                "string" or "String" => $"{Ev}.EvalTypes.Text",
-                "bool" or "Boolean" => $"{Ev}.EvalTypes.Bool",
-                "NodeId" => $"{Ev}.EvalTypes.Node",
-                "Expr" => null,
-                _ => "?",
-            };
-            if (evalType == "?") Console.Error.WriteLine($"{Where(decl)}: warning CMDGEN12: {field}'s [Value<{t}>]: a value is a long, double, string, bool, NodeId or Expr; taken as any expression.");
-            else if (evalType is not null) parts.Add($"ValueType = {evalType}");
-        }
-        if (Attribute(decl.AttributeLists, "Editable") is not null) parts.Add("Editable = true");
-        var row = new List<string>();
-        foreach (var arg in Attribute(decl.AttributeLists, "Row")?.ArgumentList?.Arguments ?? default)
-        {
-            if (arg.Expression is not TypeOfExpressionSyntax { Type: var rowType }) continue;
-            var command = rowType.ToString()[(rowType.ToString().LastIndexOf('.') + 1)..];
-            var declaring = sets.FirstOrDefault(s => s.Commands.Any(c => c.Identifier.Text == command));
-            if (declaring.Commands is null)
-            {
-                Console.Error.WriteLine($"{Where(arg)}: warning CMDGEN9: {field}'s row names {rowType}, which no [CommandSet] declares.");
-                continue;
-            }
-            int index = declaring.Commands.FindIndex(c => c.Identifier.Text == command);
-            row.Add($"global::{(declaring.Namespace is { } dns ? dns + "." : "")}{declaring.Name}Ops.All[{index}]");
-        }
-        if (row.Count > 0) parts.Add($"Row = [{string.Join(", ", row)}]");
-        code.AppendLine($"        new() {{ {string.Join(", ", parts)} }},");
-    }
-    code.AppendLine("    ];");
-    code.AppendLine("}");
-    if (ns is not null) code.AppendLine("}");
-}
-
-//- the lenses: per lens of a [LensSet], a part of <Name>Lens, beside its hand-written drawers: its
-// LensFunc, a typed call (MeshLens.Call(of)), a reader per argument (a Once one evaluated, `it` the
-// value it is applied to; a PerPart one as written).
-foreach (var (lensSet, ns, lenses) in lensSets)
-{
-    if (ns is not null) code.AppendLine($"namespace {ns}\n{{");
-    foreach (var lens in lenses)
-    {
-        var name = lens.Identifier.Text;
-        var ps = (lens.ParameterList?.Parameters ?? default).ToList();
-        if (ps.Count == 0 || ps[0].Type?.ToString() is not ("Expr" or "global::Bibui.Commands.Expr"))
-        {
-            Console.Error.WriteLine($"{Where(lens)}: warning CMDGEN20: {lensSet}.{name} is a lens, and its first parameter is what it draws: an Expr.");
-            continue;
-        }
-        var rows = new List<string>();
-        var callParams = new List<string> { $"{Ev}.Expr of" };
-        var callArgs = new List<string> { "of" };
-        var readers = new List<string>();
-        foreach (var p in ps.Skip(1))
-        {
-            var pname = p.Identifier.Text;
-            var type = p.Type!.ToString();
-            bool repeats = type is "Expr[]", optional = type is "Expr?", per = Attribute(p.AttributeLists, "PerPart") is not null;
-            if (type is not ("Expr" or "Expr?" or "Expr[]"))
-            {
-                Console.Error.WriteLine($"{Where(p)}: warning CMDGEN20: {lensSet}.{name}.{pname} is a lens's argument, kept as written: an Expr (Expr? when it may be left out, Expr[] for the rest).");
-                continue;
-            }
-            var desc = Text(Attribute(p.AttributeLists, "Description")) ?? "\"\"";
-            rows.Add($"new(\"{Snake(pname)}\", {Ev}.ArgWhen.{(per ? "PerPart" : "Once")}, {desc}{(repeats ? ", Repeats: true" : "")})");
-            var local = "@" + char.ToLowerInvariant(pname[0]) + pname[1..];
-            callParams.Add(repeats ? $"params {Ev}.Expr[] {local}" : optional ? $"{Ev}.Expr? {local} = null" : $"{Ev}.Expr {local}");
-            callArgs.Add(repeats ? $".. {local}" : local);
-            readers.Add($"/// <summary>Its parameter {Snake(pname)}: what its argument is read by.</summary>\n    public static readonly {Ev}.LensParamOf {pname} = new(Func, {rows.Count - 1});");
-        }
-        var lensDesc = Text(Attribute(lens.AttributeLists, "Description")) ?? "\"\"";
-        code.AppendLine();
-        code.AppendLine($"/// <summary>The <c>{Snake(name)}</c> lens, as <see cref=\"{lensSet}.{name}\"/> declares it: its function, a call of it, and its parameters.</summary>");
-        code.AppendLine($"static partial class {name}Lens");
-        code.AppendLine("{");
-        code.AppendLine($"    public static readonly {Ev}.LensFunc Func = new() {{ Name = \"{Snake(name)}\", Description = {lensDesc}, Params = [{string.Join(", ", rows)}] }};");
-        code.AppendLine();
-        code.AppendLine($"    /// <summary>A call of it over <paramref name=\"of\"/>, its arguments in order: <c>{Snake(name)}(of, ...)</c>.</summary>");
-        code.AppendLine($"    public static {Ev}.Expr Call({string.Join(", ", callParams)}) => {Ev}.Lenses.Call(Func, [{string.Join(", ", callArgs)}]);");
-        foreach (var r in readers) code.AppendLine("    " + r);
-        code.AppendLine("}");
-    }
-    if (ns is not null) code.AppendLine("}");
-}
 
 var text = code.ToString();
 if (!File.Exists(output) || File.ReadAllText(output) != text)

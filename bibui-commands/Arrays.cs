@@ -92,12 +92,12 @@ public static class Arrays
 
     /// <summary>The bytes a value of <paramref name="type"/> takes in its space: a number's size, an array's count × its element's; 0 for any other.</summary>
     public static long SizeOf(EvalType? type) =>
-        EvalTypes.Bare(type) is not { } t ? 0 : Numbers.TryGetValue(t, out var n) ? n.Size : Of.TryGetValue(t, out var a) ? a.Size : 0;
+        type is not { } t ? 0 : Numbers.TryGetValue(t, out var n) ? n.Size : Of.TryGetValue(t, out var a) ? a.Size : 0;
 
     /// <summary>The number type at the bottom of <paramref name="type"/>'s nesting (itself, for a number type); null for none.</summary>
     public static EvalType? NumberOf(EvalType? type)
     {
-        for (var t = EvalTypes.Bare(type); t is not null; t = Of.TryGetValue(t, out var a) ? EvalTypes.Bare(a.Element) : null)
+        for (var t = type; t is not null; t = Of.TryGetValue(t, out var a) ? a.Element : null)
             if (Numbers.ContainsKey(t)) return t;
         return null;
     }
@@ -106,7 +106,7 @@ public static class Arrays
     public static int DimsOf(EvalType? type, Span<long> dims)
     {
         int rank = 0;
-        for (var t = EvalTypes.Bare(type); t is not null && Of.TryGetValue(t, out var a); t = EvalTypes.Bare(a.Element))
+        for (var t = type; t is not null && Of.TryGetValue(t, out var a); t = a.Element)
         {
             if (rank < dims.Length) dims[rank] = a.Count;
             rank++;

@@ -1,39 +1,20 @@
 namespace Bibui.Commands;
 
-// What an app says about the names its nodes have: the whole of its schema. A name is a constant of a class marked
-// [NodeNames] (public const string View = "view"), and its attributes say what a node of it is: a label and a
-// description for people and agents, the type of its value, whether a person or an agent may set it, and the
-// commands a menu on it offers. cmdgen writes the table (NodeMeta[]) from them. Nothing says what may stand under
-// what: the shape of the tree is what the commands that write it give it, and every read is total.
+// What an app says about the names its nodes have: a label and a description for people and agents, the parameters a
+// node of it has (a drawer's: bitmap's w, h, fmt, each a NodeMeta of its own), the commands a menu on it offers. Written
+// by the app, by hand. It describes; nothing checks a node against it. Nothing says what may stand under what: the
+// shape of the tree is what the commands that write it give it, and every read is total.
 
-/// <summary>A class whose <c>public const string</c> fields are the names of the model's nodes; cmdgen writes its <c>Meta</c> table.</summary>
-[AttributeUsage(AttributeTargets.Class)]
-public sealed class NodeNamesAttribute : Attribute;
-
-/// <summary>A name's node holds a value of <typeparamref name="T"/> (long, double, string, bool, NodeId; Expr: any expression): what an editor draws it with, and what node.set takes for it as a literal.</summary>
-[AttributeUsage(AttributeTargets.Field)]
-public sealed class ValueAttribute<T> : Attribute;
-
-/// <summary>A name's node may be set by a person or an agent, by its id (node.set), not only by a command of the app's.</summary>
-[AttributeUsage(AttributeTargets.Field)]
-public sealed class EditableAttribute : Attribute;
-
-/// <summary>The commands a menu on a node of the name offers (<c>typeof(AppCmd.Panel_Close)</c>), in order: each takes no arguments, and reads what it needs from the context where the menu is drawn.</summary>
-[AttributeUsage(AttributeTargets.Field)]
-public sealed class RowAttribute(params Type[] commands) : Attribute
-{
-    public Type[] Commands { get; } = commands;
-}
-
-/// <summary>What an app says about a name: cmdgen's, one per constant of a [NodeNames] class.</summary>
+/// <summary>What an app says about a name.</summary>
 public sealed class NodeMeta
 {
     public string Name = "";
     public string Label = "";           // a few words for people: a menu's line, an editor's field
     public string Description = "";     // what it is: for an agent (the outline's --describe), a tooltip
-    public EvalType? ValueType;         // what its value is ([Value<T>]): its editor, and what node.set takes as a literal; null: any expression
-    public bool Editable;               // node.set may write it ([Editable])
-    public OpInfo[] Row = [];           // the commands a menu on it offers ([Row])
+    public EvalType? ValueType;         // what its value is (its editor, and what node.set takes as a literal; null: any expression
+    public bool Editable;               // node.set may write it
+    public NodeMeta[] Params = [];      // the children a node of it has by its parameters, in order (a drawer's: what its call's arguments past the first are named)
+    public OpInfo[] Row = [];           // the commands a menu on it offers
 
     /// <summary>A name the app says nothing of: no label, not editable, no row.</summary>
     public static readonly NodeMeta None = new();

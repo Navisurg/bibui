@@ -66,7 +66,7 @@ Run("Model: a command that only answers is logged as any is, its output kept unt
 });
 
 
-// The tests' names: what a shelf's nodes are called, and what each is (cmdgen's N.Meta, from the declarations below);
+// The tests' names: what a shelf's nodes are called, and what each is (N.Meta, below);
 // its one subtree, shelf, made under the root as an app makes its own.
 static ModelStore Shelf()
 {
@@ -459,21 +459,22 @@ Run("node.new, node.delete, node.move: only in a subtree outside scratch, never 
     Eq((0, "title item item item_2"), (model.Refusals.Count, Kids(lists)), "allowed: made, moved");
 });
 
-Run("A lens call's arguments are named by its parameters, and are what they are by the lens's parameter: editable, its description", () =>
+Run("A call reflected into a node: named as its callee, its first argument its expression, the rest named by its parameters; read back the same; a parameter's metadata its parent name's", () =>
 {
     var (t, lists, _, _) = ShelfWithItems();
-    var range = new LensFunc { Name = "range", Params = [new LensParam("lo", ArgWhen.Once, "Where it starts."), new LensParam("hi", ArgWhen.Once, "Where it ends.")] };
-    t.Lenses.ByName[range.Name] = range;
-    var call = New(t, lists, Nodes.LensCall, Exprs.Name("range"));
-    var lo = New(t, call, "lo", Exprs.Lit(0L));
-    Eq(("lo", true, "Where it starts."), (Nodes.MetaOf(t, lo).Name, Nodes.MetaOf(t, lo).Editable, Nodes.MetaOf(t, lo).Description), "its parameter's");
-    Eq(Nodes.MetaOf(t, lo), Nodes.MetaOfChild(t, call, "lo"), "made once, the same each time");
-    Eq(true, Nodes.MetaOfChild(t, call, "hi").Editable, "a child not there yet: its parameter's too");
-    Eq(NodeMeta.None, Nodes.MetaOfChild(t, call, "width"), "a name no parameter has, and the app has none for");
-    var model = new Model<Context>((_, _, in _, _) => { }, store: t);
-    model.Push(new BuiltinCmd.Node_Set { Node = call.Id, Key = "hi", Value = Parsed("count(it)") });
-    model.Run();
-    Eq("count(it)", Exprs.Text(Kid(call, "hi").Value!), "set by node.set, made");
+    var call = (Expr.Call)Parsed("bitmap(heat(x, Viridis), count(x[0]), 540, RGBA8)");
+    string[] names = ["w", "h", "fmt"];
+    var node = Nodes.ModelNodeFromCall(t, lists, call, names);
+    Eq("bitmap: expression w h fmt", $"{node.Name}: {Kids(node)}", "named as its callee, its arguments its children");
+    Eq("heat(x, Viridis)", Exprs.Text(Kid(node, Nodes.Expression).Value!), "its first argument, as written: only the call itself is reflected");
+    Eq(Exprs.Text(call), Exprs.Text(Nodes.CallFromModelNode(node, names)), "read back: the call it was made from");
+    var columns = Nodes.ModelNodeFromCall(t, lists, (Expr.Call)Parsed("columns(xs, it.name, it.size)"), ["cells"]);
+    Eq("expression cells cells", Kids(columns), "a last parameter that repeats: its name again, in order");
+    Eq("columns(xs, it.name, it.size)", Exprs.Text(Nodes.CallFromModelNode(columns, ["cells"])), "and back");
+    var copy = Nodes.CopyModelNode(t, node, lists, null);
+    Eq((Kids(node), true), (Kids(copy), copy.Id != node.Id), "copied: the same names, new nodes");
+    Eq("Its width.", Nodes.MetaOf(t, Kid(node, "w")).Description, "a parameter's metadata: its parent name's");
+    Eq(NodeMeta.None, Nodes.MetaOfChild(t, node, "depth"), "a name no parameter has, and the app has none for");
 });
 
 Run("ModelText: new Outline() is every default; past its depth, how many under it", () =>
@@ -692,63 +693,6 @@ Run("Views: one state per node, kept while asked for, dropped when not, or when 
     Eq(false, views.ByNode.ContainsKey(idA), "a's node released: dropped");
 });
 
-Run("cmdgen: the names' metadata, from the constants' attributes", () =>
-{
-    var name = N.Meta.First(m => m.Name == N.Name);
-    Eq(("Name", "What it is called.", true, EvalTypes.Text), (name.Label, name.Description, name.Editable, name.ValueType), "a name's label, description, editable, value type");
-    var item = N.Meta.First(m => m.Name == N.Item);
-    Eq("Shelf item", item.Label, "its [Label]");
-    Eq("item.mark", string.Join(",", item.Row.Select(o => o.Wire)), "its row: the commands a menu on it offers");
-    Eq((false, null), (N.Meta.First(m => m.Name == N.Rule).Editable, N.Meta.First(m => m.Name == N.Rule).ValueType), "no attributes: not editable, any expression");
-    Eq(EvalTypes.Real, N.Meta.First(m => m.Name == N.Weight).ValueType, "[Value<double>]: a real");
-});
-
-Run("Lenses: called, the value seen through the lens; lenses stack; arguments split as the lens says; a leaf read kept where it is", () =>
-{
-    var (t, lists, a, _) = ShelfWithItems();
-    var ctx = Reading(t);
-    var lenses = new LensTable();
-    var crop = new LensFunc { Name = "crop", Params = [new("from", ArgWhen.Once, "Where it starts.")] };
-    var tableLens = new LensFunc { Name = "table", Params = [new("columns", ArgWhen.PerPart, "What each column shows of a part.", Repeats: true)] };
-    lenses.ByName.Add(tableLens.Name, tableLens);
-    lenses.ByName.Add(crop.Name, crop);
-    foreach (var lens in lenses.ByName.Values) ctx.Add(lens.Name, new Value(lenses.Callable, 0, 0, 0, lens));
-    var items = Exprs.Name("shelf").Get("lists");
-
-    // A lens: the same value, its type carrying the lens, its kind and steps what it shows'.
-    var table = Eval.Run(Exprs.Call("table", items, Exprs.It.Get("name")));
-    Eq(EvalKind.Parts, table.Kind, "a table of parts is parts");
-    Eq(3L, table.Type!.Count!(table), "its steps are what it shows'");
-    Eq("table", table.Type.Lens!.Func.Name, "its lens");
-    Eq("it.name", Exprs.Text(table.Type.Lens.PerPart[0]), "its columns: its per-part arguments");
-    Eq("table(shelf.lists, it.name)", Exprs.Text(table.Type.Lens.Call), "the call as written, kept");
-    var call = Exprs.Call("table", items, Exprs.It.Get("name"));
-    int made = lenses.LensedTypes.Count;
-    var once = Eval.Run(call);
-    Eq(true, ReferenceEquals(once.Type, Eval.Run(call).Type), "the same call again: the same type, from the lens table's cache");
-    Eq(made, lenses.LensedTypes.Count, "a call built again, saying what one before said: its type found, none made");
-    Eval.Run(Exprs.Call("table", items, Exprs.It.Get("title")));
-    Eq(made + 1, lenses.LensedTypes.Count, "another call: made once, on its first miss");
-
-    // Stacked: both kept, each with its own arguments.
-    var both = Eval.Run(Exprs.Call("crop", Exprs.Call("table", items, Exprs.It.Get("name")), Exprs.Lit(1)));
-    Eq(true, Lenses.Of(both, crop) is { Once.Length: 1 } && Lenses.Of(both, tableLens) is { PerPart.Length: 1 }, "a lens over a lens keeps both");
-    Eq(ModelEval.NodeType, EvalTypes.Bare(both.Type), "under both, the node");
-    Eq("1", Exprs.ValueText(Eval.Run(Lenses.Of(both, crop)!.Once[0])), "a once argument, kept as written, evaluated when asked");
-
-    // A leaf read: its value, kept where it is (its node).
-    var seen = Eval.Run(items.At(1).Get("name"));
-    Eq(EvalKind.Text, seen.Kind, "a leaf: its value");
-    Eq("\"pear\"", Exprs.ValueText(seen), "its value");
-    Eq(Kid(a, N.Name).Id, ModelEval.IdOf(seen), "kept where it is: its node, from its place in the model space");
-
-    // A data lens: its steps in place of what it shows', for whoever reads it.
-    var first = new LensFunc { Name = "first", Count = (in Value _) => 1 };
-    lenses.ByName.Add(first.Name, first);
-    ctx.Add(first.Name, new Value(lenses.Callable, 0, 0, 0, first));
-    Eq("1", Exprs.ValueText(Eval.Run(Exprs.Call("count", Exprs.Call("first", items)))), "count through a data lens: its own");
-});
-
 Run("Parse: an address literal finds its node through the model, as one built in code does", () =>
 {
     var (t, _, a, _) = ShelfWithItems();
@@ -771,7 +715,7 @@ Run("Value: a row's field read by key is a Value, as the evaluator's: a number, 
     Eq("", Value.Of(-7).AsText, "an int read as a text: none");
 });
 
-Run("Arrays: a value in a space, its type nested arrays over a number; indexing steps the offset and the type; a number read through the context's read; its range, its shape; a lens stays on its parts", () =>
+Run("Arrays: a value in a space, its type nested arrays over a number; indexing steps the offset and the type; a number read through the context's read; its range, its shape", () =>
 {
     // The space: 2 × 3 of u16, 0..5, little-endian, kind 7.
     byte[] bytes = [0, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0];
@@ -782,9 +726,6 @@ Run("Arrays: a value in a space, its type nested arrays over a number; indexing 
             s == space && offset >= 0 && offset + into.Length <= bytes.Length && bytes.AsSpan((int)offset, into.Length).TryCopyTo(into),
     };
     Eval.Select(ctx);
-    var lenses = new LensTable();
-    var text = new LensFunc { Name = "text" };   // a lens that only says something: its value seen through it, as it is
-    ctx.Add(text.Name, new Value(lenses.Callable, 0, 0, 0, text));
     var type = Arrays.Array(2, Arrays.Array(3, EvalTypes.U16));
     Eq(true, ReferenceEquals(type, Arrays.Array(2, Arrays.Array(3, EvalTypes.U16))), "interned: the same type");
     ctx.Add("a", Eval.ValueFromSpace(type, space, 0));
@@ -805,10 +746,7 @@ Run("Arrays: a value in a space, its type nested arrays over a number; indexing 
     Eq(3L, Run("a.shape[1]").AsInt, "shape[1]");
     Eq(12L, Run("a.length").AsInt, "length: its bytes");
 
-    var seen = Run("text(a)");
-    Eq(true, Eval.RangeOf(seen, out var through) && through == new SpaceRange(space, 0, 12), "a lensed array's range: through its lens");
-    Eq("text", Run("text(a)[1]").Type?.Lens?.Func.Name, "a lensed array's part: seen through the lens still");
-    Eq(5L, Run("text(a)[1][2]").AsInt, "and its element, read");
+    Eq(true, Eval.RangeOf(Run("a"), out var through) && through == new SpaceRange(space, 0, 12), "its range: its space, from its offset, its bytes");
 
     // How a value was reached: what it was evaluated from; a part stepped to by code, its parent's and the step, made once
     Eq("a[1]", Exprs.Text(Run("a[1]").Expr!), "evaluated: its expression");
@@ -818,7 +756,6 @@ Run("Arrays: a value in a space, its type nested arrays over a number; indexing 
     Eq(true, ReferenceEquals(part.Expr, Eval.At(whole, 1).Expr), "stepped to again: the same expression, found, not made");
     Eq("a.shape", Exprs.Text(Eval.Member(whole, "shape").Expr!), "a member stepped to: its parent's, and the name");
     Eq(true, Run("a[1]").Equals(Eval.At(whole, 1)), "equal however it was reached");
-    Eq("a[1]", Exprs.Text(Eval.At(Run("text(a)"), 1).Expr!), "a part of a value reached through a lens: a part of what the lens is over");
 
     ctx.ReadSpace = (in EvalSpace _, long _, Span<byte> _) => false;
     Eq(Status.Pending, Run("a[0][0]").Status, "bytes not there yet: pending");
@@ -1190,39 +1127,35 @@ public abstract partial record TestCmd
 [JsonSerializable(typeof(TestCmd))]
 partial class Json : JsonSerializerContext;
 
-// The shelf's names: what cmdgen writes N.Meta from.
-[NodeNames]
-public static partial class N
+// The shelf's names, and what each is: written by hand, as an app writes its own.
+public static class N
 {
-    [Description("The tests' logged root: what a shelf holds.")]
     public const string Shelf = "shelf";
-
-    [Description("A count: the tests' apply's.")] [Value<long>]
     public const string Count = "count";
-
-    [Description("The items, in order, and a title among them.")]
     public const string Lists = "lists";
-
-    [Description("What the list is called.")] [Value<string>]
     public const string Title = "title";
-
-    [Label("Shelf item"), Description("An item.")] [Row(typeof(TestCmd.Item_Mark))]
     public const string Item = "item";
-
-    [Description("What it is called.")] [Editable] [Value<string>]
     public const string Name = "name";
-
-    [Description("How much it counts.")] [Editable] [Value<double>]
     public const string Weight = "weight";
-
-    [Description("Which item to pick: an expression, kept as written.")]
     public const string Rule = "rule";
-
-    [Description("The item a list frames.")] [Value<NodeId>]
     public const string Framed = "framed";
-
-    [Description("A note: anything, an expression, set from outside.")] [Editable]
     public const string Note = "note";
+    public const string Bitmap = "bitmap";
+
+    public static readonly NodeMeta[] Meta =
+    [
+        new() { Name = Shelf, Label = "Shelf", Description = "The tests' logged root: what a shelf holds." },
+        new() { Name = Count, Label = "Count", Description = "A count: the tests' apply's.", ValueType = EvalTypes.Int },
+        new() { Name = Lists, Label = "Lists", Description = "The items, in order, and a title among them." },
+        new() { Name = Title, Label = "Title", Description = "What the list is called.", ValueType = EvalTypes.Text },
+        new() { Name = Item, Label = "Shelf item", Description = "An item.", Row = [TestCmdOps.Of(new TestCmd.Item_Mark())] },
+        new() { Name = Name, Label = "Name", Description = "What it is called.", Editable = true, ValueType = EvalTypes.Text },
+        new() { Name = Weight, Label = "Weight", Description = "How much it counts.", Editable = true, ValueType = EvalTypes.Real },
+        new() { Name = Rule, Label = "Rule", Description = "Which item to pick: an expression, kept as written." },
+        new() { Name = Framed, Label = "Framed", Description = "The item a list frames.", ValueType = EvalTypes.Node },
+        new() { Name = Note, Label = "Note", Description = "A note: anything, an expression, set from outside.", Editable = true },
+        new() { Name = Bitmap, Label = "Bitmap", Description = "A picture.", Params = [new() { Name = "w", Description = "Its width." }, new() { Name = "h", Description = "Its height." }, new() { Name = "fmt", Description = "Its format." }] },
+    ];
 }
 
 // A layer's own key, as the context test picks one: a shelf's.

@@ -79,7 +79,7 @@ public static partial class Eval
     /// </summary>
     public static bool RangeOf(in Value v, out SpaceRange range)
     {
-        long size = Arrays.SizeOf(EvalTypes.Bare(v.Type));
+        long size = Arrays.SizeOf(v.Type);
         var space = SpaceOf(v);
         range = size > 0 && !space.IsNone ? new SpaceRange(space, OffsetOf(v), size) : default;
         return size > 0 && !space.IsNone;

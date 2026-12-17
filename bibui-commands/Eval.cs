@@ -10,10 +10,8 @@ namespace Bibui.Commands;
 // database client's would ask the database. Nothing is checked at run time but state: a type with no
 // hook for a step answers None, as a node gone does.
 //
-// A lens is a call too: `bitmap(x, w, h)` evaluates x and gives it back as the same value with a lensed
-// type, which records the lens and its arguments past x as written; a lens over a lens keeps both. So
-// how a value is to be seen travels with the value, and the reader decides what to do with it. Evaluating
-// never shows anything: what a lens draws is the UI's, found by the lens's name (Lenses.cs).
+// Evaluating never shows anything: how a value is drawn is the app's (a drawer, by a node's name, over an
+// expression it evaluates).
 //
 // A step to a field gives its address, not its value: where the value lives, as its type's Read reads
 // it; whatever needs the value (an operator, a function's hook, printing) reads through it. Stepping
@@ -42,7 +40,7 @@ public abstract record Expr
     /// <summary>Its text (<see cref="Exprs.Text"/>), in a command's or a log's print.</summary>
     public sealed override string ToString() => Exprs.Text(this);
 
-    /// <summary>A name: what <see cref="EvalContext"/> says it is (root, a cache, a function, a lens).</summary>
+    /// <summary>A name: what <see cref="EvalContext"/> says it is (root, a cache, a function).</summary>
     public sealed record Name(string Id) : Expr;
     /// <summary><c>it</c>: the part being expanded, while a set is (a column of a table); none anywhere else.</summary>
     public sealed record It : Expr;
@@ -50,11 +48,11 @@ public abstract record Expr
     public sealed record Member(Expr Of, string Key) : Expr;
     /// <summary><c>of[at]</c>: a part of a value, by a value (a number, a handle), as its type's <see cref="EvalType.Index"/> says.</summary>
     public sealed record Index(Expr Of, Expr At) : Expr;
-    /// <summary><c>callee(args)</c>: a function's result, or a lens over its argument.</summary>
+    /// <summary><c>callee(args)</c>: a function's result.</summary>
     public sealed record Call(Expr Callee, Expr[] Args) : Expr
     {
         // Equal by what it says, its arguments compared each (an array compares by reference): a call built again
-        // is the same call, so what is cached by a call (a lens's type) is found again.
+        // is the same call, so what is cached by a call is found again.
         public bool Equals(Call? other) => other is not null && Callee.Equals(other.Callee) && Args.AsSpan().SequenceEqual(other.Args);
 
         public override int GetHashCode()
@@ -78,9 +76,8 @@ public enum BinaryOp : byte { Eq, NotEq, Less, LessEq, Greater, GreaterEq, And, 
 /// What a value is, at the language's level: what can be done with it. A primitive (Int, Real, Bool,
 /// Text) is compared and printed; an Address is read through; Parts is stepped into, its parts got by
 /// name (Member) or by place (Index), counted by Count: a list, a model node, a record, a range of
-/// numbers alike, so a reader handles every collection one way; a Function is called; a LensFunc is called too, keeping its arguments past the first
-/// as written (a lens: Lenses.cs); Opaque is only printed (an expression, a text buffer). A value seen
-/// through a lens has the kind of what it shows. Which parts, and where they come from, is the type's
+/// numbers alike, so a reader handles every collection one way; a Function is called; Opaque is only printed (an expression, a text
+/// buffer). Which parts, and where they come from, is the type's
 /// hooks'; whether they are named (PartName) or alike (PartType) is how it is drawn by default.
 /// </summary>
 /// <summary>
@@ -92,7 +89,7 @@ public enum BinaryOp : byte { Eq, NotEq, Less, LessEq, Greater, GreaterEq, And, 
 /// </summary>
 public enum Status : byte { Produced, Pending, UnknownName, NoMember, NoPart, NotCallable, NodeGone, TooDeep }
 
-public enum EvalKind : byte { None, Int, Real, Bool, Text, Parts, Function, LensFunc, Address, Opaque }
+public enum EvalKind : byte { None, Int, Real, Bool, Text, Parts, Function, Address, Opaque }
 
 /// <summary>
 /// Where a value is, past <see cref="Value.At"/>: four numbers, each type's to encode as it likes: a model node's id
@@ -167,7 +164,7 @@ public readonly record struct Value(EvalType? Type, long At, ValueId Id, double 
 public delegate Value MemberHook(in Value of, string name);
 public delegate Value IndexHook(in Value of, in Value at);
 public delegate long CountHook(in Value of);
-/// <summary>A function's result from its arguments, evaluated; <paramref name="call"/> is the call as written, for a hook that keeps it (a lens keeps its arguments unevaluated, so they can be evaluated later against the value it shows).</summary>
+/// <summary>A function's result from its arguments, evaluated; <paramref name="call"/> is the call as written.</summary>
 public delegate Value CallHook(in Value callee, ReadOnlySpan<Value> args, Expr.Call call);
 public delegate string TextHook(in Value of);
 
@@ -191,14 +188,14 @@ public sealed class EvalType
     public string Description = "";
 
     // --- The language: what Eval.Run steps through, one hook per kind of Expr. Kind says how a value
-    // of it compares and whether a call evaluates all its arguments (a lens: only the first); Read is
+    // of it compares; Read is
     // what Eval.Load reads an address through. A null hook is "no such step": the step gives None.
     // ---
     public EvalKind Kind;
     public MemberHook? Member;   // of.name
     public IndexHook? Index;     // of[at]: a set's part at a place (0 to Count - 1), a thing's by its place among its parts
     public CountHook? Count;     // how many parts a set has (count(x))
-    public CallHook? Call;       // a function's body; a lens's wrapping of its argument
+    public CallHook? Call;       // a function's body
     public ReadHook? Read;       // a reference's (a handle field): the value it names now
 
     // --- Shape: how a thing or a set is laid out, for whatever lays it out. Parts with a PartName are
@@ -216,18 +213,13 @@ public sealed class EvalType
     public TextHook? Label;      // how it is named in a word, as a table's row (a node: its kind and handle); none: by its place
 
     // --- Editing: what a person or an agent may change by its address (node.set), and to what.
-    // An editable address is drawn with the edit lens, or the pick lens when it has Choices. ---
-    public bool Editable;                   // an address's: a person or an agent may set it (node.set), so it is shown with the edit lens
+    // An editable address is drawn as one to edit, or to pick from its Choices. ---
+    public bool Editable;                   // an address's: a person or an agent may set it (node.set), so it is shown as one to edit
     public Value Choices;                   // an editable address's, when what it may be set to is a set: made once, with the type, read a window at
                                             // a part at a time (Count, Eval.At); one with no space of its own (Holder null: every node of a kind) is read in the
                                             // space its field is. None when it has none
     public string[]? ChoiceLabels;          // Choices' parts, in their order, as a person reads them (an enum table's Label column); null: drawn as they are
 
-    // --- Lens: set only on the type of a value seen through a lens, made by Lenses.Apply: the lens,
-    // what it shows, its call. Such a type has the kind of what it shows, and the language's steps
-    // resolved when it is made (a data lens's own, else what it shows'); shape, display and editing
-    // are the bare type's (EvalTypes.Bare). ---
-    public Lens? Lens;
 }
 
 /// <summary>The types every evaluation has: the operators' values, and lenses.</summary>
@@ -263,12 +255,6 @@ public static class EvalTypes
     public static Value Function(string name, string description, CallHook call) =>
         new(new EvalType { Name = name, Description = description, Kind = EvalKind.Function, Call = call }, 0, 0, 0, null);
 
-    /// <summary>The type a value is, under every lens over it.</summary>
-    public static EvalType? Bare(EvalType? t)
-    {
-        while (t?.Lens is { } lens) t = lens.Inner;
-        return t;
-    }
 }
 
 /// <summary>
@@ -354,11 +340,6 @@ public readonly struct ParentScope(EvalContext? ctx, int count) : IDisposable
 
 public static partial class Eval
 {
-    /// <summary>
-    /// <paramref name="v"/> without the lenses it is seen through: its own type's value (an artifact type, not
-    /// dot(...) over it), as it prints by its type's Text.
-    /// </summary>
-    public static Value ValueWithoutLenses(in Value v) => v with { Type = EvalTypes.Bare(v.Type) };
 
     /// <summary>
     /// The context evaluations on this thread are in: what a
@@ -427,8 +408,7 @@ public static partial class Eval
                 var callee = Run(call.Callee, ctx);
                 if (callee.Type?.Call is not { } body) return callee.IsNone ? callee : Value.None with { Status = Status.NotCallable };
                 var args = new Args();
-                // A lens evaluates only what it shows; the rest are its own, kept as written.
-                int n = Math.Min(callee.Kind == EvalKind.LensFunc ? Math.Min(call.Args.Length, 1) : call.Args.Length, Args.Size);
+                int n = Math.Min(call.Args.Length, Args.Size);
                 for (int i = 0; i < n; i++) args[i] = Run(call.Args[i], ctx);
                 return body(callee, ((Span<Value>)args)[..n], call);
             }
@@ -566,13 +546,8 @@ public static partial class Eval
         return v.Type?.Member is { } member ? member(v, name) : Value.None with { Status = Status.NoMember };
     }
 
-    // What a value's parts are parts of: its expression, past the lens calls it was reached by (columns(x, …): x).
-    static Expr? DataExpr(in Value of)
-    {
-        var e = of.Expr;
-        for (var t = of.Type; t?.Lens is { } lens && lens.Call.Equals(e); t = lens.Inner) e = lens.Call.Args[0];   // by what it says: its type's call may be another as written
-        return e;
-    }
+    // What a value's parts are parts of: its expression.
+    static Expr? DataExpr(in Value of) => of.Expr;
 
     // A part's expression, of[index] or of.name: made once.
     static Expr Child(Expr parent, long index, string? name)
@@ -620,7 +595,7 @@ public static partial class Eval
         if (l.Kind is EvalKind.Int or EvalKind.Real or EvalKind.Bool && r.Kind is EvalKind.Int or EvalKind.Real or EvalKind.Bool)
             return l.Kind == EvalKind.Real || r.Kind == EvalKind.Real ? l.AsReal == r.AsReal : l.AsInt == r.AsInt;
         if (l.Kind == EvalKind.Text && r.Kind == EvalKind.Text) return l.AsText == r.AsText;
-        if (EvalTypes.Bare(l.Type) != EvalTypes.Bare(r.Type)) return false;
+        if (l.Type != r.Type) return false;
         if (l.IsNone) return true;
         return l.At == r.At && l.Id.Equals(r.Id) && (l.Kind == EvalKind.Parts ? true : Equals(l.Holder, r.Holder));
     }
@@ -725,7 +700,6 @@ public static class Exprs
     /// <summary>A value as text: a number, a quoted text, a thing as its type prints it, a set's parts; a lens is named around it.</summary>
     public static string ValueText(in Value v)
     {
-        if (v.Type?.Lens is { } lens) return $"{lens.Func.Name}({ValueText(v with { Type = lens.Inner })})";
         if (v.Type is { Kind: EvalKind.Address, Read: { } read }) return ValueText(read(v));
         if (v.Type?.Text is { } text) return text(v);
         switch (v.Kind)

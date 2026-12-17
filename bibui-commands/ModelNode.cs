@@ -59,10 +59,8 @@ public sealed class ModelStore
     public long NextScratchId = -1;                              // the id the next node in scratch gets: down from -1
     public ModelNode? FreeFirst;                                 // released nodes, linked through Next
     public readonly Dictionary<NodeId, ModelNode> ById = new();  // a live node's id → the node
-    public NodeMeta[] Meta = [];                                 // the app's names (cmdgen's, from its [NodeNames])
+    public NodeMeta[] Meta = [];                                 // the app's names, written by hand
     public readonly Dictionary<string, NodeMeta> MetaByName = new();
-    public LensTable Lenses = new();                             // the app's lenses: what a lens call's arguments are (set at startup)
-    public readonly Dictionary<LensParam, NodeMeta> ArgMeta = new();   // a lens parameter's NodeMeta, made the first time it is asked for
 }
 
 /// <summary>Who a node is: an id given once and never reused, so a handle to a node that is gone never names another. 0 is none; scratch's are below it. Written <c>#42</c>, <c>#-7</c>.</summary>
@@ -103,8 +101,8 @@ public static class Nodes
     /// <summary>What is drawn and not kept: UI state, the views of what is drawn at a place that is no view. Built in, the root's first child: never saved, kept out of by the built-in commands, its ids its own.</summary>
     public const string Scratch = "scratch";
 
-    /// <summary>A lens call: its value the lens's name, its children its arguments, each named by its parameter.</summary>
-    public const string LensCall = "lens_call";
+    /// <summary>What a node reflected from a call is over: the call's first argument (ModelNodeFromCall).</summary>
+    public const string Expression = "expression";
 
     /// <summary>
     /// A store: its root, and under it scratch, built in; nothing else (the app makes its own subtrees under the root at
@@ -212,26 +210,60 @@ public static class Nodes
     public static NodeMeta MetaOf(ModelStore m, ModelNode? node) => node is null ? NodeMeta.None : MetaOfChild(m, node.Parent, node.Name);
 
     /// <summary>
-    /// The metadata of a child of <paramref name="parent"/> named <paramref name="name"/>, there or not: an argument of a
-    /// lens call (its parent a lens_call of a lens in the store's table, its name a parameter's) its parameter's; any
-    /// other its name's, the app's; <see cref="NodeMeta.None"/> for a name the app has none for.
+    /// The metadata of a child of <paramref name="parent"/> named <paramref name="name"/>, there or not: one of the
+    /// parameters its parent's name says it has (a drawer's: bitmap's w) that parameter's; any other its name's, the
+    /// app's; <see cref="NodeMeta.None"/> for a name the app has none for.
     /// </summary>
     public static NodeMeta MetaOfChild(ModelStore m, ModelNode? parent, string name)
     {
-        if (parent is { Name: LensCall, Value: Expr.Name lens } && m.Lenses.ByName.TryGetValue(lens.Id, out var func))
-            foreach (var param in func.Params)
-                if (param.Name == name) return ArgMetaOf(m, param);
+        if (parent is not null && m.MetaByName.GetValueOrDefault(parent.Name) is { } of)
+            foreach (var param in of.Params)
+                if (param.Name == name) return param;
         return m.MetaByName.GetValueOrDefault(name) ?? NodeMeta.None;
     }
 
-    // A lens parameter as a name: what it is, editable, any expression (an argument is evaluated with `it` what its
-    // lens is over: count(it[0])). Made once per parameter, kept with the store.
-    static NodeMeta ArgMetaOf(ModelStore m, LensParam param)
+    //- a call and the node it is reflected into, each way
+
+    /// <summary>
+    /// <paramref name="call"/> reflected into a node, the last child of <paramref name="parent"/>, saying
+    /// <paramref name="value"/>: named as its callee (bitmap), its first argument its <c>expression</c>, each other
+    /// argument a child named by <paramref name="names"/> in order (w, h, fmt), the last name again for any past them (a
+    /// last parameter that repeats). Only the call itself: what is inside its arguments stays an expression.
+    /// </summary>
+    public static ModelNode ModelNodeFromCall(ModelStore m, ModelNode parent, Expr.Call call, ReadOnlySpan<string> names, Expr? value = null)
     {
-        if (m.ArgMeta.TryGetValue(param, out var meta)) return meta;
-        meta = new NodeMeta { Name = param.Name, Label = param.Name, Description = param.Description, Editable = true };
-        m.ArgMeta[param] = meta;
-        return meta;
+        var name = call.Callee is Expr.Name callee ? callee.Id : "";
+        var node = ModelNodeFromParent(m, parent, name, value);
+        if (call.Args.Length > 0) ModelNodeFromParent(m, node, Expression, call.Args[0]);
+        for (int i = 1; i < call.Args.Length && names.Length > 0; i++)
+            ModelNodeFromParent(m, node, names[Math.Min(i - 1, names.Length - 1)], call.Args[i]);
+        return node;
+    }
+
+    /// <summary>
+    /// The call <paramref name="node"/> reads back as: its name called on its <c>expression</c>, then its children named
+    /// by <paramref name="names"/>, in that order, each name's in the order they stand. What ModelNodeFromCall made gives
+    /// the call it was made from.
+    /// </summary>
+    public static Expr.Call CallFromModelNode(ModelNode node, ReadOnlySpan<string> names)
+    {
+        int n = 1;
+        foreach (var name in names)
+            for (var c = node.First; c is not null; c = c.Next) if (c.Name == name) n++;
+        var args = new Expr[n];
+        args[0] = Child(node, Expression)?.Value ?? new Expr.Name("none");
+        n = 1;
+        foreach (var name in names)
+            for (var c = node.First; c is not null; c = c.Next) if (c.Name == name) args[n++] = c.Value ?? new Expr.Name("none");
+        return new Expr.Call(new Expr.Name(node.Name), args);
+    }
+
+    /// <summary><paramref name="node"/> and everything under it, copied as the last child of <paramref name="parent"/>, saying <paramref name="value"/>. The copy.</summary>
+    public static ModelNode CopyModelNode(ModelStore m, ModelNode node, ModelNode parent, Expr? value)
+    {
+        var copy = ModelNodeFromParent(m, parent, node.Name, value);
+        for (var c = node.First; c is not null; c = c.Next) CopyModelNode(m, c, copy, c.Value);
+        return copy;
     }
 
     /// <summary>Whether <paramref name="name"/> reads back from text as a node's name: a letter or _, then letters, digits and _.</summary>
