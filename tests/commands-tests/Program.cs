@@ -462,6 +462,20 @@ Run("A call reflected into a node: named as its callee, its first argument its e
     Eq(NodeMeta.None, Nodes.MetaOfChild(t, node, "depth"), "a name no parameter has, and the app has none for");
 });
 
+Run("A reflected node written again from a call, in place: its children's ids kept, more made, fewer released, others left", () =>
+{
+    var (t, lists, _, _) = ShelfWithItems();
+    string[] names = ["cells"];
+    var node = Nodes.ModelNodeFromCall(t, lists, (Expr.Call)Parsed("columns(xs, it.name, it.size)"), names);
+    Nodes.ModelNodeFromParent(t, node, "row", Exprs.Lit("3/2"));
+    var (expression, first) = (Kid(node, Nodes.Expression).Id, Kid(node, "cells").Id);
+    Nodes.WriteCallIntoModelNode(t, node, (Expr.Call)Parsed("columns(ys, it.title, it.size, it.age)"), names);
+    Eq(("columns(ys, it.title, it.size, it.age)", "expression cells cells row cells"), (Exprs.Text(Nodes.CallFromModelNode(node, names)), Kids(node)), "the new call, one more made");
+    Eq((expression, first), (Kid(node, Nodes.Expression).Id, Kid(node, "cells").Id), "the ids it had");
+    Nodes.WriteCallIntoModelNode(t, node, (Expr.Call)Parsed("grid(zs)"), ["unused"]);
+    Eq(("grid", "grid(zs)"), (node.Name, Exprs.Text(Nodes.CallFromModelNode(node, []))), "renamed as its callee");
+});
+
 Run("ModelText: new Outline() is every default; past its depth, how many under it", () =>
 {
     var (t, lists, a, _) = ShelfWithItems();

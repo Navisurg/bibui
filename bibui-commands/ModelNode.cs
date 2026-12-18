@@ -258,6 +258,37 @@ public static class Nodes
         return new Expr.Call(new Expr.Name(node.Name), args);
     }
 
+    /// <summary>
+    /// <paramref name="node"/> made to say <paramref name="call"/> again, in place (as ModelNodeFromCall makes one): named as
+    /// its callee, its expression its first argument, each other argument the next child named by
+    /// <paramref name="names"/>, written over the children that are there (their ids kept), made where there are fewer,
+    /// released where there are more. Its children of other names are left as they are.
+    /// </summary>
+    public static void WriteCallIntoModelNode(ModelStore m, ModelNode node, Expr.Call call, ReadOnlySpan<string> names)
+    {
+        node.Name = call.Callee is Expr.Name callee ? callee.Id : "";
+        var expression = Child(node, Expression) ?? ModelNodeFromParent(m, node, Expression);
+        expression.Value = call.Args.Length > 0 ? call.Args[0] : null;
+        var at = node.First;
+        for (int i = 1; i < call.Args.Length && names.Length > 0; i++)
+        {
+            var name = names[Math.Min(i - 1, names.Length - 1)];
+            while (at is not null && at.Name != name) at = at.Next;
+            if (at is null) ModelNodeFromParent(m, node, name, call.Args[i]);
+            else
+            {
+                at.Value = call.Args[i];
+                at = at.Next;
+            }
+        }
+        while (at is not null)   // arguments past the call's: released
+        {
+            var next = at.Next;
+            if (names.IndexOf(at.Name) >= 0) ReleaseModelNode(m, at);
+            at = next;
+        }
+    }
+
     /// <summary><paramref name="node"/> and everything under it, copied as the last child of <paramref name="parent"/>, saying <paramref name="value"/>. The copy.</summary>
     public static ModelNode CopyModelNode(ModelStore m, ModelNode node, ModelNode parent, Expr? value)
     {
