@@ -24,7 +24,7 @@ public sealed record GalleryOptions(
                                  [--port N] [--first-frame] [--help]
 
           (no arguments)      opens the gallery on the Bibui.App package it was built
-                              with: SilkSkiaGl unless -p:App=... chose another
+                              with: SilkSkiaGl (Wayland on Linux) unless -p:App=... chose another
           reference           renders every page, and its open state, to reference/
           check               lays every page, and its open state, out headlessly at each
                               --size (default 640x480 840x600 900x700 1100x820 1600x1000) and

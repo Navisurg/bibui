@@ -12,15 +12,12 @@ using var renderer = new GlRenderer(window.Gl);        // Bibui.Gl
 
 Most apps take it through `Bibui.App.Wayland`, which runs the loop. Written
 out ([as for any window](https://github.com/Navisurg/bibui/blob/main/docs/app-packages.md#writing-the-loop-yourself)),
-the Wayland window paces it: with a frame owed, `GetEvents(wait: false)`
-returns once the compositor has answered the last frame's callback, as vsync
-would, and answers the compositor meanwhile. The swap interval is 0, so the
-swap itself never waits. A hidden window draws nothing and still answers the
-compositor's pings; what was asked meanwhile is one frame when it is shown. `window.Frame` is the framebuffer's size, the scale and
-the output's refresh rate.
+the compositor's frame callback paces it (`window.ReadyForFrame`).
+`window.Frame` is the framebuffer's size, the scale and the output's refresh
+rate.
 
 `window.Gl` is the window's GL framebuffer (a `GlTarget`): between
-`WaylandWindow.BeginDraw` and `EndDraw` a renderer on it draws there. A
+`WaylandWindow.BeginDraw` and `window.Swap()` a renderer on it draws there. A
 renderer that draws on the CPU draws into a `GlCpuFramebuffer`'s memory, which
 is shown on it as one texture. The context is OpenGL ES 3.0, the one kind
 the window's EGL makes, which `Bibui.Gl`'s `GlRenderer` draws on. `WaylandWindow.IsSupported` says whether this

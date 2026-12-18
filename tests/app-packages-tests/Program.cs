@@ -100,5 +100,7 @@ for (int i = 0; i < packages.Length; i++)
     Console.WriteLine($"  [{(ok ? "PASS" : "FAIL")}] Bibui.App.{packages[i].Name} is {got}");
 }
 
+failures += AppPackagesTests.Loop.Run();
+
 Console.WriteLine(failures == 0 ? "All checks passed." : $"{failures} failed.");
 return failures == 0 ? 0 : 1;

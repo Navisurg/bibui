@@ -32,11 +32,10 @@ public sealed partial class BibuiApp
 
     private partial GlRenderer MakeRenderer() => new(Window.Gl);
 
-    public partial void Present()
+    private partial void Draw()
     {
         WaylandWindow.BeginDraw(Window);
         Renderer.Draw(Runtime.DrawList);
-        WaylandWindow.EndDraw(Window);
     }
 
     private partial DrawToPixels ScreenshotDraw() => (_screenshots ??= new ManagedRenderer()).Draw;

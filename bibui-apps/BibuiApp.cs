@@ -78,25 +78,15 @@ public sealed partial class BibuiApp : IDisposable
     public List<WindowEvent> Events { get; private set; } = [];
 
     /// <summary>
-    /// The app's frame, the loop's body: the window calls it when it must be
-    /// drawn and the loop cannot (a resize, which on Windows and macOS holds the
-    /// loop). It builds and presents (<see cref="Present"/>), and does not wait
-    /// (<see cref="WaitForFrame"/>). Without one, the window asks the loop for a
-    /// frame instead, drawn once the loop runs again. A window that paces its
-    /// own frames (<c>PacesFrames</c>, Wayland) never holds the loop, so it is
-    /// never handed the frame: it always asks the loop, which draws once the
-    /// window is ready.
+    /// The app's frame, the loop's body: it builds and presents, and does not
+    /// wait. A window whose resize holds the loop (Silk's, on Windows and
+    /// macOS) draws it itself meanwhile; any other asks the loop for a frame.
     /// </summary>
     public Action? Frame
     {
-        get => _frame;
-        set
-        {
-            _frame = value;
-            Window.OnRefresh = Window.PacesFrames ? Runtime.RequestFrame : value ?? Runtime.RequestFrame;
-        }
+        get;
+        set { field = value; FrameSet(value); }
     }
-    private Action? _frame;
 
     private BibuiApp(BibuiRuntime runtime, AppWindow window, BibuiAppOptions options)
     {
@@ -118,38 +108,41 @@ public sealed partial class BibuiApp : IDisposable
     }
 
     /// <summary>
-    /// Waits until there is a frame to draw, and returns true; false once the
-    /// window is closing. With nothing owed and no input it waits on the OS and
-    /// uses nothing. With a frame owed (<c>runtime.RequestFrame</c>) it sleeps
-    /// until it is due, at the window's refresh rate, and takes the input that
-    /// came meanwhile. The frame's input is then in <see cref="Events"/>, and one
-    /// owed frame is taken. On a window that paces its frames (Wayland) a frame
-    /// is drawn only when there is a reason and the window is ready: its wait
-    /// without waiting returns once the compositor has answered the last swap,
-    /// and answers the OS meanwhile.
+    /// Waits until there is a frame to build, and returns true; false once the
+    /// window is closing. A frame is built when there is work (frames owed or
+    /// input) and the screen has asked for one, or another thread has;
+    /// otherwise the loop sleeps in the window's wait. The frame's input is
+    /// then in <see cref="Events"/>, and one owed frame is taken.
     /// </summary>
     public bool WaitForFrame()
     {
         while (!Window.IsClosing)
         {
-            bool idle = Runtime.FramesRequested == 0 && Window.Events.Count == 0;
-            // A window whose wait paces the loop (a compositor's frame callback) needs no sleep.
-            if (!idle && !Window.PacesFrames) Runtime.SleepUntilNextFrame();
-            Window.GetEvents(wait: idle);
+            bool work = Runtime.FramesRequested > 0 || Window.Events.Count > 0;
+            if (!work || !(Window.ReadyForFrame || Runtime.RequestedFromOutside))
+            {
+                Window.GetEvents(wait: true);
+                continue;
+            }
+            Window.GetEvents(wait: false); // the input that came while the last frame was built
             if (Window.IsClosing) break;
-            // Awake is not the same as having something to draw: a focus change or
-            // a wake with nothing owed draws nothing, and waits again.
-            if (Runtime.FramesRequested == 0 && Window.Events.Count == 0) continue;
-            // A reason that came while the window waited idle: on a window that
-            // paces its frames, the next round's wait (not idle) returns only
-            // once it is ready, so the frame is drawn then, with this input.
-            if (idle && Window.PacesFrames) continue;
-            Events = TestServer?.Step(Window.Events) ?? Window.Events;
             // Taken before the frame is built, so what the build asks for is still owed after it.
             Runtime.ConsumeFrame();
+            Events = TestServer?.Step(Window.Events) ?? Window.Events;
             return true;
         }
         return false;
+    }
+
+    /// <summary>
+    /// Draws the runtime's <c>DrawList</c> into the window and shows it if the
+    /// screen asked for a frame; if not, the frame is owed until it asks.
+    /// </summary>
+    public void Present()
+    {
+        Draw();
+        if (Window.ReadyForFrame) Window.Swap();
+        else Runtime.RequestFrame();
     }
 
     // The server, with screenshots drawn as this combination can draw into memory.
@@ -173,14 +166,15 @@ public sealed partial class BibuiApp : IDisposable
 
     // What each combination says: how its platform sets up the text layer, how
     // its window opens, its renderer is made and a frame is drawn into it, and
-    // what draws a test-server screenshot.
+    // what draws a test-server screenshot. FrameSet: only a window whose resize
+    // holds the loop takes the frame.
     private static partial void SetUpText(Fonts fonts);
     private static partial AppWindow OpenWindow(BibuiRuntime runtime, PlatformWindowOptions window, BibuiAppOptions options);
 #pragma warning disable CS0618 // AppRenderer is the obsolete managed renderer in the managed app packages (#164), named while they use it
     private partial AppRenderer MakeRenderer();
 #pragma warning restore CS0618
-    /// <summary>Draws the runtime's <c>DrawList</c> into the window and shows it: the end of the app's frame.</summary>
-    public partial void Present();
+    private partial void Draw();
+    partial void FrameSet(Action? frame);
     private partial Bibui.Core.Draw.DrawToPixels ScreenshotDraw();
     private partial void DisposeRenderer();
 }

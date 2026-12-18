@@ -32,12 +32,9 @@ public static class SilkGl
     {
         var context = window.Native.GLContext
             ?? throw new InvalidOperationException("The window has no GL context: open it with SilkGl.Options.");
-        // VSync = false in the options does not reach the context: on Wayland the
-        // swap interval stays EGL's default of 1, Mesa asks for a frame callback on
-        // every swap, and the hang DefaultOptions describes happens anyway. Set it
-        // here, with the context current.
+        // VSync in the options does not reach the context: set it here, current.
         context.MakeCurrent();
-        context.SwapInterval(0);
+        context.SwapInterval(1);
         return new GlTarget
         {
             // GLFW's own loader, as a native function: bibui-gl asks it for each
@@ -62,7 +59,4 @@ public static class SilkGl
         gl.Width = window.FramebufferWidth;
         gl.Height = window.FramebufferHeight;
     }
-
-    /// <summary>Shows what was drawn into the framebuffer: swaps.</summary>
-    public static void EndDraw(SilkWindow window) => window.Native.GLContext!.SwapBuffers();
 }

@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
-  <!-- The window and renderer: a Bibui.App package, SilkSkiaGl unless -p:App=... -->
+  <!-- The window and renderer: a Bibui.App package, SilkSkiaGl (Wayland on Linux) unless -p:App=... -->
   <Import Project="../BibuiApp.props" />
   <ItemGroup>
     <!-- Skia on the CPU draws the headless pages (reference, check, first frame);

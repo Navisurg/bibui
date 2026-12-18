@@ -37,13 +37,15 @@ public sealed partial class BibuiApp
         return new ManagedRenderer(_shown.Cpu);
     }
 
-    public partial void Present()
+    // Silk's resize holds the loop on Windows and macOS: the window draws the frame.
+    partial void FrameSet(Action? frame) => Window.OnRefresh = frame ?? Runtime.RequestFrame;
+
+    private partial void Draw()
     {
         SilkGl.BeginDraw(Window, _gl);
         _shown.BeginDraw();
         Renderer.Draw(Runtime.DrawList);
         _shown.EndDraw();
-        SilkGl.EndDraw(Window);
     }
 
     // The app's own renderer, so screenshots hold its textures.

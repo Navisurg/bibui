@@ -82,7 +82,7 @@ public sealed partial class BibuiRuntime
     /// </summary>
     public WindowFrame Window { get; private set; } = new(800, 600, 1f, 60f);
 
-    /// <summary>The display's refresh rate, from <see cref="Window"/>: the rate the loop is paced to, and one frame of it is <see cref="Dt"/>.</summary>
+    /// <summary>The display's refresh rate, from <see cref="Window"/>: one frame of it is <see cref="Dt"/>.</summary>
     public float TargetHz => Window.RefreshRate;
 
     /// <summary>Physical px per logical px, from <see cref="Window"/>.</summary>
@@ -96,8 +96,7 @@ public sealed partial class BibuiRuntime
 
     /// <summary>
     /// Seconds this frame stands for: what every animation advances by. One
-    /// frame at <see cref="TargetHz"/>, the rate the loop is paced to
-    /// (<see cref="SleepUntilNextFrame"/>), never measured: a frame that drops
+    /// frame at <see cref="TargetHz"/>, never measured: a frame that drops
     /// steps its animations by one frame all the same, a frame after a wait for
     /// input does not count the wait, and a headless run is deterministic.
     /// </summary>
@@ -131,41 +130,36 @@ public sealed partial class BibuiRuntime
     /// over state the renderer cannot see — a camera easing toward a target, a
     /// video advancing its clock.
     ///
-    /// Wakes a parked loop as well as counting, because the two are useless
-    /// apart: a counter the sleeping thread will never read schedules nothing,
-    /// and a wake with nothing owed is a frame the loop declines to draw. One
-    /// verb, safe from any thread — a Timer, an async continuation, a resize.
-    /// It wakes through <see cref="OS"/>'s <see cref="OSWindow.Wake"/>, which
-    /// app code never calls itself.
+    /// On the loop's thread it only counts. From any other thread it also
+    /// wakes the loop (<see cref="OS"/>'s <see cref="OSWindow.Wake"/>) and is
+    /// <see cref="RequestedFromOutside"/>.
     /// </summary>
     public void RequestFrame()
     {
         Interlocked.Exchange(ref _framesRequested, FramesPerRequest);
+        if (Environment.CurrentManagedThreadId == Volatile.Read(ref _loopThread)) return;
+        Interlocked.Increment(ref _outsideRequests);
         OS.Wake?.Invoke();
     }
 
-    // At least one frame owed, without topping up a request already counting
-    // down. RequestFrame's narrower twin, so the other caller of Wake.
-    private void OweOneFrame()
+    // Outside requests as generations (S6): counted by any thread, taken by
+    // ConsumeFrame. _loopThread is BeginBuild's; 0 before it: all are outside.
+    private int _outsideRequests, _outsideTaken, _loopThread;
+
+    // For the test server: a command over several frames asks on its client's behalf.
+    internal void RequestFrameForClient()
     {
-        if (Interlocked.CompareExchange(ref _framesRequested, 1, 0) == 0) OS.Wake?.Invoke();
+        Interlocked.Exchange(ref _framesRequested, FramesPerRequest);
+        Interlocked.Increment(ref _outsideRequests);
     }
 
-    /// <summary>
-    /// Sleeps out what is left of one frame at <see cref="TargetHz"/> since the
-    /// last frame started: the loop's pacing, so an animation runs at the
-    /// display's rate. Returns at once when that is already up, as for the first
-    /// frame after a wait for input.
-    /// </summary>
-    public void SleepUntilNextFrame()
-    {
-        var left = TimeSpan.FromSeconds(Dt) - Stopwatch.GetElapsedTime(_buildStarted);
-        if (left > TimeSpan.Zero) Thread.Sleep(left);
-    }
+    /// <summary>Whether another thread has asked for a frame since the loop last took one.</summary>
+    public bool RequestedFromOutside => Volatile.Read(ref _outsideRequests) != _outsideTaken;
 
     /// <summary>Called by the loop's owner as a frame starts, before it is built. Saturates at zero.</summary>
     public void ConsumeFrame()
     {
+        _outsideTaken = Volatile.Read(ref _outsideRequests);
         int n;
         do
         {
@@ -198,7 +192,7 @@ public sealed partial class BibuiRuntime
     // This frame's theme, as BeginBuild found it: the whole frame is laid out
     // and painted in it, whatever another thread sets.
     private ThemeTokens _frameTheme = null!;
-    // When the frame's build started: what SleepUntilNextFrame paces from.
+    // When the frame's build started, for BIBUI_PROFILE.
     private long _buildStarted;
 
     /// <summary>
@@ -236,6 +230,7 @@ public sealed partial class BibuiRuntime
         }
         Rates = MotionRates.From(_theme.Motion, Dt, Instant);
         _buildStarted = Stopwatch.GetTimestamp();
+        Volatile.Write(ref _loopThread, Environment.CurrentManagedThreadId);
         BeginDropDowns();
         ResetForBuild(_root);
         _root.SizeX = _root.SizeY = SemanticSize.ParentPct(1f);
@@ -321,7 +316,7 @@ public sealed partial class BibuiRuntime
 
         // A frame that handled input built from state the input then changed:
         // what a click did shows in the frame after it, so one more is owed.
-        if (_firstEvent is not null) OweOneFrame();
+        if (_firstEvent is not null) Interlocked.CompareExchange(ref _framesRequested, 1, 0);
 
         SweepFrame();       // sweep whatever nobody asked for this frame
         ClearFrameEvents(); // per-frame events: drop the leftovers

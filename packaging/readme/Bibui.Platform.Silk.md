@@ -5,7 +5,7 @@ graphics API: it opens, takes input, and hands the runtime what it is each
 frame (`window.Frame`: its size, scale and the refresh rate of its monitor).
 The OpenGL route is `SilkGl`: `SilkGl.Options` opens the window with a GL
 context, `SilkGl.Target` is the framebuffer a renderer draws into, between
-`SilkGl.BeginDraw` and `EndDraw` (the swap). A renderer on the CPU draws into
+`SilkGl.BeginDraw` and `window.Swap()`. A renderer on the CPU draws into
 memory that `Bibui.Gl`'s `GlCpuFramebuffer` shows on it. The clipboard goes
 through TextCopy.
 

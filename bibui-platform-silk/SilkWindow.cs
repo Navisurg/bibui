@@ -14,30 +14,10 @@ namespace Bibui.Core.Runtime.Platform;
 /// opens it with none, and the route that draws into it asks for its own in the
 /// options. <see cref="SilkGl"/> is the OpenGL route: its options give the window
 /// a GL context, and <see cref="SilkGl.Target"/> is the framebuffer a renderer
-/// draws into, between <see cref="SilkGl.BeginDraw"/> and <see cref="SilkGl.EndDraw"/>.
+/// draws into, between <see cref="SilkGl.BeginDraw"/> and <see cref="Swap"/>.
 /// The clipboard goes through TextCopy (wl-clipboard on Wayland).
 ///
 /// <para>One thread: the one that opened it runs every frame.</para>
-/// <code>
-/// using var window = SilkWindow.Open(SilkGl.Options(new("My app", 960, 640)));
-/// runtime.OS = window.OS;
-/// var gl = SilkGl.Target(window);
-/// using var skia = new SkiaGlRenderer(gl);
-/// while (!window.IsClosing)
-/// {
-///     bool idle = runtime.FramesRequested == 0 && window.Events.Count == 0;
-///     if (!idle) runtime.SleepUntilNextFrame();
-///     var events = window.GetEvents(wait: idle);
-///     if (runtime.FramesRequested == 0 && events.Count == 0) continue;
-///     runtime.ConsumeFrame();
-///     runtime.BeginBuild(window.Frame, events);
-///     // ... build ...
-///     runtime.EndBuild();
-///     SilkGl.BeginDraw(window, gl);
-///     skia.Draw(runtime.DrawList);
-///     SilkGl.EndDraw(window);
-/// }
-/// </code>
 /// </summary>
 public sealed class SilkWindow : IDisposable
 {
@@ -115,11 +95,11 @@ public sealed class SilkWindow : IDisposable
     // not every frame.
     private IMonitor? _monitor;
 
-    /// <summary>
-    /// False: <see cref="GetEvents"/> takes what is queued and returns, so the
-    /// loop paces itself (<c>runtime.SleepUntilNextFrame</c>).
-    /// </summary>
-    public bool PacesFrames => false;
+    /// <summary>True: <see cref="Swap"/> waits for vsync, which is the screen's ask.</summary>
+    public bool ReadyForFrame => true;
+
+    /// <summary>Shows what was drawn into the framebuffer: swaps (interval 1, <see cref="SilkGl.Target"/>).</summary>
+    public void Swap() => Native.GLContext?.SwapBuffers();
 
     /// <summary>This frame's window, for <c>runtime.BeginBuild(window.Frame, window.Events)</c>.</summary>
     public WindowFrame Frame => new(FramebufferWidth, FramebufferHeight, Scale, RefreshRate);
@@ -326,10 +306,6 @@ public sealed class SilkWindow : IDisposable
         Size = new Vector2D<int>(options.Width, options.Height),
         WindowBorder = WindowBorder.Resizable,
         API = GraphicsAPI.None,
-        // VSync off: on Wayland the compositor stops sending frame callbacks
-        // to an occluded window, and a vsynced SwapBuffers then blocks,
-        // starving the event pump until Hyprland's not-responding dialog.
-        VSync = false,
         // No frames of Silk.NET's own; ContinueEvents wakes WaitEvents from any thread.
         IsEventDriven = true,
         FramesPerSecond = 0.0,
@@ -427,8 +403,7 @@ public sealed class SilkWindow : IDisposable
     /// Takes what the OS has queued into <see cref="Events"/> and returns them.
     /// With <paramref name="wait"/>, for when nothing else is happening, it first
     /// waits until something does: input, a <see cref="Wake"/> (from any thread),
-    /// or the window closing. Without, it takes what came while the loop slept.
-    /// The loop's pacing is the runtime's.
+    /// or the window closing. Without, it takes what came meanwhile.
     /// </summary>
     public List<WindowEvent> GetEvents(bool wait)
     {

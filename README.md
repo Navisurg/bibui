@@ -156,8 +156,8 @@ shows it.
 
 Each layer sends data only to the layer below it. The window knows no runtime:
 each frame it hands the runtime a `WindowFrame` (its size, scale and refresh
-rate) and its `WindowEvent`s. The runtime lays the frame out, paces the loop,
-and records a `DrawList`, which a renderer draws. A new platform is a new
+rate) and its `WindowEvent`s. The runtime lays the frame out and records a
+`DrawList`, which a renderer draws. A new platform is a new
 window that produces those; any renderer can draw for it, or a new one can be
 written against the `DrawList`. [Bibui.Platform.Wayland](bibui-platform-wayland/)
 and the managed rasterizer are both built this way.

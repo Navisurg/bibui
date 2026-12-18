@@ -150,6 +150,13 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
 
 ### Changed
 
+- **Breaking: one frame loop** (#189). The loop waits for events and builds
+  when the screen asks (`ReadyForFrame`) or another thread asked
+  (`runtime.RequestedFromOutside`), so a hidden Wayland window answers test
+  clients. Windows have `Swap()` instead of `EndDraw`; `PacesFrames` and
+  `runtime.SleepUntilNextFrame()` are gone. Silk swaps with vsync. The
+  samples run on `Bibui.App.Wayland` on Linux.
+
 - **A paste reads text only when text is offered** (#190). The runtime
   reads the clipboard's text into `PasteData` only when the offered types
   include text (`text/plain`, with or without parameters, `UTF8_STRING`,

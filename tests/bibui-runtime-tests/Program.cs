@@ -7085,9 +7085,7 @@ Run("Dismiss: a dropdown opened in every frame it is built is never dismissed", 
 Run("Dismiss: opening a dropdown after it was begun asks for the frame it shows in; one opened every frame does not keep asking", () =>
 {
     var runtime = BibuiRuntime.Create();
-    int wakes = 0;
     bool openLate = false;
-    runtime.OS.Wake = () => wakes++;
     runtime.SetBuild(() =>
     {
         var page = runtime.Column().Sized(Size.Fill, Size.Fill);
@@ -7102,13 +7100,13 @@ Run("Dismiss: opening a dropdown after it was begun asks for the frame it shows 
     }, TestBuild.Window(200, 200));
     runtime.Step();
     runtime.Step();
-    wakes = 0;
+    while (runtime.FramesRequested > 0) runtime.ConsumeFrame();
     runtime.Step();
     runtime.Step();
-    Eq(0, wakes, "a dropdown opened every frame it is built asks for nothing");
+    Eq(0, runtime.FramesRequested, "a dropdown opened every frame it is built asks for nothing");
     openLate = true;
     runtime.Step();
-    IsTrue(wakes > 0, "one opened after its build point asks for a frame");
+    IsTrue(runtime.FramesRequested > 0, "one opened after its build point asks for a frame");
 });
 
 Run("Dismiss: a dropdown its caller stops building closes", () =>
@@ -8224,19 +8222,6 @@ Run("OSWindow: a runtime with no hooks copies nothing and pastes nothing, withou
     runtime.Step([WindowEvent.KeyPress(Bibui.Core.Key.V, KeyModifiers.Ctrl)]);
     Eq("llo world", text.ToString(), "a paste inserts nothing");
     runtime.RequestFrame(); // and wakes nothing
-});
-
-Run("OSWindow: RequestFrame calls Wake, from any thread", () =>
-{
-    var rt = BibuiRuntime.Create();
-    int wakes = 0;
-    rt.OS.Wake = () => Interlocked.Increment(ref wakes);
-    rt.RequestFrame();
-    Eq(1, Volatile.Read(ref wakes), "RequestFrame wakes the window");
-    var other = new Thread(rt.RequestFrame);
-    other.Start();
-    other.Join();
-    Eq(2, Volatile.Read(ref wakes), "a request from another thread wakes it too");
 });
 
 // The system clipboard is the window's, so the key translation reaches for

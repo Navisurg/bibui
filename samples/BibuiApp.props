@@ -2,11 +2,13 @@
   <!--
     The Bibui.App package a sample runs on, chosen at build time with the
     property App (dotnet run, build or publish with -p:App=Wayland, say).
-    SilkSkiaGl unless given. One package per build: BibuiApp is the same type
+    Wayland on Linux, where GLFW hangs a hidden window's vsynced swap, and
+    SilkSkiaGl elsewhere, unless given. One package per build: BibuiApp is the same type
     in every package, so an app references exactly one. APP_SKIA is defined
     when the package brings Skia, for code that draws with it headless.
   -->
   <PropertyGroup>
+    <App Condition="'$(App)' == '' And $([MSBuild]::IsOSPlatform('Linux'))">Wayland</App>
     <App Condition="'$(App)' == ''">SilkSkiaGl</App>
     <_BibuiAppProject Condition="'$(App)' == 'SilkSkiaGl'">silk-skia-gl/bibui-app-silk-skia-gl.csproj</_BibuiAppProject>
     <_BibuiAppProject Condition="'$(App)' == 'SilkSkiaCpu'">silk-skia-cpu/bibui-app-silk-skia-cpu.csproj</_BibuiAppProject>

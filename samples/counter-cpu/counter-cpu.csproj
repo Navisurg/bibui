@@ -7,10 +7,12 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- On Linux, Wayland (../BibuiApp.props). -->
+    <App Condition="'$(App)' == '' And !$([MSBuild]::IsOSPlatform('Linux'))">SilkSkiaCpu</App>
   </PropertyGroup>
   <ItemGroup>
     <!-- The app is samples/counter; this project only picks its package. -->
     <Compile Include="../counter/*.cs" />
-    <ProjectReference Include="../../bibui-apps/silk-skia-cpu/bibui-app-silk-skia-cpu.csproj" />
   </ItemGroup>
+  <Import Project="../BibuiApp.props" />
 </Project>

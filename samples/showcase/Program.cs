@@ -2,7 +2,7 @@
 #pragma warning disable CS0618
 // Zenith: an observatory console, and the showcase of what bibui can do.
 //
-//   dotnet run --project samples/showcase -c Release                                   # Silk + Skia on the GPU
+//   dotnet run --project samples/showcase -c Release                                   # Silk + Skia (Wayland on Linux)
 //   dotnet run --project samples/showcase -c Release -p:App=Wayland                     # raw Wayland (EGL) + the GL renderer
 //   dotnet run --project samples/showcase -c Release -- --shots samples/showcase/screenshots
 //                                                     # headless: the README's pictures, no window
@@ -39,7 +39,7 @@ if (Has("--help") || Has("-h"))
         showcase: Zenith, an observatory console built with bibui.
 
           (no arguments)              open the window, on the Bibui.App package built with
-                                      (SilkSkiaGl unless -p:App=... chose another)
+                                      (SilkSkiaGl, Wayland on Linux, unless -p:App=... chose another)
           --raster skia|managed       what draws the headless pictures (managed: C#,
                                       FreeType/HarfBuzz text; skia where the package brings it)
           --accent #RRGGBB            the seed colour the theme is generated from

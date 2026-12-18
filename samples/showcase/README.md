@@ -19,7 +19,7 @@ One app, on any `Bibui.App` package, chosen when it is built (`-p:App=...`,
 [`samples/BibuiApp.props`](../BibuiApp.props)):
 
 ```bash
-# Cross-platform: GLFW window, OpenGL, Skia raster (Bibui.App.SilkSkiaGl)
+# GLFW window, OpenGL, Skia raster (Bibui.App.SilkSkiaGl); on Linux, Wayland as below
 dotnet run --project samples/showcase -c Release
 
 # Linux: raw Wayland, bibui's GL renderer with FreeType/HarfBuzz text

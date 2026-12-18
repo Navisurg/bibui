@@ -48,8 +48,7 @@ listed in `.github/workflows/`; a pull request should build all of them with
 To see components running, start the gallery, a page per component:
 
 ```bash
-dotnet run --project samples/component-gallery                       # GLFW + OpenGL window, Skia
-dotnet run --project samples/component-gallery -p:App=Wayland         # raw Wayland through EGL, the GL renderer
+dotnet run --project samples/component-gallery                       # Wayland on Linux, else GLFW + Skia
 ```
 
 ## Tests
