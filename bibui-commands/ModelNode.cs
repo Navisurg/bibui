@@ -108,7 +108,7 @@ public sealed class Model
     public ModelNode? ChildFor(ModelNode? parent, string name, NodeId owner)
     {
         for (var c = parent?.First; c is not null; c = c.Next)
-            if (Nodes.NameOf(c) == name && LiteralOf(c).AsNodeId == owner)
+            if (Nodes.NameOf(c) == name && LiteralOf(c.First).AsNodeId == owner)
             {
                 Stamp(c);
                 return c;
@@ -116,14 +116,17 @@ public sealed class Model
         return null;
     }
 
-    /// <summary>The literal a named value says (its atom child's: Nodes.ExprOf); none for null, none said, or an expression that is no literal: read as what it holds (AsInt, AsText, AsNodeId).</summary>
-    public Value LiteralOf(ModelNode? node) => Nodes.ExprOf(node) is Expr.Lit lit ? lit.Value : Value.None;
+    /// <summary>
+    /// The literal an atom is: read as what it holds (AsInt, AsText, AsNodeId); none for null, or an atom that is no
+    /// literal (a symbol, a call). A named value's literal is its atom's: <c>m.LiteralOf(m.Child(panel, "width")?.First)</c>.
+    /// </summary>
+    public Value LiteralOf(ModelNode? node) => node?.Value is Expr.Lit lit ? lit.Value : Value.None;
 
     /// <summary>
     /// <paramref name="node"/> made to say <paramref name="value"/>: its first child, an atom, holds it (made first when
     /// there is none); none lets that atom go, leaving the node as it is (a flag, a container). Nothing for null.
     /// </summary>
-    public void SetExpr(ModelNode? node, Expr? value)
+    internal void SetExpr(ModelNode? node, Expr? value)
     {
         if (node is null) return;
         var atom = Nodes.AtomOf(node);
@@ -143,7 +146,7 @@ public sealed class Model
     }
 
     /// <summary>The symbol <paramref name="name"/> is: one per name, made the first time (no garbage after).</summary>
-    public Expr.Name SymbolOf(string name)
+    internal Expr.Name SymbolOf(string name)
     {
         if (!Symbols.TryGetValue(name, out var symbol))
         {
@@ -170,7 +173,7 @@ public sealed class Model
     }
 
     /// <summary>A node with no children, saying <paramref name="value"/>, made <paramref name="parent"/>'s last child (as ModelNodeFromParent): an atom, a symbol or any other expression.</summary>
-    public ModelNode AtomFromParent(ModelNode parent, Expr value)
+    internal ModelNode AtomFromParent(ModelNode parent, Expr value)
     {
         var node = Nodes.Take(this, value, scratch: Nodes.InScratch(this, parent));
         Dll.PushBack(ref parent.First, ref parent.Last, node);
@@ -272,26 +275,26 @@ public static class Nodes
     public static readonly Expr.Name Nothing = new("");
 
     /// <summary>The name a node is: its value's, when that is a symbol; "" for null, or an atom that is no symbol (a literal, a call).</summary>
-    public static string NameOf(ModelNode? node) => node?.Value is Expr.Name symbol ? symbol.Id : "";
+    internal static string NameOf(ModelNode? node) => node?.Value is Expr.Name symbol ? symbol.Id : "";
 
     /// <summary>Whether <paramref name="node"/> is a flag: an atom (no children) that is a symbol (selected).</summary>
-    public static bool IsFlag(ModelNode node) => node.First is null && node.Value is Expr.Name;
+    internal static bool IsFlag(ModelNode node) => node.First is null && node.Value is Expr.Name;
 
     /// <summary>
     /// The expression a named value says: its first child when that is an atom and no flag (title, under it "nir":
     /// "nir"); null for null, a flag, a container with no such child. A symbol a named value says (fmt: RGBA8) is its
     /// only child, so it is read when it is the only one.
     /// </summary>
-    public static Expr? ExprOf(ModelNode? node) => AtomOf(node)?.Value;
+    internal static Expr? ExprOf(ModelNode? node) => AtomOf(node)?.Value;
 
     /// <summary>Whether <paramref name="node"/> is a value, not a container: an atom, or a named value (its atom and nothing else).</summary>
-    public static bool IsLeaf(ModelNode node) => node.First is null || AtomOf(node) is { Next: null };
+    internal static bool IsLeaf(ModelNode node) => node.First is null || AtomOf(node) is { Next: null };
 
     /// <summary>A container's first part: its first child after what it is about (player_time: $9 { … }: after $9); its first child when it is about nothing.</summary>
-    public static ModelNode? FirstPart(ModelNode? node) => AtomOf(node) is { } about ? about.Next : node?.First;
+    internal static ModelNode? FirstPart(ModelNode? node) => AtomOf(node) is { } about ? about.Next : node?.First;
 
     /// <summary>The atom that holds what a named value says (ExprOf's); null for none.</summary>
-    public static ModelNode? AtomOf(ModelNode? node)
+    internal static ModelNode? AtomOf(ModelNode? node)
     {
         if (node?.First is not { First: null } first) return null;
         return IsFlag(first) && first.Next is not null ? null : first;
@@ -496,16 +499,8 @@ public static class Nodes
         return null;
     }
 
-    /// <summary><paramref name="node"/> and everything under it, copied as the last child of <paramref name="parent"/>. The copy.</summary>
-    public static ModelNode CopyModelNode(Model m, ModelNode node, ModelNode parent)
-    {
-        var copy = m.AtomFromParent(parent, node.Value);
-        for (var c = node.First; c is not null; c = c.Next) CopyModelNode(m, c, copy);
-        return copy;
-    }
-
     /// <summary>Whether <paramref name="name"/> reads back from text as a node's name: a letter or _, then letters, digits and _.</summary>
-    public static bool IsName(string name)
+    internal static bool IsName(string name)
     {
         if (name.Length == 0 || !(char.IsAsciiLetter(name[0]) || name[0] == '_')) return false;
         foreach (var c in name)

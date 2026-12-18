@@ -83,8 +83,8 @@ static void Count(Model t, Cmd cmd, in Context ctx, Pushes<Context> m)
     long n = IntOf(count);
     switch (cmd)
     {
-        case TestCmd.Counter_IncrementBy(var amount): t.SetExpr(count, Exprs.Lit(n + amount)); break;
-        case TestCmd.Counter_Set(var value): t.SetExpr(count, Exprs.Lit(value)); break;
+        case TestCmd.Counter_IncrementBy(var amount): Say(t, count, Exprs.Lit(n + amount)); break;
+        case TestCmd.Counter_Set(var value): Say(t, count, Exprs.Lit(value)); break;
         case TestCmd.Counter_Reset: m.Cmds.CounterSet(0); break;
         case TestCmd.Counter_Scratch: SetChild(t, Subtree(t, Nodes.Scratch), N.Count, Exprs.Lit(n)); break;
         case TestCmd.Counter_Peek or TestCmd.Counter_Point or TestCmd.Item_Mark or TestCmd.Item_Swap or TestCmd.Shelf_Pick or TestCmd.Shelf_Label: break;
@@ -110,7 +110,7 @@ static (Model T, ModelNode Lists, ModelNode A, ModelNode B) ShelfWithItems()
 static string Kids(ModelNode parent)
 {
     var names = new List<string>();
-    for (var c = parent.First; c is not null; c = c.Next) if (Nodes.NameOf(c).Length > 0) names.Add(Nodes.NameOf(c));
+    for (var c = parent.First; c is not null; c = c.Next) if (NameOf(c).Length > 0) names.Add(NameOf(c));
     return string.Join(' ', names);
 }
 
@@ -284,7 +284,7 @@ Run("Tree: state kept for another node is found by its name and the node it name
     ChildForOrNew(t, scratch, N.Count, b.Id);
     Eq(forA, t.ChildFor(scratch, N.Count, a.Id), "found by the node it is for");
     Eq(forA, ChildForOrNew(t, scratch, N.Count, a.Id), "made once");
-    Eq(a.Id, t.LiteralOf(forA).AsNodeId, "its value names the node");
+    Eq(a.Id, t.LiteralOf(forA.First).AsNodeId, "its value names the node");
     Eq(2, ChildCount(scratch), "one each");
 });
 
@@ -361,7 +361,7 @@ Run("node.set, node.new, node.delete, node.move: built-ins over names; a set wri
     Eq(2.0, LiteralOf(t.Child(item, N.Weight)).AsReal, "a real's name takes an int literal");
     model.SetNode(Kid(item, N.Weight).Id, Exprs.Name("shelf").Get("lists").Get("item").Get("weight"));
     model.Run();
-    Eq("shelf.lists.item.weight", Exprs.Text(Nodes.ExprOf(Kid(item, N.Weight))!), "any other expression: kept as written");
+    Eq("shelf.lists.item.weight", Exprs.Text(AtomExpr(Kid(item, N.Weight))!), "any other expression: kept as written");
 
     var other = New(t, shelf, N.Lists);
     Send($"node.move(${item.Id.Value}, ${other.Id.Value})");
@@ -376,7 +376,7 @@ Run("node.set, node.new, node.delete, node.move: built-ins over names; a set wri
 Run("ModelText: an outline, a node a line, ids, values as written; saved without ids, read back the same", () =>
 {
     var (t, lists, a, _) = ShelfWithItems();
-    t.SetExpr(Kid(a, N.Name), Exprs.Lit("apple"));
+    Say(t, Kid(a, N.Name), Exprs.Lit("apple"));
     var text = new System.Text.StringBuilder();
     ModelText.Write(text, t, lists, new ModelText.Outline());
     var said = text.ToString();
@@ -481,14 +481,12 @@ Run("A call reflected into a node: named as its callee, its first argument its e
     var call = (Expr.Call)Parsed("bitmap(heat(x, Viridis), count(x[0]), 540, RGBA8)");
     string[] names = ["w", "h", "fmt"];
     var node = Nodes.ModelNodeFromCall(t, lists, call, names);
-    Eq("bitmap: expression w h fmt", $"{Nodes.NameOf(node)}: {Kids(node)}", "named as its callee, its arguments its children");
-    Eq("heat(x, Viridis)", Exprs.Text(Nodes.ExprOf(Kid(node, Nodes.Expression))!), "its first argument, as written: only the call itself is reflected");
+    Eq("bitmap: expression w h fmt", $"{NameOf(node)}: {Kids(node)}", "named as its callee, its arguments its children");
+    Eq("heat(x, Viridis)", Exprs.Text(AtomExpr(Kid(node, Nodes.Expression))!), "its first argument, as written: only the call itself is reflected");
     Eq(Exprs.Text(call), Exprs.Text(Nodes.CallFromModelNode(node, names)), "read back: the call it was made from");
     var columns = Nodes.ModelNodeFromCall(t, lists, (Expr.Call)Parsed("columns(xs, it.name, it.size)"), ["cells"]);
     Eq("expression cells cells", Kids(columns), "a last parameter that repeats: its name again, in order");
     Eq("columns(xs, it.name, it.size)", Exprs.Text(Nodes.CallFromModelNode(columns, ["cells"])), "and back");
-    var copy = Nodes.CopyModelNode(t, node, lists);
-    Eq((Kids(node), true), (Kids(copy), copy.Id != node.Id), "copied: the same names, new nodes");
     Eq("Its width.", Nodes.MetaOf(t, Kid(node, "w")).Description, "a parameter's metadata: its parent name's");
     Eq(NodeMeta.None, Nodes.MetaOfChild(t, node, "depth"), "a name no parameter has, and the app has none for");
 });
@@ -504,7 +502,7 @@ Run("A reflected node written again from a call, in place: its children's ids ke
     Eq(("columns(ys, it.title, it.size, it.age)", "expression cells cells row cells"), (Exprs.Text(Nodes.CallFromModelNode(node, names)), Kids(node)), "the new call, one more made");
     Eq((expression, first), (Kid(node, Nodes.Expression).Id, Kid(node, "cells").Id), "the ids it had");
     Nodes.WriteCallIntoModelNode(t, node, (Expr.Call)Parsed("grid(zs)"), ["unused"]);
-    Eq(("grid", "grid(zs)"), (Nodes.NameOf(node), Exprs.Text(Nodes.CallFromModelNode(node, []))), "renamed as its callee");
+    Eq(("grid", "grid(zs)"), (NameOf(node), Exprs.Text(Nodes.CallFromModelNode(node, []))), "renamed as its callee");
 });
 
 Run("Text: an S-expression tree saved, loaded and saved again reads the same: flags, named values, a container about a node, a container with only a flag (braces), a call reflected whole (one line with its holder)", () =>
@@ -528,7 +526,7 @@ Run("Text: an S-expression tree saved, loaded and saved again reads the same: fl
     Eq("", ModelText.Load(t, other, saved), "it reads");
     Eq(saved, ModelText.Save(t, other), "saved again: the same text");
     Eq("range(x, 0, 0.03)", Exprs.Text(Nodes.ExprFromModelNode(Kid(other, "expression"))), "the call reflected whole: read back");
-    Eq((true, "Cases"), (t.Child(Kid(other, "page"), "selected") is not null, t.LiteralOf(Kid(Kid(other, "page"), "title")).AsText), "a flag and a named value, as they were");
+    Eq((true, "Cases"), (t.Child(Kid(other, "page"), "selected") is not null, t.LiteralOf(Kid(Kid(other, "page"), "title").First).AsText), "a flag and a named value, as they were");
 });
 
 Run("An expression reflected whole: a call its callee, a child per argument by its parameter, all the way down; written again in place; read back", () =>
@@ -544,12 +542,12 @@ Run("An expression reflected whole: a call its callee, a child per argument by i
     Eq("heat: values map", $"{Exprs.Text(heat.Value)}: {Kids(heat)}", "one child, the call: its callee, its arguments by name");
     var range = Kid(heat, "values").First!;
     Eq("range: values lo hi", $"{Exprs.Text(range.Value)}: {Kids(range)}", "a call in an argument: so again");
-    Eq("x.data[0]", Exprs.Text(Nodes.ExprOf(Kid(range, "values"))!), "what is no call: an atom under its argument");
-    Eq(true, ReferenceEquals(((Expr.Call)e).Args[1], Nodes.ExprOf(Kid(heat, "map"))), "shared with the expression: nothing copied");
+    Eq("x.data[0]", Exprs.Text(AtomExpr(Kid(range, "values"))!), "what is no call: an atom under its argument");
+    Eq(true, ReferenceEquals(((Expr.Call)e).Args[1], AtomExpr(Kid(heat, "map"))), "shared with the expression: nothing copied");
     Eq("slider(it, 0, 1, 0)", Exprs.Text(Nodes.MetaOf(t, Kid(range, "hi")).Cell!), "a child's metadata, by its parent's callee");
     Eq(Exprs.Text(e), Exprs.Text(Nodes.ExprFromModelNode(root)), "read back: the expression it was made from");
     var (lo, map) = (Kid(range, "lo").Id, Kid(heat, "map").Id);
-    t.SetExpr(Kid(range, "lo"), Exprs.Lit(0.1));
+    Say(t, Kid(range, "lo"), Exprs.Lit(0.1));
     Eq("heat(range(x.data[0], 0.1, 0.03), Viridis)", Exprs.Text(Nodes.ExprFromModelNode(root)), "a value changed in its node: in the expression read back");
     Nodes.WriteExprIntoModelNode(t, root, Parsed("heat(range(y, 1, 2), Magma)"));
     Eq((lo, map, "heat(range(y, 1, 2), Magma)"), (Kid(Kid(root.First!, "values").First!, "lo").Id, Kid(root.First!, "map").Id, Exprs.Text(Nodes.ExprFromModelNode(root))), "written again in place: the ids it had");
@@ -1020,9 +1018,20 @@ static ModelNode Subtree(Model t, string name) => t.Child(t.Root, name) ?? throw
 
 // A literal read needs no store's ids: one store reads every node's.
 static Model Any() => Nodes.NewModel();
-static long IntOf(ModelNode? node) => Any().LiteralOf(node).AsInt;
-static string TextOf(ModelNode? node) => Any().LiteralOf(node).AsText;
-static Value LiteralOf(ModelNode? node) => Any().LiteralOf(node);
+static long IntOf(ModelNode? node) => Any().LiteralOf(node?.First).AsInt;
+static string TextOf(ModelNode? node) => Any().LiteralOf(node?.First).AsText;
+static Value LiteralOf(ModelNode? node) => Any().LiteralOf(node?.First);
+
+// A node's name: its value, a symbol. What a named value says: its atom, its first child.
+static string NameOf(ModelNode? node) => node?.Value is Expr.Name { Id: var id } ? id : "";
+static Expr? AtomExpr(ModelNode? node) => node?.First?.Value;
+
+// A named value made to say value: its atom's value set, or the node made again with its atom.
+static void Say(Model t, ModelNode node, Expr value)
+{
+    if (node.First is { } atom) atom.Value = value;
+    else t.ModelNodeFromParent(node, "_", null).Value = value;   // an atom: a node with no children
+}
 
 static int NamedCount(NamedChildren children)
 {
@@ -1048,23 +1057,23 @@ static ModelNode? FirstOf(ModelNode? parent, string name)
 static ModelNode? NextNamed(ModelNode node)
 {
     for (var c = node.Next; c is not null; c = c.Next)
-        if (Nodes.NameOf(c) == Nodes.NameOf(node)) return c;
+        if (NameOf(c) == NameOf(node)) return c;
     return null;
 }
 
 static ModelNode? Above(ModelNode? node, string name)
 {
     for (; node is not null; node = node.Parent)
-        if (Nodes.NameOf(node) == name) return node;
+        if (NameOf(node) == name) return node;
     return null;
 }
 
 // A child a test knows is there.
-static ModelNode Kid(ModelNode? parent, string name) => FirstOf(parent, name) ?? throw new Exception($"no {name} under {Nodes.NameOf(parent)}");
+static ModelNode Kid(ModelNode? parent, string name) => FirstOf(parent, name) ?? throw new Exception($"no {name} under {NameOf(parent)}");
 
 static ModelNode ChildOrNew(Model t, ModelNode parent, string name) => t.Child(parent, name) ?? New(t, parent, name);
 
-static void SetChild(Model t, ModelNode parent, string name, Expr? value) => t.SetExpr(ChildOrNew(t, parent, name), value);
+static void SetChild(Model t, ModelNode parent, string name, Expr? value) => Say(t, ChildOrNew(t, parent, name), value!);
 
 static ModelNode ChildForOrNew(Model t, ModelNode parent, string name, NodeId key) =>
     t.ChildFor(parent, name, key) ?? New(t, parent, name, Exprs.Lit(Value.Of(key)));
