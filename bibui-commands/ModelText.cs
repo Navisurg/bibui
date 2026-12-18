@@ -42,9 +42,11 @@ public static class ModelText
         var meta = Nodes.MetaOf(m, node);
         var said = meta.Container ? null : Nodes.AtomOf(node);
         if (said is not null) into.Append(": ").Append(Exprs.Text(said.Value));
-        if (said is null && node.First is { Next: null, Value: Expr.Name, First: not null } held && Nodes.AtomOf(held) is null)
+        // a holder of one call: written on its line with it, the call's parts under both; a container (the metadata's)
+        // holds parts, so neither it nor what it holds is written so (layout { page { … } })
+        if (said is null && !meta.Container && node.First is { Next: null, Value: Expr.Name, First: not null } held && Nodes.AtomOf(held) is null
+            && !Nodes.MetaOf(m, held).Container)
         {
-            // a holder of one call: written on its line with it, the call's parts under both
             into.Append(": ").Append(Exprs.Text(held.Value));
             if (how.Ids) into.Append(" #").Append(held.Id.Value);
             node = held;

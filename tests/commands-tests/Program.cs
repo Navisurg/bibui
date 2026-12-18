@@ -505,7 +505,7 @@ Run("A reflected node written again from a call, in place: its children's ids ke
     Eq(("grid", "grid(zs)"), (NameOf(node), Exprs.Text(Nodes.CallFromModelNode(node, []))), "renamed as its callee");
 });
 
-Run("Text: an S-expression tree saved, loaded and saved again reads the same: flags, named values, a container about a node, a container with only a flag (braces), a call reflected whole (one line with its holder)", () =>
+Run("Text: an S-expression tree saved, loaded and saved again reads the same: flags, named values, a container about a node, a container with only a flag (braces), a container holding one (braces, both), a call reflected whole (one line with its holder)", () =>
 {
     var t = Nodes.NewModel([new NodeMeta { Name = "range", Params = [new() { Name = "values" }, new() { Name = "lo" }, new() { Name = "hi" }] }, new NodeMeta { Name = "panel", Container = true }]);
     var shelf = t.ModelNodeFromParent(t.Root, "shelf");
@@ -517,10 +517,13 @@ Run("Text: an S-expression tree saved, loaded and saved again reads the same: fl
     t.ModelNodeFromParent(page, "fmt", Parsed("RGBA8"));
     var time = t.ModelNodeFromParent(shelf, "player_time", Exprs.Lit(Value.Of(page.Id)));
     t.ModelNodeFromParent(time, "start_frame", Exprs.Lit(338L));
+    var holder = t.ModelNodeFromParent(shelf, "holder");   // a container holding one container: braces, both
+    var inner = t.ModelNodeFromParent(holder, "panel");
+    t.ModelNodeFromParent(inner, "title", Exprs.Lit("x"));
     var edit = t.ModelNodeFromParent(shelf, "expression");
     Nodes.WriteExprIntoModelNode(t, edit, Parsed("range(x, 0, 0.03)"));
     var saved = ModelText.Save(t, shelf);
-    Eq(true, saved.Contains("panel {\n  selected\n}") && saved.Contains("expression: range {\n"), saved);
+    Eq(true, saved.Contains("panel {\n  selected\n}") && saved.Contains("expression: range {\n") && saved.Contains("holder {\n  panel {\n"), saved);
     Eq(true, saved.Contains("  selected\n") && saved.Contains("title: \"Cases\"") && saved.Contains("fmt: RGBA8") && saved.Contains($"player_time: ${page.Id.Value} {{"), saved);
     var other = t.ModelNodeFromParent(t.Root, "other");
     Eq("", ModelText.Load(t, other, saved), "it reads");
