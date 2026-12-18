@@ -5,9 +5,10 @@ namespace Bibui.Commands;
 // and the app's), and a node literal, $15, is the node with id 15: a node's id is its name in any expression, stable as long
 // as the node lives. What a node is to an expression is what it holds:
 //
-//   a container   a node with children, or with no value: its parts are its children, in order; of.name is its first
-//                 child of that name ($50.title); count(x) how many it has
-//   a leaf        a node with a value and no children: its value. A literal is read as itself (a number, a text); a
+//   a container   a node with children that is no named value: its parts are its children, in order; of.name is
+//                 its first child of that name ($50.title); count(x) how many it has
+//   a leaf        a named value (title: "nir", its atom child: Nodes.AtomOf, and nothing else) or an atom: what it
+//                 says. A literal is read as itself (a number, a text); a
 //                 node literal is read through, as the node it names; any other expression is held as it is written,
 //                 not evaluated (the model never evaluates: a view's shows is its expression)
 //
@@ -27,8 +28,8 @@ public static class ModelEval
             : Value.None with { Status = Status.NodeGone },
         Count = (in Value of) => ChildCountOf(NodeOf(of)),
         Index = (in Value of, in Value at) => at is { Kind: EvalKind.Int, At: >= 0 } ? ValueOf(ModelNow(), ChildAt(NodeOf(of), at.At)) : Value.None,
-        Text = (in Value v) => NodeOf(v) is { } n ? $"{n.Name} {n.Id}" : "none",
-        Label = (in Value v) => NodeOf(v) is { } n ? $"{n.Name} {n.Id}" : "none",
+        Text = (in Value v) => NodeOf(v) is { } n ? $"{Nodes.NameOf(n)} {n.Id}" : "none",
+        Label = (in Value v) => NodeOf(v) is { } n ? $"{Nodes.NameOf(n)} {n.Id}" : "none",
     };
 
     // A leaf, by what its value is: drawn as one to edit, written as typed.
@@ -48,7 +49,7 @@ public static class ModelEval
         ctx.Model = model;
         for (var subtree = model().Root.First; subtree is not null; subtree = subtree.Next)
         {
-            var name = subtree.Name;
+            var name = Nodes.NameOf(subtree);
             ctx.Add(name, () => model() is var m && m.Child(m.Root, name) is { } found ? ValueOf(m, found) : Value.None);
         }
         ctx.AddressLiterals[EvalTypes.Node] = at => model().FromId(at.AsNodeId) is { } n
@@ -65,9 +66,12 @@ public static class ModelEval
         {
             if (node is null) return Value.None;
             var place = ValueId.FromModelNode(node.Id.Value);
-            if (node.Value is null || node.First is not null) return new Value(NodeType, 0, place, 0, node);
-            if (node.Value is not Expr.Lit lit)
-                return new Value(EditableExpr, 0, place, 0, node.Value);
+            var atom = Nodes.AtomOf(node);
+            bool leaf = node.First is null || (atom is not null && atom.Next is null);
+            if (!leaf) return new Value(NodeType, 0, place, 0, node);
+            var said = atom?.Value ?? node.Value;
+            if (said is not Expr.Lit lit)
+                return new Value(EditableExpr, 0, place, 0, said);
             var v = lit.Value;
             if (v.Type == EvalTypes.Node)   // a node literal: the node it names, read through
             {
@@ -106,12 +110,9 @@ public static class ModelEval
     public static string Set(Model m, ModelNode? node, string key, Expr? value)
     {
         if (node is null) return "no such node: it is gone, or never was.";
-        var target = key.Length == 0 ? node : m.Child(node, key);
-        if (target is null)
-        {
-            target = m.ModelNodeFromParent(node, key);
-        }
-        target.Value = value;
+        var target = key.Length == 0 ? node : m.Child(node, key) ?? m.ModelNodeFromParent(node, key);
+        if (target.First is null && key.Length == 0 && Nodes.NameOf(target).Length == 0) target.Value = value ?? Nodes.Nothing;   // an atom: itself
+        else m.SetExpr(target, value);
         return "";
     }
 

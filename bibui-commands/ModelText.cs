@@ -15,8 +15,10 @@ namespace Bibui.Commands;
 //     }
 //   }
 //
-// Its name; its id (#15), in an outline only: on disk a node is new when it is read, so its id is the store's then; its
-// value after a colon, as the expression prints (Exprs.Text) and the parser reads it back (ExpParser). An outline may
+// A node is its value (a symbol: its name; any other expression as it prints, Exprs.Text, and the parser reads it back,
+// ExpParser), then its id (#15), in an outline only: on disk a node is new when it is read, so its id is the store's
+// then. What a named value says (its atom child: Nodes.AtomOf) is written after a colon on its line, not as a line of
+// its own; a flag (an atom that is a symbol) is its name alone. An outline may
 // say what each name is (--describe: its label, description, and what a menu on it offers), and stop at a depth (… N
 // under it). What a command changed, a reader sees by getting a subtree before it and after. A line that starts with
 // // is a comment, skipped when read.
@@ -33,11 +35,13 @@ public static class ModelText
     public static void Write(StringBuilder into, Model m, ModelNode? node, in Outline how, int level = 0)
     {
         if (node is null) return;
-        into.Append(' ', 2 * level).Append(node.Name);
+        into.Append(' ', 2 * level).Append(Exprs.Text(node.Value));
         if (how.Ids) into.Append(" #").Append(node.Id.Value);
-        if (node.Value is { } value) into.Append(": ").Append(Exprs.Text(value));
+        var said = Nodes.AtomOf(node);
+        if (said is not null) into.Append(": ").Append(Exprs.Text(said.Value));
         if (how.Describe && Nodes.MetaOf(m, node) is var meta && meta != NodeMeta.None) Describe(into, meta);
-        if (node.First is null)
+        var rest = said is null ? node.First : said.Next;
+        if (rest is null)
         {
             into.Append('\n');
             return;
@@ -45,12 +49,12 @@ public static class ModelText
         if (level >= how.Depth)
         {
             int count = 0;
-            for (var c = node.First; c is not null; c = c.Next) count++;
+            for (var c = rest; c is not null; c = c.Next) count++;
             into.Append(" { … ").Append(count).Append(" }\n");
             return;
         }
         into.Append(" {\n");
-        for (var c = node.First; c is not null; c = c.Next) Write(into, m, c, how, level + 1);
+        for (var c = rest; c is not null; c = c.Next) Write(into, m, c, how, level + 1);
         into.Append(' ', 2 * level).Append("}\n");
     }
 
@@ -70,8 +74,8 @@ public static class ModelText
         return text.ToString();
     }
 
-    /// <summary>One node as read: how deep (0 under where it is read), its name and its value.</summary>
-    public readonly record struct Read(int Depth, string Name, Expr? Value);
+    /// <summary>One node as read: how deep (0 under where it is read), what it is (a symbol, or an atom's expression), and what it says (after a colon: its atom child), none for none.</summary>
+    public readonly record struct Read(int Depth, Expr Head, Expr? Said);
 
     /// <summary>
     /// <paramref name="text"/>, as Save writes it, read into <paramref name="into"/>, a node a line in order, nothing made;
@@ -98,7 +102,8 @@ public static class ModelText
             var head = colon < 0 ? s : s[..colon].TrimEnd();
             int hash = head.IndexOf(" #", StringComparison.Ordinal);
             var name = hash < 0 ? head : head[..hash];
-            if (!Nodes.IsName(name)) return $"line {line}: '{raw.Trim()}' is no node: a name (letters, digits and _), then : and its value.";
+            Expr? what = Nodes.IsName(name) ? new Expr.Name(name) : colon < 0 && !opens ? ExpParser.Parse(name, out _) : null;
+            if (what is null) return $"line {line}: '{raw.Trim()}' is no node: a name (letters, digits and _), then : and its value.";
             Expr? value = null;
             if (colon >= 0)
             {
@@ -106,7 +111,7 @@ public static class ModelText
                 value = ExpParser.Parse(written, out var error);
                 if (value is null) return $"line {line}: {ExpParser.Describe(written, error)}";
             }
-            into.Add(new Read(depth, name, value));
+            into.Add(new Read(depth, what, value));
             if (opens) depth++;
         }
         return depth == 0 ? "" : "the text ends inside a node's braces.";
@@ -135,7 +140,7 @@ public static class ModelText
         {
             for (; depth < r.Depth; depth++) at = last;
             for (; depth > r.Depth; depth--) at = at.Parent!;
-            last = m.ModelNodeFromParent(at, r.Name, r.Value);
+            last = r.Head is Expr.Name name ? m.ModelNodeFromParent(at, name.Id, r.Said) : m.AtomFromParent(at, r.Head);
         }
     }
 

@@ -3,11 +3,18 @@ using Bibui.Stdlib;
 
 namespace Bibui.Commands;
 
-// The model: a tree of one kind of node. A node is who it is (its id), what it is (its name: "view", "title"),
-// what it says (its value, an expression), and where it sits (its links).
-// Nothing else: what a name means is the app's metadata (NodeMeta), looked up by the name, and the shape a tree
-// has is what the commands that write it give it. Code reads a node by following its links and writes its fields
-// directly; an expression reads it by name ($50.title: ModelEval).
+// The model: a tree of one kind of node, an S-expression. A node is who it is (its id), what it is (its value, an
+// expression, never none), and where it sits (its links). A node with no children is an atom; structure is children.
+// A node whose value is a symbol is named by it (its name: "view", "title"; NameOf). So:
+//
+//   a flag          an atom, a symbol: selected. There, it is true; not there, false.
+//   a named value   a symbol with one atom child: title, under it "nir" (written title: "nir")
+//   a container     a symbol with children: panel { … }; its first child an atom that is no symbol is what it is
+//                   about (player_time, under it $9, then its fields: written player_time: $9 { … })
+//
+// Nothing else: what a name means is the app's metadata (NodeMeta), looked up by the name, and the shape a tree has is
+// what the commands that write it give it. Code reads a node by following its links (ExprOf: a named value's
+// expression) and writes it (SetExpr); an expression reads it by name ($50.title: ModelEval).
 //
 // The tree has one root, the model's: every child of it is a subtree of its own, a path's first step. scratch is the
 // one built in: what is drawn and not kept (UI state, the views of what is drawn at a place that is no view), written
@@ -30,8 +37,9 @@ namespace Bibui.Commands;
 // other argument a child named by the parameter names given (bitmap's w, h, fmt), a last one that repeats once per
 // argument. What such a child is comes from its parent name's metadata (NodeMeta.Params), not its own name's.
 // A whole expression is reflected into a subtree all the way down (WriteExprIntoModelNode), and read back
-// (ExprFromModelNode): a call a node saying its callee, an argument a child named by its parameter, a call in it again
-// so; anything that is no call (a literal, a name, a member, an index) the value of its argument's node.
+// (ExprFromModelNode): under a node, one child: a call a node named by its callee, its arguments its children, each
+// named by its parameter and holding its argument so again; anything that is no call (a literal, a name, a member, an
+// index) an atom: range { values: x  lo: 0  hi: 0.03 }.
 
 /// <summary>
 /// One node. Written on the model's thread, by a command or by drawing (scratch's): its fields
@@ -40,9 +48,8 @@ namespace Bibui.Commands;
 /// </summary>
 public sealed class ModelNode : IDllClassNode<ModelNode>
 {
-    public NodeId Id;               // given when taken from the model, never again: a stale NodeId finds nothing
-    public string Name = "";        // what it is: its metadata is looked up by it (NodeMeta)
-    public Expr? Value;             // what it says: an expression; none for a container (a page, a panel)
+    public NodeId Id;                     // given when taken from the model, never again: a stale NodeId finds nothing
+    public Expr Value = Nodes.Nothing;    // what it is: a symbol names it (view, title; its metadata looked up by that), any other expression is an atom's
     public ModelNode? Parent, First, Last;          // the tree's: its parent, and its children's list
     public ModelNode? Next { get; set; }            // its siblings' list (Dll); Next also links the free list (Sll)
     public ModelNode? Prev { get; set; }
@@ -67,6 +74,7 @@ public sealed class Model
     public readonly HashSet<NodeId> Touched = new();             // scratch's top-level nodes looked up or made since the last prune: the rest go at it
     public NodeMeta[] Meta = [];                                 // the app's names, written by hand
     public readonly Dictionary<string, NodeMeta> MetaByName = new();
+    public readonly Dictionary<string, Expr.Name> Symbols = new();    // a name's one symbol: what names a node, made once (SymbolOf)
 
     //- reading: null in, null out
 
@@ -82,7 +90,7 @@ public sealed class Model
     public ModelNode? Child(ModelNode? parent, string name)
     {
         for (var c = parent?.First; c is not null; c = c.Next)
-            if (c.Name == name)
+            if (Nodes.NameOf(c) == name)
             {
                 Stamp(c);
                 return c;
@@ -100,7 +108,7 @@ public sealed class Model
     public ModelNode? ChildFor(ModelNode? parent, string name, NodeId owner)
     {
         for (var c = parent?.First; c is not null; c = c.Next)
-            if (c.Name == name && LiteralOf(c).AsNodeId == owner)
+            if (Nodes.NameOf(c) == name && LiteralOf(c).AsNodeId == owner)
             {
                 Stamp(c);
                 return c;
@@ -108,20 +116,63 @@ public sealed class Model
         return null;
     }
 
-    /// <summary>The literal a node's value is; none for null, no value, or an expression that is no literal: read as what it holds (AsInt, AsText, AsNodeId).</summary>
-    public Value LiteralOf(ModelNode? node) => node?.Value is Expr.Lit lit ? lit.Value : Value.None;
+    /// <summary>The literal a named value says (its atom child's: Nodes.ExprOf); none for null, none said, or an expression that is no literal: read as what it holds (AsInt, AsText, AsNodeId).</summary>
+    public Value LiteralOf(ModelNode? node) => Nodes.ExprOf(node) is Expr.Lit lit ? lit.Value : Value.None;
+
+    /// <summary>
+    /// <paramref name="node"/> made to say <paramref name="value"/>: its first child, an atom, holds it (made first when
+    /// there is none); none lets that atom go, leaving the node as it is (a flag, a container). Nothing for null.
+    /// </summary>
+    public void SetExpr(ModelNode? node, Expr? value)
+    {
+        if (node is null) return;
+        var atom = Nodes.AtomOf(node);
+        if (value is null)
+        {
+            if (atom is not null) ReleaseModelNode(atom);
+            return;
+        }
+        if (atom is not null)
+        {
+            atom.Value = value;
+            return;
+        }
+        atom = Nodes.Take(this, value, scratch: Nodes.InScratch(this, node));
+        Dll.PushFront(ref node.First, ref node.Last, atom);
+        atom.Parent = node;
+    }
+
+    /// <summary>The symbol <paramref name="name"/> is: one per name, made the first time (no garbage after).</summary>
+    public Expr.Name SymbolOf(string name)
+    {
+        if (!Symbols.TryGetValue(name, out var symbol))
+        {
+            symbol = new Expr.Name(name);
+            Symbols[name] = symbol;
+        }
+        return symbol;
+    }
 
     //- writing: a node in and out, by id
 
     /// <summary>
     /// A node taken from the model (fresh or off the free list: the caller need not know which), named
-    /// <paramref name="name"/>, saying <paramref name="value"/>, given its id (scratch's from its own count), and made
-    /// <paramref name="parent"/>'s last child; stamped when that is scratch. Any other place (first, after a sibling) is
-    /// the caller's: Dll on the parent's children, and the node's Parent.
+    /// <paramref name="name"/> (its symbol), saying <paramref name="value"/> (an atom child; none: a flag, or a container
+    /// to fill), given its id (scratch's from its own count), and made <paramref name="parent"/>'s last child; stamped
+    /// when that is scratch. Any other place (first, after a sibling) is the caller's: Dll on the parent's children, and
+    /// the node's Parent.
     /// </summary>
     public ModelNode ModelNodeFromParent(ModelNode parent, string name, Expr? value = null)
     {
-        var node = Nodes.Take(this, name, value, scratch: Nodes.InScratch(this, parent));
+        var node = AtomFromParent(parent, SymbolOf(name));
+        if (value is not null) AtomFromParent(node, value);
+        return node;
+    }
+
+    /// <summary>A node with no children, saying <paramref name="value"/>, made <paramref name="parent"/>'s last child (as ModelNodeFromParent): an atom, a symbol or any other expression.</summary>
+    public ModelNode AtomFromParent(ModelNode parent, Expr value)
+    {
+        var node = Nodes.Take(this, value, scratch: Nodes.InScratch(this, parent));
         Dll.PushBack(ref parent.First, ref parent.Last, node);
         node.Parent = parent;
         Stamp(node);
@@ -147,7 +198,7 @@ public sealed class Model
             bool top = at == node;
             if (!top) Dll.Remove(ref up!.First, ref up.Last, at);
             ById.Remove(at.Id);
-            (at.Id, at.Name, at.Value, at.Parent) = (default, "", null, null);
+            (at.Id, at.Value, at.Parent) = (default, Nodes.Nothing, null);
             Sll.Push(ref FreeFirst, at);
             if (top) break;
             at = up!.First ?? up;
@@ -189,7 +240,7 @@ public struct NamedChildren(ModelNode? first, string name)
         while (_next is { } at)
         {
             _next = at.Next;
-            if (at.Name != name) continue;
+            if (Nodes.NameOf(at) != name) continue;
             Current = at;
             return true;
         }
@@ -217,6 +268,29 @@ public readonly record struct NodeId(long Value)
 
 public static class Nodes
 {
+    /// <summary>What a node is before it is anything (taken, or let go): the symbol with no name.</summary>
+    public static readonly Expr.Name Nothing = new("");
+
+    /// <summary>The name a node is: its value's, when that is a symbol; "" for null, or an atom that is no symbol (a literal, a call).</summary>
+    public static string NameOf(ModelNode? node) => node?.Value is Expr.Name symbol ? symbol.Id : "";
+
+    /// <summary>Whether <paramref name="node"/> is a flag: an atom (no children) that is a symbol (selected).</summary>
+    public static bool IsFlag(ModelNode node) => node.First is null && node.Value is Expr.Name;
+
+    /// <summary>
+    /// The expression a named value says: its first child when that is an atom and no flag (title, under it "nir":
+    /// "nir"); null for null, a flag, a container with no such child. A symbol a named value says (fmt: RGBA8) is its
+    /// only child, so it is read when it is the only one.
+    /// </summary>
+    public static Expr? ExprOf(ModelNode? node) => AtomOf(node)?.Value;
+
+    /// <summary>The atom that holds what a named value says (ExprOf's); null for none.</summary>
+    public static ModelNode? AtomOf(ModelNode? node)
+    {
+        if (node?.First is not { First: null } first) return null;
+        return IsFlag(first) && first.Next is not null ? null : first;
+    }
+
     /// <summary>The tree's root: the model's, never released.</summary>
     public const string Root = "root";
 
@@ -235,8 +309,8 @@ public static class Nodes
     {
         var m = new Model { Meta = meta ?? [] };
         foreach (var each in m.Meta) m.MetaByName[each.Name] = each;
-        m.Root = Take(m, Root, null, scratch: false);
-        var scratch = Take(m, Scratch, null, scratch: true);   // not ModelNodeFromParent: the root is not scratch, its child is
+        m.Root = Take(m, m.SymbolOf(Root), scratch: false);
+        var scratch = Take(m, m.SymbolOf(Scratch), scratch: true);   // not ModelNodeFromParent: the root is not scratch, its child is
         Dll.PushBack(ref m.Root.First, ref m.Root.Last, scratch);
         scratch.Parent = m.Root;
         return m;
@@ -253,10 +327,10 @@ public static class Nodes
     }
 
     /// <summary>Whether <paramref name="node"/> is scratch or under it.</summary>
-    internal static bool InScratch(Model m, ModelNode? node) => SubtreeOf(m, node)?.Name == Scratch;
+    internal static bool InScratch(Model m, ModelNode? node) => NameOf(SubtreeOf(m, node)) == Scratch;
 
     /// <summary>The metadata of <paramref name="node"/>'s name; <see cref="NodeMeta.None"/> for null, or a name the app has none for.</summary>
-    public static NodeMeta MetaOf(Model m, ModelNode? node) => node is null ? NodeMeta.None : MetaOfChild(m, node.Parent, node.Name);
+    public static NodeMeta MetaOf(Model m, ModelNode? node) => node is null ? NodeMeta.None : MetaOfChild(m, node.Parent, NameOf(node));
 
     /// <summary>
     /// The metadata of a child of <paramref name="parent"/> named <paramref name="name"/>, there or not: one of the
@@ -266,8 +340,7 @@ public static class Nodes
     /// </summary>
     public static NodeMeta MetaOfChild(Model m, ModelNode? parent, string name)
     {
-        if (ParamFrom(m.MetaByName.GetValueOrDefault(parent?.Name ?? ""), name) is { } named) return named;
-        if (parent is { First: not null, Value: Expr.Name callee } && ParamFrom(m.MetaByName.GetValueOrDefault(callee.Id), name) is { } called) return called;
+        if (ParamFrom(m.MetaByName.GetValueOrDefault(NameOf(parent)), name) is { } named) return named;
         return m.MetaByName.GetValueOrDefault(name) ?? NodeMeta.None;
     }
 
@@ -306,13 +379,13 @@ public static class Nodes
     {
         int n = 1;
         foreach (var name in names)
-            for (var c = node.First; c is not null; c = c.Next) if (c.Name == name) n++;
+            for (var c = node.First; c is not null; c = c.Next) if (NameOf(c) == name) n++;
         var args = new Expr[n];
-        args[0] = FirstNamed(node, Expression)?.Value ?? new Expr.Name("none");
+        args[0] = ExprOf(FirstNamed(node, Expression)) ?? None;
         n = 1;
         foreach (var name in names)
-            for (var c = node.First; c is not null; c = c.Next) if (c.Name == name) args[n++] = c.Value ?? new Expr.Name("none");
-        return new Expr.Call(new Expr.Name(node.Name), args);
+            for (var c = node.First; c is not null; c = c.Next) if (NameOf(c) == name) args[n++] = ExprOf(c) ?? None;
+        return new Expr.Call(node.Value, args);
     }
 
     /// <summary>
@@ -323,25 +396,25 @@ public static class Nodes
     /// </summary>
     public static void WriteCallIntoModelNode(Model m, ModelNode node, Expr.Call call, ReadOnlySpan<string> names)
     {
-        node.Name = call.Callee is Expr.Name callee ? callee.Id : "";
+        if (call.Callee is Expr.Name callee) node.Value = m.SymbolOf(callee.Id);
         var expression = m.Child(node, Expression) ?? m.ModelNodeFromParent(node, Expression);
-        expression.Value = call.Args.Length > 0 ? call.Args[0] : null;
+        m.SetExpr(expression, call.Args.Length > 0 ? call.Args[0] : null);
         var at = node.First;
         for (int i = 1; i < call.Args.Length && names.Length > 0; i++)
         {
             var name = names[Math.Min(i - 1, names.Length - 1)];
-            while (at is not null && at.Name != name) at = at.Next;
+            while (at is not null && NameOf(at) != name) at = at.Next;
             if (at is null) m.ModelNodeFromParent(node, name, call.Args[i]);
             else
             {
-                at.Value = call.Args[i];
+                m.SetExpr(at, call.Args[i]);
                 at = at.Next;
             }
         }
         while (at is not null)   // arguments past the call's: released
         {
             var next = at.Next;
-            if (names.IndexOf(at.Name) >= 0) m.ReleaseModelNode(at);
+            if (names.IndexOf(NameOf(at)) >= 0) m.ReleaseModelNode(at);
             at = next;
         }
     }
@@ -349,29 +422,31 @@ public static class Nodes
     //- an expression and the subtree it is reflected into, each way, all the way down
 
     /// <summary>
-    /// <paramref name="node"/> made to say <paramref name="e"/>, in place, all the way down: a call (range(x, 0, 0.03))
-    /// its callee as the node's value and a child per argument, named by the callee's parameters (its metadata's
-    /// Params: values, lo, hi; arg1, arg2 … for a function the app says nothing of; the last name again past them), each
-    /// child made to say its argument so; anything that is no call its value, its children let go. The children there
-    /// are written over (their ids kept), made where there are fewer, released where there are more. The values are
-    /// <paramref name="e"/>'s own parts, shared: nothing is copied.
+    /// <paramref name="node"/> made to hold <paramref name="e"/>, in place, all the way down: one child, an atom for
+    /// anything that is no call (a literal, a name, a member, an index), or a call (range(x, 0, 0.03)) a node named by
+    /// its callee with a child per argument, named by the callee's parameters (its metadata's Params: values, lo, hi;
+    /// arg1, arg2 … for a function the app says nothing of; the last name again past them), each holding its argument
+    /// so. The nodes there are written over (their ids kept), made where there are fewer, released where there are more.
+    /// The atoms hold <paramref name="e"/>'s own parts, shared: nothing is copied.
     /// </summary>
     public static void WriteExprIntoModelNode(Model m, ModelNode node, Expr? e)
     {
+        var held = node.First ?? m.AtomFromParent(node, Nothing);
+        while (held.Next is { } extra) m.ReleaseModelNode(extra);
         if (e is not Expr.Call { Callee: Expr.Name callee, Args.Length: > 0 } call)
         {
-            node.Value = e;
-            while (node.First is { } child) m.ReleaseModelNode(child);
+            held.Value = e ?? None;
+            while (held.First is { } child) m.ReleaseModelNode(child);
             return;
         }
-        node.Value = callee;
+        held.Value = m.SymbolOf(callee.Id);
         var meta = m.MetaByName.GetValueOrDefault(callee.Id);
-        var at = node.First;
+        var at = held.First;
         for (int i = 0; i < call.Args.Length; i++)
         {
             var name = ParamNameOf(meta, i);
-            at ??= m.ModelNodeFromParent(node, name);
-            if (at.Name != name) at.Name = name;
+            at ??= m.ModelNodeFromParent(held, name);
+            if (NameOf(at) != name) at.Value = m.SymbolOf(name);
             WriteExprIntoModelNode(m, at, call.Args[i]);
             at = at.Next;
         }
@@ -384,20 +459,23 @@ public static class Nodes
     }
 
     /// <summary>
-    /// The expression <paramref name="node"/> reads back as (what WriteExprIntoModelNode made gives what it was made
-    /// from): a node with children, its value a name, that name called on its children's, in order; any other its
-    /// value (none: the name none).
+    /// The expression <paramref name="node"/> holds (what WriteExprIntoModelNode made gives what it was made from): its
+    /// child a call node, its name called on what its children hold, in order; an atom its value; none, the name none.
     /// </summary>
     public static Expr ExprFromModelNode(ModelNode node)
     {
-        if (node.First is null || node.Value is not Expr.Name callee) return node.Value ?? new Expr.Name("none");
+        if (node.First is not { } held) return None;
+        if (held.First is null) return held.Value;
         int n = 0;
-        for (var c = node.First; c is not null; c = c.Next) n++;
+        for (var c = held.First; c is not null; c = c.Next) n++;
         var args = new Expr[n];
         n = 0;
-        for (var c = node.First; c is not null; c = c.Next) args[n++] = ExprFromModelNode(c);
-        return new Expr.Call(callee, args);
+        for (var c = held.First; c is not null; c = c.Next) args[n++] = ExprFromModelNode(c);
+        return new Expr.Call(held.Value, args);
     }
+
+    // The name none: what a node that says nothing reads back as.
+    static readonly Expr None = new Expr.Name("none");
 
     // The name of argument i, as meta's parameters say; the last again past them; arg1, arg2 … for none.
     static string ParamNameOf(NodeMeta? meta, int i) =>
@@ -412,11 +490,11 @@ public static class Nodes
         return null;
     }
 
-    /// <summary><paramref name="node"/> and everything under it, copied as the last child of <paramref name="parent"/>, saying <paramref name="value"/>. The copy.</summary>
-    public static ModelNode CopyModelNode(Model m, ModelNode node, ModelNode parent, Expr? value)
+    /// <summary><paramref name="node"/> and everything under it, copied as the last child of <paramref name="parent"/>. The copy.</summary>
+    public static ModelNode CopyModelNode(Model m, ModelNode node, ModelNode parent)
     {
-        var copy = m.ModelNodeFromParent(parent, node.Name, value);
-        for (var c = node.First; c is not null; c = c.Next) CopyModelNode(m, c, copy, c.Value);
+        var copy = m.AtomFromParent(parent, node.Value);
+        for (var c = node.First; c is not null; c = c.Next) CopyModelNode(m, c, copy);
         return copy;
     }
 
@@ -430,11 +508,11 @@ public static class Nodes
     }
 
     // A node from the free list, or a new one: an id never given before (scratch's from its own count), no links.
-    internal static ModelNode Take(Model m, string name, Expr? value, bool scratch)
+    internal static ModelNode Take(Model m, Expr value, bool scratch)
     {
         var node = Sll.NodeFromFreeList(ref m.FreeFirst);
         node.Id = new NodeId(scratch ? m.NextScratchId-- : m.NextId++);
-        (node.Name, node.Value) = (name, value);
+        node.Value = value;
         (node.Parent, node.First, node.Last, node.Next, node.Prev) = (null, null, null, null, null);
         m.ById[node.Id] = node;
         return node;

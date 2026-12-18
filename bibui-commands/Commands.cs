@@ -410,8 +410,8 @@ public sealed class Commands<TCtx> where TCtx : struct
     string Placed(ModelNode? node) =>
         node is null ? "gone"
         : node == Model.Root ? "the root"
-        : node.Parent == Model.Root ? $"the subtree {node.Name}"
-        : Nodes.SubtreeOf(Model, node) is { } subtree ? $"in {subtree.Name}"
+        : node.Parent == Model.Root ? $"the subtree {Nodes.NameOf(node)}"
+        : Nodes.SubtreeOf(Model, node) is { } subtree ? $"in {Nodes.NameOf(subtree)}"
         : "in no tree";
 
     // The model's generation moved on by one, and the command logged with it.

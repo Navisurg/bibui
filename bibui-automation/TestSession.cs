@@ -148,7 +148,7 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
             {
                 var names = new StringBuilder();
                 for (var subtree = commands.Model.Root.First; subtree is not null; subtree = subtree.Next)
-                    names.Append(names.Length > 0 ? ", " : "").Append(subtree.Name);
+                    names.Append(names.Length > 0 ? ", " : "").Append(Nodes.NameOf(subtree));
                 error = $"No node at '{path}': a path is a subtree under the root ({names}) or a node's id (#50), then children's names or ids.";
             }
             if (error is null)

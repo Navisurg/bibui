@@ -83,8 +83,8 @@ static void Count(Model t, Cmd cmd, in Context ctx, Pushes<Context> m)
     long n = IntOf(count);
     switch (cmd)
     {
-        case TestCmd.Counter_IncrementBy(var amount): count.Value = Exprs.Lit(n + amount); break;
-        case TestCmd.Counter_Set(var value): count.Value = Exprs.Lit(value); break;
+        case TestCmd.Counter_IncrementBy(var amount): t.SetExpr(count, Exprs.Lit(n + amount)); break;
+        case TestCmd.Counter_Set(var value): t.SetExpr(count, Exprs.Lit(value)); break;
         case TestCmd.Counter_Reset: m.Cmds.CounterSet(0); break;
         case TestCmd.Counter_Scratch: SetChild(t, Subtree(t, Nodes.Scratch), N.Count, Exprs.Lit(n)); break;
         case TestCmd.Counter_Peek or TestCmd.Counter_Point or TestCmd.Item_Mark or TestCmd.Item_Swap or TestCmd.Shelf_Pick or TestCmd.Shelf_Label: break;
@@ -110,7 +110,7 @@ static (Model T, ModelNode Lists, ModelNode A, ModelNode B) ShelfWithItems()
 static string Kids(ModelNode parent)
 {
     var names = new List<string>();
-    for (var c = parent.First; c is not null; c = c.Next) names.Add(c.Name);
+    for (var c = parent.First; c is not null; c = c.Next) if (Nodes.NameOf(c).Length > 0) names.Add(Nodes.NameOf(c));
     return string.Join(' ', names);
 }
 
@@ -216,7 +216,7 @@ Run("Tree: released, a node and all under it are gone, their ids stale for good;
     int live = t.ById.Count;
     t.ReleaseModelNode(a);
     Eq((false, false), ((t.FromId(idA) is not null), (t.FromId(idName) is not null)), "it and its child: gone");
-    Eq(live - 2, t.ById.Count, "both");
+    Eq(live - 3, t.ById.Count, "all three: it, its child, and the atom its child says");
     Eq("title item", Kids(lists), "out of its parent's children");
     var c = New(t, lists, N.Item);
     Eq(true, c.Id.Value > idName.Value, "a node from the pool gets an id never given");
@@ -361,7 +361,7 @@ Run("node.set, node.new, node.delete, node.move: built-ins over names; a set wri
     Eq(2.0, LiteralOf(t.Child(item, N.Weight)).AsReal, "a real's name takes an int literal");
     model.SetNode(Kid(item, N.Weight).Id, Exprs.Name("shelf").Get("lists").Get("item").Get("weight"));
     model.Run();
-    Eq("shelf.lists.item.weight", Exprs.Text(Kid(item, N.Weight).Value!), "any other expression: kept as written");
+    Eq("shelf.lists.item.weight", Exprs.Text(Nodes.ExprOf(Kid(item, N.Weight))!), "any other expression: kept as written");
 
     var other = New(t, shelf, N.Lists);
     Send($"node.move(${item.Id.Value}, ${other.Id.Value})");
@@ -376,7 +376,7 @@ Run("node.set, node.new, node.delete, node.move: built-ins over names; a set wri
 Run("ModelText: an outline, a node a line, ids, values as written; saved without ids, read back the same", () =>
 {
     var (t, lists, a, _) = ShelfWithItems();
-    Kid(a, N.Name).Value = Exprs.Lit("apple");
+    t.SetExpr(Kid(a, N.Name), Exprs.Lit("apple"));
     var text = new System.Text.StringBuilder();
     ModelText.Write(text, t, lists, new ModelText.Outline());
     var said = text.ToString();
@@ -481,13 +481,13 @@ Run("A call reflected into a node: named as its callee, its first argument its e
     var call = (Expr.Call)Parsed("bitmap(heat(x, Viridis), count(x[0]), 540, RGBA8)");
     string[] names = ["w", "h", "fmt"];
     var node = Nodes.ModelNodeFromCall(t, lists, call, names);
-    Eq("bitmap: expression w h fmt", $"{node.Name}: {Kids(node)}", "named as its callee, its arguments its children");
-    Eq("heat(x, Viridis)", Exprs.Text(Kid(node, Nodes.Expression).Value!), "its first argument, as written: only the call itself is reflected");
+    Eq("bitmap: expression w h fmt", $"{Nodes.NameOf(node)}: {Kids(node)}", "named as its callee, its arguments its children");
+    Eq("heat(x, Viridis)", Exprs.Text(Nodes.ExprOf(Kid(node, Nodes.Expression))!), "its first argument, as written: only the call itself is reflected");
     Eq(Exprs.Text(call), Exprs.Text(Nodes.CallFromModelNode(node, names)), "read back: the call it was made from");
     var columns = Nodes.ModelNodeFromCall(t, lists, (Expr.Call)Parsed("columns(xs, it.name, it.size)"), ["cells"]);
     Eq("expression cells cells", Kids(columns), "a last parameter that repeats: its name again, in order");
     Eq("columns(xs, it.name, it.size)", Exprs.Text(Nodes.CallFromModelNode(columns, ["cells"])), "and back");
-    var copy = Nodes.CopyModelNode(t, node, lists, null);
+    var copy = Nodes.CopyModelNode(t, node, lists);
     Eq((Kids(node), true), (Kids(copy), copy.Id != node.Id), "copied: the same names, new nodes");
     Eq("Its width.", Nodes.MetaOf(t, Kid(node, "w")).Description, "a parameter's metadata: its parent name's");
     Eq(NodeMeta.None, Nodes.MetaOfChild(t, node, "depth"), "a name no parameter has, and the app has none for");
@@ -504,7 +504,7 @@ Run("A reflected node written again from a call, in place: its children's ids ke
     Eq(("columns(ys, it.title, it.size, it.age)", "expression cells cells row cells"), (Exprs.Text(Nodes.CallFromModelNode(node, names)), Kids(node)), "the new call, one more made");
     Eq((expression, first), (Kid(node, Nodes.Expression).Id, Kid(node, "cells").Id), "the ids it had");
     Nodes.WriteCallIntoModelNode(t, node, (Expr.Call)Parsed("grid(zs)"), ["unused"]);
-    Eq(("grid", "grid(zs)"), (node.Name, Exprs.Text(Nodes.CallFromModelNode(node, []))), "renamed as its callee");
+    Eq(("grid", "grid(zs)"), (Nodes.NameOf(node), Exprs.Text(Nodes.CallFromModelNode(node, []))), "renamed as its callee");
 });
 
 Run("An expression reflected whole: a call its callee, a child per argument by its parameter, all the way down; written again in place; read back", () =>
@@ -516,22 +516,23 @@ Run("An expression reflected whole: a call its callee, a child per argument by i
     var root = t.ModelNodeFromParent(t.Root, "shelf");
     var e = Parsed("heat(range(x.data[0], 0, 0.03), Viridis)");
     Nodes.WriteExprIntoModelNode(t, root, e);
-    Eq("heat: values map", $"{Exprs.Text(root.Value!)}: {Kids(root)}", "the call: its callee, its arguments by name");
-    var range = Kid(root, "values");
-    Eq("range: values lo hi", $"{Exprs.Text(range.Value!)}: {Kids(range)}", "a call in an argument: so again");
-    Eq("x.data[0]", Exprs.Text(Kid(range, "values").Value!), "what is no call: its argument's value");
-    Eq(true, ReferenceEquals(((Expr.Call)e).Args[1], Kid(root, "map").Value), "shared with the expression: nothing copied");
+    var heat = root.First!;
+    Eq("heat: values map", $"{Exprs.Text(heat.Value)}: {Kids(heat)}", "one child, the call: its callee, its arguments by name");
+    var range = Kid(heat, "values").First!;
+    Eq("range: values lo hi", $"{Exprs.Text(range.Value)}: {Kids(range)}", "a call in an argument: so again");
+    Eq("x.data[0]", Exprs.Text(Nodes.ExprOf(Kid(range, "values"))!), "what is no call: an atom under its argument");
+    Eq(true, ReferenceEquals(((Expr.Call)e).Args[1], Nodes.ExprOf(Kid(heat, "map"))), "shared with the expression: nothing copied");
     Eq("slider(it, 0, 1, 0)", Exprs.Text(Nodes.MetaOf(t, Kid(range, "hi")).Cell!), "a child's metadata, by its parent's callee");
     Eq(Exprs.Text(e), Exprs.Text(Nodes.ExprFromModelNode(root)), "read back: the expression it was made from");
-    var (lo, map) = (Kid(range, "lo").Id, Kid(root, "map").Id);
-    Kid(range, "lo").Value = Exprs.Lit(0.1);
+    var (lo, map) = (Kid(range, "lo").Id, Kid(heat, "map").Id);
+    t.SetExpr(Kid(range, "lo"), Exprs.Lit(0.1));
     Eq("heat(range(x.data[0], 0.1, 0.03), Viridis)", Exprs.Text(Nodes.ExprFromModelNode(root)), "a value changed in its node: in the expression read back");
     Nodes.WriteExprIntoModelNode(t, root, Parsed("heat(range(y, 1, 2), Magma)"));
-    Eq((lo, map, "heat(range(y, 1, 2), Magma)"), (Kid(Kid(root, "values"), "lo").Id, Kid(root, "map").Id, Exprs.Text(Nodes.ExprFromModelNode(root))), "written again in place: the ids it had");
+    Eq((lo, map, "heat(range(y, 1, 2), Magma)"), (Kid(Kid(root.First!, "values").First!, "lo").Id, Kid(root.First!, "map").Id, Exprs.Text(Nodes.ExprFromModelNode(root))), "written again in place: the ids it had");
     Nodes.WriteExprIntoModelNode(t, root, Parsed("f(z)"));
-    Eq(("arg1", "f(z)"), (Kids(root), Exprs.Text(Nodes.ExprFromModelNode(root))), "a function the app says nothing of: arg1, arg2 …; the rest released");
+    Eq(("arg1", "f(z)"), (Kids(root.First!), Exprs.Text(Nodes.ExprFromModelNode(root))), "a function the app says nothing of: arg1, arg2 …; the rest released");
     Nodes.WriteExprIntoModelNode(t, root, Parsed("z.w"));
-    Eq(("", "z.w"), (Kids(root), Exprs.Text(Nodes.ExprFromModelNode(root))), "no call: its value, no children");
+    Eq(("", "z.w"), (Kids(root.First!), Exprs.Text(Nodes.ExprFromModelNode(root))), "no call: an atom, no children");
 });
 
 Run("ModelText: new Outline() is every default; past its depth, how many under it", () =>
@@ -1023,23 +1024,23 @@ static ModelNode? FirstOf(ModelNode? parent, string name)
 static ModelNode? NextNamed(ModelNode node)
 {
     for (var c = node.Next; c is not null; c = c.Next)
-        if (c.Name == node.Name) return c;
+        if (Nodes.NameOf(c) == Nodes.NameOf(node)) return c;
     return null;
 }
 
 static ModelNode? Above(ModelNode? node, string name)
 {
     for (; node is not null; node = node.Parent)
-        if (node.Name == name) return node;
+        if (Nodes.NameOf(node) == name) return node;
     return null;
 }
 
 // A child a test knows is there.
-static ModelNode Kid(ModelNode? parent, string name) => FirstOf(parent, name) ?? throw new Exception($"no {name} under {parent?.Name}");
+static ModelNode Kid(ModelNode? parent, string name) => FirstOf(parent, name) ?? throw new Exception($"no {name} under {Nodes.NameOf(parent)}");
 
 static ModelNode ChildOrNew(Model t, ModelNode parent, string name) => t.Child(parent, name) ?? New(t, parent, name);
 
-static void SetChild(Model t, ModelNode parent, string name, Expr? value) => ChildOrNew(t, parent, name).Value = value;
+static void SetChild(Model t, ModelNode parent, string name, Expr? value) => t.SetExpr(ChildOrNew(t, parent, name), value);
 
 static ModelNode ChildForOrNew(Model t, ModelNode parent, string name, NodeId key) =>
     t.ChildFor(parent, name, key) ?? New(t, parent, name, Exprs.Lit(Value.Of(key)));
