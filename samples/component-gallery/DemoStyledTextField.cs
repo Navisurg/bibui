@@ -27,7 +27,7 @@ internal static class DemoStyledTextField
         + "Type between **the stars** and the text is bold;\n"
         + "take a star away and it is plain again.\n");
 
-    private static readonly StyledTextState State = new();
+    internal static readonly StyledTextState State = new();
     private static TextStyleRange[] Ranges = [];
     private static int Count;
 

@@ -64,6 +64,8 @@ internal struct WaylandUserData : IDllNode<WaylandUserData>
     // ── Offer ──
     public int MimeLength;     // callback: wl_data_offer.offer, the best text mime so far (0: none)
     public MimeBytes Mime;     // callback: as the offer spelled it
+    public Arena Mimes;        // loop: made with the node, released when it dies.
+                               // callback: every type the offer lists, in order, each NUL-ended
 
     // ── Source ──
     public uint CancelledGen;  // callback: wl_data_source.cancelled

@@ -57,6 +57,9 @@ public sealed class SilkWindow : IDisposable
         OS = new OSWindow
         {
             GetClipboardText = GetClipboardText,
+            GetClipboardTypes = GetClipboardTypes,
+            GetDropTypes = GetDropTypes,
+            GetDropText = GetDropText,
             SetClipboardText = SetClipboardText,
             SetCursor = SetCursor,
             Wake = Wake,
@@ -123,6 +126,24 @@ public sealed class SilkWindow : IDisposable
 
     /// <summary>The system clipboard's text, or empty when it holds none (TextCopy; wl-clipboard on Wayland).</summary>
     public string GetClipboardText() => Clipboard.GetText() ?? "";
+
+    /// <summary>
+    /// The clipboard's types: text, while it holds some, and nothing else, as
+    /// its clipboard is text only. Knowing that means reading the text.
+    /// </summary>
+    public ReadOnlySpan<string> GetClipboardTypes()
+        => string.IsNullOrEmpty(Clipboard.GetText()) ? default : TextTypes;
+
+    private static readonly string[] TextTypes = ["text/plain;charset=utf-8"];
+
+    /// <summary>A drop's types: the URI list of its paths, until the runtime takes it.</summary>
+    public ReadOnlySpan<string> GetDropTypes() => _dropText.Length > 0 ? UriListTypes : default;
+
+    /// <summary>A drop's paths, as a <c>text/uri-list</c>.</summary>
+    public string GetDropText() => _dropText;
+
+    private static readonly string[] UriListTypes = ["text/uri-list"];
+    private string _dropText = "";   // the last drop's, until the runtime has taken its events
 
     /// <summary>Puts <paramref name="text"/> on the system clipboard.</summary>
     public void SetClipboardText(ReadOnlySpan<char> text) => Clipboard.SetText(new string(text));
@@ -342,6 +363,24 @@ public sealed class SilkWindow : IDisposable
         // Only the size: the frame for it is drawn from the refresh callback, below.
         native.FramebufferResize += size => window.Resize(size);
         native.FocusChanged += focused => { if (!focused) window.Events.Add(WindowEvent.FocusLost()); };
+        // GLFW reports only the drop, with paths: no drag before it, so it lands
+        // where the pointer last was. The paths become the URI list a file
+        // manager offers, each percent-encoded as UTF-8.
+        native.FileDrop += paths =>
+        {
+            var list = new System.Text.StringBuilder();
+            foreach (string path in paths)
+            {
+                list.Append("file://");
+                foreach (byte b in System.Text.Encoding.UTF8.GetBytes(path))
+                    if (char.IsAsciiLetterOrDigit((char)b) || "/-._~".Contains((char)b))
+                        list.Append((char)b);
+                    else list.Append('%').Append(b.ToString("X2"));
+                list.Append("\r\n");
+            }
+            window._dropText = list.ToString();
+            window.Events.Add(WindowEvent.Drop());
+        };
         native.Initialize();
         window.WireInput();
         // The frame is drawn from GLFW's refresh callback, which GLFW calls once it
@@ -394,6 +433,7 @@ public sealed class SilkWindow : IDisposable
     public List<WindowEvent> GetEvents(bool wait)
     {
         var glfw = global::Silk.NET.GLFW.GlfwProvider.GLFW.Value;
+        if (Events.Count == 0) _dropText = "";   // the runtime has taken the drop
         if (wait) glfw.WaitEvents();
         else glfw.PollEvents();
         return Events;

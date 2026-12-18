@@ -201,6 +201,10 @@ internal static class DemoInputs
         runtime.EndParent(box);
     }
 
+    // The edit states of the fields that edit, for the gallery to attach undo
+    // memory to (Program.cs).
+    internal static TextEditState[] EditableStates() => [LiveEdit, SecondEdit, MultiEdit, InputEdit, TextareaEdit];
+
     // The live fields' state: what an application would hold for them.
     private static readonly BibuiStr LiveText = BibuiStr.FromStrLit("Hello");
     private static readonly TextEditState LiveEdit = new();

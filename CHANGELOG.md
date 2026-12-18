@@ -80,6 +80,54 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
   (modifiers, `--repeat`), `drag`, `hover`, `scroll`, `click --right/--middle`,
   and `screenshot --id`. While a button is held the agent
   cursor follows the pointer at once, so a drag reads as one.
+- **Drag and drop as a paste** (#192): a box that claims
+  `InteractionKinds.Paste` takes a paste as `Interaction.Pasted`: Ctrl+V
+  while it has focus, and a drop from another app while it is hot. While
+  such a drag is over the window (`runtime.Dragging`), only boxes that claim
+  `Paste` go hot. A drop is an `Edit` with `Paste` and `Source =
+  DataSource.Drop`; its `PasteData` is its `text/uri-list`, else its text,
+  and `MimeTypesFromEvent` gives its types (`OSWindow.GetDropTypes`).
+  `UriList.PathsFromText` (in `Bibui.Stdlib`) makes a URI list local paths. New window events
+  `DragEnter`, `DragLeave` and `Drop` carry no position: the drag's motion is
+  the pointer's. The Wayland host relays the whole drag; the Silk host only
+  the drop, with its paths as a URI list; the browser host none.
+  The component gallery's Drop page shows a PNG dropped or pasted on one box.
+- **Where a paste comes from, and the types it offers** (#190): a paste
+  now says it is one with `BibUiEvent.Source`, a `DataSource` that is
+  `Clipboard` for a paste the runtime made from Ctrl+V and `None`, the zero
+  value, for every other event. `OSWindow.GetClipboardTypes`
+  (`GetClipboardTypesHook`) lists the MIME types the clipboard offers now,
+  in its owner's order, and `BibUiEvent.MimeTypesFromEvent(os, ev)` gives
+  an event's: the clipboard's for a paste, empty for anything else or on a
+  host that cannot list them. An app that takes pictures sees `image/png`
+  among them and reads it by its own means. The Wayland host
+  lists the selection's types, or the text types it offers its own copy as;
+  the Silk host lists `text/plain;charset=utf-8` while the clipboard holds
+  text; the browser host lists none (the hook is null). bibui reads no
+  data other than text.
+- **Undo and redo in the text fields** (#177): `BibUiEventKind.Undo`
+  (Ctrl+Z) and `BibUiEventKind.Redo` (Ctrl+Shift+Z, Ctrl+Y; Super reads as
+  Ctrl), key-downs both; before, these keys arrived as `Press`. A focused
+  text field that edits takes them (they are in `SingleLineEvents` and
+  `MultiLineEvents`); read-only and unfocused fields leave them to the app.
+  The history is the app's to allow, with two numbers on `TextEditState`:
+  `UndoMaxBlocks` and `UndoBlockSize` (16 and 64 KB: 1 MB). With 0 blocks,
+  the zero value, or no edit yet, undo and redo change nothing. Typed
+  characters merge into one step per word; a run of Backspace or Delete is
+  one step; a paste, a cut, a selection replaced and any edit after a caret
+  move are steps of their own. The history lives in blocks, each an arena
+  with an undo and a redo stack, made as the edits need them; past
+  `UndoMaxBlocks` the oldest block goes with the oldest steps. A history
+  lasts one editing session: a field clears it, releasing its blocks, when
+  it loses focus, and the app calls `TextEditState.ClearUndo(edit)` when it
+  changes the text itself or drops a focused edit state. Evicted blocks wait
+  for `TextEditState.ReleaseUndo(edit)`, which the fields call once their
+  ops are applied. `TextOp.FromStateAndEvent` now keeps the history, so the
+  op it returns is expected to be applied. New: `TextOp.FromUndoRecord`,
+  `TextUndo` (`UndoBlockFor`, `UndoRecordFromEditState`,
+  `UpdateUndoRecord`), `UndoBlock`, `UndoRecord`, `UndoKind` and
+  `TextEditState.ZeroEditState()`. The component gallery's live text fields
+  have undo.
 - **Colour glyphs on the GL renderer** (#174). Emoji (CBDT bitmaps, as Noto
   Color Emoji has) and COLRv0 glyphs are drawn in their own colours by
   `GlRenderer`, at the text's size and on its line, as Skia draws them.
@@ -91,7 +139,6 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
   every quarter-pixel phase. The GL atlas keeps them on a page of their own
   (RGBA8). A glyph that is not in colour draws as before. The obsolete
   managed renderer draws no colour glyphs.
-
 - **The pointer's shape** (#178): `Box.Cursor` (`CursorShape`), and a
   cursor scope, `runtime.BeginCursor(shape)`/`EndCursor()` or
   `using (runtime.Cursor(shape))`, from which a box takes its `Cursor` when
@@ -174,6 +221,13 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
 
 ### Changed
 
+- **A paste reads text only when text is offered** (#190). The runtime
+  reads the clipboard's text into `PasteData` only when the offered types
+  include text (`text/plain`, with or without parameters, `UTF8_STRING`,
+  `TEXT` or `STRING`), or when the host cannot list types
+  (`GetClipboardTypes` null), as before. Otherwise `PasteData` is null. A
+  focused text field still takes every paste: Ctrl+V pastes into what has
+  focus, and with no text it changes nothing.
 - **The GL atlas keeps no copy of its pages on the CPU** (#174): a new glyph
   is rasterised straight into the frame's upload bytes, and new cells side by
   side on a shelf are one upload. That saves 4 MiB for the coverage page and

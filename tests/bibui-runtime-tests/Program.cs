@@ -8198,6 +8198,15 @@ AgentCursorTests.Register(Run);
 Console.WriteLine();
 Console.WriteLine("The pointer's shape");
 CursorTests.Register(Run);
+Console.WriteLine();
+Console.WriteLine("Undo and redo in the text fields");
+TextUndoTests.Register(Run);
+Console.WriteLine();
+Console.WriteLine("Paste and the clipboard's types");
+ClipboardTypesTests.Register(Run);
+Console.WriteLine();
+Console.WriteLine("Drag and drop as a paste");
+DropTests.Register(Run);
 
 // ── Key repeat ──────────────────────────────────────────────────────────────
 

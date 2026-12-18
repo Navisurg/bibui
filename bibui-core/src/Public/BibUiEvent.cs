@@ -32,6 +32,24 @@ public enum BibUiEventKind
     // can still take it. Flags carry Copy and KeepMark. Cut, which also
     // deletes, is an Edit.
     Copy,
+
+    // Undo and redo the last edit in a text, or whatever the app undoes when no
+    // field takes them. A focused field that edits always takes them, and with
+    // no history (TextEditState.UndoMaxBlocks) they change nothing; otherwise they
+    // reach the app unconsumed. After Copy, so no kind before them changes number.
+    Undo,       // Ctrl+Z
+    Redo,       // Ctrl+Shift+Z, Ctrl+Y
+}
+
+/// <summary>
+/// Where the data an event carries comes from, in bibui's terms. The zero value
+/// is an event that carries none.
+/// </summary>
+public enum DataSource
+{
+    None,       // the zero value: the event carries no data from outside
+    Clipboard,  // a paste: what was copied
+    Drop,       // a paste: what was dragged from another app and dropped
 }
 
 /// <summary>
@@ -72,8 +90,10 @@ public sealed class BibUiEvent
     /// <see cref="BibUiEventKind.Press"/>, <see cref="BibUiEventKind.Navigate"/>
     /// (arrows, Home, End, Page Up and Page Down without Ctrl or Alt, Ctrl+A),
     /// <see cref="BibUiEventKind.Submit"/> (Enter),
-    /// <see cref="BibUiEventKind.Edit"/> (Backspace, Delete, Ctrl+X, Ctrl+V) or
-    /// <see cref="BibUiEventKind.Copy"/> (Ctrl+C). What an app's shortcut handler
+    /// <see cref="BibUiEventKind.Edit"/> (Backspace, Delete, Ctrl+X, Ctrl+V),
+    /// <see cref="BibUiEventKind.Copy"/> (Ctrl+C),
+    /// <see cref="BibUiEventKind.Undo"/> (Ctrl+Z) or
+    /// <see cref="BibUiEventKind.Redo"/> (Ctrl+Shift+Z, Ctrl+Y). What an app's shortcut handler
     /// filters on before it reads <see cref="Key"/>: filtering on Press alone never
     /// sees ↑, ↓ or Enter.
     ///
@@ -86,7 +106,8 @@ public sealed class BibUiEvent
     /// remember that the key focused the field, and eat the Text that follows it.</para>
     /// </summary>
     public bool IsKeyDown => Kind is BibUiEventKind.Press or BibUiEventKind.Navigate
-        or BibUiEventKind.Submit or BibUiEventKind.Edit or BibUiEventKind.Copy;
+        or BibUiEventKind.Submit or BibUiEventKind.Edit or BibUiEventKind.Copy
+        or BibUiEventKind.Undo or BibUiEventKind.Redo;
 
     /// <summary>
     /// What was held when this happened, stamped where the event was made.
@@ -153,8 +174,22 @@ public sealed class BibUiEvent
     /// <summary>
     /// The text carried by a Paste event. The clipboard is read at the WM
     /// boundary and stashed here, so TextOp.FromStateAndEvent does no I/O.
+    /// Null when the clipboard offers no text: a text field leaves such a paste
+    /// to the app. For a drop, the text of its <c>text/uri-list</c> when it
+    /// offers one, else of its text, line breaks kept (<c>UriList</c> reads it).
     /// </summary>
     public string? PasteData { get; set; }
+
+    /// <summary>
+    /// Where the event's data comes from: <see cref="DataSource.Clipboard"/> for a
+    /// paste the runtime made from a key, <see cref="DataSource.Drop"/> for one
+    /// it made from a drop, <see cref="DataSource.None"/> for every other event.
+    /// What it offers is <see cref="MimeTypesFromEvent"/>.
+    /// </summary>
+    public DataSource Source { get; set; }
+
+    /// <summary>The paste of a box that took none: never queued, so nothing writes it.</summary>
+    internal static readonly BibUiEvent NoPaste = new();
 
     /// <summary>Back to what <c>new()</c> gives, for the pool to hand out again.</summary>
     internal void Reset()
@@ -163,6 +198,7 @@ public sealed class BibUiEvent
         Key = Key.Unknown; Modifiers = KeyModifiers.None; Char = null; Repeat = false;
         Button = MouseButton.Unknown; X = Y = ScrollX = ScrollY = 0f; ClickCount = 1;
         Flags = 0; Delta = DeltaY = 0; CodePoint = 0; PasteData = null;
+        Source = DataSource.None;
     }
 
     /// <summary>Everything but the list link and the consumed flag, from <paramref name="from"/>.</summary>
@@ -173,7 +209,20 @@ public sealed class BibUiEvent
         Button = from.Button; X = from.X; Y = from.Y; ScrollX = from.ScrollX; ScrollY = from.ScrollY;
         ClickCount = from.ClickCount;
         Flags = from.Flags; Delta = from.Delta; DeltaY = from.DeltaY; CodePoint = from.CodePoint; PasteData = from.PasteData;
+        Source = from.Source;
     }
+
+    /// <summary>
+    /// The MIME types the source of <paramref name="ev"/>'s data offers, in its
+    /// owner's order: the clipboard's for a <see cref="DataSource.Clipboard"/>
+    /// event and the drop's for a <see cref="DataSource.Drop"/> one, read now
+    /// through <paramref name="os"/>. Empty for any other event, and on a host
+    /// that cannot list them. The span is the platform's and lives until the
+    /// next frame.
+    /// </summary>
+    public static ReadOnlySpan<string> MimeTypesFromEvent(in OSWindow os, BibUiEvent ev)
+        => ev.Source == DataSource.Clipboard && os.GetClipboardTypes is { } types ? types()
+            : ev.Source == DataSource.Drop && os.GetDropTypes is { } drop ? drop() : default;
 
     // ── Actions a keystroke and a menu item both ask for ─────────────────────
     // They accumulate onto the event rather than returning a fresh one, so the
@@ -329,6 +378,15 @@ public sealed class BibUiEvent
                 // with the text, so the translation stays I/O-free and a paste
                 // with no clipboard behind it pastes nothing.
                 ev.Paste(null);
+                break;
+            // Shift turns undo into redo, the binding beside Ctrl+Y. The
+            // shift's KeepMark stays on the event; TextOp reads no flag of a
+            // Redo.
+            case Key.Z when ev.Ctrl:
+                ev.Kind = ev.Shift ? BibUiEventKind.Redo : BibUiEventKind.Undo;
+                break;
+            case Key.Y when ev.Ctrl:
+                ev.Kind = BibUiEventKind.Redo;
                 break;
             default:
                 ev.Kind = BibUiEventKind.Press;

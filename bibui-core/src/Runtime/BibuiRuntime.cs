@@ -295,6 +295,7 @@ public sealed partial class BibuiRuntime
         // What the build decided is the next frame's focus.
         if (_focusedNext != _focused) RequestFrame();
         (_focusedLast, _focused, _focusedNext) = (_focused, _focusedNext, "");
+        if (_dropped) (_dragging, _dropped) = (false, false);   // a drop is its drag's last frame
         // Every rect is solved before anything is recorded. A text measures
         // itself in this runtime's fonts, in the frame's theme.
         TextLayer.GlyphsBegin(_fonts);

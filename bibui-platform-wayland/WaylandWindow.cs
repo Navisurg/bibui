@@ -274,9 +274,13 @@ public sealed unsafe class WaylandWindow : IDisposable
         _options = options ?? new WaylandHostOptions();
         // Input adds to the queue, and tells the cursor of its pointer's life and enters.
         _input = new WaylandInput(_queue, _scale);
+        _clipboard.Events = _queue;
         OS = new OSWindow
         {
             GetClipboardText = GetClipboardText,
+            GetClipboardTypes = GetClipboardTypes,
+            GetDropTypes = GetDropTypes,
+            GetDropText = GetDropText,
             SetClipboardText = SetClipboardText,
             SetCursor = SetCursor,
             Wake = Wake,
@@ -360,6 +364,12 @@ public sealed unsafe class WaylandWindow : IDisposable
     {
         var paste = WaylandClipboard.PasteFromState(_clipboard.Own, _clipboard.HasDevice, _clipboard.Selection);
         if (paste.Kind == PasteKind.Own) return WaylandClipboard.TextFromUtf8(OwnSelection.Bytes(_clipboard.Own));
+        return ReceiveText(paste);
+    }
+
+    // Another client's text, read through a pipe within the paste's timeout.
+    private string ReceiveText(in Paste paste)
+    {
         if (paste.Kind == PasteKind.Nothing) return "";
         var read = _clipboard.BeginReceive(paste);
         if (read.Fd < 0) return "";
@@ -370,6 +380,32 @@ public sealed unsafe class WaylandWindow : IDisposable
             return status == PipeStatus.Done ? WaylandClipboard.TextFromUtf8(_clipboard.Arena.Span(ClipboardPipe.Bytes(read, _clipboard.Arena))) : "";
         }
         finally { ClipboardPipe.Close(read.Fd); }
+    }
+
+    /// <summary>
+    /// The types the selection offers now, in the order its owner listed them,
+    /// as the compositor announced them: no round trip. While the selection is
+    /// our own text, the text types we offer it as.
+    /// </summary>
+    public ReadOnlySpan<string> GetClipboardTypes()
+        => WaylandClipboard.TypesFromState(_clipboard.Own, _clipboard.SelectionTypes);
+
+    /// <summary>The types the drag over the window offers, as its enter listed them.</summary>
+    public ReadOnlySpan<string> GetDropTypes() => _clipboard.DropTypes;
+
+    /// <summary>The last drop's text, read as it was dropped.</summary>
+    public string GetDropText() => _clipboard.DropText;
+
+    // After dispatch, never in it: the read dispatches while it waits. It is
+    // finished with or without text: it was accepted.
+    private void ReceiveDrop()
+    {
+        var dropped = WaylandUserData.Nodes(_clipboard.Nodes)[_clipboard.Offers.Dropped];
+        var paste = WaylandClipboard.DropFromOffer(dropped, _clipboard.DropTypes);
+        _clipboard.DropText = ReceiveText(paste);
+        var offer = new WlDataOffer(dropped.Proxy);
+        if (offer.Version >= WlDataOffer.FinishSince) offer.Finish();
+        _clipboard.DropRead();
     }
 
     /// <summary>Takes the selection with <paramref name="text"/>, offered as UTF-8 text.</summary>
@@ -544,11 +580,12 @@ public sealed unsafe class WaylandWindow : IDisposable
             throw new InvalidOperationException($"eglSwapBuffers failed: EGL error 0x{error:X4}. Nothing was shown.");
         }
         bool haveWork = !wait || _queue.Count > 0 || _configure.HasPending || _closing || ScaleChanged || _redraw;
-        _clipboard.BeginFrame();
+        _clipboard.BeginFrame(taken: Events.Count == 0);
         Pump(haveWork ? 0 : -1);
         ApplyConfigure();
         if (ScaleChanged && _configure.EverConfigured) ApplySize(); // moved to an output of another scale
         if (!wait) WaitUntilReady();
+        if (_clipboard.Offers.Dropped != 0) ReceiveDrop();
         Events.AddRange(_queue);
         _queue.Clear();
         if (_redraw)

@@ -17,7 +17,7 @@ internal static class GalleryShell
         {
             ("Inputs & Forms", new[] { "Button", "Input", "Textarea", "TextField", "StyledTextField", "MarkdownEditor", "Checkbox", "Switch", "RadioGroup",
                 "Select", "Slider", "Toggle",
-                "ToggleGroup", "DatePicker", "Calendar", "TimePicker", "ColorPicker" }),
+                "ToggleGroup", "DatePicker", "Calendar", "TimePicker", "ColorPicker", "Drop" }),
             ("Display", new[] { "Text", "Badge", "Avatar", "Card", "Alert", "Separator", "Label",
                 "Progress", "Skeleton", "Spinner", "RatioBox", "KeyboardShortcut", "Table", "Markdown", "Texture",
                 "PagedTable", "FormField", "ListItem", "EmptyState", "Toast" }),
@@ -217,6 +217,7 @@ internal static class GalleryShell
                 or "Breadcrumb" or "Pagination" or "MenuBar":
                 DemoNavigation.Build(runtime, state.Route, state.Navigation, s => gallery.State = state with { Navigation = s }); break;
             case "Scrollbar": DemoScrollbar.Build(runtime); break;
+            case "Drop": DemoDrop.Build(runtime); break;
             case "ScrollList": DemoScrollList.Build(runtime); break;
             case "SplitPane" or "Carousel" or "ButtonStrip" or "Stack" or "InteractiveBox" or "Section":
                 DemoLayout.Build(runtime, state.Route, state.Layout, s => gallery.State = state with { Layout = s }); break;

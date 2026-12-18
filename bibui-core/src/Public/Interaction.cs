@@ -1,3 +1,5 @@
+using Bibui.Core.TextEdit;
+
 namespace Bibui.Core;
 
 /// <summary>
@@ -125,10 +127,25 @@ public record struct Interaction
     /// </summary>
     public bool Cancelled { get; set; }
 
+    /// <summary>
+    /// The paste this box took this frame, if it claims
+    /// <see cref="InteractionKinds.Paste"/>: its <c>Source</c> says from where
+    /// (<see cref="DataSource.Clipboard"/> or <see cref="DataSource.Drop"/>),
+    /// with its <c>PasteData</c>, and <c>BibUiEvent.MimeTypesFromEvent</c> what
+    /// it offers. With none, an event whose <c>Source</c> is
+    /// <see cref="DataSource.None"/>. It lives until the frame ends.
+    /// </summary>
+    public BibUiEvent Pasted
+    {
+        readonly get => _pasted ?? BibUiEvent.NoPaste;
+        set => _pasted = value;
+    }
+    private BibUiEvent? _pasted;
+
     /// <summary>Nothing at all happened to this node.</summary>
     public bool None => !Hovering && !Pressed && !Released && !RightPressed
                      && !MiddlePressed && !RightReleased && !MiddleReleased
                      && !Dragging && !RightDragging && !MiddleDragging
                      && ScrollX == 0f && ScrollY == 0f
-                     && !FocusGained && !Submitted && !Cancelled;
+                     && !FocusGained && !Submitted && !Cancelled && _pasted is null;
 }

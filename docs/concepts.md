@@ -748,6 +748,35 @@ code may call it too, to copy text from a button
 (`runtime.OS.SetClipboardText?.Invoke(text)`). A hook a host cannot provide is
 null, and a runtime with no window has none.
 
+A paste is an `Edit` event with the `Paste` flag, and its `Source` is
+`DataSource.Clipboard`. It goes to what has focus: a focused text field takes
+it, and inserts the text when text was offered. A paste nothing takes reaches
+the app, which asks what was offered and fetches what it wants itself:
+
+```csharp
+foreach (var ev in runtime.UnconsumedEvents)
+{
+    if (ev.Kind != BibUiEventKind.Edit || (ev.Flags & TextActionFlags.Paste) == 0) continue;
+    ReadOnlySpan<string> types = BibUiEvent.MimeTypesFromEvent(runtime.OS, ev);
+    if (types.Contains("image/png")) { AttachPastedPicture(); ev.Eat(); }
+}
+```
+
+A box that takes data claims `InteractionKinds.Paste` instead, and gets the
+paste as `Interaction.Pasted`: Ctrl+V while it has focus, and a drop from
+another app while it is hot. A drop is the same paste with `Source` set to
+`DataSource.Drop`; its `PasteData` is the `text/uri-list` when one is offered
+(`UriList.PathsFromText` makes it paths), else its text. While such a drag is
+over the window, `runtime.Dragging` is true and only boxes that claim `Paste`
+go hot, so a box under the drag can show whether it takes what is offered:
+
+```csharp
+Box box = runtime.BoxFromId("drop", InteractionKinds.Keyboard | InteractionKinds.Paste);
+Interaction i = runtime.InteractionsFor(box);
+bool target = i.Hovering && runtime.Dragging;   // light up, from OS.GetDropTypes
+if (i.Pasted.Source != DataSource.None) Attach(UriList.PathsFromText(i.Pasted.PasteData));
+```
+
 ## Components are functions
 
 A component is a plain static function. It composes boxes and returns a
