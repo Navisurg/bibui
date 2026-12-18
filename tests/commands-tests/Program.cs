@@ -476,6 +476,22 @@ Run("A reflected node written again from a call, in place: its children's ids ke
     Eq(("grid", "grid(zs)"), (node.Name, Exprs.Text(Nodes.CallFromModelNode(node, []))), "renamed as its callee");
 });
 
+Run("The flat reflection: the arguments one may edit in an expression, by path, a call met again numbered; written back along its path", () =>
+{
+    var t = Nodes.NewStore([
+        new NodeMeta { Name = "range", Params = [new() { Name = "lo", Cell = Parsed("slider(it, 0, 1, 0)") }, new() { Name = "hi", Cell = Parsed("slider(it, 0, 1, 0)") }] },
+        new NodeMeta { Name = "heat", Params = [new() { Name = "map", Cell = Exprs.It }] },
+    ]);
+    var e = Parsed("f(heat(range(x, 0, 0.03), Viridis)[0].w, range(y, a.b, 2))");
+    var flat = new List<(string Path, Expr Arg, NodeMeta Param)>();
+    Nodes.FlatArgsOfExpr(t, e, new Dictionary<string, int>(), flat);
+    Eq("range.lo=0 range.hi=0.03 heat.map=Viridis range#2.hi=2", string.Join(" ", flat.Select(f => $"{f.Path}={Exprs.Text(f.Arg)}")), "in the order they stand; a computed one left out");
+    var back = Nodes.ExprWithFlatArg(t, e, "range.lo", Exprs.Lit(0.1), new Dictionary<string, int>());
+    Eq("f(heat(range(x, 0.1, 0.03), Viridis)[0].w, range(y, a.b, 2))", Exprs.Text(back), "written back along its path");
+    Eq("f(heat(range(x, 0, 0.03), Viridis)[0].w, range(y, a.b, 9))", Exprs.Text(Nodes.ExprWithFlatArg(t, e, "range#2.hi", Exprs.Lit(9L), new Dictionary<string, int>())), "the second range's");
+    Eq(true, ReferenceEquals(e, Nodes.ExprWithFlatArg(t, e, "range.depth", Exprs.Lit(1L), new Dictionary<string, int>())), "no such path: as it was");
+});
+
 Run("ModelText: new Outline() is every default; past its depth, how many under it", () =>
 {
     var (t, lists, a, _) = ShelfWithItems();

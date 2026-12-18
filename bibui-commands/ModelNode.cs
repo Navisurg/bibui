@@ -289,6 +289,80 @@ public static class Nodes
         }
     }
 
+    //- the flat reflection: the values in an expression one may edit, a row each, and back
+
+    /// <summary>
+    /// The arguments of the calls in <paramref name="e"/> that can be edited, into <paramref name="into"/> in the order
+    /// they stand: an argument of a function whose parameter's metadata has a Cell, written as a literal or a name
+    /// (range(x, 0, 0.03)'s 0 and 0.03, heat's Viridis), each with its path, the call's name and the parameter's
+    /// (range.lo; a call met again, numbered from the second: range#2.lo). <paramref name="calls"/> counts the calls
+    /// met: given empty. What is computed is left out (range(x, a + 1, …)'s a + 1): it is no value to set.
+    /// </summary>
+    public static void FlatArgsOfExpr(ModelStore m, Expr e, Dictionary<string, int> calls, List<(string Path, Expr Arg, NodeMeta Param)> into)
+    {
+        switch (e)
+        {
+            case Expr.Member member: FlatArgsOfExpr(m, member.Of, calls, into); return;
+            case Expr.Index index: FlatArgsOfExpr(m, index.Of, calls, into); return;
+            case Expr.Call { Callee: Expr.Name callee } call:
+            {
+                var at = CallPathOf(callee.Id, calls);
+                var meta = m.MetaByName.GetValueOrDefault(callee.Id);
+                for (int i = 0; i < call.Args.Length; i++)
+                {
+                    var arg = call.Args[i];
+                    if (ParamOf(meta, i) is { Cell: not null } param && arg is Expr.Lit or Expr.Name) into.Add(($"{at}.{param.Name}", arg, param));
+                    else FlatArgsOfExpr(m, arg, calls, into);
+                }
+                return;
+            }
+        }
+    }
+
+    /// <summary>
+    /// <paramref name="e"/> with the argument at <paramref name="path"/> (FlatArgsOfExpr's) made <paramref name="value"/>;
+    /// the rest as it is, shared. <paramref name="e"/> itself when no argument is at the path.
+    /// </summary>
+    public static Expr ExprWithFlatArg(ModelStore m, Expr e, string path, Expr value, Dictionary<string, int> calls)
+    {
+        switch (e)
+        {
+            case Expr.Member member:
+                return ExprWithFlatArg(m, member.Of, path, value, calls) is var of && !ReferenceEquals(of, member.Of) ? member with { Of = of } : e;
+            case Expr.Index index:
+                return ExprWithFlatArg(m, index.Of, path, value, calls) is var indexed && !ReferenceEquals(indexed, index.Of) ? index with { Of = indexed } : e;
+            case Expr.Call { Callee: Expr.Name callee } call:
+            {
+                var at = CallPathOf(callee.Id, calls);
+                var meta = m.MetaByName.GetValueOrDefault(callee.Id);
+                Expr[]? args = null;
+                for (int i = 0; i < call.Args.Length; i++)
+                {
+                    var arg = call.Args[i];
+                    var next = ParamOf(meta, i) is { Cell: not null } param && arg is Expr.Lit or Expr.Name
+                        ? (path.Length == at.Length + 1 + param.Name.Length && path.StartsWith(at) && path.EndsWith(param.Name) && path[at.Length] == '.' ? value : arg)
+                        : ExprWithFlatArg(m, arg, path, value, calls);
+                    if (ReferenceEquals(next, arg)) continue;
+                    args ??= (Expr[])call.Args.Clone();
+                    args[i] = next;
+                }
+                return args is null ? e : call with { Args = args };
+            }
+        }
+        return e;
+    }
+
+    // A call's path among those met: its name; met before, its name and how many times (range#2).
+    static string CallPathOf(string name, Dictionary<string, int> calls)
+    {
+        int k = calls.GetValueOrDefault(name) + 1;
+        calls[name] = k;
+        return k == 1 ? name : $"{name}#{k}";
+    }
+
+    // The parameter of argument i (past the first, what the call is over), as meta says; none for the first or past the last.
+    static NodeMeta? ParamOf(NodeMeta? meta, int i) => meta is not null && i > 0 && i - 1 < meta.Params.Length ? meta.Params[i - 1] : null;
+
     /// <summary><paramref name="node"/> and everything under it, copied as the last child of <paramref name="parent"/>, saying <paramref name="value"/>. The copy.</summary>
     public static ModelNode CopyModelNode(ModelStore m, ModelNode node, ModelNode parent, Expr? value)
     {
