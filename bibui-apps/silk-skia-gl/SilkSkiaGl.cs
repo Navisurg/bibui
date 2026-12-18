@@ -32,11 +32,17 @@ public sealed partial class BibuiApp
 
     private partial SkiaGlRenderer MakeRenderer() => new(_gl = SilkGl.Target(Window));
 
-    public partial void Present()
+    // Silk's resize holds the loop on Windows and macOS: the window draws the frame.
+    public partial Action? Frame
+    {
+        get => field;
+        set { field = value; Window.OnRefresh = value ?? Runtime.RequestFrame; }
+    }
+
+    private partial void Draw()
     {
         SilkGl.BeginDraw(Window, _gl);
         Renderer.Draw(Runtime.DrawList);
-        SilkGl.EndDraw(Window);
     }
 
     private partial DrawToPixels ScreenshotDraw() => (_screenshots ??= new SkiaCpuRenderer()).Draw;

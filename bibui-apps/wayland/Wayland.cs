@@ -32,11 +32,14 @@ public sealed partial class BibuiApp
 
     private partial GlRenderer MakeRenderer() => new(Window.Gl);
 
-    public partial void Present()
+    // Nothing holds the loop on Wayland: a resize asks for a frame (the
+    // window's refresh), and the frame is the app's loop's alone.
+    public partial Action? Frame { get => field; set => field = value; }
+
+    private partial void Draw()
     {
         WaylandWindow.BeginDraw(Window);
         Renderer.Draw(Runtime.DrawList);
-        WaylandWindow.EndDraw(Window);
     }
 
     private partial DrawToPixels ScreenshotDraw() => (_screenshots ??= new ManagedRenderer()).Draw;

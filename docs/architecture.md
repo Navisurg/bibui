@@ -219,24 +219,25 @@ The contract every platform keeps, and what it means today:
 1. **A platform answers the OS itself whenever it reads events** (`GetEvents`):
    a ping, a configure, a release, input. That never needs an app frame.
 2. **An app frame is one function** (`BibuiApp.Frame`, the loop's body),
-   drawn when there is a reason (a requested frame or input) and the platform
-   says it is ready. On Wayland "ready" is `wl_surface.frame`: every swap has
-   had its callback, or a configure waits to be acked. A swap chain's
-   waitable object on Windows and a display link on macOS are the same
-   signal, for later platforms. *Only Wayland has a ready signal today*; the
-   Silk platform is always ready and sleeps to the display's rate
-   (`PacesFrames` is false).
+   built when there is a reason (a requested frame or input) and the screen
+   has asked for a frame (`ReadyForFrame`), or another thread has
+   (`RequestedFromOutside`). On Wayland the screen asks with
+   `wl_surface.frame`: every swap has had its callback, or a configure waits
+   to be acked. A swap chain's waitable object on Windows and a display link
+   on macOS are the same signal, for later platforms. The Silk platform is
+   always ready: its swap waits for vsync.
 3. **Normally the loop calls the frame.** Only while the OS holds the loop
    (live resize on Windows and macOS) does the platform call it itself,
    through `OnRefresh`. The Wayland platform never does: a configure asks the
    loop for a frame.
-4. **Vsync comes from the ready signal, not from blocking in a swap.** The
-   Wayland window swaps with interval 0, and draws at most one frame per
-   compositor refresh. *Silk still sleeps to the refresh rate.*
-5. **Hidden, nothing is drawn.** A compositor sends no frame callbacks to a
-   window it does not show, so the Wayland window draws nothing and keeps
-   answering pings. Requests made meanwhile become one frame, with the input
-   gathered meanwhile, when it is shown again. *Wayland only today.*
+4. **Vsync comes from the ready signal.** The Wayland window swaps with
+   interval 0, and shows at most one frame per compositor refresh. Silk
+   blocks in its swap (interval 1), on Windows and macOS.
+5. **Hidden, only outside requests build.** A compositor sends no frame
+   callbacks to a window it does not show, so an animation stops; a request
+   from another thread (a worker, a test client) is still built and drawn,
+   and owed to the screen. The newest frame is shown at the first ask once it
+   is shown again. *Wayland only today.*
 
 #### Layers
 

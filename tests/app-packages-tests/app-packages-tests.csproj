@@ -16,4 +16,10 @@
     <ProjectReference Include="../../bibui-apps/silk-managed/bibui-app-silk-managed.csproj" Aliases="SilkManaged" />
     <ProjectReference Include="../../bibui-apps/wayland/bibui-app-wayland.csproj" Aliases="Wayland" />
   </ItemGroup>
+  <!-- The loop every package shares, compiled over a test window (Loop.cs). -->
+  <ItemGroup>
+    <Compile Include="../../bibui-apps/BibuiApp.cs" />
+    <Using Include="AppPackagesTests.TestWindow" Alias="AppWindow" />
+    <Using Include="AppPackagesTests.TestRenderer" Alias="AppRenderer" />
+  </ItemGroup>
 </Project>

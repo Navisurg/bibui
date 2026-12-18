@@ -388,8 +388,9 @@ public sealed class BibuiTestServer : IDisposable
             _running.Done.Set();
             (_running, _steps) = (null, null);
         }
-        // A command waiting on frames, or one queued behind it, keeps the loop going.
-        if (_running is not null || !_queue.IsEmpty) _runtime.RequestFrame();
+        // A command waiting on frames, or one queued behind it, keeps the loop
+        // going for its client, also while the screen asks for no frames.
+        if (_running is not null || !_queue.IsEmpty) _runtime.RequestFrameForClient();
         windowEvents.Clear();
         return _events;
     }

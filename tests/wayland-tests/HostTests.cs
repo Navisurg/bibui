@@ -19,31 +19,15 @@ internal static unsafe class HostTests
     {
         // ── When a frame is drawn ────────────────────────────────────────────
 
-        t.Run("frames: ready and a reason draws; ready and no reason is idle; not ready draws nothing", () =>
+        t.Run("frames: the screen asks once every swap is answered, or while a configure waits", () =>
         {
-            Assert.Eq(FrameStep.Draw, WaylandWindow.FrameStepFor(reason: true, swapGen: 4, frameDoneGen: 4, configureToAck: false), "every swap answered");
-            Assert.Eq(FrameStep.Idle, WaylandWindow.FrameStepFor(reason: false, swapGen: 4, frameDoneGen: 4, configureToAck: false), "nothing to draw: idle");
-            Assert.Eq(FrameStep.Wait, WaylandWindow.FrameStepFor(reason: true, swapGen: 5, frameDoneGen: 4, configureToAck: false), "a swap unanswered: wait");
-            Assert.Eq(FrameStep.Idle, WaylandWindow.FrameStepFor(reason: false, swapGen: 5, frameDoneGen: 4, configureToAck: false), "unanswered and no reason: idle");
-            Assert.Eq(FrameStep.Draw, WaylandWindow.FrameStepFor(reason: true, swapGen: 0, frameDoneGen: 0, configureToAck: true), "the first frame, after the first configure");
-            Assert.Eq(FrameStep.Draw, WaylandWindow.FrameStepFor(reason: true, swapGen: 9, frameDoneGen: 8, configureToAck: true), "a new size is drawn at once, answered or not");
-            Assert.Eq(FrameStep.Draw, WaylandWindow.FrameStepFor(reason: true, uint.MaxValue, uint.MaxValue, configureToAck: false), "generations compare equal across wrap-around");
-        });
-
-        t.Run("frames: many requests while not ready (hidden) are one frame once ready", () =>
-        {
-            // The loop as BibuiApp runs it, over the two generations: 50 rounds
-            // of requests while the compositor answers nothing, then one answer.
-            uint swapGen = 1, frameDoneGen = 0;
-            int drawn = 0;
-            for (int round = 0; round < 50; round++)
-                if (WaylandWindow.FrameStepFor(reason: true, swapGen, frameDoneGen, configureToAck: false) == FrameStep.Draw) { drawn++; swapGen++; }
-            Assert.Eq(0, drawn, "nothing drawn while the swap is unanswered");
-            frameDoneGen++; // the callback's only write: it is shown again
-            for (int round = 0; round < 50; round++)
-                if (WaylandWindow.FrameStepFor(reason: true, swapGen, frameDoneGen, configureToAck: false) == FrameStep.Draw) { drawn++; swapGen++; }
-            Assert.Eq(1, drawn, "one frame, then it waits for that frame's callback");
-            Assert.Eq(FrameStep.Idle, WaylandWindow.FrameStepFor(reason: false, swapGen, ++frameDoneGen, configureToAck: false), "answered, and nothing more asked: idle, no callback asked");
+            static bool Ready(uint swap, uint done, bool configureToAck) =>
+                FramePacing.Ready(new FramePacing { SwapGen = swap, FrameDoneGen = done }, configureToAck);
+            Assert.True(Ready(4, 4, false), "every swap answered");
+            Assert.True(!Ready(5, 4, false), "a swap unanswered (hidden): not asked");
+            Assert.True(Ready(0, 0, true), "the first frame, after the first configure");
+            Assert.True(Ready(9, 8, true), "a new size is acked at once, answered or not");
+            Assert.True(Ready(uint.MaxValue, uint.MaxValue, false), "generations compare across wrap-around");
         });
 
         t.Run("frames: a swap counts only when it succeeded and asked for its callback", () =>
@@ -51,17 +35,17 @@ internal static unsafe class HostTests
             var p = default(FramePacing);
             FramePacing.AfterSwap(ref p, succeeded: false);
             Assert.Eq((0u, 0u), (p.SwapGen, p.FrameDoneGen), "a failed swap counts nothing");
-            Assert.Eq(FrameStep.Draw, WaylandWindow.FrameStepFor(true, p.SwapGen, p.FrameDoneGen, false), "so the window is still ready, and throws the error instead of waiting");
+            Assert.True(FramePacing.Ready(p, false), "so the window is still ready, and throws the error instead of waiting");
             FramePacing.AfterSwap(ref p, succeeded: true);
             Assert.Eq((1u, 0u), (p.SwapGen, p.FrameDoneGen), "a swap that showed a frame: one callback pending");
-            Assert.Eq(FrameStep.Wait, WaylandWindow.FrameStepFor(true, p.SwapGen, p.FrameDoneGen, false), "not ready until it is answered");
+            Assert.True(!FramePacing.Ready(p, false), "not ready until it is answered");
             FramePacing.Answered(ref p);
-            Assert.Eq(FrameStep.Draw, WaylandWindow.FrameStepFor(true, p.SwapGen, p.FrameDoneGen, false), "answered: ready");
+            Assert.True(FramePacing.Ready(p, false), "answered: ready");
         });
 
         t.Run("frames: a pending callback the window drops counts as answered; done never passes swap", () =>
         {
-            // Present's steps over the generations, through every sequence of
+            // Swap's steps over the generations, through every sequence of
             // swaps (ok or failed), answers and configures, as the window runs
             // them: drop what is pending before a swap, count the swap if it
             // succeeded; answer only what is pending.
@@ -72,7 +56,7 @@ internal static unsafe class HostTests
             {
                 switch (rng.Next(4))
                 {
-                    case 0: // Present, ready or for a configure
+                    case 0: // Swap, ready or for a configure
                     case 1:
                         if (FramePacing.Pending(p)) { FramePacing.Answered(ref p); drops++; }
                         FramePacing.AfterSwap(ref p, succeeded: rng.Next(10) != 0);
@@ -92,7 +76,7 @@ internal static unsafe class HostTests
             var q = default(FramePacing);
             FramePacing.AfterSwap(ref q, succeeded: true);
             FramePacing.Answered(ref q); // dropped
-            Assert.Eq(FrameStep.Draw, WaylandWindow.FrameStepFor(true, q.SwapGen, q.FrameDoneGen, false), "nothing waits for a dropped callback");
+            Assert.True(FramePacing.Ready(q, false), "nothing waits for a dropped callback");
         });
 
         // ── The node arena ───────────────────────────────────────────────────
@@ -196,9 +180,9 @@ internal static unsafe class HostTests
             var events = host.GetEvents(wait: true);
             Assert.Eq(0, events.Count, "GetEvents on a closed window returns nothing at once");
             Assert.Eq(0, host.GetEvents(wait: false).Count, "and without waiting: no wait for a frame callback that cannot come");
-            // No EGL until it opens: drawing brackets do nothing, and the target has no loader.
+            // No EGL until it opens: drawing and swapping do nothing, and the target has no loader.
             WaylandWindow.BeginDraw(host);
-            WaylandWindow.EndDraw(host);
+            host.Swap();
             Assert.True(host.Gl.GetProcAddress == 0 && host.Gl.Width == 0, "no GL target before open");
             host.Dispose(); // copes with never having opened
         });

@@ -19,11 +19,11 @@ One app, on any `Bibui.App` package, chosen when it is built (`-p:App=...`,
 [`samples/BibuiApp.props`](../BibuiApp.props)):
 
 ```bash
-# Cross-platform: GLFW window, OpenGL, Skia raster (Bibui.App.SilkSkiaGl)
+# Linux: raw Wayland, bibui's GL renderer with FreeType/HarfBuzz text (the default there)
 dotnet run --project samples/showcase -c Release
 
-# Linux: raw Wayland, bibui's GL renderer with FreeType/HarfBuzz text
-dotnet run --project samples/showcase -c Release -p:App=Wayland
+# Windows and macOS (the default there): GLFW window, OpenGL, Skia raster (Bibui.App.SilkSkiaGl)
+dotnet run --project samples/showcase -c Release -p:App=SilkSkiaGl
 ```
 
 On Wayland it publishes as one Native AOT executable, with no Silk or Skia in

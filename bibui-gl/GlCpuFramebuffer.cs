@@ -19,7 +19,7 @@ namespace Bibui.Gl;
 /// shown.BeginDraw();                  // the memory at the framebuffer's size now
 /// managed.Draw(runtime.DrawList);
 /// shown.EndDraw();                    // upload, blit onto the framebuffer
-/// WaylandWindow.EndDraw(window);      // swap
+/// window.Swap();                     // when the screen asked for a frame
 /// </code>
 /// <para>The memory is uploaded into a BGRA8 texture (<see cref="GlTextures"/>)
 /// and copied onto the framebuffer with one blit, flipped: memory rows run

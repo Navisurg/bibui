@@ -21,10 +21,11 @@ using Bibui.Text;
 // bar (ShellLayout), and the page scrolls.
 //
 // Usage (GalleryOptions.Usage has the whole list):
-//   dotnet run             → opens interactive window (Silk + Skia on the GPU)
-//   dotnet run -p:App=Wayland
-//                          → on another Bibui.App package: here raw Wayland and the
-//                            GL renderer (samples/BibuiApp.props lists them)
+//   dotnet run             → opens interactive window (on Linux, raw Wayland and the
+//                            GL renderer; elsewhere Silk + Skia on the GPU)
+//   dotnet run -p:App=SilkSkiaGl
+//                          → on another Bibui.App package: here Silk and Skia on the
+//                            GPU (samples/BibuiApp.props lists them)
 //   dotnet run -- reference → renders every page, and its open state, to reference/
 //   dotnet run -- check    → lays every page out at several window sizes and
 //                            reports anything cut, spilling, or off the window
