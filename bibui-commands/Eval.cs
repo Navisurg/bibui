@@ -300,8 +300,8 @@ public sealed class EvalContext
     /// </summary>
     public SpaceWrite? WriteSpace;
 
-    /// <summary>The model this context reads, when it reads one: its store (ModelEval.AddSymbols); null: none.</summary>
-    public Func<ModelStore>? Model;
+    /// <summary>The model this context reads, when it reads one: its tree (ModelEval.AddSymbols); null: none.</summary>
+    public Func<Model>? Model;
 
     // A name added twice is a mistake (two layers claiming one name, a lens named as a function): Add throws.
     public void Add(string name, Func<Value> value) => Symbols.Add(name, value);

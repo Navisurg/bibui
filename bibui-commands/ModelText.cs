@@ -30,7 +30,7 @@ public static class ModelText
     }
 
     /// <summary><paramref name="node"/> and what is under it, as text, into <paramref name="into"/>.</summary>
-    public static void Write(StringBuilder into, ModelStore m, ModelNode? node, in Outline how, int level = 0)
+    public static void Write(StringBuilder into, Model m, ModelNode? node, in Outline how, int level = 0)
     {
         if (node is null) return;
         into.Append(' ', 2 * level).Append(node.Name);
@@ -63,7 +63,7 @@ public static class ModelText
     }
 
     /// <summary>The children of a node (a subtree of the app's) as saved: no ids, no marks.</summary>
-    public static string Save(ModelStore m, ModelNode node)
+    public static string Save(Model m, ModelNode node)
     {
         var text = new StringBuilder();
         for (var c = node.First; c is not null; c = c.Next) Write(text, m, c, new Outline(Ids: false));
@@ -116,7 +116,7 @@ public static class ModelText
     /// <paramref name="text"/>, as Save writes it, read under <paramref name="parent"/> (after what is there): each line a
     /// node made. "" when made, or why not (<see cref="Parse"/>): then nothing is made.
     /// </summary>
-    public static string Load(ModelStore m, ModelNode parent, string text)
+    public static string Load(Model m, ModelNode parent, string text)
     {
         var read = new List<Read>();
         var why = Parse(text, read);
@@ -126,7 +126,7 @@ public static class ModelText
     }
 
     // The nodes read, made under parent, in order.
-    static void Make(ModelStore m, ModelNode parent, List<Read> read)
+    static void Make(Model m, ModelNode parent, List<Read> read)
     {
         var at = parent;
         int depth = 0;
@@ -135,12 +135,12 @@ public static class ModelText
         {
             for (; depth < r.Depth; depth++) at = last;
             for (; depth > r.Depth; depth--) at = at.Parent!;
-            last = Nodes.ModelNodeFromParent(m, at, r.Name, r.Value);
+            last = m.ModelNodeFromParent(at, r.Name, r.Value);
         }
     }
 
     /// <summary>What is under <paramref name="node"/> (a subtree of the app's), written to <paramref name="file"/> as Save writes it: beside it first and moved over, so the file is whole or as it was.</summary>
-    public static void SaveFile(ModelStore m, ModelNode node, string file)
+    public static void SaveFile(Model m, ModelNode node, string file)
     {
         var beside = file + ".new";
         File.WriteAllText(beside, Save(m, node));
@@ -152,13 +152,13 @@ public static class ModelText
     /// reads whole replaces what was there. "" when read, or why not (the file, then why): the node is as it was. Nothing
     /// for a file that is not there.
     /// </summary>
-    public static string LoadFile(ModelStore m, ModelNode node, string file)
+    public static string LoadFile(Model m, ModelNode node, string file)
     {
         if (!File.Exists(file)) return "";
         var read = new List<Read>();
         var why = Parse(File.ReadAllText(file), read);
         if (why.Length > 0) return $"{file}: {why}";
-        while (node.First is { } first) Nodes.ReleaseModelNode(m, first);
+        while (node.First is { } first) m.ReleaseModelNode(first);
         Make(m, node, read);
         return "";
     }
@@ -167,14 +167,14 @@ public static class ModelText
     /// The node a path names: its first step a subtree's name (a child of the root: scratch, an app's) or a node's id
     /// (#50), then each a child's name (its first of that name) or id; null for none. An empty path is null.
     /// </summary>
-    public static ModelNode? NodeFromPath(ModelStore m, string path)
+    public static ModelNode? NodeFromPath(Model m, string path)
     {
         ModelNode? node = null;
         bool first = true;
         foreach (var step in path.Split('/', StringSplitOptions.RemoveEmptyEntries))
         {
-            if (NodeId.TryParse(step, out var id)) node = Nodes.FromId(m, id) is { } n && (first || n.Parent == node) ? n : null;
-            else node = Nodes.Child(first ? m.Root : node, step);
+            if (NodeId.TryParse(step, out var id)) node = m.ById.GetValueOrDefault(id) is { } n && (first || n.Parent == node) ? n : null;
+            else node = Nodes.FirstNamed(first ? m.Root : node!, step);
             first = false;
             if (node is null) return null;
         }

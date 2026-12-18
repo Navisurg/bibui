@@ -11,16 +11,15 @@ namespace Bibui.Commands;
 public abstract record Cmd;
 
 /// <summary>
-/// A model's one state change: <paramref name="cmd"/> applied to <paramref name="store"/>, in place:
+/// A model's one state change: <paramref name="cmd"/> applied to <paramref name="model"/>, in place:
 /// the only thing it writes, in the context it was pushed in (<paramref name="ctx"/>: which panel, which
 /// case; its arguments say what to do). It may push follow-ups through <paramref name="push"/>; they run
-/// in the same <see cref="Model{TCtx}.Run"/>, after this batch, in this command's context unless given
-/// another. It is given the tree to write rather than the model, so it can be run on a tree that is not
-/// the model's (a dry run on a fork, a replay, a test), and cannot reach the model's log or its published
-/// generations. A command that must also act on the app's runtime is the rare one: the app's apply
+/// in the same <see cref="Commands{TCtx}.Run"/>, after this batch, in this command's context unless given
+/// another. It is given the model to write rather than the commands, so it can be run on a model that is not
+/// the commands' (a dry run on a fork, a replay, a test), and cannot reach their log. A command that must also act on the app's runtime is the rare one: the app's apply
 /// captures what it needs, and says so where it does.
 /// </summary>
-public delegate void Apply<TCtx>(ModelStore store, Cmd cmd, in TCtx ctx, Pushes<TCtx> push) where TCtx : struct;
+public delegate void Apply<TCtx>(Model model, Cmd cmd, in TCtx ctx, Pushes<TCtx> push) where TCtx : struct;
 
 /// <summary>
 /// Where commands are pushed, and what they answer: what an apply is given for its follow-ups and
@@ -31,11 +30,11 @@ public delegate void Apply<TCtx>(ModelStore store, Cmd cmd, in TCtx ctx, Pushes<
 /// </summary>
 public readonly struct Pushes<TCtx> where TCtx : struct
 {
-    private readonly Model<TCtx>? _model;
+    private readonly Commands<TCtx>? _model;
     private readonly List<(Cmd Cmd, TCtx Ctx)>? _into;
     private readonly TCtx _ctx;   // the list's: what a push without one is queued with
 
-    public Pushes(Model<TCtx> model) => _model = model;
+    public Pushes(Commands<TCtx> model) => _model = model;
     public Pushes(List<(Cmd Cmd, TCtx Ctx)> into, in TCtx ctx = default) => (_into, _ctx) = (into, ctx);
 
     /// <summary>Queues <paramref name="cmd"/> in the context on top: the running command's, inside an apply.</summary>
@@ -54,22 +53,22 @@ public readonly struct Pushes<TCtx> where TCtx : struct
 
     /// <summary>
     /// What the command running answers, as text: a read's result (an eval's value), kept with the
-    /// model's <see cref="Model{TCtx}.Outputs"/> until whoever asked takes them. A command has no return value
+    /// model's <see cref="Commands{TCtx}.Outputs"/> until whoever asked takes them. A command has no return value
     /// (it is queued and runs later), so this is how a read answers its caller.
     /// </summary>
     public void Output(string text) => _model?.Outputs.Add(text);
 
     /// <summary>
     /// Why the command running did nothing (a node it may not touch, one gone), as text: kept with the model's
-    /// <see cref="Model{TCtx}.Refusals"/> until whoever asked takes them (a test port answers it as an error).
+    /// <see cref="Commands{TCtx}.Refusals"/> until whoever asked takes them (a test port answers it as an error).
     /// </summary>
     public void Refuse(string why) => _model?.Refusals.Add(why);
 }
 
 /// <summary>
 /// The commands every model runs itself, beside its app's: the library's, so an app neither declares
-/// nor applies them (Model.Run runs them; the app's apply never sees one). Pushed as any command is
-/// (<see cref="Model{TCtx}.SetNode"/> pushes one), logged as any is, and on the wire by their names, beside the
+/// nor applies them (Commands.Run runs them; the app's apply never sees one). Pushed as any command is
+/// (<see cref="Commands{TCtx}.SetNode"/> pushes one), logged as any is, and on the wire by their names, beside the
 /// app's (<see cref="CmdText"/>).
 /// </summary>
 public abstract record BuiltinCmd : Cmd
@@ -155,39 +154,30 @@ public abstract record BuiltinCmd : Cmd
 public readonly record struct LogEntry<TCtx>(long Gen, long CauseGen, Cmd Cmd, TCtx Ctx) where TCtx : struct;
 
 /// <summary>
-/// An app's model: its tree of facts (<see cref="Store"/>), and the one place it changes. Commands
+/// An app's commands: the one place its model (<see cref="Model"/>, the tree of facts) changes. Commands
 /// are pushed from anywhere on the owner thread (the build, key bindings, a test port) and run
 /// together, in the order pushed, when the loop calls <see cref="Run"/>, usually at the top of a
 /// frame. Every command publishes a generation and is kept in the log, in order, so a replay runs them again:
 /// one that writes only scratch (a menu opened, a player sought) too. The tree is one, written in place. The app's runtime
-/// (what it derives from the tree and keeps to draw it) is not here: the app holds the model, not
-/// the other way round. One thread runs it; nothing here is shared.
+/// (what it derives from the tree and keeps to draw it) is not here: the app holds the commands, not
+/// the other way round. One thread runs them; nothing here is shared.
 /// <para>
 /// It also keeps the context stack: what the code running now is about (which panel, which case: the
 /// app's <typeparamref name="TCtx"/>, cmdgen's Context). Code says where it is in a scope
-/// (<see cref="ContextScope"/>), and a command is queued with a copy of the top. The model never reads a field of it: it stores, copies and hands
+/// (<see cref="ContextScope"/>), and a command is queued with a copy of the top. Nothing here reads a field of it: it stores, copies and hands
 /// it back, so it needs nothing of <typeparamref name="TCtx"/> but that it is a value.
 /// </para>
 /// <code>
-/// var ui = new Model&lt;Context&gt;(App.Apply, wake: runtime.RequestFrame, context: Context.Ops);
+/// var ui = new Commands&lt;Context&gt;(App.Apply, wake: runtime.RequestFrame, context: Context.Ops);
 /// using (ui.ContextScope(ui.GetCtx() with { Panel = p }))
 ///     ui.Push(new AppCmd.Panel_Close());   // queued with { Panel = p }
 /// ui.Run();                                // applied in that context, published and logged
 /// </code>
 /// </summary>
-/// <summary>
-/// A command pushed in a context that lacks a value it reads (Model.Push): what is queued in its place, for the app to
-/// ask for what it lacks (a query). Answered, the app pushes <paramref name="Held"/> again in its context filled in.
-/// </summary>
-public sealed record Query<TCtx>(Cmd Held, TCtx Ctx) : Cmd where TCtx : struct;
-
-public sealed class Model<TCtx> where TCtx : struct
+public sealed class Commands<TCtx> where TCtx : struct
 {
-    /// <summary>The tree: read by anyone on the owner thread; outside scratch written only by the apply, inside <see cref="Run"/>.</summary>
-    public readonly ModelStore Store;
-
-    /// <summary>The last published generation: one per command run; 0 before any ran. Readers compare it (a cache over the tree).</summary>
-    public long Gen;
+    /// <summary>The model, the tree: read by anyone on the owner thread; outside scratch written only by the apply, inside <see cref="Run"/>. Its generation (Model.Gen) is the one: one per command run.</summary>
+    public readonly Model Model;
 
     /// <summary>The logged commands, in the order they ran: what a replay runs again. Written by <see cref="Run"/>.</summary>
     public readonly List<LogEntry<TCtx>> Log = new();
@@ -207,13 +197,10 @@ public sealed class Model<TCtx> where TCtx : struct
     public readonly ContextOps<TCtx>? Context;
 
     /// <summary>
-    /// Whether a command is offered where code is now: the top holds every node it reads, so what it lacks, if
-    /// anything, can be asked for (a value: <see cref="Query{TCtx}"/>). Made once, so a row asking every frame makes no garbage.
+    /// Whether a command is offered where code is now: the top holds every node it reads. Made once, so a row asking
+    /// every frame makes no garbage.
     /// </summary>
     public readonly Func<OpInfo, bool> Offers;
-
-    /// <summary>A command's entry (cmdgen's ops' Of): what it reads from the context; null for one the app has none for.</summary>
-    public readonly Func<Cmd, OpInfo?>? OpOf;
 
     private readonly Apply<TCtx> _apply;
     private readonly Action? _wake;   // asks the loop for a frame, so what is pushed gets run (runtime.RequestFrame)
@@ -222,16 +209,14 @@ public sealed class Model<TCtx> where TCtx : struct
     private int _top;
 
     /// <summary>
-    /// A model. <paramref name="wake"/> is called on every push. It starts from <paramref name="store"/>
-    /// (Nodes.NewStore with the app's names, cmdgen's N.Meta), or an empty one. <paramref name="context"/> is the
-    /// app's context functions (cmdgen's Context.Ops); <paramref name="opOf"/>, a command's entry (cmdgen's ops'
-    /// Of): with both, a command pushed lacking a value of its context is queued as a <see cref="Query{TCtx}"/>.
+    /// The commands of a model. <paramref name="wake"/> is called on every push. They change <paramref name="model"/>
+    /// (Nodes.NewModel with the app's names), or an empty one. <paramref name="context"/> is the app's context functions
+    /// (cmdgen's Context.Ops): what a command lacks, so a row offers only what can run where it is drawn.
     /// </summary>
-    public Model(Apply<TCtx> apply, Action? wake = null, ModelStore? store = null, ContextOps<TCtx>? context = null,
-        Func<Cmd, OpInfo?>? opOf = null)
+    public Commands(Apply<TCtx> apply, Action? wake = null, Model? model = null, ContextOps<TCtx>? context = null)
     {
-        (_apply, _wake, Context, OpOf) = (apply, wake, context, opOf);
-        Store = store ?? Nodes.NewStore();
+        (_apply, _wake, Context) = (apply, wake, context);
+        Model = model ?? Nodes.NewModel();
         Offers = op =>
         {
             if (Context is not { } ops) return true;
@@ -270,8 +255,8 @@ public sealed class Model<TCtx> where TCtx : struct
     /// <summary>A context scope: on top until disposed. Only in a <c>using</c>.</summary>
     public readonly ref struct Scope
     {
-        private readonly Model<TCtx> _model;
-        internal Scope(Model<TCtx> model) => _model = model;
+        private readonly Commands<TCtx> _model;
+        internal Scope(Commands<TCtx> model) => _model = model;
         public void Dispose() => _model._top--;
     }
 
@@ -281,30 +266,13 @@ public sealed class Model<TCtx> where TCtx : struct
     public void Push(Cmd cmd) => Push(cmd, _stack[_top]);
 
     /// <summary>
-    /// Queues <paramref name="cmd"/> for the next <see cref="Run"/> in <paramref name="ctx"/> (a client's, read from the
-    /// wire; a follow-up's, changed), and wakes the loop for it. One that lacks a value it reads from the context, and
-    /// no node, is queued as a <see cref="Query{TCtx}"/> holding it: the one way every command, a person's, an agent's
-    /// or a follow-up's, comes to be asked for what it lacks. One lacking a node is queued as it is (nothing can ask
-    /// for a node; its apply finds none).
+    /// Queues <paramref name="cmd"/> for the next <see cref="Run"/> in <paramref name="ctx"/> (a follow-up's, changed), and
+    /// wakes the loop for it. One lacking what it reads is queued as it is: its apply finds nothing, and does nothing.
     /// </summary>
     public void Push(Cmd cmd, in TCtx ctx)
     {
-        if (Context is { } ops && OpOf?.Invoke(cmd) is { } op && LacksOnlyValues(ops, ctx, op)) cmd = new Query<TCtx>(cmd, ctx);
         _pending.Add((cmd, ctx, 0));
         _wake?.Invoke();
-    }
-
-    // Whether ctx lacks a value op reads, and no node.
-    static bool LacksOnlyValues(ContextOps<TCtx> ops, in TCtx ctx, OpInfo op)
-    {
-        bool lacks = false;
-        foreach (var field in op.Context)
-        {
-            if (!ops.Lacks(ctx, field.Name)) continue;
-            if (IsNode(field)) return false;
-            lacks = true;
-        }
-        return lacks;
     }
 
     /// <summary>
@@ -334,8 +302,7 @@ public sealed class Model<TCtx> where TCtx : struct
     /// <summary>
     /// Runs what is pushed, one command at a time, in the order pushed, each in its context: on top of the
     /// stack while it runs, and given to the apply. Each command publishes a generation and is kept in the log, but a
-    /// held query (its command is pushed again when answered, and logged then) and a built-in that was refused (it
-    /// wrote nothing). Commands pushed while one runs (its follow-ups) run in the
+    /// built-in that was refused (it wrote nothing). Commands pushed while one runs (its follow-ups) run in the
     /// same Run, after the batch they were pushed in, and remember which generation pushed them; a follow-up of a
     /// command that published nothing inherits that command's cause.
     /// </summary>
@@ -356,38 +323,38 @@ public sealed class Model<TCtx> where TCtx : struct
                     {
                         case BuiltinCmd.Node_Set set:
                         {
-                            var node = Nodes.FromId(Store, set.Node);
-                            var why = ModelEval.Set(Store, node, set.Key, set.Value);
+                            var node = Model.FromId(set.Node);
+                            var why = ModelEval.Set(Model, node, set.Key, set.Value);
                             if (why.Length > 0) Refusals.Add($"node.set {set.Node}: {why}");
                             else logged = true;
                             break;
                         }
                         case BuiltinCmd.Node_New made:
                         {
-                            var parent = Nodes.FromId(Store, made.Node);
+                            var parent = Model.FromId(made.Node);
                             if (!Nodes.IsName(made.Name)) Refusals.Add($"node.new: '{made.Name}' is no name: a letter or _, then letters, digits and _.");
-                            else if (Nodes.SubtreeOf(Store, parent) is null || Nodes.InScratch(Store, parent)) Refusals.Add($"node.new: {made.Node} is {Placed(parent)}: a node is made only in a subtree outside scratch.");
+                            else if (Nodes.SubtreeOf(Model, parent) is null || Nodes.InScratch(Model, parent)) Refusals.Add($"node.new: {made.Node} is {Placed(parent)}: a node is made only in a subtree outside scratch.");
                             else
                             {
-                                Nodes.ModelNodeFromParent(Store, parent!, made.Name, made.Value);
+                                Model.ModelNodeFromParent(parent!, made.Name, made.Value);
                                 logged = true;
                             }
                             break;
                         }
                         case BuiltinCmd.Node_Delete gone:
                         {
-                            var node = Nodes.FromId(Store, gone.Node);
+                            var node = Model.FromId(gone.Node);
                             if (!InASubtree(node)) Refusals.Add($"node.delete: {gone.Node} is {Placed(node)}: only a node in a subtree outside scratch is deleted, never a subtree itself.");
                             else
                             {
-                                Nodes.ReleaseModelNode(Store, node);
+                                Model.ReleaseModelNode(node);
                                 logged = true;
                             }
                             break;
                         }
                         case BuiltinCmd.Node_Move move:
                         {
-                            var (node, to, after) = (Nodes.FromId(Store, move.Node), Nodes.FromId(Store, move.To), Nodes.FromId(Store, move.After));
+                            var (node, to, after) = (Model.FromId(move.Node), Model.FromId(move.To), Model.FromId(move.After));
                             if (node is null || !InASubtree(node))
                             {
                                 Refusals.Add($"node.move: {move.Node} is {Placed(node)}: only a node in a subtree outside scratch is moved, never a subtree itself.");
@@ -396,7 +363,7 @@ public sealed class Model<TCtx> where TCtx : struct
                             // To in the node's subtree and not under the node; After, when given, a child of To and not the node
                             bool under = false;
                             for (var up = to; up is not null; up = up.Parent) under |= up == node;
-                            bool sameSubtree = to is not null && Nodes.SubtreeOf(Store, to) == Nodes.SubtreeOf(Store, node);
+                            bool sameSubtree = to is not null && Nodes.SubtreeOf(Model, to) == Nodes.SubtreeOf(Model, node);
                             bool afterFits = move.After.IsNone || (after is not null && after != node && after.Parent == to);
                             if (to is null || under || !sameSubtree || !afterFits)
                             {
@@ -421,8 +388,8 @@ public sealed class Model<TCtx> where TCtx : struct
                         }
                         default:
                         {
-                            _apply(Store, cmd, ctx, new Pushes<TCtx>(this));
-                            logged = cmd is not Query<TCtx>;
+                            _apply(Model, cmd, ctx, new Pushes<TCtx>(this));
+                            logged = true;
                             break;
                         }
                     }
@@ -437,22 +404,21 @@ public sealed class Model<TCtx> where TCtx : struct
 
     // Whether a built-in may delete or move node: one in a subtree outside scratch, not the subtree itself.
     bool InASubtree(ModelNode? node) =>
-        node?.Parent is { } parent && parent != Store.Root && Nodes.SubtreeOf(Store, node) is not null && !Nodes.InScratch(Store, node);
+        node?.Parent is { } parent && parent != Model.Root && Nodes.SubtreeOf(Model, node) is not null && !Nodes.InScratch(Model, node);
 
     // Where a node is, for a refusal: gone, the root, a subtree, or in which subtree.
     string Placed(ModelNode? node) =>
         node is null ? "gone"
-        : node == Store.Root ? "the root"
-        : node.Parent == Store.Root ? $"the subtree {node.Name}"
-        : Nodes.SubtreeOf(Store, node) is { } subtree ? $"in {subtree.Name}"
+        : node == Model.Root ? "the root"
+        : node.Parent == Model.Root ? $"the subtree {node.Name}"
+        : Nodes.SubtreeOf(Model, node) is { } subtree ? $"in {subtree.Name}"
         : "in no tree";
 
-    // Publishes the generation written, logs the command, and opens the next generation.
+    // The model's generation moved on by one, and the command logged with it.
     private long Publish(Cmd cmd, in TCtx ctx, long cause)
     {
-        Gen = Store.Gen;
-        Log.Add(new LogEntry<TCtx>(Gen, cause, cmd, ctx));
-        Store.Gen = Gen + 1;
-        return Gen;
+        Model.Gen += 1;
+        Log.Add(new LogEntry<TCtx>(Model.Gen, cause, cmd, ctx));
+        return Model.Gen;
     }
 }

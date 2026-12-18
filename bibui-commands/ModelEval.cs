@@ -23,10 +23,10 @@ public static class ModelEval
     {
         Name = "node", Description = "A node of the model: its children, by name.", Kind = EvalKind.Parts,
         Member = (in Value of, string name) => NodeOf(of) is { } n
-            ? Nodes.Child(n, name) is { } c ? ValueOf(Store(), c) : Value.None with { Status = Status.NoMember }
+            ? ModelNow().Child(n, name) is { } c ? ValueOf(ModelNow(), c) : Value.None with { Status = Status.NoMember }
             : Value.None with { Status = Status.NodeGone },
         Count = (in Value of) => ChildCountOf(NodeOf(of)),
-        Index = (in Value of, in Value at) => at is { Kind: EvalKind.Int, At: >= 0 } ? ValueOf(Store(), ChildAt(NodeOf(of), at.At)) : Value.None,
+        Index = (in Value of, in Value at) => at is { Kind: EvalKind.Int, At: >= 0 } ? ValueOf(ModelNow(), ChildAt(NodeOf(of), at.At)) : Value.None,
         Text = (in Value v) => NodeOf(v) is { } n ? $"{n.Name} {n.Id}" : "none",
         Label = (in Value v) => NodeOf(v) is { } n ? $"{n.Name} {n.Id}" : "none",
     };
@@ -39,27 +39,27 @@ public static class ModelEval
     static readonly EvalType EditableExpr = new() { Name = "expr", Kind = EvalKind.Opaque, Editable = true, Text = EvalTypes.Expression.Text };
 
     /// <summary>
-    /// Names the model in <paramref name="ctx"/>: each subtree under the root of the store <paramref name="store"/> gives,
+    /// Names the model in <paramref name="ctx"/>: each subtree under the root of the model <paramref name="model"/> gives,
     /// by its name (scratch, and the app's: made before this is called), and its node literals ($15), each the node it
     /// names, read when evaluated.
     /// </summary>
-    public static void AddSymbols(EvalContext ctx, Func<ModelStore> store)
+    public static void AddSymbols(EvalContext ctx, Func<Model> model)
     {
-        ctx.Model = store;
-        for (var subtree = store().Root.First; subtree is not null; subtree = subtree.Next)
+        ctx.Model = model;
+        for (var subtree = model().Root.First; subtree is not null; subtree = subtree.Next)
         {
             var name = subtree.Name;
-            ctx.Add(name, () => store() is var m && Nodes.Child(m.Root, name) is { } found ? ValueOf(m, found) : Value.None);
+            ctx.Add(name, () => model() is var m && m.Child(m.Root, name) is { } found ? ValueOf(m, found) : Value.None);
         }
-        ctx.AddressLiterals[EvalTypes.Node] = at => Nodes.FromId(store(), at.AsNodeId) is { } n
-            ? ValueOf(store(), n) : Value.None with { Status = Status.NodeGone };
+        ctx.AddressLiterals[EvalTypes.Node] = at => model().FromId(at.AsNodeId) is { } n
+            ? ValueOf(model(), n) : Value.None with { Status = Status.NodeGone };
     }
 
     /// <summary>How many node literals a read follows ($16 saying $17 saying …) before it gives up: a node that names itself, or a ring of them, reads as none (Status.TooDeep), never round and round.</summary>
     public const int MaxThrough = 8;
 
     /// <summary><paramref name="node"/> as an expression reads it: a container, or its value (see above); none for nil.</summary>
-    public static Value ValueOf(ModelStore m, ModelNode? node)
+    public static Value ValueOf(Model m, ModelNode? node)
     {
         for (int through = 0; through <= MaxThrough; through++)
         {
@@ -71,7 +71,7 @@ public static class ModelEval
             var v = lit.Value;
             if (v.Type == EvalTypes.Node)   // a node literal: the node it names, read through
             {
-                node = Nodes.FromId(m, v.AsNodeId);
+                node = m.FromId(v.AsNodeId);
                 if (node is null) return Value.None with { Status = Status.NodeGone };
                 continue;
             }
@@ -103,22 +103,22 @@ public static class ModelEval
     /// has none), says <paramref name="value"/> from here on, kept as written (the model never evaluates). Why not: a
     /// node gone; "" when written. Nothing is checked against the name's metadata: it describes.
     /// </summary>
-    public static string Set(ModelStore m, ModelNode? node, string key, Expr? value)
+    public static string Set(Model m, ModelNode? node, string key, Expr? value)
     {
         if (node is null) return "no such node: it is gone, or never was.";
-        var target = key.Length == 0 ? node : Nodes.Child(node, key);
+        var target = key.Length == 0 ? node : m.Child(node, key);
         if (target is null)
         {
-            target = Nodes.ModelNodeFromParent(m, node, key);
+            target = m.ModelNodeFromParent(node, key);
         }
         target.Value = value;
         return "";
     }
 
-    // The store the selected context reads; an empty one outside a context that reads a model.
-    static ModelStore Store() => Eval.Current?.Model?.Invoke() ?? NoStore;
+    // The model the selected context reads; an empty one outside a context that reads a model.
+    static Model ModelNow() => Eval.Current?.Model?.Invoke() ?? NoModel;
 
-    static readonly ModelStore NoStore = Nodes.NewStore();
+    static readonly Model NoModel = Nodes.NewModel();
 
     // How many children a node has: a node's count, as an array's.
     static long ChildCountOf(ModelNode? node)

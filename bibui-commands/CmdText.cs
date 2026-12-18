@@ -62,7 +62,7 @@ public static class CmdText
     /// one a command pushed as it ran says which, <c>gen 42 (by 41): panel.open(…)</c>: a replay sends the others, and
     /// these follow.
     /// </summary>
-    public static void Log<TCtx>(StringBuilder into, Model<TCtx> model, IReadOnlyList<OpInfo> ops, long since) where TCtx : struct
+    public static void Log<TCtx>(StringBuilder into, Commands<TCtx> model, IReadOnlyList<OpInfo> ops, long since) where TCtx : struct
     {
         foreach (var entry in model.Log)
         {
@@ -74,7 +74,7 @@ public static class CmdText
     }
 
     /// <summary>The app's names, a line each: its name, its label, what it is, and the commands a menu on it offers.</summary>
-    public static void Schema(StringBuilder into, ModelStore m)
+    public static void Schema(StringBuilder into, Model m)
     {
         foreach (var meta in m.Meta)
         {

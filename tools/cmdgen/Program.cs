@@ -19,8 +19,7 @@
 // arguments (what to do). A command declares what it reads, [Context.DependsOn(N.Panel, Role.From)] (a
 // node of a name, a constant of the app's) or [Context.DependsOn<CaseKey>] (a value of a type), and the Context is a field per name
 // or type and role some command declares (Panel, PanelFrom), and View: one struct, the model's stack's
-// (Model<Context>). Beside it, its functions (Context.Ops): what a command lacks, and a field filled from a
-// value (a query). A context never comes on the wire: the app derives it from its tree. In the table, each command's declared fields (OpInfo.Context), and for one without arguments,
+// (Commands<Context>). Beside it, its functions (Context.Ops): what a command lacks. A context never comes on the wire: the app derives it from its tree. In the table, each command's declared fields (OpInfo.Context), and for one without arguments,
 // the command itself (OpInfo.Cmd): what a menu's button pushes, in the context where it is drawn.
 //
 // It warns of a command no `case` or pattern names, which nothing would handle (CMDGEN4),
@@ -192,7 +191,7 @@ code.AppendLine("""
 string ctxType = sets.Count == 0 ? "" : $"global::{(sets[0].Namespace is { } cns ? cns + "." : "")}Context";
 foreach (var (set, ns, commands) in sets)
 {
-    string model = $"global::Bibui.Commands.Model<{ctxType}>", pushes = $"global::Bibui.Commands.Pushes<{ctxType}>";
+    string model = $"global::Bibui.Commands.Commands<{ctxType}>", pushes = $"global::Bibui.Commands.Pushes<{ctxType}>";
     code.AppendLine();
     if (ns is not null) code.AppendLine($"namespace {ns}\n{{");
 
@@ -361,7 +360,7 @@ if (sets.Count > 0)
             }
 
             /// <summary>Its functions, for library code that knows a field only by its wire name: the model's, a test port's.</summary>
-            public static readonly global::Bibui.Commands.ContextOps<Context> Ops = new() { Lacks = LacksOf, Fill = FillOf };
+            public static readonly global::Bibui.Commands.ContextOps<Context> Ops = new() { Lacks = LacksOf };
 
             static bool LacksOf(in Context c, string field) => field switch
             {
@@ -373,42 +372,6 @@ if (sets.Count > 0)
                 _ => false,
             };
 
-        }
-        """);
-    // Fill: a value field set from a value of its type, read as a person or an agent gives one (a query); a node, or a
-    // type cmdgen does not know (a layer's key), has no case: never filled here.
-    code.AppendLine("""
-        public readonly partial record struct Context
-        {
-            static bool FillOf(ref Context c, string field, in global::Bibui.Commands.Value v)
-            {
-                switch (field)
-                {
-        """);
-    const string Ek = "global::Bibui.Commands.EvalKind";
-    foreach (var f in contextFields)
-    {
-        if (f.Node) continue;
-        var t = f.Type.TrimEnd('?');
-        string? enumFull = Enums.Plain.TryGetValue(LastName(t), out var pf) ? pf : null;
-        string? set = t switch
-        {
-            "string" => $"if (v.Kind != {Ek}.Text) return false; c = c with {{ {f.Field} = v.AsText }}; return true;",
-            "int" or "long" or "short" or "byte" or "uint" or "ulong" or "ushort" or "sbyte"
-                => $"if (v.Kind != {Ek}.Int) return false; c = c with {{ {f.Field} = ({t})v.AsInt }}; return true;",
-            "double" or "float"
-                => $"if (v.Kind is not ({Ek}.Real or {Ek}.Int)) return false; c = c with {{ {f.Field} = ({t})(v.Kind == {Ek}.Int ? v.AsInt : v.AsReal) }}; return true;",
-            "bool" => $"if (v.Kind != {Ek}.Bool) return false; c = c with {{ {f.Field} = v.AsBool }}; return true;",
-            _ when enumFull is not null
-                => $"{{ if (v.Kind == {Ek}.Int) {{ c = c with {{ {f.Field} = ({enumFull})v.AsInt }}; return true; }} if (v.Kind == {Ek}.Text && global::System.Enum.TryParse<{enumFull}>(v.AsText, out var named)) {{ c = c with {{ {f.Field} = named }}; return true; }} return false; }}",
-            _ => null,
-        };
-        if (set is not null) code.AppendLine($"                case \"{f.Wire}\": {set}");
-    }
-    code.AppendLine("""
-                    default: return false;
-                }
-            }
         }
         """);
     if (sets[0].Namespace is not null) code.AppendLine("}");
