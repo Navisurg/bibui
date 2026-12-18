@@ -507,10 +507,12 @@ Run("A reflected node written again from a call, in place: its children's ids ke
     Eq(("grid", "grid(zs)"), (Nodes.NameOf(node), Exprs.Text(Nodes.CallFromModelNode(node, []))), "renamed as its callee");
 });
 
-Run("Text: an S-expression tree saved, loaded and saved again reads the same: flags, named values, a container about a node, a call reflected whole", () =>
+Run("Text: an S-expression tree saved, loaded and saved again reads the same: flags, named values, a container about a node, a container with only a flag (braces), a call reflected whole (one line with its holder)", () =>
 {
-    var t = Nodes.NewModel([new NodeMeta { Name = "range", Params = [new() { Name = "values" }, new() { Name = "lo" }, new() { Name = "hi" }] }]);
+    var t = Nodes.NewModel([new NodeMeta { Name = "range", Params = [new() { Name = "values" }, new() { Name = "lo" }, new() { Name = "hi" }] }, new NodeMeta { Name = "panel", Container = true }]);
     var shelf = t.ModelNodeFromParent(t.Root, "shelf");
+    var panel = t.ModelNodeFromParent(shelf, "panel");
+    t.ModelNodeFromParent(panel, "selected");
     var page = t.ModelNodeFromParent(shelf, "page");
     t.ModelNodeFromParent(page, "selected");
     t.ModelNodeFromParent(page, "title", Exprs.Lit("Cases"));
@@ -520,6 +522,7 @@ Run("Text: an S-expression tree saved, loaded and saved again reads the same: fl
     var edit = t.ModelNodeFromParent(shelf, "expression");
     Nodes.WriteExprIntoModelNode(t, edit, Parsed("range(x, 0, 0.03)"));
     var saved = ModelText.Save(t, shelf);
+    Eq(true, saved.Contains("panel {\n  selected\n}") && saved.Contains("expression: range {\n"), saved);
     Eq(true, saved.Contains("  selected\n") && saved.Contains("title: \"Cases\"") && saved.Contains("fmt: RGBA8") && saved.Contains($"player_time: ${page.Id.Value} {{"), saved);
     var other = t.ModelNodeFromParent(t.Root, "other");
     Eq("", ModelText.Load(t, other, saved), "it reads");

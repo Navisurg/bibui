@@ -18,7 +18,9 @@ namespace Bibui.Commands;
 // A node is its value (a symbol: its name; any other expression as it prints, Exprs.Text, and the parser reads it back,
 // ExpParser), then its id (#15), in an outline only: on disk a node is new when it is read, so its id is the store's
 // then. What a named value says (its atom child: Nodes.AtomOf) is written after a colon on its line, not as a line of
-// its own; a flag (an atom that is a symbol) is its name alone. An outline may
+// its own; a flag (an atom that is a symbol) is its name alone. A node whose only child is a container named by a symbol
+// (a reflected call: values { range { … } }) is written on one line with it, values: range { … }, and read back the
+// same; a name its metadata says is a container is written with braces even when its only child is a flag. An outline may
 // say what each name is (--describe: its label, description, and what a menu on it offers), and stop at a depth (… N
 // under it). What a command changed, a reader sees by getting a subtree before it and after. A line that starts with
 // // is a comment, skipped when read.
@@ -37,9 +39,17 @@ public static class ModelText
         if (node is null) return;
         into.Append(' ', 2 * level).Append(Exprs.Text(node.Value));
         if (how.Ids) into.Append(" #").Append(node.Id.Value);
-        var said = Nodes.AtomOf(node);
+        var meta = Nodes.MetaOf(m, node);
+        var said = meta.Container ? null : Nodes.AtomOf(node);
         if (said is not null) into.Append(": ").Append(Exprs.Text(said.Value));
-        if (how.Describe && Nodes.MetaOf(m, node) is var meta && meta != NodeMeta.None) Describe(into, meta);
+        if (said is null && node.First is { Next: null, Value: Expr.Name, First: not null } held && Nodes.AtomOf(held) is null)
+        {
+            // a holder of one call: written on its line with it, the call's parts under both
+            into.Append(": ").Append(Exprs.Text(held.Value));
+            if (how.Ids) into.Append(" #").Append(held.Id.Value);
+            node = held;
+        }
+        if (how.Describe && meta != NodeMeta.None) Describe(into, meta);
         var rest = said is null ? node.First : said.Next;
         if (rest is null)
         {
@@ -85,6 +95,7 @@ public static class ModelText
     public static string Parse(string text, List<Read> into)
     {
         int depth = 0, line = 0;
+        var opened = new Stack<int>();   // how many levels each open brace opened: 2 for a holder written with its call
         foreach (var raw in text.Split('\n'))
         {
             line++;
@@ -92,8 +103,8 @@ public static class ModelText
             if (s.Length == 0 || s.StartsWith("//", StringComparison.Ordinal)) continue;
             if (s == "}")
             {
-                if (depth == 0) return $"line {line}: a }} that closes nothing.";
-                depth--;
+                if (opened.Count == 0) return $"line {line}: a }} that closes nothing.";
+                depth -= opened.Pop();
                 continue;
             }
             bool opens = s.EndsWith('{');
@@ -108,11 +119,26 @@ public static class ModelText
             if (colon >= 0)
             {
                 var written = s[(colon + 1)..].Trim();
+                int writtenHash = written.IndexOf(" #", StringComparison.Ordinal);
+                var held = writtenHash < 0 ? written : written[..writtenHash];
+                if (opens && Nodes.IsName(held))
+                {
+                    // a holder of one call (values: range { … }): the holder, then the call under it, its parts under that
+                    into.Add(new Read(depth, what, null));
+                    into.Add(new Read(depth + 1, new Expr.Name(held), null));
+                    depth += 2;
+                    opened.Push(2);
+                    continue;
+                }
                 value = ExpParser.Parse(written, out var error);
                 if (value is null) return $"line {line}: {ExpParser.Describe(written, error)}";
             }
             into.Add(new Read(depth, what, value));
-            if (opens) depth++;
+            if (opens)
+            {
+                depth++;
+                opened.Push(1);
+            }
         }
         return depth == 0 ? "" : "the text ends inside a node's braces.";
     }
