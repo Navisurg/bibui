@@ -13,6 +13,7 @@ public sealed class NodeMeta
     public string Description = "";     // what it is: for an agent (the outline's --describe), a tooltip
     public NodeMeta[] Params = [];      // its parameters, in order, the first included (bitmap's pixels, w, h, fmt; range's values, lo, hi): what a call's arguments are named when reflected (a drawer's node names its first expression, the rest by these)
     public Expr? Cell;                  // a parameter's: how a value of it is shown and edited, an expression over it (slider(it, 0, 1, 0), swatches(it)); none: as any value is
+    public bool PerPart;                // a parameter's: its drawer evaluates it once per part (a player's frame, it each frame), so it has no one value to show
     public bool Container;              // a node of this name holds parts (a page, a panel), never says a value: written with braces even when its only child is a flag (panel { selected }, not panel: selected)
     public OpInfo[] Row = [];           // the commands a menu on it offers
 
