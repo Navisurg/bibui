@@ -3,7 +3,6 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.Json.Serialization;
 using Bibui.Automation;
 using Bibui.Commands;
 using Bibui.Core;
@@ -54,15 +53,15 @@ static class TestPortSocketTests
 
             var ops = client.Ask("{\"$cmd\":\"test.ops\"}")["result"]!.AsArray();
             IsTrue(ops.Any(o => o!["wire"]!.GetValue<string>() == "counter.set") && ops.Any(o => o!["wire"]!.GetValue<string>() == "counter.increment"),
-                "the app's commands, listed from its JSON alone");
+                "the app's commands, listed from its table");
 
-            var set = client.Ask("{\"$cmd\":\"counter.set\",\"Value\":5}");
+            var set = client.Ask("counter.set(5)");
             IsTrue(Ok(set), "an app command");
             Eq(5, Count(set), "answered with its effect, by the app");
 
             var unknown = client.Ask("{\"$cmd\":\"test.nope\"}");
             IsTrue(!Ok(unknown) && unknown["error"]!.GetValue<string>().Contains("test.nope"), $"a refusal naming the command: {unknown.ToJsonString()}");
-            var notTheApps = client.Ask("{\"$cmd\":\"counter.nope\"}");
+            var notTheApps = client.Ask("counter.nope()");
             IsTrue(!Ok(notTheApps) && notTheApps["error"]!.GetValue<string>().Contains("counter.nope"), $"an app command the app cannot read: {notTheApps.ToJsonString()}");
 
             var png = Path.Combine(app.Folder, "frame.png");
@@ -70,45 +69,21 @@ static class TestPortSocketTests
             IsTrue(File.ReadAllBytes(png).AsSpan().StartsWith((ReadOnlySpan<byte>)[0x89, (byte)'P', (byte)'N', (byte)'G']), "written as a PNG");
         });
 
-        run("TestPort: test.ops lists what each command is, and its input from its JSON type", () =>
-        {
-            using var app = new CounterApp(ops:
-            [
-                new("counter.set", "Set count", "Sets the count to a value.", OpKind.Command, OpFlags.None,
-                    typeof(CounterCmd.Set), [new("Value", "int", "The new count.")]),
-                new("counter.increment", "Add one", "", OpKind.Command, OpFlags.None, typeof(CounterCmd.Increment), []),
-            ]);
-            using var client = app.Connect();
-            var ops = client.Ask("{\"$cmd\":\"test.ops\"}")["result"]!.AsArray();
-            Eq(2, ops.Count, "an entry per command");
-            JsonNode Op(string wire) => ops.Single(o => o!["wire"]!.GetValue<string>() == wire)!;
-            var set = Op("counter.set");
-            Eq("command", set["kind"]?.GetValue<string>(), "its kind");
-            Eq("counter.set", set["wire"]?.GetValue<string>(), "its wire name");
-            Eq("Set count", set["label"]?.GetValue<string>(), "its label");
-            Eq("Sets the count to a value.", set["description"]?.GetValue<string>(), "its description");
-            Eq(false, set["readOnly"]?.GetValue<bool>(), "its contract: not read-only");
-            var input = set["input"]!;
-            Eq("object", input["type"]?.GetValue<string>(), "its input, an object");
-            Eq("integer", input["properties"]!["Value"]!["type"]?.GetValue<string>(), "its argument's type, from its JSON type");
-            Eq("The new count.", input["properties"]!["Value"]!["description"]?.GetValue<string>(), "its argument's description, from the table");
-            Eq("Value", input["required"]![0]!.GetValue<string>(), "what is required");
-            // The counter's JSON takes unknown members, so its input does not refuse them either:
-            // the input says what the app's deserializer accepts, no more.
-            IsTrue(input["additionalProperties"] is null, "what the app's JSON accepts, no stricter");
-            IsTrue(Op("counter.increment")["input"]!["properties"]!.AsObject().Count == 0, "a command without arguments takes none");
-        });
-
-        run("TestPort: without a table, test.ops lists the commands from the app's JSON: wire names and inputs", () =>
+        run("TestPort: test.ops lists what each command is, from its table: its arguments in a line's order", () =>
         {
             using var app = new CounterApp();
             using var client = app.Connect();
-            var set = client.Ask("{\"$cmd\":\"test.ops\"}")["result"]!.AsArray()
-                .Single(o => o!["wire"]!.GetValue<string>() == "counter.set")!;
-            Eq("counter.set", set["label"]?.GetValue<string>(), "its wire name for a label");
-            Eq("", set["description"]?.GetValue<string>(), "no description");
-            Eq(false, set["readOnly"]?.GetValue<bool>(), "no contracts");
-            Eq("integer", set["input"]!["properties"]!["Value"]!["type"]?.GetValue<string>(), "its input, all the same");
+            var ops = client.Ask("{\"$cmd\":\"test.ops\"}")["result"]!.AsArray();
+            JsonNode Op(string wire) => ops.Single(o => o!["wire"]!.GetValue<string>() == wire)!;
+            IsTrue(ops.Any(o => o!["wire"]!.GetValue<string>() == "node.set"), "the library's beside the app's");
+            var set = Op("counter.set");
+            Eq("command", set["kind"]?.GetValue<string>(), "its kind");
+            Eq("Set count", set["label"]?.GetValue<string>(), "its label");
+            Eq("Sets the count to a value.", set["description"]?.GetValue<string>(), "its description");
+            Eq(false, set["readOnly"]?.GetValue<bool>(), "its contract: not read-only");
+            var value = set["args"]![0]!;
+            Eq(("Value", "int", "The new count."), (value["name"]!.GetValue<string>(), value["type"]!.GetValue<string>(), value["description"]!.GetValue<string>()), "its argument");
+            Eq(0, Op("counter.increment")["args"]!.AsArray().Count, "a command without arguments takes none");
         });
 
         run("TestPort: a box's claims are written one name per bit, and answers write ' and é as themselves", () =>
@@ -147,7 +122,7 @@ static class TestPortSocketTests
         {
             using var app = new CounterApp();
             using var client = app.Connect();
-            client.Send("{\"$cmd\":\"counter.set\",\"Value\":1}\n{\"$cmd\":\"counter.increment\"}\r\n\n{\"$cmd\":\"counter.increment\"}\n");
+            client.Send("counter.set(1)\ncounter.increment()\r\n\ncounter.increment()\n");
             Eq(1, Count(client.Read()), "the first");
             Eq(2, Count(client.Read()), "the second (an empty line between asks nothing)");
             Eq(3, Count(client.Read()), "the third saw both");
@@ -157,7 +132,7 @@ static class TestPortSocketTests
         {
             using var app = new CounterApp(requestBytes: 64);
             using var client = app.Connect();
-            var refused = client.Ask("{\"$cmd\":\"counter.set\",\"Value\":1,\"pad\":\"" + new string('x', 200) + "\"}");
+            var refused = client.Ask("counter.set(1, \"" + new string('x', 200) + "\")");
             IsTrue(!Ok(refused) && refused["error"]!.GetValue<string>().Contains("longer than the request buffer"), "refused");
             IsTrue(Ok(client.Ask("{\"$cmd\":\"test.ops\"}")), "the next request");
         });
@@ -169,7 +144,7 @@ static class TestPortSocketTests
             stalled.Send("{\"$cmd\":\"test.tree\"}\n");          // megabytes, never read
             var watch = Stopwatch.StartNew();
             using var next = app.Connect();                     // waits for the port to drop the first
-            Eq(1, Count(next.Ask("{\"$cmd\":\"counter.increment\"}")), "the next client is served");
+            Eq(1, Count(next.Ask("counter.increment()")), "the next client is served");
             IsTrue(watch.Elapsed < TimeSpan.FromSeconds(5), $"soon after the timeout: {watch.Elapsed.TotalMilliseconds:F0} ms");
             stalled.Dispose();
         });
@@ -203,8 +178,8 @@ static class TestPortSocketTests
         {
             using var app = new CounterApp(rows: 8000);
             using var client = app.Connect();
-            for (int i = 0; i < 3; i++) { app.Time(client, "{\"$cmd\":\"counter.increment\"}", out _); app.Time(client, "{\"$cmd\":\"test.tree\"}", out _); }   // warm
-            var small = app.Time(client, "{\"$cmd\":\"counter.increment\"}", out _);
+            for (int i = 0; i < 3; i++) { app.Time(client, "counter.increment()", out _); app.Time(client, "{\"$cmd\":\"test.tree\"}", out _); }   // warm
+            var small = app.Time(client, "counter.increment()", out _);
             var big = app.Time(client, "{\"$cmd\":\"test.tree\"}", out var answer);
             var tree = answer.ToJsonString().Length;
             IsTrue(tree > 4 * 64 * 1024 && Ok(answer), $"one well-formed answer, larger than four pieces: {tree} bytes");
@@ -261,7 +236,8 @@ static class TestPortSocketTests
         private readonly BibuiRuntime _runtime = BibuiRuntime.Create();
         private static readonly WindowFrame Window = new(400, 300, 1f, 60f);   // what a window the app had would report
         private readonly CounterState _state = new();
-        private readonly List<CounterCmd> _pending = [];
+        private readonly List<Cmd> _pending = [];
+        private readonly IReadOnlyList<OpInfo> _ops;   // what a line is read by
         private readonly List<WindowEvent> _events = [];
         private readonly SkiaCpuRenderer? _cpu;    // what screenshots are drawn with; none, and they are refused
         private readonly int _rows;
@@ -276,13 +252,13 @@ static class TestPortSocketTests
             IReadOnlyList<OpInfo>? ops = null)
         {
             (_rows, _list, _cpu) = (rows, list, draw ? new SkiaCpuRenderer() : null);
+            _ops = ops ?? CounterCmd.Ops;
             _runtime.SetTheme(ThemeRegistry.Load("bibui-dark"));
             Port = TestPort.Open(_runtime, new TestPortOptions
             {
                 Name = "counter",
                 Directory = Folder,
-                Commands = CounterJson.Default.CounterCmd,
-                Ops = ops,
+                Ops = ops ?? CounterCmd.Ops,
                 RequestBytes = requestBytes,
                 SendTimeout = sendTimeout ?? TimeSpan.FromSeconds(1),
             });
@@ -315,8 +291,8 @@ static class TestPortSocketTests
                             else File.WriteAllBytes(cmd.Path!, FramePixels.Png(_runtime, _cpu.Draw, cmd.Region));
                             break;
                         case TestCmdKind.App:
-                            try { _pending.Add(JsonSerializer.Deserialize(cmd.Json, CounterJson.Default.CounterCmd)!); }
-                            catch (JsonException e) { Port.RefuseCmd($"Not a command of this app: {e.Message}"); }
+                            if (CmdText.FromLine(Encoding.UTF8.GetString(cmd.Line), _ops, out var why) is { } read) _pending.Add(read);
+                            else Port.RefuseCmd(why);
                             break;
                     }
                 }
@@ -396,21 +372,28 @@ static class TestPortSocketTests
     }
 }
 
-// The counter app's state, and its commands as the app's own source-generated JSON.
+// The counter app's state, and its commands, each read from a line and written back by its entry.
 sealed class CounterState
 {
     public int Count;
 }
 
-[JsonPolymorphic(TypeDiscriminatorPropertyName = "$cmd")]
-[JsonDerivedType(typeof(Increment), "counter.increment")]
-[JsonDerivedType(typeof(Set), "counter.set")]
-abstract record CounterCmd
+abstract record CounterCmd : Cmd
 {
     public sealed record Increment : CounterCmd;
     public sealed record Set(int Value) : CounterCmd;
-}
 
-[JsonSourceGenerationOptions(IncludeFields = true, AllowOutOfOrderMetadataProperties = true)]
-[JsonSerializable(typeof(CounterCmd))]
-partial class CounterJson : JsonSerializerContext;
+    public static readonly OpInfo[] Ops =
+    [
+        new("counter.set", "Set count", "Sets the count to a value.", OpKind.Command, OpFlags.None, typeof(Set), [new("Value", "int", "The new count.")])
+        {
+            FromArgs = (ReadOnlySpan<Expr> a, ref string why) => new Set((int)CmdArgs.Long(a, 0, ref why)),
+            ArgsOf = c => c is Set set ? [CmdArgs.Of(set.Value)] : [],
+        },
+        new("counter.increment", "Add one", "", OpKind.Command, OpFlags.None, typeof(Increment), [])
+        {
+            FromArgs = (ReadOnlySpan<Expr> a, ref string why) => new Increment(),
+            ArgsOf = _ => [],
+        },
+    ];
+}

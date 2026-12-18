@@ -32,7 +32,6 @@ namespace Bibui.Commands;
 /// <see cref="Exprs.Text"/>, is a serialization for people and clients). Built once and evaluated
 /// as often as wanted.
 /// </summary>
-[System.Text.Json.Serialization.JsonConverter(typeof(ExprJson))]
 public abstract record Expr
 {
     private Expr() { }

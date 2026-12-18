@@ -1,6 +1,5 @@
 using System.Net.Sockets;
 using System.Text.Json;
-using System.Text.Json.Schema;
 using Bibui.Core.Runtime;
 
 namespace Bibui.Automation;
@@ -162,99 +161,37 @@ public sealed partial class TestPort : IDisposable
         return chars.Length == 0 ? "app" : new string(chars);
     }
 
-    // test.ops' answer, made once: an entry per command the app's JSON declares, its wire name
-    // and input from its own JSON type, the one the app reads it with, so a client that fills
-    // in what the input asks for sends what the app accepts; and from its entry in the table,
-    // when there is one, its label, description, contracts and its arguments' descriptions.
+    // test.ops' answer, made once: an entry per command, the app's and the library's, from their table: its name,
+    // label, description, whether it only reads, and its arguments in the order a line gives them
+    // (player.seek(338)), each its name, type and description.
     private static byte[] OpsBytes(TestPortOptions options)
     {
         var buffer = new System.Buffers.ArrayBufferWriter<byte>();
         using (var writer = new Utf8JsonWriter(buffer, Relaxed))
         {
             writer.WriteStartArray();
-            Commands(writer, options.Commands, [.. options.Ops ?? [], .. Bibui.Commands.BuiltinCmd.Ops]);   // the library's commands described too, when the app's JSON names them (Bibui.Commands.CmdJson)
+            foreach (var op in (IEnumerable<Bibui.Commands.OpInfo>)[.. options.Ops ?? [], .. Bibui.Commands.BuiltinCmd.Ops])
+            {
+                writer.WriteStartObject();
+                writer.WriteString("kind", "command");
+                writer.WriteString("wire", op.Wire);
+                writer.WriteString("label", op.Label);
+                writer.WriteString("description", op.Description);
+                writer.WriteBoolean("readOnly", (op.Flags & Bibui.Commands.OpFlags.ReadOnly) != 0);
+                writer.WriteStartArray("args");
+                foreach (var arg in op.Args)
+                {
+                    writer.WriteStartObject();
+                    writer.WriteString("name", arg.Name);
+                    writer.WriteString("type", arg.Type);
+                    writer.WriteString("description", arg.Description);
+                    writer.WriteEndObject();
+                }
+                writer.WriteEndArray();
+                writer.WriteEndObject();
+            }
             writer.WriteEndArray();
         }
         return buffer.WrittenSpan.ToArray();
-    }
-
-    // An entry per command commands declares, described by its row in ops.
-    private static void Commands(Utf8JsonWriter writer, System.Text.Json.Serialization.Metadata.JsonTypeInfo? commands, IReadOnlyList<Bibui.Commands.OpInfo>? ops)
-    {
-        foreach (var command in commands?.PolymorphismOptions?.DerivedTypes ?? [])
-        {
-            var wire = command.TypeDiscriminator?.ToString() ?? command.DerivedType.Name;
-            Bibui.Commands.OpInfo? op = null;
-            foreach (var o in ops ?? []) if (o.Type == command.DerivedType) op = o;
-            writer.WriteStartObject();
-            writer.WriteString("kind", "command");
-            writer.WriteString("wire", wire);
-            writer.WriteString("label", op?.Label ?? wire);
-            writer.WriteString("description", op?.Description ?? "");
-            writer.WriteBoolean("readOnly", op is not null && (op.Flags & Bibui.Commands.OpFlags.ReadOnly) != 0);
-            writer.WritePropertyName("input");
-            Input(commands!.Options.GetTypeInfo(command.DerivedType), op).WriteTo(writer);
-            writer.WriteEndObject();
-        }
-    }
-
-    // A command's input: its arguments, as its JSON type has them (types, what is required,
-    // whether anything else is taken), each with its description from the table.
-    private static System.Text.Json.Nodes.JsonObject Input(System.Text.Json.Serialization.Metadata.JsonTypeInfo type, Bibui.Commands.OpInfo? op)
-    {
-        var input = type.GetJsonSchemaAsNode(new JsonSchemaExporterOptions
-        {
-            TransformSchemaNode = (context, node) =>
-            {
-                if (context.PropertyInfo is not { } argument) return node;
-                // A type that writes its own JSON has the schema true (anything): an object here,
-                // so it can carry a description. A handle is a string, "#7", and says which kind
-                // of node it names.
-                var schema = node as System.Text.Json.Nodes.JsonObject ?? new System.Text.Json.Nodes.JsonObject();
-                var arg = op?.Arg(argument.Name);
-                bool handle = context.TypeInfo.Type == typeof(Bibui.Commands.NodeId) || arg?.Kind is not null;   // a typed handle says its kind
-                if (handle)
-                {
-                    schema["type"] = "string";
-                    schema["pattern"] = "^#?[0-9]+$";
-                }
-                bool expression = context.TypeInfo.Type == typeof(Bibui.Commands.Expr);   // its JSON is its text (ExprJson)
-                if (expression) schema["type"] = "string";
-                if (arg is { Description.Length: > 0 }) schema["description"] = arg.Description;
-                else if (handle)
-                    schema["description"] = $"A handle to a {arg?.Kind ?? "node"}, as model.get answers it: '#' and its id. It names nothing once that node is gone.";
-                else if (expression)
-                    schema["description"] = "An expression, its text: 2, \"text\", $7.title, board(it.case).";
-                if (arg?.Kind is { } kind) schema["nodeKind"] = kind;
-                return schema;
-            },
-        }).AsObject();
-        input["type"] = "object";   // the exporter allows null; a command's arguments never are
-        input["properties"] ??= new System.Text.Json.Nodes.JsonObject();   // a command without arguments says so, not nothing
-        // What it reads from the context, sent beside its arguments: a node as its handle, required, as a command
-        // lacking one is refused; any other value as its own JSON, optional, as a command lacking one is held and
-        // asked for (Model.Held).
-        if (op is { Context.Length: > 0 })
-        {
-            var properties = input["properties"]!.AsObject();
-            var required = input["required"] as System.Text.Json.Nodes.JsonArray ?? [];
-            foreach (var field in op.Context)
-            {
-                bool node = field.Kind is not null || field.Type == "NodeId";
-                var schema = node
-                    ? new System.Text.Json.Nodes.JsonObject
-                    {
-                        ["type"] = "string",
-                        ["pattern"] = "^#?[0-9]+$",
-                        ["description"] = $"In the context: the {field.Kind ?? "node"} it acts on ({field.Name}), '#' and its id.",
-                    }
-                    : new System.Text.Json.Nodes.JsonObject { ["description"] = $"In the context: the {field.Type} it acts on ({field.Name}), as its JSON." };
-                if (field.Kind is { } kind) schema["nodeKind"] = kind;
-                properties[field.Name] = schema;
-                if (node) required.Add((System.Text.Json.Nodes.JsonNode)System.Text.Json.Nodes.JsonValue.Create(field.Name));
-            }
-            input["required"] = required;
-        }
-        return input;
     }
 }

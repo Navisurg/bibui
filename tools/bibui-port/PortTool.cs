@@ -31,13 +31,15 @@ public static class PortTool
                                         the same path before it and after. --outline is the default,
                                         kept for old scripts. --describe says what each name is, and → the
                                         commands a menu on it offers
-          log [since]                   the commands logged after generation since: what a replay runs
+          log [since]                   the commands logged after generation since, a line each, as
+                                        cmd sends them: a replay sends them again, in order
           text                          the app as text, drawn through its lenses (as its screen is,
                                         through theirs): its model, and what it has open; for an
                                         app that answers it
-          schema                        what each name in the model is, its value, whether it is
-                                        editable, and the commands a menu on it offers; --json for the list
-          ops                           the app's commands: what each one does, and what it takes; --json for the list
+          schema                        what each name in the model is, its arguments, and the commands a
+                                        menu on it offers
+          ops                           the app's commands: what each one does, and its arguments in
+                                        order; --json for the list
           click <id> [--right|--middle] scroll into view if hidden, then click at the centre
           hover <id>                    the same, a move without a press
           drag <id> <x> <y>             press at the node, move to x y, release
@@ -47,24 +49,25 @@ public static class PortTool
           type <text>                   type into what has the keyboard
           key <key> [--ctrl --shift --alt --super] [--repeat N]
                                         press and release a key (Enter, Tab, Left, A, ...)
-          cmd <name> [key=value...]     an app command, answering the generation it left the model at
-                                        (--json: as JSON): {"$cmd":name, key:value...}; numbers, true,
-                                        false, null and JSON values ({..} [..] "..") as such; an
-                                        argument the app takes as text or an expression as written,
-                                        after the first '=' ('Value="Renamed"', 'Lens=board(it.case)').
-                                        Checked against what the app says it takes first
+          cmd <line>                    an app command, as the log writes it: its name and its arguments
+                                        in order, each a number, a text, true or false, a node's id ($9)
+                                        or an expression, as written ('panel.open(cases.keys)',
+                                        'node.set($18, 5, "fps")'); a name alone takes none. Answers the
+                                        generation it left the model at (--json: as JSON). Its name is
+                                        checked against the app's commands first
           eval <expr>                   the app's eval command: an expression evaluated against the
-                                        model, answered as text through its lenses (cmd eval expr=...)
+                                        model, answered as text through its lenses (cmd 'eval(expr)')
           screenshot <path> [--id <id>] the frame on screen as a PNG the app writes; one node's rect with --id
 
         The model is a tree of nodes, each a name, maybe a value (an expression), and children,
         under one root, each of its children a subtree: scratch, built in (what is drawn and not
         kept), and the app's, each by its name (its document, its settings). Every command run is
         in the log.
-        A node is named by its id (#50), never given twice, so an id of a gone node resolves to
-        nothing. Ids increase in the order nodes are made. cmd's argument names match without
-        case (node=#50 is Node). Set a node with node.set Node=#50 Value=<expression>, or a child
-        of it by name with Key=title.
+        A node is named by its id (#50; $50 in a line), never given twice, so an id of a gone node
+        resolves to nothing. Ids increase in the order nodes are made. Set a node with
+        'node.set($50, <expression>)', or a child of it by name with 'node.set($50, "x", "title")'.
+        A command never carries where it acts: the app's context is what is selected in its tree,
+        set by a command of its own (panel.focus($7)).
 
         cmd answers the generation it left the model at: "gen 40 → 41" (every command run is one,
         and logged); "gen 41: no change" when it was refused, with why. What it changed: get the
@@ -174,20 +177,15 @@ public static class PortTool
             case "text":
                 output.Write(port.Ask("""{"$cmd":"model.text"}""")?["text"]?.GetValue<string>());
                 return 0;
-            case "schema" when json: output.WriteLine(port.Ask("""{"$cmd":"model.schema"}""")?.ToJsonString(Port.Relaxed)); return 0;
             case "schema":
-                foreach (var name in port.Ask("""{"$cmd":"model.schema"}""") as JsonArray ?? [])
-                {
-                    output.WriteLine($"{name!["name"]}  {name["label"]}");
-                    output.WriteLine($"    {name["description"]}");
-                    if (name["row"] is JsonArray { Count: > 0 } row)
-                        output.WriteLine($"    row: {string.Join("   ", row.Select(e => $"{e!["text"]} → {e["command"]}"))}");
-                }
+                output.Write(port.Ask("""{"$cmd":"model.schema"}""")?["text"]?.GetValue<string>());
                 return 0;
             case "log":
                 var log = new JsonObject { ["$cmd"] = "model.log" };
                 if (argv.Count > 0 && long.TryParse(argv[0], out var logSince)) log["since"] = logSince;
-                output.WriteLine(port.Ask(log)?.ToJsonString(Port.Relaxed));
+                var logged = port.Ask(log);
+                if (json) { output.WriteLine(logged?.ToJsonString(Port.Relaxed)); return 0; }
+                output.Write(logged?["text"]?.GetValue<string>());
                 return 0;
             case "ops" when json: output.WriteLine(port.Ask("""{"$cmd":"test.ops"}""")?.ToJsonString(Port.Relaxed)); return 0;
             case "ops":
@@ -195,9 +193,8 @@ public static class PortTool
                 {
                     output.WriteLine($"{op["wire"]}  {op["label"]}{(op["readOnly"]?.GetValue<bool>() == true ? "  [read-only]" : "")}");
                     if (op["description"]?.GetValue<string>() is { Length: > 0 } description) output.WriteLine($"    {description}");
-                    var required = Required(op);
-                    foreach (var (name, arg) in Arguments(op))
-                        output.WriteLine($"    {name}: {(Field(arg, "nodeKind") is { } kind ? $"handle → {kind}" : Field(arg, "type") ?? "any")}{(required.Contains(name) ? "" : ", optional")}{(Field(arg, "description") is { } d ? $"  {d}" : "")}");
+                    foreach (var arg in op["args"] as JsonArray ?? [])
+                        output.WriteLine($"    {arg!["name"]}: {arg["type"]}{(arg["description"]?.GetValue<string>() is { Length: > 0 } d ? $"  {d}" : "")}");
                 }
                 return 0;
 
@@ -248,26 +245,16 @@ public static class PortTool
                 return 0;
 
             case "eval" or "cmd":
-                // eval is the app's eval command, its expression the rest as typed: a string, not
-                // read as a number or JSON as key=value is.
-                var cmd = command == "eval"
-                    ? new JsonObject { ["$cmd"] = "eval", ["expr"] = JsonValue.Create(string.Join(' ', argv)) }
-                    : CmdLine(argv[0], argv.GetRange(1, argv.Count - 1));
-                string wire = cmd["$cmd"]!.GetValue<string>();
-                // Checked against what the app says the command takes, before it is sent: a
-                // reason in the command's own words, not the app's deserializer's. An app that
-                // lists no commands is sent it as it is, and answers for itself.
+                // A line, the rest as typed; eval's expression the argument of the app's eval command. A name alone takes none.
+                var line = command == "eval" ? $"eval({string.Join(' ', argv)})" : string.Join(' ', argv);
+                if (!line.Contains('(')) line += "()";
+                string wire = line[..line.IndexOf('(')].Trim();
+                // Its name checked against the app's commands before it is sent; its arguments the app reads, and says why not.
                 var ops = Ops(port);
-                if (ops.Count > 0)
-                {
-                    if (ops.FirstOrDefault(o => o["wire"]?.GetValue<string>() == wire) is not { } op)
-                        return Fail(error, $"No command '{wire}': bibui-port ops lists the app's commands.");
-                    if (command == "cmd") cmd = CmdLine(wire, argv.GetRange(1, argv.Count - 1), verbatim: key => IsText(op, key));   // read again, by what each argument is
-                    if (Problem(op, cmd) is { } problem) return Fail(error, problem);
-                    cmd = Named(op, cmd);
-                }
+                if (ops.Count > 0 && !ops.Any(o => o["wire"]?.GetValue<string>() == wire))
+                    return Fail(error, $"No command '{wire}': bibui-port ops lists the app's commands.");
                 // An app that reports its model answers what the command changed in it.
-                var made = port.Ask(cmd);
+                var made = port.Ask(line);
                 if (json) { if (made is not null) output.WriteLine(made.ToJsonString(Port.Relaxed)); }
                 else PrintMade(output, port.Made, always: true);
                 return 0;
@@ -288,66 +275,6 @@ public static class PortTool
     // The app's commands, as test.ops lists them: one entry each.
     private static List<JsonNode> Ops(Port port) =>
         port.Ask("""{"$cmd":"test.ops"}""") is JsonArray list ? [.. list.OfType<JsonNode>()] : [];
-
-    private static IEnumerable<(string Name, JsonNode? Schema)> Arguments(JsonNode op) =>
-        op["input"]?["properties"] is JsonObject properties ? properties.Select(p => (p.Key, p.Value)) : [];
-
-    // Whether the argument key (without case) is text or an expression, as its entry says: sent as written.
-    private static bool IsText(JsonNode op, string key)
-    {
-        foreach (var (name, schema) in Arguments(op))
-            if (string.Equals(name, key, StringComparison.OrdinalIgnoreCase))
-                return schema?["type"] is JsonValue t ? t.GetValue<string>() == "string"
-                    : schema?["type"] is JsonArray ts && ts.Any(x => x?.GetValue<string>() == "string");
-        return false;
-    }
-
-    private static HashSet<string> Required(JsonNode op) =>
-        op["input"]?["required"] is JsonArray required ? [.. required.Select(r => r!.GetValue<string>())] : [];
-
-    // The command with each argument under its name as the entry has it (value=3 is sent as
-    // Value): matched without case here, sent as the app reads it, however strictly it does.
-    private static JsonObject Named(JsonNode op, JsonObject cmd)
-    {
-        var names = Arguments(op).Select(a => a.Name).ToList();
-        var named = new JsonObject();
-        foreach (var (key, value) in cmd)
-            named[names.FirstOrDefault(n => string.Equals(n, key, StringComparison.OrdinalIgnoreCase)) ?? key] = value?.DeepClone();
-        return named;
-    }
-
-    // Why the command should not be sent, from its entry, or null: an argument missing or
-    // unknown or of the wrong type. Names are matched
-    // without case; Named sends them as the entry has them.
-    private static string? Problem(JsonNode op, JsonObject cmd)
-    {
-        string wire = op["wire"]!.GetValue<string>();
-        var arguments = Arguments(op).ToDictionary(a => a.Name, a => a.Schema, StringComparer.OrdinalIgnoreCase);
-        var given = cmd.Where(p => p.Key != "$cmd").ToDictionary(p => p.Key, p => p.Value, StringComparer.OrdinalIgnoreCase);
-        foreach (var name in Required(op))
-            if (!given.ContainsKey(name))
-                return $"{wire} needs {name} ({Field(arguments.GetValueOrDefault(name), "type") ?? "any"}){(Field(arguments.GetValueOrDefault(name), "description") is { } d ? $": {d}" : "")}";
-        foreach (var (name, value) in given)
-        {
-            if (!arguments.TryGetValue(name, out var schema))
-            {
-                if (op["input"]?["additionalProperties"]?.GetValue<bool>() == false)
-                    return $"{wire} takes {string.Join(", ", arguments.Keys)}; not {name}.";
-                continue;
-            }
-            var type = Field(schema, "type");
-            bool fits = type switch
-            {
-                "integer" => value is JsonValue v && v.TryGetValue<long>(out _),
-                "number" => value is JsonValue n && n.TryGetValue<double>(out _),
-                "boolean" => value is JsonValue b && b.TryGetValue<bool>(out _),
-                "string" => value is JsonValue t && t.TryGetValue<string>(out _),
-                _ => true,
-            };
-            if (!fits) return $"{wire}'s {name} is {(type is "integer" ? "an integer" : $"a {type}")}, not {value?.ToJsonString() ?? "null"}.";
-        }
-        return null;
-    }
 
     // What the requests did to the model: "gen 40 → 41" when they changed it, "gen 41: no change" when they did not
     // (only when always: a hover that did nothing says nothing); then what the commands answered (an eval's value).
@@ -371,10 +298,6 @@ public static class PortTool
         output.Write(answered.ToString());
     }
 
-    // A field of an argument's schema. A schema need not be an object: an argument whose type
-    // writes its own JSON (a handle, "23#7") has the schema true, which takes anything.
-    private static string? Field(JsonNode? schema, string name) => schema is JsonObject o ? o[name]?.ToString() : null;
-
     private static int Fail(TextWriter error, string reason)
     {
         error.WriteLine(reason);
@@ -396,28 +319,5 @@ public static class PortTool
             foreach (var child in children)
                 if (FindJson(child!, id) is { } found) return found;
         return null;
-    }
-
-    /// <summary>
-    /// {"$cmd":name, key:value...} from key=value arguments: a number, true, false,
-    /// null, or a JSON object, array or string as such; anything else a string. An argument
-    /// <paramref name="verbatim"/> says is text (or an expression, whose JSON is its text) is
-    /// the string after the first '=' as written, whatever it looks like.
-    /// </summary>
-    public static JsonObject CmdLine(string name, IReadOnlyList<string> pairs, Func<string, bool>? verbatim = null)
-    {
-        var cmd = new JsonObject { ["$cmd"] = name };
-        foreach (var pair in pairs)
-        {
-            int eq = pair.IndexOf('=');
-            if (eq <= 0) throw new PortException($"'{pair}' is not key=value.");
-            var (key, value) = (pair[..eq], pair[(eq + 1)..]);
-            bool asJson = verbatim?.Invoke(key) != true
-                && (value is "true" or "false" or "null"
-                    || (value.Length > 0 && (char.IsAsciiDigit(value[0]) || value[0] == '-') && double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out _))
-                    || value.StartsWith('{') || value.StartsWith('[') || value.StartsWith('"'));
-            cmd[key] = asJson ? JsonNode.Parse(value) : JsonValue.Create(value);
-        }
-        return cmd;
     }
 }

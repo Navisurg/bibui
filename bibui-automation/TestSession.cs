@@ -1,11 +1,10 @@
 // A TestPort with what an app does with it every frame, over bibui's public API, and the app's model
-// read by a client: its tree as text (Bibui.Commands' ModelText), its log and its names as JSON (ModelJson).
+// read by a client: its tree as text (Bibui.Commands' ModelText), its log as command lines and its names as text (CmdText).
 
 using System.Buffers;
 using System.Text;
 using System.Text.Json;
 using Bibui.Commands;
-using System.Text.Json.Serialization.Metadata;
 using Bibui.Core;
 using Bibui.Core.Draw;
 using Bibui.Core.Runtime;
@@ -20,15 +19,16 @@ namespace Bibui.Automation;
 /// drawn on request. Left to the app is what only it knows: where its commands go and when it
 /// has settled. What a client reads of the app is its model, not its runtime.
 ///
-/// A command is pulled with its context: the fields its entry declares, read from beside its arguments
-/// against the model's tree (<c>"panel": "#7"</c>); one it declares and the client left out refuses it.
+/// A command comes as a line, its name and its arguments (<c>panel.open(cases.keys)</c>), read by its
+/// entry in the app's table (CmdText); never with a context: it runs in the one the app sets from its
+/// tree (Model.SetContext).
 ///
 /// <code>
 /// using var test = TestSession.Open(runtime,
-///     new TestPortOptions { Name = "counter", Commands = CmdJson.For(AppJson.Default.Options, AppCmdOps.All) }, screenshots: app.ReadPixels, model: ui);
+///     new TestPortOptions { Name = "counter", Ops = AppCmdOps.All }, screenshots: app.ReadPixels, model: ui);
 /// while (app.WaitForFrame())
 /// {
-///     while (test.TryPull(app.Events, out var cmd, out var ctx)) ui.Push(cmd, ctx);   // begin
+///     while (test.TryPull(app.Events, out var cmd)) ui.Push(cmd);   // begin
 ///     ...                                                           // the build
 ///     test.DrawAgent();                                              // optional, last in the build
 ///     runtime.EndBuild();
@@ -51,7 +51,6 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
     public AgentCursor Agent;
 
     private readonly BibuiRuntime _runtime;
-    private readonly JsonTypeInfo<Cmd> _commands;
     private readonly Func<RasterPixels, bool>? _screenshots;   // reads the frame drawn (app.ReadPixels); none, and they are refused
     private readonly bool _waitForAnimations;      // answers wait until nothing on screen is still moving
     private bool _agentSettled = true;             // this frame's: false while the cursor is still showing a step
@@ -59,20 +58,19 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
     private RectF? _shotRegion;
     private byte[] _shot = [];                     // what it is read into, pinned; kept while the frame's size holds
     private RasterPixels _shotPixels;
-    private readonly Model<TCtx>? _model;    // model.get and model.log read it; a command's answer says the generation it made; a command's context is read against its tree
+    private readonly Model<TCtx>? _model;    // model.get and model.log read it; a command's answer says the generation it made
     private readonly ArrayBufferWriter<byte> _answer = new(4096);   // a model.* answer is written here, then handed to the port
     private readonly Utf8JsonWriter _answerJson;
     private long _cmdFrom = -1;                    // the model's generation when the command or events in hand were pulled; -1 with none
-    private readonly IReadOnlyList<OpInfo> _ops;
-    private readonly StringBuilder _outline = new(4096);           // model.get's text, written here
+    private readonly IReadOnlyList<OpInfo> _ops;    // the app's commands and the library's: what a line is read by
+    private readonly StringBuilder _outline = new(4096);           // model.get's, model.log's and model.schema's text, written here
     private readonly Func<string>? _text;          // model.text answers it: the app drawn as text, through its lenses
-    private readonly ArrayBufferWriter<byte> _stripped = new(256);   // a command's request without its context's fields: what its JSON reads
 
-    internal TestSession(BibuiRuntime runtime, TestPort port, JsonTypeInfo<Cmd> commands,
+    internal TestSession(BibuiRuntime runtime, TestPort port,
         Func<RasterPixels, bool>? screenshots, AgentCursor? agent, bool waitForAnimations, Model<TCtx>? model,
         IReadOnlyList<OpInfo> ops, Func<string>? text)
     {
-        (_runtime, Port, _commands, _screenshots, _waitForAnimations, _model) = (runtime, port, commands, screenshots, waitForAnimations, model);
+        (_runtime, Port, _screenshots, _waitForAnimations, _model) = (runtime, port, screenshots, waitForAnimations, model);
         (_ops, _text) = (ops, text);
         _answerJson = new Utf8JsonWriter(_answer);
         Agent = agent ?? AgentCursor.Start("Agent", UiColor.Hex("#3B82F6"));
@@ -83,14 +81,12 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
     /// <summary>
     /// The top of the frame: the client's request, if one is published. Events go into
     /// <paramref name="events"/> and fold into <see cref="Agent"/>, a screenshot waits for <see cref="End"/>;
-    /// true with one of the app's own commands, read with its JSON, and the context it is sent in (the
-    /// fields its entry declares, read beside its arguments), to push where its commands go. One it cannot
-    /// read, or that lacks a field it declares, is refused with the reason.
+    /// true with one of the app's own commands, read from its line, to push where its commands go. A line that
+    /// does not read is refused with the reason.
     /// </summary>
-    public bool TryPull(List<WindowEvent> events, out Cmd cmd, out TCtx ctx)
+    public bool TryPull(List<WindowEvent> events, out Cmd cmd)
     {
         Agent.Connected = Port.HasClient;
-        ctx = default;
         while (Port.TryPullCmd(out var request))
             switch (request.Kind)
             {
@@ -107,79 +103,23 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
                     break;
 
                 case TestCmdKind.App:
-                    if (_model is not null && AnswerModel(_model, request.Json)) break;
-                    try
+                    if (request.Line.TrimStart(" \t"u8) is [(byte)'{', ..])
                     {
-                        if (ReadContext(request.Json, out var json, out ctx) is { } why) { Port.RefuseCmd(why); break; }
-                        cmd = JsonSerializer.Deserialize(json, _commands)!;
-                        _cmdFrom = _model?.Gen ?? -1;
-                        return true;
+                        if (_model is null || !AnswerModel(_model, request.Line)) Port.RefuseCmd("Not a request: a command is a line, its name and its arguments, panel.open(cases.keys).");
+                        break;
                     }
-                    catch (JsonException e) { Port.RefuseCmd(Unread(request.Json, e)); }
-                    catch (NotSupportedException e) { Port.RefuseCmd($"A command this app cannot read from JSON: {e.Message}"); }   // an argument of a type JSON cannot make
-                    break;
+                    var line = Encoding.UTF8.GetString(request.Line);
+                    if (CmdText.FromLine(line, _ops, out var why) is not { } read) { Port.RefuseCmd(why); break; }
+                    cmd = read;
+                    _cmdFrom = _model?.Gen ?? -1;
+                    return true;
             }
         cmd = default!;
         return false;
     }
 
-    // A command's context, from beside its arguments: the fields its entry declares (OpInfo.Context), read
-    // against the model's tree, and the request without them, for its JSON, which takes only arguments.
-    // Why not, or null: a field that does not read, or a node it reads that the client left out (no one can be
-    // asked for one); a value left out is the model's to ask for (Model.Held), as for a command a person pressed.
-    private string? ReadContext(ReadOnlySpan<byte> request, out ReadOnlySpan<byte> json, out TCtx ctx)
-    {
-        json = request;
-        ctx = default;
-        var reader = new Utf8JsonReader(request);
-        using var doc = JsonDocument.ParseValue(ref reader);
-        var root = doc.RootElement;
-        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("$cmd", out var c) || c.ValueKind != JsonValueKind.String) return null;
-        OpInfo? op = null;
-        foreach (var o in _ops) if (o.Wire == c.GetString()) { op = o; break; }
-        if (op is null || op.Context.Length == 0) return null;
-        if (_model?.Context is { } context)
-        {
-            if (context.Read(op, root, _model.Store, ref ctx) is { } why) return $"{op.Wire}: {why}";
-            foreach (var field in op.Context)
-                if (Model<TCtx>.IsNode(field) && context.Lacks(ctx, field.Name))
-                    return $"{op.Wire} reads {field.Name} from the context: send it beside its arguments (\"{field.Name}\": \"#4\").";
-        }
-        _stripped.ResetWrittenCount();
-        using (var w = new Utf8JsonWriter(_stripped))
-        {
-            w.WriteStartObject();
-            foreach (var property in root.EnumerateObject())
-            {
-                bool declared = false;
-                foreach (var f in op.Context) declared |= string.Equals(f.Name, property.Name, StringComparison.OrdinalIgnoreCase);
-                if (!declared) property.WriteTo(w);
-            }
-            w.WriteEndObject();
-        }
-        json = _stripped.WrittenSpan;
-        return null;
-    }
-
-    // Why a request did not read as a command: one this app has whose arguments do not read (an
-    // expression that does not parse: the parser's caret under where it stopped), or none it has.
-    private string Unread(ReadOnlySpan<byte> request, JsonException e)
-    {
-        string? name = null;
-        try
-        {
-            var reader = new Utf8JsonReader(request);
-            using var doc = JsonDocument.ParseValue(ref reader);
-            if (doc.RootElement.TryGetProperty("$cmd", out var c) && c.ValueKind == JsonValueKind.String) name = c.GetString();
-        }
-        catch (JsonException) { }
-        foreach (var op in _ops)
-            if (op.Wire == name) return $"{name}: its arguments do not read: {e.Message}";
-        return $"Not a command of this app: {e.Message}";
-    }
-
-    // model.get and model.log, answered here rather than handed to the app as commands: they read
-    // the model and change nothing. False for any other request.
+    // model.get, model.log, model.schema and model.text, answered here rather than handed to the app as commands:
+    // they read the model and change nothing; each answers text. False for any other request.
     private bool AnswerModel(Model<TCtx> model, ReadOnlySpan<byte> request)
     {
         var reader = new Utf8JsonReader(request);
@@ -221,8 +161,14 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
         }
         else if (verb == "model.log")
         {
+            // A line per command, as it was sent and can be sent again: gen 41: player.seek(338).
             long since = root.TryGetProperty("since", out var g) && g.TryGetInt64(out var n) ? n : 0;
-            ModelJson.Log(_answerJson, model, _commands, _ops, since);
+            _outline.Clear();
+            CmdText.Log(_outline, model, _ops, since);
+            _answerJson.WriteStartObject();
+            _answerJson.WriteNumber("gen", model.Gen);
+            _answerJson.WriteString("text", _outline.ToString());
+            _answerJson.WriteEndObject();
         }
         else if (verb == "model.text")
         {
@@ -234,7 +180,14 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
                 _answerJson.WriteEndObject();
             }
         }
-        else ModelJson.Schema(_answerJson, model.Store);
+        else
+        {
+            _outline.Clear();
+            CmdText.Schema(_outline, model.Store);
+            _answerJson.WriteStartObject();
+            _answerJson.WriteString("text", _outline.ToString());
+            _answerJson.WriteEndObject();
+        }
         _answerJson.Flush();
         if (error is not null) Port.RefuseCmd(error);
         else Port.ResultCmd(_answer.WrittenSpan);
@@ -310,16 +263,15 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
 public static class TestSession
 {
     /// <summary>
-    /// Opens a port with <paramref name="options"/>, whose <c>Commands</c> is the app's commands'
-    /// JSON (read here, and listed by <c>test.ops</c>): its source-generated JSON, so nothing is
-    /// reflected.
+    /// Opens a port with <paramref name="options"/>, whose <c>Ops</c> is the app's commands' table: a
+    /// command line is read by it, and <c>test.ops</c> lists it.
     /// <paramref name="screenshots"/> reads the frame the window drew (<c>app.ReadPixels</c>), so a
     /// screenshot is what the window shows, textures too; without it they are refused. <paramref name="agent"/> names and colours the agent's cursor. With
     /// <paramref name="waitForAnimations"/>, an answer also waits until nothing on screen
     /// is moving (<c>runtime.IsAnimating</c>), so a screenshot taken next is of the
     /// layout settled, not of it mid-glide: for scripts that compare screenshots. With
     /// <paramref name="model"/>, a client reads its tree with <c>model.get</c> (an outline, as text), its log with
-    /// <c>model.log</c> and its names with <c>model.schema</c>, and each of the app's commands, and each frame of input,
+    /// <c>model.log</c> (a command line each) and its names with <c>model.schema</c>, and each of the app's commands, and each frame of input,
     /// answers the generation it was pulled at and the one it left (<c>{"from":40,"gen":42}</c>). With
     /// <paramref name="text"/>, <c>model.text</c> answers the app drawn as text (the app's drawing as text).
     /// </summary>
@@ -328,9 +280,7 @@ public static class TestSession
         Model<TCtx>? model = null, Func<string>? text = null) where TCtx : struct
     {
         ArgumentNullException.ThrowIfNull(options);
-        var commands = options.Commands as JsonTypeInfo<Cmd>
-            ?? throw new ArgumentException("options.Commands is the JSON of Cmd: CmdJson.For, the app's commands and the library's.", nameof(options));
-        return new(runtime, TestPort.Open(runtime, options), commands, screenshots, agent, waitForAnimations, model,
+        return new(runtime, TestPort.Open(runtime, options), screenshots, agent, waitForAnimations, model,
             [.. options.Ops ?? [], .. BuiltinCmd.Ops], text);
     }
 }

@@ -304,13 +304,19 @@ Run("node.set, node.new, node.delete, node.move: built-ins over names; a set wri
     var t = model.Store;
     var shelf = Subtree(t, N.Shelf);
     var lists = New(t, shelf, N.Lists);
-    var wire = CmdJson.For(Json.Default.Options, TestCmdOps.All);
-    void Send(string json) { model.Push(JsonSerializer.Deserialize(json, wire)!); model.Run(); }
+    OpInfo[] ops = [.. TestCmdOps.All, .. BuiltinCmd.Ops];
+    void Send(string line)
+    {
+        var cmd = CmdText.FromLine(line, ops, out var why);
+        Eq("", why, line);
+        model.Push(cmd!);
+        model.Run();
+    }
 
-    Send($"{{\"$cmd\":\"node.new\",\"Node\":\"{lists.Id}\",\"Name\":\"item\"}}");
+    Send($"node.new(${lists.Id.Value}, \"item\")");
     var item = Kid(lists, N.Item);
     Eq(true, item.Parent == lists, "node.new: made, the last child");
-    Send($"{{\"$cmd\":\"node.set\",\"Node\":\"{item.Id}\",\"Key\":\"name\",\"Value\":\"\\\"pear\\\"\"}}");
+    Send($"node.set(${item.Id.Value}, \"pear\", \"name\")");
     Eq("pear", TextOf(Nodes.Child(item, N.Name)), "node.set with a key: its child of that name, made, set");
     var name = Kid(item, N.Name);
     model.SetNode(name.Id, Exprs.Lit("plum"));
@@ -333,12 +339,12 @@ Run("node.set, node.new, node.delete, node.move: built-ins over names; a set wri
     Eq("shelf.lists.item.weight", Exprs.Text(Kid(item, N.Weight).Value!), "any other expression: kept as written");
 
     var other = New(t, shelf, N.Lists);
-    Send($"{{\"$cmd\":\"node.move\",\"Node\":\"{item.Id}\",\"To\":\"{other.Id}\"}}");
+    Send($"node.move(${item.Id.Value}, ${other.Id.Value})");
     Eq(other, item.Parent, "node.move");
     var gone = item.Id;
-    Send($"{{\"$cmd\":\"node.delete\",\"Node\":\"{gone}\"}}");
+    Send($"node.delete(${gone.Value})");
     Eq(false, Nodes.Holds(t, gone), "node.delete");
-    Send($"{{\"$cmd\":\"node.delete\",\"Node\":\"{shelf.Id}\"}}");
+    Send($"node.delete(${shelf.Id.Value})");
     Eq(true, Nodes.Holds(t, shelf.Id), "a root: not deleted");
 });
 
@@ -630,25 +636,9 @@ Run("Context: a field holds any type, not only a node: a key, named by its type 
     }
     model.Run();
     Eq("3", string.Join(",", seen), "its apply reads the key from the context");
-
-    var buffer = new System.Buffers.ArrayBufferWriter<byte>();
-    using (var json = new Utf8JsonWriter(buffer))
-    {
-        json.WriteStartObject();
-        Context.Ops.Write(json, pick, new Context { Shelf = new ShelfKey(3) });
-        json.WriteEndObject();
-    }
-    var text = System.Text.Encoding.UTF8.GetString(buffer.WrittenSpan);
-    Eq("{\"shelf\":{\"Id\":3}}", text, "written as its JSON");
-    var read = new Context();
-    using var doc = JsonDocument.Parse(text);
-    Eq(null, Context.Ops.Read(pick, doc.RootElement, t, ref read), "read back");
-    Eq(new ShelfKey(3), read.Shelf, "the same key");
-    using var wrong = JsonDocument.Parse("{\"shelf\":\"three\"}");
-    Eq(true, Context.Ops.Read(pick, wrong.RootElement, t, ref read)?.StartsWith("shelf:") == true, "a value its JSON does not read: refused, by its name");
 });
 
-Run("Context: the log writes each command as a client sends it, its declared fields beside its arguments", () =>
+Run("Context: never on a line: the log writes a command's arguments only; the context it ran in is the app's, from its tree", () =>
 {
     var (t, _, na, nb) = ShelfWithItems();
     var (a, b) = (na.Id, nb.Id);
@@ -656,36 +646,14 @@ Run("Context: the log writes each command as a client sends it, its declared fie
     using (model.ContextScope(model.GetCtx() with { Item = a, ItemFrom = a, ItemTo = b }))
         model.Push(new TestCmd.Item_Swap());
     model.Run();
-    var buffer = new System.Buffers.ArrayBufferWriter<byte>();
-    using (var json = new Utf8JsonWriter(buffer))
-        ModelJson.Log(json, model, CmdJson.For(Json.Default.Options, TestCmdOps.All), TestCmdOps.All, 0);
-    var log = System.Text.Encoding.UTF8.GetString(buffer.WrittenSpan);
-    Eq(true, log.Contains($"{{\"$cmd\":\"item.swap\",\"item_from\":\"{a}\",\"item_to\":\"{b}\"}}"), $"its from and to, not its item: {log}");
-});
+    var log = new System.Text.StringBuilder();
+    CmdText.Log(log, model, [.. TestCmdOps.All, .. BuiltinCmd.Ops], 0);
+    Eq($"gen {model.Gen}: item.swap()", log.ToString().Trim(), "its name, no context");
 
-Run("Context: on the wire a command has only the fields it declares, beside its arguments; read back, a node of another name refused", () =>
-{
-    var (t, lists, na, nb) = ShelfWithItems();
-    var (a, b) = (na.Id, nb.Id);
-    var swap = TestCmdOps.Of(new TestCmd.Item_Swap());
-    var all = new Context { Item = a, ItemFrom = a, ItemTo = b, View = a };
-    var buffer = new System.Buffers.ArrayBufferWriter<byte>();
-    using (var json = new Utf8JsonWriter(buffer))
-    {
-        json.WriteStartObject();
-        Context.Ops.Write(json, swap, all);
-        json.WriteEndObject();
-    }
-    var text = System.Text.Encoding.UTF8.GetString(buffer.WrittenSpan);
-    Eq($"{{\"item_from\":\"{a}\",\"item_to\":\"{b}\"}}", text, "its two, not item, not the view");
-
-    var read = new Context();
-    using var doc = JsonDocument.Parse(text);
-    Eq(null, Context.Ops.Read(swap, doc.RootElement, t, ref read), "read back");
-    Eq((a, b, true), (read.ItemFrom, read.ItemTo, read.Item.IsNone), "its two, the rest none");
-
-    using var wrong = JsonDocument.Parse($"{{\"item_from\":\"{lists.Id}\"}}");
-    Eq(true, Context.Ops.Read(swap, wrong.RootElement, t, ref read)?.Contains("names no item") == true, "a list where an item goes: refused");
+    model.SetContext(new Context { Item = a });
+    Eq(a, model.GetCtx().Item, "the bottom of the stack: what a line sent runs in");
+    using (model.ContextScope(model.GetCtx() with { Item = b })) Eq(b, model.GetCtx().Item, "a scope over it");
+    Eq(a, model.GetCtx().Item, "and back");
 });
 
 Run("Parse: an address literal finds its node through the model, as one built in code does", () =>
@@ -790,25 +758,27 @@ Run("cmdgen: the table holds each command's wire name, label, description, contr
     Eq(11, TestCmdOps.All.Length, "every command");
 });
 
-Run("CmdJson: one JSON for Cmd, the app's commands and the library's by their $cmd names; an app's with a built-in's name refused at startup", () =>
+Run("CmdText: a command is a line, its name and its arguments in order; the app's and the library's alike; written as read", () =>
 {
-    var json = CmdJson.For(Json.Default.Options, TestCmdOps.All);
-    Eq(new TestCmd.Counter_IncrementBy(4), JsonSerializer.Deserialize("{\"$cmd\":\"counter.increment_by\",\"Amount\":4}", json), "the app's");
-    var set = JsonSerializer.Deserialize("{\"$cmd\":\"node.set\",\"Node\":\"#4\",\"Key\":\"zoom\",\"Value\":\"2\"}", json) as BuiltinCmd.Node_Set;
-    Eq("#4 zoom 2", set is null ? "none" : $"{set.Node} {set.Key} {Exprs.Text(set.Value!)}", "the library's, through the same JSON");
-    Eq("{\"$cmd\":\"node.set\",\"Node\":\"#4\",\"Key\":\"zoom\",\"Value\":\"2\"}", JsonSerializer.Serialize<Cmd>(set!, json), "written as read");
-    OpInfo clash = TestCmdOps.All[0] with { Wire = "node.set" };
-    bool refused;
-    try { CmdJson.For(Json.Default.Options, [clash]); refused = false; }
-    catch (InvalidOperationException) { refused = true; }
-    Eq(true, refused, "an app's node.set: two commands of one name");
-});
+    OpInfo[] ops = [.. TestCmdOps.All, .. BuiltinCmd.Ops];
+    Eq(new TestCmd.Counter_IncrementBy(4), CmdText.FromLine("counter.increment_by(4)", ops, out _), "the app's");
+    var set = CmdText.FromLine("node.set($4, 2, \"zoom\")", ops, out _) as BuiltinCmd.Node_Set;
+    Eq("#4 zoom 2", set is null ? "none" : $"{set.Node} {set.Key} {Exprs.Text(set.Value!)}", "the library's");
+    Eq("node.set($4, 2, \"zoom\")", CmdText.LineOf(set!, ops), "written as read");
+    var expr = CmdText.FromLine("node.set($4, range(it, 0, 0.5))", ops, out _) as BuiltinCmd.Node_Set;
+    Eq("range(it, 0, 0.5)", Exprs.Text(expr!.Value!), "an expression argument, as written");
+    Eq("counter.point($9)", CmdText.LineOf(new TestCmd.Counter_Point(new NodeId(9)), ops), "a node's id");
+    Eq(new TestCmd.Counter_Point(new NodeId(9)), CmdText.FromLine("counter.point($9)", ops, out _), "read back");
+    Eq("counter.reset()", CmdText.LineOf(new TestCmd.Counter_Reset(), ops), "none");
 
-Run("cmdgen: the wire ctx are the JSON's", () =>
-{
-    var json = JsonSerializer.Serialize<TestCmd>(new TestCmd.Counter_IncrementBy(4), Json.Default.TestCmd);
-    Eq("{\"$cmd\":\"counter.increment_by\",\"Amount\":4}", json, "written");
-    Eq(new TestCmd.Counter_IncrementBy(4), JsonSerializer.Deserialize(json, Json.Default.TestCmd), "read back");
+    Eq(null, CmdText.FromLine("counter.increment_by(\"four\")", ops, out var why), "an argument of another kind");
+    Eq("counter.increment_by: argument 1 is an integer, not \"four\".", why, "why, by its name");
+    Eq(null, CmdText.FromLine("counter.increment_by()", ops, out why), "an argument left out it needs");
+    Eq("counter.increment_by needs Amount (int): How much to add.", why, "why, in the command's words");
+    Eq(null, CmdText.FromLine("counter.nope()", ops, out why), "no such command");
+    Eq("counter.nope: no command of this app.", why, "why");
+    Eq(null, CmdText.FromLine("counter.set(", ops, out why), "a line that does not parse");
+    Eq(true, why.Contains("expected"), $"the parser's why: {why}");
 });
 
 Run("it: a stack of parents; each evaluated once, under the ones below it; none at the top; put back after a scope", () =>
@@ -956,17 +926,6 @@ Run("Parse: spans give each node its place in the text", () =>
     Eq("vessels(it.mode).volume_ml", text[spans[member].From..spans[member].To], "a step: from where its value starts");
     Eq("it.mode", text[spans[((Expr.Call)member.Of).Args[0]].From..spans[((Expr.Call)member.Of).Args[0]].To], "an argument");
     Eq("2", text[spans[compare.Right].From..spans[compare.Right].To], "a literal");
-});
-
-Run("Parse: an expression in JSON is its text, both ways", () =>
-{
-    var e = Parsed("table(root.lists.item, it.name, it.weight > 1.5)");
-    var json = JsonSerializer.Serialize(e);
-    Eq("\"table(root.lists.item, it.name, it.weight \\u003E 1.5)\"", json, "written as its text");
-    Eq(true, SameExpr(e, JsonSerializer.Deserialize<Expr>(json)!), "read back as the same expression");
-    string? why = null;
-    try { JsonSerializer.Deserialize<Expr>("\"f(\""); } catch (JsonException ex) { why = ex.Message; }
-    Eq("f(\n  ^ at 2: expected an expression", why, "a text that does not parse: the parser's description");
 });
 
 //- Status: why a value is none, said where it was made
@@ -1119,8 +1078,6 @@ public abstract partial record TestCmd
     public sealed record Shelf_Label : TestCmd;
 }
 
-[JsonSerializable(typeof(TestCmd))]
-partial class Json : JsonSerializerContext;
 
 // The shelf's names, and what each is: written by hand, as an app writes its own.
 public static class N

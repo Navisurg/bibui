@@ -21,8 +21,9 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
   per command, and the app's `Context`: the environment a command runs in, a field per value a
   command declares it reads (`[Context.DependsOn<PanelId>]`: a node, or any type, such as a
   layer's key), kept on the model's stack and
-  queued with each command (`Model<Context>`). `ModelJson` and `TextView` read
-  the model as JSON and as text. See `packaging/readme/Bibui.Commands.md`.
+  queued with each command (`Model<Context>`), never sent: the app sets it from its tree.
+  A command is one line, its name and its arguments, a simple value or an expression each
+  (`CmdText`), sent, logged and sent again as written; `ModelText` reads the model as text. See `packaging/readme/Bibui.Commands.md`.
 
 - **`samples/board`: an app built on Bibui.Commands.** (It drew through Bibui.Views, which is gone: how an
   app draws its model is the app's own code; it does not build until it has its own.) Cases shown as cards on

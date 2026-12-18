@@ -55,9 +55,12 @@ static class TestPortTests
             IsTrue(Port(Events("{\"kind\":\"focus_lost\"}")).TryPullCmd(out var events), "events pulled");
             Eq((TestCmdKind.Events, 1), (events.Kind, events.Events.Length), "events, and how many");
 
-            const string line = "{\"$cmd\":\"counter.set\",\"Value\":3}";
+            const string line = "counter.set(3)";
             IsTrue(Port(line).TryPullCmd(out var app), "app command pulled");
-            Eq((TestCmdKind.App, line), (app.Kind, Encoding.UTF8.GetString(app.Json)), "an app command, its bytes unchanged");
+            Eq((TestCmdKind.App, line), (app.Kind, Encoding.UTF8.GetString(app.Line)), "an app command, a line, its bytes unchanged");
+            const string read = "{\"$cmd\":\"model.get\"}";
+            IsTrue(Port(read).TryPullCmd(out var model), "an app's read pulled");
+            Eq((TestCmdKind.App, read), (model.Kind, Encoding.UTF8.GetString(model.Line)), "a JSON request not the port's: the app's, unchanged");
         });
 
         run("TestPort: $cmd may come anywhere, and is compared unescaped", () =>
@@ -67,7 +70,7 @@ static class TestPortTests
             IsTrue(Port("{\"$cmd\":\"\\u0074est.tree\"}").TryPullCmd(out var escaped), "pulled");
             Eq(TestCmdKind.Tree, escaped.Kind, "an escaped test name");
             IsTrue(Port("{\"$cmd\":\"counter.\\u0073et\",\"Value\":1}").TryPullCmd(out var app), "pulled");
-            Eq(TestCmdKind.App, app.Kind, "an escaped app name");
+            Eq(TestCmdKind.App, app.Kind, "an escaped name not the port's");
         });
 
         run("TestPort: a request it cannot read is refused, with the reason", () =>
@@ -75,8 +78,6 @@ static class TestPortTests
             Refused("{\"$cmd\":\"test.nope\"}", "test.nope");
             Refused("{\"Value\":3}", "names its $cmd");
             Refused("{\"$cmd\":3}", "$cmd is a name");
-            Refused("42", "one JSON object");
-            Refused("[{\"$cmd\":\"test.tree\"}]", "one JSON object");                 // a batch: one command per line
             Refused("{\"$cmd\":", "Not a request");
             Refused("{\"$cmd\":\"test.tree\"} x", "Not a request");
             Refused("{\"$cmd\":\"test.events\"}", "events");

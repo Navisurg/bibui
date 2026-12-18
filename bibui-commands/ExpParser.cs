@@ -1,7 +1,5 @@
 using System.Globalization;
 using System.Text;
-using System.Text.Json;
-using System.Text.Json.Serialization;
 
 namespace Bibui.Commands;
 
@@ -366,21 +364,3 @@ public static class ExpParser
     }
 }
 
-/// <summary>
-/// An <see cref="Expr"/> in JSON: its text (<see cref="Exprs.Text"/>), read back with
-/// <see cref="ExpParser.Parse"/>. On Expr itself, so every command argument, model field and log entry
-/// holding one carries text, and an agent sends one as it would type it. A text that does not parse is
-/// a JsonException with the parser's description: the process boundary, where the port answers it.
-/// </summary>
-public sealed class ExprJson : JsonConverter<Expr>
-{
-    public override Expr Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
-    {
-        if (reader.TokenType != JsonTokenType.String) throw new JsonException("An expression is a string: its text, as `bp eval` takes it.");
-        var text = reader.GetString() ?? "";
-        return ExpParser.Parse(text, out var error) ?? throw new JsonException(ExpParser.Describe(text, error));
-    }
-
-    public override void Write(Utf8JsonWriter writer, Expr value, JsonSerializerOptions options) =>
-        writer.WriteStringValue(Exprs.Text(value));
-}

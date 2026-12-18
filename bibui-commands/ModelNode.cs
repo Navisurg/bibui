@@ -1,6 +1,4 @@
 using System.Globalization;
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using Bibui.Stdlib;
 
 namespace Bibui.Commands;
@@ -64,7 +62,6 @@ public sealed class ModelStore
 }
 
 /// <summary>Who a node is: an id given once and never reused, so a handle to a node that is gone never names another. 0 is none; scratch's are below it. Written <c>#42</c>, <c>#-7</c>.</summary>
-[JsonConverter(typeof(NodeIdJson))]
 public readonly record struct NodeId(long Value)
 {
     public static readonly NodeId None = default;
@@ -81,17 +78,6 @@ public readonly record struct NodeId(long Value)
     }
 }
 
-/// <summary>A <see cref="NodeId"/> in JSON: the string <c>"#42"</c>.</summary>
-public sealed class NodeIdJson : JsonConverter<NodeId>
-{
-    public override NodeId Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) =>
-        reader.TokenType == JsonTokenType.String && NodeId.TryParse(reader.GetString(), out var id) ? id
-        : reader.TokenType == JsonTokenType.Number && reader.TryGetInt64(out long n) && n != 0 ? new(n)
-        : throw new JsonException("A node id is a string like \"#42\".");
-
-    public override void Write(Utf8JsonWriter writer, NodeId value, JsonSerializerOptions options) =>
-        writer.WriteStringValue(value.ToString());
-}
 
 public static class Nodes
 {

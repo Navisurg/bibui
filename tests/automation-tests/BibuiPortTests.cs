@@ -66,7 +66,7 @@ static class BibuiPortTests
             Eq((0, ""), (click.Code, click.Err), "click");
             IsTrue(click.Out.StartsWith("clicked #add at "), $"says where: {click.Out}");
             Eq("Count 1", Shown(socket), "the click ran before the answer came");
-            var set = Tool("--socket", socket, "cmd", "counter.set", "Value=10", "--json");
+            var set = Tool("--socket", socket, "cmd", "counter.set(10)", "--json");
             Eq(0, set.Code, "cmd");
             Eq(10, JsonNode.Parse(set.Out)!["count"]!.GetValue<int>(), "answered with its effect, by the app");
             Eq("Count 10", Shown(socket), "and shown");
@@ -105,42 +105,22 @@ static class BibuiPortTests
             Eq((1, true), (Tool("click").Code, Tool("click").Err.Contains("takes an id")), "a command missing its argument");
         });
 
-        run("bibui-port ops and cmd: what the app says its commands take is listed, and checked before sending", () =>
+        run("bibui-port ops and cmd: what the app says its commands take is listed; a line it cannot read refused in its words", () =>
         {
-            using var app = new CounterApp(ops:
-            [
-                new("counter.set", "Set count", "Sets the count to a value.", OpKind.Command, OpFlags.None,
-                    typeof(CounterCmd.Set), [new("Value", "int", "The new count.")]),
-                new("counter.increment", "Add one", "Adds one.", OpKind.Command, OpFlags.None, typeof(CounterCmd.Increment), []),
-            ]);
+            using var app = new CounterApp();
             var socket = app.Port.SocketPath!;
             var ops = Tool("--socket", socket, "ops");
-            IsTrue(ops.Code == 0 && ops.Out.Contains("counter.set  Set count") && ops.Out.Contains("Value: integer  The new count."), $"listed: {ops.Out}");
+            IsTrue(ops.Code == 0 && ops.Out.Contains("counter.set  Set count") && ops.Out.Contains("Value: int  The new count."), $"listed: {ops.Out}");
 
             var missing = Tool("--socket", socket, "cmd", "counter.set");
-            Eq((1, true), (missing.Code, missing.Err.Contains("counter.set needs Value (integer): The new count.")), "a missing argument, in the command's words");
-            var wrong = Tool("--socket", socket, "cmd", "counter.set", "value=ten");
-            Eq((1, true), (wrong.Code, wrong.Err.Contains("is an integer")), "a wrong type");
+            Eq((1, true), (missing.Code, missing.Err.Contains("counter.set needs Value (int): The new count.")), $"a missing argument, in the command's words: {missing.Err}");
+            var wrong = Tool("--socket", socket, "cmd", "counter.set(ten)");
+            Eq((1, true), (wrong.Code, wrong.Err.Contains("is an integer, not ten")), $"a wrong kind: {wrong.Err}");
             var unknown = Tool("--socket", socket, "cmd", "counter.sett");
             Eq((1, true), (unknown.Code, unknown.Err.Contains("bibui-port ops")), "an unknown command");
-            var confirmed = Tool("--socket", socket, "cmd", "counter.set", "value=3", "--json");
-            Eq(0, confirmed.Code, "it fits");
+            var confirmed = Tool("--socket", socket, "cmd", "counter.set(", "3", ")", "--json");
+            Eq(0, confirmed.Code, "a line in pieces, joined");
             Eq(3, JsonNode.Parse(confirmed.Out)!["count"]!.GetValue<int>(), "and it ran");
-        });
-
-        run("bibui-port cmd: key=value arguments as JSON values", () =>
-        {
-            Eq("""{"$cmd":"a.b","n":-1.5,"t":true,"s":"x y","o":{"k":[1]},"q":"10"}""",
-               PortTool.CmdLine("a.b", ["n=-1.5", "t=true", "s=x y", """o={"k":[1]}""", "q=\"10\""]).ToJsonString(Port.Relaxed),
-               "numbers, booleans, strings and JSON");
-        });
-
-        run("bibui-port cmd: an argument the command takes as text or an expression is sent as written", () =>
-        {
-            Eq("""{"$cmd":"node.set","Node":"#5","Value":"2","Lens":"\"Renamed\"","Expr":"count(root.case) > 2 && $5.picked == 1"}""",
-               PortTool.CmdLine("node.set", ["Node=#5", "Value=2", "Lens=\"Renamed\"", "Expr=count(root.case) > 2 && $5.picked == 1"],
-                   verbatim: key => key is "Value" or "Lens" or "Expr").ToJsonString(Port.Relaxed),
-               "a number, a quoted text and '=' within: each the text after the first '='");
         });
     }
 }

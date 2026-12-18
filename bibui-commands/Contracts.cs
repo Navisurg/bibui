@@ -67,6 +67,9 @@ public enum OpFlags { None = 0, ReadOnly = 1 }
 /// </summary>
 public sealed record ArgInfo(string Name, string Type, string Description, string? Kind = null);
 
+/// <summary>A command made from its arguments, as a line gives them (CmdText), in order; null, and <paramref name="why"/> said, when one does not read.</summary>
+public delegate Cmd? CmdFromArgs(ReadOnlySpan<Expr> args, ref string why);
+
 /// <summary>
 /// One operation, as its set's generated table holds it: its wire name, label,
 /// description, contracts, type and arguments, its text in a row (<see cref="ShortAttribute"/>;
@@ -78,6 +81,8 @@ public sealed record OpInfo(string Wire, string Label, string Description, OpKin
     // cmdgen's, per command.
     public ArgInfo[] Context = [];   // what it reads from the context ([Context.DependsOn]): each field by its wire name (panel_from) and kind
     public Cmd? Cmd;                 // the command, for one that takes no arguments: all it needs is the context, so a row pushes this; null for one with arguments
+    public CmdFromArgs? FromArgs;    // the command made from its arguments as a line gives them, in order (CmdText); why not, in why
+    public Func<Cmd, Expr[]>? ArgsOf;   // its arguments as a line writes them, in order: what FromArgs reads back
 
     /// <summary>The argument named <paramref name="name"/>, or null.</summary>
     public ArgInfo? Arg(string name)

@@ -51,19 +51,22 @@ using (model.ContextScope(model.GetCtx() with { Panel = panel }))
   per field, written whole with `Modify`. `[In]` says where a kind may sit in the tree; the tree
   itself (`ModelStore`, edited through `Nodes`) holds only ids, kinds and links.
 - **Commands.** A command is a record nested in an `abstract partial record` marked
-  `[CommandSet]`. Its wire name comes from its type name (`Panel_Close` is `panel.close`, the
-  `$cmd` its JSON carries). The library's own command (`BuiltinCmd`: `node.set`, which sets
-  one field of a node to the value of an expression) goes through the same model, log and wire
-  (`CmdJson.For`).
+  `[CommandSet]`. Its wire name comes from its type name (`Panel_Close` is `panel.close`), and
+  it is sent and logged as one line, its name and its arguments in order, each a simple value or
+  an expression: `panel.open(cases.keys, "Cases")`, `node.set($18, 5, "fps")` (`CmdText`). The
+  expression parser reads it, so a line of the log can be sent again as it is. The library's own
+  commands (`BuiltinCmd`: `node.set`, `node.new`, `node.delete`, `node.move`) go through the
+  same model, log and wire.
 - **The context** is the environment a command runs in (which panel, which case); its
   arguments are what to do. A command declares what it reads, `[Context.DependsOn<PanelId>]`,
   with a `Role` (`From`, `To`) for a second of a type. What it reads may be any type: a node of
   the model (`PanelId`), or a key of a layer's (`CaseKey`). cmdgen makes the app's `Context`, a
   field per type and role some command declares, named by the type (`Panel`, `PanelFrom`,
   `Case`), and `View`. Code says where it is in a scope (`model.ContextScope(model.GetCtx() with
-  { … })`), and a command is queued with the top; its apply is given it. On the wire a command
-  carries the fields it declares beside its arguments: a node as its handle, any other value as
-  its JSON (`{"$cmd":"panel.close","panel":"#7"}`, `"case":{"Id":"case-123"}`).
+  { … })`), and a command is queued with the top; its apply is given it. A context never comes on
+  the wire: the bottom of the stack is the app's, set from its tree each frame
+  (`model.SetContext`, from what is selected), and a command of the app's own selects
+  (`panel.focus($7)`).
 - **The `Model<Context>`** is the only writer of the tree. It queues what is pushed and applies
   it in `Run`, one command at a time, each in its context; commands pushed while one is applied
   run in the same `Run`, in its context unless given another. A command that changed the tree
@@ -78,10 +81,8 @@ using (model.ContextScope(model.GetCtx() with { Panel = panel }))
   `<Set>Ops.All`: an `OpInfo` per command, with what it reads from the context and, for one
   without arguments, the command itself (`OpInfo.Cmd`), so library code can show a node's row of
   commands for any app and the app pushes the one pressed. Nothing is reflected.
-- **Reading the model from outside.** `ModelJson` answers a node and what is under it, the
-  command log, and the schema as JSON, for a test port or a CLI. `TextView` draws a value
-  through its lenses as text.
+- **Reading the model from outside.** `ModelText` answers a node and what is under it as an
+  outline, `CmdText` the command log as lines and the names as text, for a test port or a CLI.
 
-cmdgen runs as a build step the package brings (`buildTransitive`), before the compiler, so
-System.Text.Json's source generator sees the wire names it writes like hand-written ones. It
+cmdgen runs as a build step the package brings (`buildTransitive`), before the compiler. It
 warns of a command no `case` handles (CMDGEN4), and of one with no `[Description]` (CMDGEN5).

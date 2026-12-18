@@ -54,19 +54,19 @@ public readonly ref struct TestCmd
     /// or null for all of it; for <c>FramePixels.Png(runtime, draw, cmd.Region)</c>.
     /// </summary>
     public readonly RectF? Region;
-    /// <summary>App: the command as sent, for the app's own deserializer.</summary>
-    public readonly ReadOnlySpan<byte> Json;
+    /// <summary>App: the request as sent: a command line (player.seek(338)), or a model.* read, a JSON object.</summary>
+    public readonly ReadOnlySpan<byte> Line;
     /// <summary>None: why the request was refused.</summary>
     public readonly string? Error;
 
     internal TestCmd(TestCmdKind kind, ReadOnlySpan<WindowEvent> events = default,
-        string? path = null, ReadOnlySpan<byte> json = default, string? error = null, RectF? region = null)
+        string? path = null, ReadOnlySpan<byte> line = default, string? error = null, RectF? region = null)
     {
         Kind = kind;
         Events = events;
         Path = path;
         Region = region;
-        Json = json;
+        Line = line;
         Error = error;
     }
 }
@@ -75,9 +75,10 @@ public readonly ref struct TestCmd
 /// The app's end of the test protocol: a client's requests, handed to the frame
 /// loop as <see cref="TestCmd"/>s.
 ///
-/// <para>A request is one line holding one command, <c>{"$cmd":name,...}</c>. The
-/// <c>test.*</c> commands are the port's; any other name is the app's, handed over
-/// as bytes. A client with several commands sends several lines without waiting,
+/// <para>A request is one line: one of the app's commands as it writes them, a name and its
+/// arguments (<c>player.seek(338)</c>), or a JSON object, <c>{"$cmd":name,...}</c>: the
+/// <c>test.*</c> ones are the port's, any other the app's reads (model.get), handed over as
+/// bytes, as a command line is. A client with several commands sends several lines without waiting,
 /// and reads their answers in order.</para>
 ///
 /// <para>The request buffer has one owner at a time, and its length says which:
@@ -190,12 +191,13 @@ public sealed partial class TestPort
 
     // ── Reading a request ──────────────────────────────────────────────────
 
-    // The line as a TestCmd. A test.* command is read into its record by the JSON
-    // source generator; any other $cmd is the app's, handed over as it is. Not
-    // well-formed JSON, and a test.* command that is not one, throw: TryPullCmd
-    // refuses them.
+    // The line as a TestCmd. One that is no JSON object is the app's command line, handed over as it is; a test.*
+    // command is read into its record by the JSON source generator; any other $cmd is the app's, handed over as
+    // it is. Not well-formed JSON, and a test.* command that is not one, throw: TryPullCmd refuses them.
     private TestCmd Read(ReadOnlySpan<byte> line)
     {
+        var trimmed = line.TrimStart(" \t"u8);
+        if (trimmed.Length == 0 || trimmed[0] != (byte)'{') return new TestCmd(TestCmdKind.App, line: line);
         var reader = new Utf8JsonReader(line);
         if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
             return Refused("A request is one JSON object.");
@@ -203,7 +205,7 @@ public sealed partial class TestPort
         if (reader.Read()) return Refused("A request is one JSON object.");
 
         if (!NamesATestCommand(line, out var error))
-            return error is null ? new TestCmd(TestCmdKind.App, json: line) : Refused(error);
+            return error is null ? new TestCmd(TestCmdKind.App, line: line) : Refused(error);
 
         return JsonSerializer.Deserialize(line, TestRequestJson.Default.TestRequest) switch
         {

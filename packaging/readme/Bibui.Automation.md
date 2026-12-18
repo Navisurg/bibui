@@ -55,16 +55,15 @@ void Frame()
   `app.Draw()` and `app.Present()` (`app.ReadPixels`), so it holds what the
   window's renderer drew, textures too. An app that takes none refuses them:
   `port.RefuseCmd("…")`.
-- **The app's own commands** come as bytes (`cmd.Json`), for the app's own
-  deserializer; one it cannot read is refused with `port.RefuseCmd`. With
-  `TestPortOptions.Commands` (its source-generated `JsonTypeInfo`), `test.ops`
-  lists them: an entry per command with its `kind`, `wire` name and `input` (its
-  arguments, as the app's JSON reads them). With `TestPortOptions.Ops` (their
-  table, from Bibui.Commands) each entry also says what the command is: its
-  `label`, `description`, its arguments' descriptions, and whether it only
-  reads (`readOnly`), the shape a CLI or an MCP tool needs.
-  `bibui-port ops` prints it, and `bibui-port cmd` checks a command against it
-  before sending it.
+- **The app's own commands** come as lines, `counter.set(10)`, handed over as
+  bytes (`cmd.Line`), which `CmdText.FromLine` reads with the app's table
+  (`TestPortOptions.Ops`, cmdgen's); one it cannot read is refused with
+  `port.RefuseCmd`. `test.ops` lists the table, the library's commands beside the
+  app's: an entry per command with its `kind`, `wire` name, `label`,
+  `description`, whether it only reads (`readOnly`), and its `args` in the
+  order a line gives them, each a name, a type and a description.
+  `bibui-port ops` prints it, and `bibui-port cmd` checks a line's name against
+  it before sending it.
 - **Answers wait for the app to settle**: `port.AnswerCmds(settled)` answers
   events and app commands only once `settled`, when nothing they set off is
   still pending. What a command or input did, the app says in its answer:
@@ -75,8 +74,8 @@ void Frame()
   bare port. It does the per-frame work for the app (events into the frame,
   screenshots, the agent cursor) and answers four requests from the model
   itself: `model.get` (a node and what is under it, at the current generation
-  or a logged one), `model.log` (the commands that made the generations),
-  `model.schema` (each kind of node, its fields and its row of commands) and
+  or a logged one), `model.log` (the commands that made the generations, a line
+  each, to be sent again), `model.schema` (each name, its arguments and its row of commands) and
   `model.text` (the app drawn as text through its lenses). A command's answer
   says what it changed in the model.
 
@@ -86,18 +85,19 @@ socket, the tree is read between frames, and nothing is shared.
 
 ## From a client
 
-One JSON line per request, one answer line back:
+One line per request, one JSON answer line back: the port's requests are JSON,
+the app's commands lines of their own:
 
 | Request | Answer |
 |---|---|
 | `{"$cmd":"test.tree"}` | the UI tree the last frame laid out: each node's kind, id, rect, text, and claims |
-| `{"$cmd":"test.ops"}` | what the app can be asked to do, an entry per operation: `kind`, `wire`, `label`, `description`, `readOnly`, `input` |
+| `{"$cmd":"test.ops"}` | what the app can be asked to do, an entry per operation: `kind`, `wire`, `label`, `description`, `readOnly`, `args` |
 | `{"$cmd":"test.events","events":[…]}` | `{"ok":true}`, once the events and what they set off have run; with the app's `result`, if it gives one |
 | `{"$cmd":"test.screenshot","path":"/tmp/frame.png"}` | `{"ok":true}`, the PNG written by the app; with `"id"`, only that node's rect (`cmd.Region`) |
-| an app command, e.g. `{"$cmd":"counter.set","Value":10}` | `{"ok":true}`, once it has run; with the app's `result`, if it gives one |
+| an app command, a line: `counter.set(10)` | `{"ok":true}`, once it has run; with the app's `result`, if it gives one |
 | `{"$cmd":"model.get","path":"panels/7","depth":2}` | with a `TestSession` and a model: the node at the path and what is under it |
-| `{"$cmd":"model.log","since":12}` | with a model: the commands that made each generation after `since` |
-| `{"$cmd":"model.schema"}` | with a schema: each kind of node, its fields and its row |
+| `{"$cmd":"model.log","since":12}` | with a model: `text`, the commands that made each generation after `since`, a line each |
+| `{"$cmd":"model.schema"}` | with a model: `text`, each name, its arguments and its row |
 | `{"$cmd":"model.text"}` | with a text view: the app drawn as text, through its lenses |
 
 An event is `{"kind":…}` with what its kind needs: `mouse_move` (`x`, `y`),
@@ -126,7 +126,7 @@ cuts its children to it, so a node is in view when its centre is inside every
 ancestor claiming `Clip`.
 
 `bibui-port` (`tools/bibui-port`) is a native command-line client: it finds the
-socket, builds the JSON, and acts on a node by id, once it holds still and
+socket, builds the port's JSON, sends a command's line as typed, and acts on a node by id, once it holds still and
 scrolled into view first.
 
 ```sh

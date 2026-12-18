@@ -1,7 +1,3 @@
-using System.Text.Json;
-using System.Text.Json.Serialization;
-using System.Text.Json.Serialization.Metadata;
-
 using Bibui.Stdlib;
 
 namespace Bibui.Commands;
@@ -9,8 +5,8 @@ namespace Bibui.Commands;
 /// <summary>
 /// A command: the one way a model changes. The library's own (<see cref="BuiltinCmd"/>) and each app's
 /// (its [CommandSet], a record deriving from this, cmdgen's table beside it) are one set to the model, its
-/// log and the wire, told apart by their $cmd names (<see cref="CmdJson"/>). Not closed: a set is closed
-/// in its own assembly, and cmdgen checks the app's against its apply.
+/// log and the wire, told apart by their names, as a line writes them (<see cref="CmdText"/>). Not closed: a set
+/// is closed in its own assembly, and cmdgen checks the app's against its apply.
 /// </summary>
 public abstract record Cmd;
 
@@ -73,8 +69,8 @@ public readonly struct Pushes<TCtx> where TCtx : struct
 /// <summary>
 /// The commands every model runs itself, beside its app's: the library's, so an app neither declares
 /// nor applies them (Model.Run runs them; the app's apply never sees one). Pushed as any command is
-/// (<see cref="Model{TCtx}.SetField"/> pushes one), logged as any is, and on the wire by their $cmd names, beside
-/// the app's (<see cref="CmdJson"/>): an app's command of the same name is a mistake its JSON refuses.
+/// (<see cref="Model{TCtx}.SetNode"/> pushes one), logged as any is, and on the wire by their names, beside the
+/// app's (<see cref="CmdText"/>).
 /// </summary>
 public abstract record BuiltinCmd : Cmd
 {
@@ -88,8 +84,8 @@ public abstract record BuiltinCmd : Cmd
     public sealed record Node_Set : BuiltinCmd
     {
         public NodeId Node;        // the node, or its parent when Key names a child
-        public string Key = "";    // a child's name; empty: the node itself
         public Expr? Value;        // what it says: an expression, its text on the wire
+        public string Key = "";    // a child's name; empty: the node itself
     }
 
     /// <summary>Makes a node named <see cref="Name"/>, saying <see cref="Value"/>, the last child of <see cref="Node"/>. Refused under a node gone, the root itself (its subtrees are the app's setup's) or scratch (drawing's), or a name that does not read back from text.</summary>
@@ -114,67 +110,40 @@ public abstract record BuiltinCmd : Cmd
         public NodeId After;
     }
 
-    /// <summary>The built-in commands as a client lists them, beside the app's (a test port's schema): each its wire name and type.</summary>
+    /// <summary>The built-in commands as a client lists them and a line writes them, beside the app's: node.set($9, 5, "fps").</summary>
     public static readonly OpInfo[] Ops =
     [
         new("node.set", "Set node",
             "Sets a node's value, kept as written: the node itself, or with Key its child of that name (made when it has none). Nothing for a node gone.",
             OpKind.Command, OpFlags.None, typeof(Node_Set),
             [new("Node", "NodeId", "The node, or its parent when Key names a child."),
-             new("Key", "string", "A child's name (title); empty: the node itself."),
-             new("Value", "Expr", "An expression, its text: a literal (2, \"text\", true, $7) or any other, kept as written.")]),
+             new("Value", "Expr", "An expression: a literal (2, \"text\", true, $7) or any other, kept as written."),
+             new("Key", "string?", "A child's name (title); left out: the node itself.")])
+        {
+            FromArgs = (ReadOnlySpan<Expr> a, ref string why) => new Node_Set { Node = CmdArgs.Node(a, 0, ref why), Value = CmdArgs.Expr(a, 1), Key = CmdArgs.Text(a, 2, ref why) },
+            ArgsOf = c => c is Node_Set set ? (set.Key.Length > 0 ? [CmdArgs.Of(set.Node), CmdArgs.Of(set.Value), CmdArgs.Of(set.Key)] : [CmdArgs.Of(set.Node), CmdArgs.Of(set.Value)]) : [],
+        },
         new("node.new", "New node", "Makes a node, the last child of Node: named Name (letters, digits and _), saying Value. Only in a subtree outside scratch.",
             OpKind.Command, OpFlags.None, typeof(Node_New),
-            [new("Node", "NodeId", "Its parent."), new("Name", "string", "What it is: view, title."), new("Value", "Expr", "What it says; none for a container.")]),
-        new("node.delete", "Delete node", "Releases a node and everything under it; not a subtree itself, and only outside scratch.",
-            OpKind.Command, OpFlags.None, typeof(Node_Delete), [new("Node", "NodeId", "The node.")]),
-        new("node.move", "Move node", "Moves a node, all under it, to be To's child after After (a child of To; none: last), in the same subtree, outside scratch.",
-            OpKind.Command, OpFlags.None, typeof(Node_Move),
-            [new("Node", "NodeId", "The node."), new("To", "NodeId", "Its new parent."), new("After", "NodeId", "The child it goes after; none: last.")]),
-    ];
-}
-
-/// <summary>The built-in commands' JSON metadata, generated at compile time; read through <see cref="CmdJson"/>, with the app's.</summary>
-[JsonSourceGenerationOptions(IncludeFields = true)]
-[JsonSerializable(typeof(Cmd))]
-[JsonSerializable(typeof(BuiltinCmd.Node_Set))]
-[JsonSerializable(typeof(BuiltinCmd.Node_New))]
-[JsonSerializable(typeof(BuiltinCmd.Node_Delete))]
-[JsonSerializable(typeof(BuiltinCmd.Node_Move))]
-public partial class BuiltinJson : JsonSerializerContext;
-
-/// <summary>
-/// Commands on the wire: one JSON type for <see cref="Cmd"/>, its $cmd naming the app's commands (its table,
-/// cmdgen's {Set}Ops) and the library's (<see cref="BuiltinCmd.Ops"/>) alike. What a test port reads a
-/// command with and a log writes one as. Made once, at startup.
-/// </summary>
-public static class CmdJson
-{
-    /// <summary>
-    /// <see cref="Cmd"/> as JSON, read with <paramref name="app"/>'s options (its converters, its strictness)
-    /// and its metadata, the built-ins' beside it, each command by its wire name in <paramref name="ops"/>
-    /// or the library's. An app command with a built-in's name: InvalidOperationException, at startup.
-    /// </summary>
-    public static JsonTypeInfo<Cmd> For(JsonSerializerOptions app, IReadOnlyList<OpInfo> ops)
-    {
-        foreach (var op in ops)
-            foreach (var builtin in BuiltinCmd.Ops)
-                if (op.Wire == builtin.Wire) throw new InvalidOperationException($"{op.Type.Name} is {op.Wire}: the library's command of that name. Name it another.");
-        var options = new JsonSerializerOptions(app)
+            [new("Node", "NodeId", "Its parent."), new("Name", "string", "What it is: view, title."), new("Value", "Expr?", "What it says; left out for a container.")])
         {
-            IncludeFields = true,   // the built-ins' arguments are fields, whatever the app's options say
-            TypeInfoResolver = JsonTypeInfoResolver.Combine(app.TypeInfoResolver, BuiltinJson.Default)
-                .WithAddedModifier(info =>
-                {
-                    if (info.Type != typeof(Cmd)) return;
-                    var poly = new JsonPolymorphismOptions { TypeDiscriminatorPropertyName = "$cmd" };
-                    foreach (var op in ops) poly.DerivedTypes.Add(new JsonDerivedType(op.Type, op.Wire));
-                    foreach (var op in BuiltinCmd.Ops) poly.DerivedTypes.Add(new JsonDerivedType(op.Type, op.Wire));
-                    info.PolymorphismOptions = poly;
-                }),
-        };
-        return (JsonTypeInfo<Cmd>)options.GetTypeInfo(typeof(Cmd));
-    }
+            FromArgs = (ReadOnlySpan<Expr> a, ref string why) => new Node_New { Node = CmdArgs.Node(a, 0, ref why), Name = CmdArgs.Text(a, 1, ref why), Value = CmdArgs.Expr(a, 2) },
+            ArgsOf = c => c is Node_New made ? (made.Value is null ? [CmdArgs.Of(made.Node), CmdArgs.Of(made.Name)] : [CmdArgs.Of(made.Node), CmdArgs.Of(made.Name), made.Value]) : [],
+        },
+        new("node.delete", "Delete node", "Releases a node and everything under it; not a subtree itself, and only outside scratch.",
+            OpKind.Command, OpFlags.None, typeof(Node_Delete), [new("Node", "NodeId", "The node.")])
+        {
+            FromArgs = (ReadOnlySpan<Expr> a, ref string why) => new Node_Delete { Node = CmdArgs.Node(a, 0, ref why) },
+            ArgsOf = c => c is Node_Delete gone ? [CmdArgs.Of(gone.Node)] : [],
+        },
+        new("node.move", "Move node", "Moves a node, all under it, to be To's child after After (a child of To; left out: last), in the same subtree, outside scratch.",
+            OpKind.Command, OpFlags.None, typeof(Node_Move),
+            [new("Node", "NodeId", "The node."), new("To", "NodeId", "Its new parent."), new("After", "NodeId?", "The child it goes after; left out: last.")])
+        {
+            FromArgs = (ReadOnlySpan<Expr> a, ref string why) => new Node_Move { Node = CmdArgs.Node(a, 0, ref why), To = CmdArgs.Node(a, 1, ref why), After = CmdArgs.Node(a, 2, ref why) },
+            ArgsOf = c => c is Node_Move move ? (move.After.IsNone ? [CmdArgs.Of(move.Node), CmdArgs.Of(move.To)] : [CmdArgs.Of(move.Node), CmdArgs.Of(move.To), CmdArgs.Of(move.After)]) : [],
+        },
+    ];
 }
 
 /// <summary>
@@ -249,7 +218,7 @@ public sealed class Model<TCtx> where TCtx : struct
     private readonly Apply<TCtx> _apply;
     private readonly Action? _wake;   // asks the loop for a frame, so what is pushed gets run (runtime.RequestFrame)
     private List<(Cmd Cmd, TCtx Ctx, long Cause)> _pending = new(64), _running = new(64);   // each in its context, with the generation that pushed it
-    private TCtx[] _stack = new TCtx[64];   // the context scopes open now; [0] the empty context, never popped
+    private TCtx[] _stack = new TCtx[64];   // the context scopes open now; [0] the app's, set from its tree (SetContext), never popped
     private int _top;
 
     /// <summary>
@@ -337,6 +306,13 @@ public sealed class Model<TCtx> where TCtx : struct
         }
         return lacks;
     }
+
+    /// <summary>
+    /// The context at the bottom of the stack: what a command pushed with no scope (a line from a client) runs in. The
+    /// app sets it each frame from its tree (the page on screen, the panel that is selected): a context never comes
+    /// from outside.
+    /// </summary>
+    public void SetContext(in TCtx ctx) => _stack[0] = ctx;
 
     /// <summary>Queues the built-in node.set: <paramref name="node"/> set to <paramref name="value"/> (a literal, Exprs.Lit, from a drawer; any expression).</summary>
     public void SetNode(NodeId node, Expr? value) => Push(new BuiltinCmd.Node_Set { Node = node, Value = value });
