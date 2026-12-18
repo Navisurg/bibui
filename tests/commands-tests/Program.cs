@@ -507,20 +507,31 @@ Run("A reflected node written again from a call, in place: its children's ids ke
     Eq(("grid", "grid(zs)"), (node.Name, Exprs.Text(Nodes.CallFromModelNode(node, []))), "renamed as its callee");
 });
 
-Run("The flat reflection: the arguments one may edit in an expression, by path, a call met again numbered; written back along its path", () =>
+Run("An expression reflected whole: a call its callee, a child per argument by its parameter, all the way down; written again in place; read back", () =>
 {
     var t = Nodes.NewModel([
-        new NodeMeta { Name = "range", Params = [new() { Name = "lo", Cell = Parsed("slider(it, 0, 1, 0)") }, new() { Name = "hi", Cell = Parsed("slider(it, 0, 1, 0)") }] },
-        new NodeMeta { Name = "heat", Params = [new() { Name = "map", Cell = Exprs.It }] },
+        new NodeMeta { Name = "range", Params = [new() { Name = "values" }, new() { Name = "lo" }, new() { Name = "hi", Cell = Parsed("slider(it, 0, 1, 0)") }] },
+        new NodeMeta { Name = "heat", Params = [new() { Name = "values" }, new() { Name = "map" }] },
     ]);
-    var e = Parsed("f(heat(range(x, 0, 0.03), Viridis)[0].w, range(y, a.b, 2))");
-    var flat = new List<(string Path, Expr Arg, NodeMeta Param)>();
-    Nodes.FlatArgsOfExpr(t, e, new Dictionary<string, int>(), flat);
-    Eq("range.lo=0 range.hi=0.03 heat.map=Viridis range#2.hi=2", string.Join(" ", flat.Select(f => $"{f.Path}={Exprs.Text(f.Arg)}")), "in the order they stand; a computed one left out");
-    var back = Nodes.ExprWithFlatArg(t, e, "range.lo", Exprs.Lit(0.1), new Dictionary<string, int>());
-    Eq("f(heat(range(x, 0.1, 0.03), Viridis)[0].w, range(y, a.b, 2))", Exprs.Text(back), "written back along its path");
-    Eq("f(heat(range(x, 0, 0.03), Viridis)[0].w, range(y, a.b, 9))", Exprs.Text(Nodes.ExprWithFlatArg(t, e, "range#2.hi", Exprs.Lit(9L), new Dictionary<string, int>())), "the second range's");
-    Eq(true, ReferenceEquals(e, Nodes.ExprWithFlatArg(t, e, "range.depth", Exprs.Lit(1L), new Dictionary<string, int>())), "no such path: as it was");
+    var root = t.ModelNodeFromParent(t.Root, "shelf");
+    var e = Parsed("heat(range(x.data[0], 0, 0.03), Viridis)");
+    Nodes.WriteExprIntoModelNode(t, root, e);
+    Eq("heat: values map", $"{Exprs.Text(root.Value!)}: {Kids(root)}", "the call: its callee, its arguments by name");
+    var range = Kid(root, "values");
+    Eq("range: values lo hi", $"{Exprs.Text(range.Value!)}: {Kids(range)}", "a call in an argument: so again");
+    Eq("x.data[0]", Exprs.Text(Kid(range, "values").Value!), "what is no call: its argument's value");
+    Eq(true, ReferenceEquals(((Expr.Call)e).Args[1], Kid(root, "map").Value), "shared with the expression: nothing copied");
+    Eq("slider(it, 0, 1, 0)", Exprs.Text(Nodes.MetaOf(t, Kid(range, "hi")).Cell!), "a child's metadata, by its parent's callee");
+    Eq(Exprs.Text(e), Exprs.Text(Nodes.ExprFromModelNode(root)), "read back: the expression it was made from");
+    var (lo, map) = (Kid(range, "lo").Id, Kid(root, "map").Id);
+    Kid(range, "lo").Value = Exprs.Lit(0.1);
+    Eq("heat(range(x.data[0], 0.1, 0.03), Viridis)", Exprs.Text(Nodes.ExprFromModelNode(root)), "a value changed in its node: in the expression read back");
+    Nodes.WriteExprIntoModelNode(t, root, Parsed("heat(range(y, 1, 2), Magma)"));
+    Eq((lo, map, "heat(range(y, 1, 2), Magma)"), (Kid(Kid(root, "values"), "lo").Id, Kid(root, "map").Id, Exprs.Text(Nodes.ExprFromModelNode(root))), "written again in place: the ids it had");
+    Nodes.WriteExprIntoModelNode(t, root, Parsed("f(z)"));
+    Eq(("arg1", "f(z)"), (Kids(root), Exprs.Text(Nodes.ExprFromModelNode(root))), "a function the app says nothing of: arg1, arg2 …; the rest released");
+    Nodes.WriteExprIntoModelNode(t, root, Parsed("z.w"));
+    Eq(("", "z.w"), (Kids(root), Exprs.Text(Nodes.ExprFromModelNode(root))), "no call: its value, no children");
 });
 
 Run("ModelText: new Outline() is every default; past its depth, how many under it", () =>

@@ -11,8 +11,8 @@ public sealed class NodeMeta
     public string Name = "";
     public string Label = "";           // a few words for people: a menu's line, an editor's field
     public string Description = "";     // what it is: for an agent (the outline's --describe), a tooltip
-    public NodeMeta[] Params = [];      // the children a node of it has by its parameters, in order (a drawer's: what its call's arguments past the first are named); a function's, what its arguments past the first are
-    public Expr? Cell;                  // a parameter's: how a value of it is edited, an expression over it (slider(it, 0, 1, 0); it: as the rules draw it); none: not edited (Nodes.FlatArgsOfExpr)
+    public NodeMeta[] Params = [];      // its parameters, in order, the first included (bitmap's pixels, w, h, fmt; range's values, lo, hi): what a call's arguments are named when reflected (a drawer's node names its first expression, the rest by these)
+    public Expr? Cell;                  // a parameter's: how a value of it is shown and edited, an expression over it (slider(it, 0, 1, 0), swatches(it)); none: as any value is
     public OpInfo[] Row = [];           // the commands a menu on it offers
 
     /// <summary>A name the app says nothing of: no label, no parameters, no row.</summary>

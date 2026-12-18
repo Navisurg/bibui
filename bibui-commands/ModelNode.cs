@@ -29,6 +29,9 @@ namespace Bibui.Commands;
 // A call is reflected into a node (ModelNodeFromCall): named as its callee, its first argument its expression, each
 // other argument a child named by the parameter names given (bitmap's w, h, fmt), a last one that repeats once per
 // argument. What such a child is comes from its parent name's metadata (NodeMeta.Params), not its own name's.
+// A whole expression is reflected into a subtree all the way down (WriteExprIntoModelNode), and read back
+// (ExprFromModelNode): a call a node saying its callee, an argument a child named by its parameter, a call in it again
+// so; anything that is no call (a literal, a name, a member, an index) the value of its argument's node.
 
 /// <summary>
 /// One node. Written on the model's thread, by a command or by drawing (scratch's): its fields
@@ -257,15 +260,23 @@ public static class Nodes
 
     /// <summary>
     /// The metadata of a child of <paramref name="parent"/> named <paramref name="name"/>, there or not: one of the
-    /// parameters its parent's name says it has (a drawer's: bitmap's w) that parameter's; any other its name's, the
-    /// app's; <see cref="NodeMeta.None"/> for a name the app has none for.
+    /// parameters its parent says it has (by its name: a drawer's, bitmap's w; or, for a call reflected whole, by its
+    /// callee: range's lo) that parameter's; any other its name's, the app's; <see cref="NodeMeta.None"/> for a name the
+    /// app has none for.
     /// </summary>
     public static NodeMeta MetaOfChild(Model m, ModelNode? parent, string name)
     {
-        if (parent is not null && m.MetaByName.GetValueOrDefault(parent.Name) is { } of)
-            foreach (var param in of.Params)
-                if (param.Name == name) return param;
+        if (ParamFrom(m.MetaByName.GetValueOrDefault(parent?.Name ?? ""), name) is { } named) return named;
+        if (parent is { First: not null, Value: Expr.Name callee } && ParamFrom(m.MetaByName.GetValueOrDefault(callee.Id), name) is { } called) return called;
         return m.MetaByName.GetValueOrDefault(name) ?? NodeMeta.None;
+    }
+
+    // meta's parameter named name; none when it has none so named.
+    static NodeMeta? ParamFrom(NodeMeta? meta, string name)
+    {
+        foreach (var param in meta?.Params ?? [])
+            if (param.Name == name) return param;
+        return null;
     }
 
     //- a call and the node it is reflected into, each way
@@ -335,68 +346,64 @@ public static class Nodes
         }
     }
 
-    //- the flat reflection: the values in an expression one may edit, a row each, and back
+    //- an expression and the subtree it is reflected into, each way, all the way down
 
     /// <summary>
-    /// The arguments of the calls in <paramref name="e"/> that can be edited, into <paramref name="into"/> in the order
-    /// they stand: an argument of a function whose parameter's metadata has a Cell, written as a literal or a name
-    /// (range(x, 0, 0.03)'s 0 and 0.03, heat's Viridis), each with its path, the call's name and the parameter's
-    /// (range.lo; a call met again, numbered from the second: range#2.lo). <paramref name="calls"/> counts the calls
-    /// met: given empty. What is computed is left out (range(x, a + 1, …)'s a + 1): it is no value to set.
+    /// <paramref name="node"/> made to say <paramref name="e"/>, in place, all the way down: a call (range(x, 0, 0.03))
+    /// its callee as the node's value and a child per argument, named by the callee's parameters (its metadata's
+    /// Params: values, lo, hi; arg1, arg2 … for a function the app says nothing of; the last name again past them), each
+    /// child made to say its argument so; anything that is no call its value, its children let go. The children there
+    /// are written over (their ids kept), made where there are fewer, released where there are more. The values are
+    /// <paramref name="e"/>'s own parts, shared: nothing is copied.
     /// </summary>
-    public static void FlatArgsOfExpr(Model m, Expr e, Dictionary<string, int> calls, List<(string Path, Expr Arg, NodeMeta Param)> into)
+    public static void WriteExprIntoModelNode(Model m, ModelNode node, Expr? e)
     {
-        switch (e)
+        if (e is not Expr.Call { Callee: Expr.Name callee, Args.Length: > 0 } call)
         {
-            case Expr.Member member: FlatArgsOfExpr(m, member.Of, calls, into); return;
-            case Expr.Index index: FlatArgsOfExpr(m, index.Of, calls, into); return;
-            case Expr.Call { Callee: Expr.Name callee } call:
-            {
-                var at = CallPathOf(callee.Id, calls);
-                var meta = m.MetaByName.GetValueOrDefault(callee.Id);
-                for (int i = 0; i < call.Args.Length; i++)
-                {
-                    var arg = call.Args[i];
-                    if (ParamOf(meta, i) is { Cell: not null } param && arg is Expr.Lit or Expr.Name) into.Add(($"{at}.{param.Name}", arg, param));
-                    else FlatArgsOfExpr(m, arg, calls, into);
-                }
-                return;
-            }
+            node.Value = e;
+            while (node.First is { } child) m.ReleaseModelNode(child);
+            return;
+        }
+        node.Value = callee;
+        var meta = m.MetaByName.GetValueOrDefault(callee.Id);
+        var at = node.First;
+        for (int i = 0; i < call.Args.Length; i++)
+        {
+            var name = ParamNameOf(meta, i);
+            at ??= m.ModelNodeFromParent(node, name);
+            if (at.Name != name) at.Name = name;
+            WriteExprIntoModelNode(m, at, call.Args[i]);
+            at = at.Next;
+        }
+        while (at is not null)   // arguments past the call's: released
+        {
+            var next = at.Next;
+            m.ReleaseModelNode(at);
+            at = next;
         }
     }
 
     /// <summary>
-    /// <paramref name="e"/> with the argument at <paramref name="path"/> (FlatArgsOfExpr's) made <paramref name="value"/>;
-    /// the rest as it is, shared. <paramref name="e"/> itself when no argument is at the path.
+    /// The expression <paramref name="node"/> reads back as (what WriteExprIntoModelNode made gives what it was made
+    /// from): a node with children, its value a name, that name called on its children's, in order; any other its
+    /// value (none: the name none).
     /// </summary>
-    public static Expr ExprWithFlatArg(Model m, Expr e, string path, Expr value, Dictionary<string, int> calls)
+    public static Expr ExprFromModelNode(ModelNode node)
     {
-        switch (e)
-        {
-            case Expr.Member member:
-                return ExprWithFlatArg(m, member.Of, path, value, calls) is var of && !ReferenceEquals(of, member.Of) ? member with { Of = of } : e;
-            case Expr.Index index:
-                return ExprWithFlatArg(m, index.Of, path, value, calls) is var indexed && !ReferenceEquals(indexed, index.Of) ? index with { Of = indexed } : e;
-            case Expr.Call { Callee: Expr.Name callee } call:
-            {
-                var at = CallPathOf(callee.Id, calls);
-                var meta = m.MetaByName.GetValueOrDefault(callee.Id);
-                Expr[]? args = null;
-                for (int i = 0; i < call.Args.Length; i++)
-                {
-                    var arg = call.Args[i];
-                    var next = ParamOf(meta, i) is { Cell: not null } param && arg is Expr.Lit or Expr.Name
-                        ? (path.Length == at.Length + 1 + param.Name.Length && path.StartsWith(at) && path.EndsWith(param.Name) && path[at.Length] == '.' ? value : arg)
-                        : ExprWithFlatArg(m, arg, path, value, calls);
-                    if (ReferenceEquals(next, arg)) continue;
-                    args ??= (Expr[])call.Args.Clone();
-                    args[i] = next;
-                }
-                return args is null ? e : call with { Args = args };
-            }
-        }
-        return e;
+        if (node.First is null || node.Value is not Expr.Name callee) return node.Value ?? new Expr.Name("none");
+        int n = 0;
+        for (var c = node.First; c is not null; c = c.Next) n++;
+        var args = new Expr[n];
+        n = 0;
+        for (var c = node.First; c is not null; c = c.Next) args[n++] = ExprFromModelNode(c);
+        return new Expr.Call(callee, args);
     }
+
+    // The name of argument i, as meta's parameters say; the last again past them; arg1, arg2 … for none.
+    static string ParamNameOf(NodeMeta? meta, int i) =>
+        meta is { Params.Length: > 0 } ? meta.Params[Math.Min(i, meta.Params.Length - 1)].Name : ArgNames[Math.Min(i, ArgNames.Length - 1)];
+
+    static readonly string[] ArgNames = ["arg1", "arg2", "arg3", "arg4", "arg5", "arg6", "arg7", "arg8"];
 
     // node's first child named name, not stamped: a call read back from its node (no model at hand).
     internal static ModelNode? FirstNamed(ModelNode node, string name)
@@ -404,17 +411,6 @@ public static class Nodes
         foreach (var c in new NamedChildren(node.First, name)) return c;
         return null;
     }
-
-    // A call's path among those met: its name; met before, its name and how many times (range#2).
-    static string CallPathOf(string name, Dictionary<string, int> calls)
-    {
-        int k = calls.GetValueOrDefault(name) + 1;
-        calls[name] = k;
-        return k == 1 ? name : $"{name}#{k}";
-    }
-
-    // The parameter of argument i (past the first, what the call is over), as meta says; none for the first or past the last.
-    static NodeMeta? ParamOf(NodeMeta? meta, int i) => meta is not null && i > 0 && i - 1 < meta.Params.Length ? meta.Params[i - 1] : null;
 
     /// <summary><paramref name="node"/> and everything under it, copied as the last child of <paramref name="parent"/>, saying <paramref name="value"/>. The copy.</summary>
     public static ModelNode CopyModelNode(Model m, ModelNode node, ModelNode parent, Expr? value)
