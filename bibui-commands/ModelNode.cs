@@ -272,7 +272,7 @@ public readonly record struct NodeId(long Value)
 public static class Nodes
 {
     /// <summary>What a node is before it is anything (taken, or let go): the symbol with no name.</summary>
-    public static readonly Expr.Name Nothing = new("");
+    internal static readonly Expr.Name Nothing = new("");
 
     /// <summary>The name a node is: its value's, when that is a symbol; "" for null, or an atom that is no symbol (a literal, a call).</summary>
     internal static string NameOf(ModelNode? node) => node?.Value is Expr.Name symbol ? symbol.Id : "";
