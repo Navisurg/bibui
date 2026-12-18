@@ -507,6 +507,27 @@ Run("A reflected node written again from a call, in place: its children's ids ke
     Eq(("grid", "grid(zs)"), (Nodes.NameOf(node), Exprs.Text(Nodes.CallFromModelNode(node, []))), "renamed as its callee");
 });
 
+Run("Text: an S-expression tree saved, loaded and saved again reads the same: flags, named values, a container about a node, a call reflected whole", () =>
+{
+    var t = Nodes.NewModel([new NodeMeta { Name = "range", Params = [new() { Name = "values" }, new() { Name = "lo" }, new() { Name = "hi" }] }]);
+    var shelf = t.ModelNodeFromParent(t.Root, "shelf");
+    var page = t.ModelNodeFromParent(shelf, "page");
+    t.ModelNodeFromParent(page, "selected");
+    t.ModelNodeFromParent(page, "title", Exprs.Lit("Cases"));
+    t.ModelNodeFromParent(page, "fmt", Parsed("RGBA8"));
+    var time = t.ModelNodeFromParent(shelf, "player_time", Exprs.Lit(Value.Of(page.Id)));
+    t.ModelNodeFromParent(time, "start_frame", Exprs.Lit(338L));
+    var edit = t.ModelNodeFromParent(shelf, "expression");
+    Nodes.WriteExprIntoModelNode(t, edit, Parsed("range(x, 0, 0.03)"));
+    var saved = ModelText.Save(t, shelf);
+    Eq(true, saved.Contains("  selected\n") && saved.Contains("title: \"Cases\"") && saved.Contains("fmt: RGBA8") && saved.Contains($"player_time: ${page.Id.Value} {{"), saved);
+    var other = t.ModelNodeFromParent(t.Root, "other");
+    Eq("", ModelText.Load(t, other, saved), "it reads");
+    Eq(saved, ModelText.Save(t, other), "saved again: the same text");
+    Eq("range(x, 0, 0.03)", Exprs.Text(Nodes.ExprFromModelNode(Kid(other, "expression"))), "the call reflected whole: read back");
+    Eq((true, "Cases"), (t.Child(Kid(other, "page"), "selected") is not null, t.LiteralOf(Kid(Kid(other, "page"), "title")).AsText), "a flag and a named value, as they were");
+});
+
 Run("An expression reflected whole: a call its callee, a child per argument by its parameter, all the way down; written again in place; read back", () =>
 {
     var t = Nodes.NewModel([

@@ -66,10 +66,8 @@ public static class ModelEval
         {
             if (node is null) return Value.None;
             var place = ValueId.FromModelNode(node.Id.Value);
-            var atom = Nodes.AtomOf(node);
-            bool leaf = node.First is null || (atom is not null && atom.Next is null);
-            if (!leaf) return new Value(NodeType, 0, place, 0, node);
-            var said = atom?.Value ?? node.Value;
+            if (!Nodes.IsLeaf(node)) return new Value(NodeType, 0, place, 0, node);
+            var said = Nodes.ExprOf(node) ?? node.Value;
             if (said is not Expr.Lit lit)
                 return new Value(EditableExpr, 0, place, 0, said);
             var v = lit.Value;
@@ -121,19 +119,19 @@ public static class ModelEval
 
     static readonly Model NoModel = Nodes.NewModel();
 
-    // How many children a node has: a node's count, as an array's.
+    // How many parts a node has (its children after what it is about): a node's count, as an array's.
     static long ChildCountOf(ModelNode? node)
     {
         long n = 0;
-        for (var c = node?.First; c is not null; c = c.Next) n++;
+        for (var c = Nodes.FirstPart(node); c is not null; c = c.Next) n++;
         return n;
     }
 
-    // A node's at-th child; null past the last.
+    // A node's at-th part; null past the last.
     static ModelNode? ChildAt(ModelNode? node, long at)
     {
         long i = 0;
-        for (var c = node?.First; c is not null; c = c.Next, i++)
+        for (var c = Nodes.FirstPart(node); c is not null; c = c.Next, i++)
             if (i == at) return c;
         return null;
     }

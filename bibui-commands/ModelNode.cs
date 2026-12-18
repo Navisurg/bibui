@@ -284,6 +284,12 @@ public static class Nodes
     /// </summary>
     public static Expr? ExprOf(ModelNode? node) => AtomOf(node)?.Value;
 
+    /// <summary>Whether <paramref name="node"/> is a value, not a container: an atom, or a named value (its atom and nothing else).</summary>
+    public static bool IsLeaf(ModelNode node) => node.First is null || AtomOf(node) is { Next: null };
+
+    /// <summary>A container's first part: its first child after what it is about (player_time: $9 { … }: after $9); its first child when it is about nothing.</summary>
+    public static ModelNode? FirstPart(ModelNode? node) => AtomOf(node) is { } about ? about.Next : node?.First;
+
     /// <summary>The atom that holds what a named value says (ExprOf's); null for none.</summary>
     public static ModelNode? AtomOf(ModelNode? node)
     {
