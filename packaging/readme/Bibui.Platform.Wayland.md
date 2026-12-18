@@ -12,12 +12,7 @@ using var renderer = new GlRenderer(window.Gl);        // Bibui.Gl
 
 Most apps take it through `Bibui.App.Wayland`, which runs the loop. Written
 out ([as for any window](https://github.com/Navisurg/bibui/blob/main/docs/app-packages.md#writing-the-loop-yourself)),
-the Wayland window paces it: `window.ReadyForFrame` is true once the
-compositor has answered the last frame's callback, as vsync would, or while a
-configure waits to be acked, and a waiting `GetEvents(wait: true)` returns on
-that callback and answers the compositor meanwhile. The swap interval is 0, so
-the swap itself never waits. A hidden window is never ready: only requests
-from other threads build, and it still answers the compositor's pings.
+the compositor's frame callback paces it (`window.ReadyForFrame`).
 `window.Frame` is the framebuffer's size, the scale and the output's refresh
 rate.
 

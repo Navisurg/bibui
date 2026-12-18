@@ -130,11 +130,9 @@ public sealed partial class BibuiRuntime
     /// over state the renderer cannot see — a camera easing toward a target, a
     /// video advancing its clock.
     ///
-    /// From the loop's own thread (an animation, a frame drawn and not shown)
-    /// it only counts: the loop reads the count before it waits. From any other
-    /// thread (a worker, a test client, a Timer) it counts and wakes the parked
-    /// loop through <see cref="OS"/>'s <see cref="OSWindow.Wake"/>, which app
-    /// code never calls itself, and it is <see cref="RequestedFromOutside"/>.
+    /// On the loop's thread it only counts. From any other thread it also
+    /// wakes the loop (<see cref="OS"/>'s <see cref="OSWindow.Wake"/>) and is
+    /// <see cref="RequestedFromOutside"/>.
     /// </summary>
     public void RequestFrame()
     {
@@ -144,27 +142,18 @@ public sealed partial class BibuiRuntime
         OS.Wake?.Invoke();
     }
 
-    // Requests from outside the loop's thread as two generations (rule S6):
-    // RequestFrame counts _outsideRequests on any thread; ConsumeFrame copies it
-    // into _outsideTaken on the loop's. _loopThread is BeginBuild's, 0 before
-    // the first build, so until then every request is from outside.
-    private int _outsideRequests;
-    private int _outsideTaken;
-    private int _loopThread;
+    // Outside requests as generations (S6): counted by any thread, taken by
+    // ConsumeFrame. _loopThread is BeginBuild's; 0 before it: all are outside.
+    private int _outsideRequests, _outsideTaken, _loopThread;
 
-    // A request made on the loop's thread for someone outside it, who waits on
-    // the frames: the test server's command that runs over several frames.
+    // For the test server: a command over several frames asks on its client's behalf.
     internal void RequestFrameForClient()
     {
         Interlocked.Exchange(ref _framesRequested, FramesPerRequest);
         Interlocked.Increment(ref _outsideRequests);
     }
 
-    /// <summary>
-    /// Whether another thread has asked for a frame since the loop last took
-    /// one (<see cref="ConsumeFrame"/>): someone waits on the frame, so the loop
-    /// builds it even when the screen has not asked for one.
-    /// </summary>
+    /// <summary>Whether another thread has asked for a frame since the loop last took one.</summary>
     public bool RequestedFromOutside => Volatile.Read(ref _outsideRequests) != _outsideTaken;
 
     /// <summary>Called by the loop's owner as a frame starts, before it is built. Saturates at zero.</summary>

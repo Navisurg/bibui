@@ -18,25 +18,6 @@ namespace Bibui.Core.Runtime.Platform;
 /// The clipboard goes through TextCopy (wl-clipboard on Wayland).
 ///
 /// <para>One thread: the one that opened it runs every frame.</para>
-/// <code>
-/// using var window = SilkWindow.Open(SilkGl.Options(new("My app", 960, 640)));
-/// runtime.OS = window.OS;
-/// var gl = SilkGl.Target(window);
-/// using var skia = new SkiaGlRenderer(gl);
-/// while (!window.IsClosing)
-/// {
-///     bool idle = runtime.FramesRequested == 0 && window.Events.Count == 0;
-///     var events = window.GetEvents(wait: idle);
-///     if (runtime.FramesRequested == 0 && events.Count == 0) continue;
-///     runtime.ConsumeFrame();
-///     runtime.BeginBuild(window.Frame, events);
-///     // ... build ...
-///     runtime.EndBuild();
-///     SilkGl.BeginDraw(window, gl);
-///     skia.Draw(runtime.DrawList);
-///     window.Swap();   // waits for vsync: the loop's pace
-/// }
-/// </code>
 /// </summary>
 public sealed class SilkWindow : IDisposable
 {
@@ -114,16 +95,10 @@ public sealed class SilkWindow : IDisposable
     // not every frame.
     private IMonitor? _monitor;
 
-    /// <summary>
-    /// True: the screen always takes a frame, as <see cref="Swap"/> waits for
-    /// vsync (<see cref="SilkGl.Target"/> sets the swap interval to 1).
-    /// </summary>
+    /// <summary>True: <see cref="Swap"/> waits for vsync, which is the screen's ask.</summary>
     public bool ReadyForFrame => true;
 
-    /// <summary>
-    /// Shows what was drawn into the framebuffer: swaps, which waits for vsync.
-    /// Nothing on a window with no GL context.
-    /// </summary>
+    /// <summary>Shows what was drawn into the framebuffer: swaps (interval 1, <see cref="SilkGl.Target"/>).</summary>
     public void Swap() => Native.GLContext?.SwapBuffers();
 
     /// <summary>This frame's window, for <c>runtime.BeginBuild(window.Frame, window.Events)</c>.</summary>

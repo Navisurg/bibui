@@ -25,7 +25,7 @@ if (args.Contains("--first-frame"))
     return;
 }
 
-// The window and Skia on its GL context, from Bibui.App.SilkSkiaGl. Its test
+// The window and renderer, from the Bibui.App package it was built with. Its test
 // server runs only with BIBUI_TEST_SERVER=1 in the environment.
 using var app = App.Open(runtime, new("bibui — interactive demo", 720, 1200));
 app.Frame = Frame;

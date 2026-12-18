@@ -33,11 +33,7 @@ public sealed partial class BibuiApp
     private partial SkiaGlRenderer MakeRenderer() => new(_gl = SilkGl.Target(Window));
 
     // Silk's resize holds the loop on Windows and macOS: the window draws the frame.
-    public partial Action? Frame
-    {
-        get => field;
-        set { field = value; Window.OnRefresh = value ?? Runtime.RequestFrame; }
-    }
+    partial void FrameSet(Action? frame) => Window.OnRefresh = frame ?? Runtime.RequestFrame;
 
     private partial void Draw()
     {

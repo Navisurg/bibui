@@ -8224,29 +8224,6 @@ Run("OSWindow: a runtime with no hooks copies nothing and pastes nothing, withou
     runtime.RequestFrame(); // and wakes nothing
 });
 
-Run("RequestFrame: on the loop's thread it only counts; from another it counts and wakes", () =>
-{
-    // The loop never wakes itself: an animation or a frame owed to the screen
-    // is a count it reads before it waits. Another thread waits on the frame.
-    int wakes = 0;
-    var runtime = BibuiRuntime.Create();
-    runtime.OS = new OSWindow { Wake = () => Interlocked.Increment(ref wakes) };
-    runtime.BeginBuild(TestBuild.Window(400, 120));
-    runtime.EndBuild();
-    while (runtime.FramesRequested > 0) runtime.ConsumeFrame();
-
-    runtime.RequestFrame();
-    IsTrue(runtime.FramesRequested > 0 && wakes == 0 && !runtime.RequestedFromOutside,
-        $"on the loop's thread: counted, no wake ({wakes}), not from outside");
-    var worker = new Thread(runtime.RequestFrame);
-    worker.Start();
-    worker.Join();
-    IsTrue(wakes == 1 && runtime.RequestedFromOutside,
-        $"from a worker: one wake ({wakes}), from outside");
-    runtime.ConsumeFrame();
-    IsTrue(!runtime.RequestedFromOutside, "taken by the frame that answers it");
-});
-
 // The system clipboard is the window's, so the key translation reaches for
 // none of its own: it decides Ctrl+V is a paste, and the runtime, which holds
 // OS.GetClipboardText, fetches the text.

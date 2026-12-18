@@ -78,13 +78,15 @@ public sealed partial class BibuiApp : IDisposable
     public List<WindowEvent> Events { get; private set; } = [];
 
     /// <summary>
-    /// The app's frame, the loop's body: it builds and presents
-    /// (<see cref="Present"/>), and does not wait (<see cref="WaitForFrame"/>).
-    /// A window whose resize holds the loop (Silk's, on Windows and macOS)
-    /// draws it itself meanwhile; any other window asks the loop for a frame,
-    /// as it does when there is none.
+    /// The app's frame, the loop's body: it builds and presents, and does not
+    /// wait. A window whose resize holds the loop (Silk's, on Windows and
+    /// macOS) draws it itself meanwhile; any other asks the loop for a frame.
     /// </summary>
-    public partial Action? Frame { get; set; }
+    public Action? Frame
+    {
+        get;
+        set { field = value; FrameSet(value); }
+    }
 
     private BibuiApp(BibuiRuntime runtime, AppWindow window, BibuiAppOptions options)
     {
@@ -108,25 +110,23 @@ public sealed partial class BibuiApp : IDisposable
     /// <summary>
     /// Waits until there is a frame to build, and returns true; false once the
     /// window is closing. A frame is built when there is work (frames owed or
-    /// input) and the screen has asked for one, or another thread has
-    /// (<see cref="BuildsFrame"/>); otherwise the loop sleeps in the window's
-    /// wait, until input, a wake or the screen's ask. The frame's input is then
-    /// in <see cref="Events"/>, and one owed frame is taken.
+    /// input) and the screen has asked for one, or another thread has;
+    /// otherwise the loop sleeps in the window's wait. The frame's input is
+    /// then in <see cref="Events"/>, and one owed frame is taken.
     /// </summary>
     public bool WaitForFrame()
     {
         while (!Window.IsClosing)
         {
             bool work = Runtime.FramesRequested > 0 || Window.Events.Count > 0;
-            if (!BuildsFrame(work, Window.ReadyForFrame, Runtime.RequestedFromOutside))
+            if (!work || !(Window.ReadyForFrame || Runtime.RequestedFromOutside))
             {
                 Window.GetEvents(wait: true);
                 continue;
             }
             Window.GetEvents(wait: false); // the input that came while the last frame was built
             if (Window.IsClosing) break;
-            // Taken before the server steps and the frame is built, so what they
-            // ask for is still owed after it.
+            // Taken before the frame is built, so what the build asks for is still owed after it.
             Runtime.ConsumeFrame();
             Events = TestServer?.Step(Window.Events) ?? Window.Events;
             return true;
@@ -135,18 +135,8 @@ public sealed partial class BibuiApp : IDisposable
     }
 
     /// <summary>
-    /// The loop's rule: build when there is work, and the screen has asked for
-    /// a frame or someone outside the loop has, who waits on it even while the
-    /// window is hidden.
-    /// </summary>
-    internal static bool BuildsFrame(bool work, bool screenAsked, bool askedFromOutside) =>
-        work && (screenAsked || askedFromOutside);
-
-    /// <summary>
-    /// Draws the runtime's <c>DrawList</c> into the window and shows it, if the
-    /// screen asked for a frame: the end of the app's frame. If not, the frame
-    /// is owed, a count on the loop's thread that wakes nothing, and is built
-    /// again and shown at the screen's next ask.
+    /// Draws the runtime's <c>DrawList</c> into the window and shows it if the
+    /// screen asked for a frame; if not, the frame is owed until it asks.
     /// </summary>
     public void Present()
     {
@@ -175,14 +165,16 @@ public sealed partial class BibuiApp : IDisposable
     }
 
     // What each combination says: how its platform sets up the text layer, how
-    // its window opens and draws the frame in a resize, its renderer is made and
-    // a frame is drawn into it, and what draws a test-server screenshot.
+    // its window opens, its renderer is made and a frame is drawn into it, and
+    // what draws a test-server screenshot. FrameSet: only a window whose resize
+    // holds the loop takes the frame.
     private static partial void SetUpText(Fonts fonts);
     private static partial AppWindow OpenWindow(BibuiRuntime runtime, PlatformWindowOptions window, BibuiAppOptions options);
 #pragma warning disable CS0618 // AppRenderer is the obsolete managed renderer in the managed app packages (#164), named while they use it
     private partial AppRenderer MakeRenderer();
 #pragma warning restore CS0618
     private partial void Draw();
+    partial void FrameSet(Action? frame);
     private partial Bibui.Core.Draw.DrawToPixels ScreenshotDraw();
     private partial void DisposeRenderer();
 }

@@ -32,9 +32,7 @@ public static class SilkGl
     {
         var context = window.Native.GLContext
             ?? throw new InvalidOperationException("The window has no GL context: open it with SilkGl.Options.");
-        // VSync in the options does not reach the context: it is set here, with
-        // the context current. Swaps wait for vsync, which is how Silk's screen
-        // asks for a frame (SilkWindow.ReadyForFrame).
+        // VSync in the options does not reach the context: set it here, current.
         context.MakeCurrent();
         context.SwapInterval(1);
         return new GlTarget
@@ -53,7 +51,7 @@ public static class SilkGl
     /// Makes the window's GL context current and <paramref name="gl"/> its current
     /// size, to draw this frame into its framebuffer: after the build, before the
     /// renderer draws. With one window the context already is current; with
-    /// several, each draws in its own. <see cref="SilkWindow.Swap"/> shows it.
+    /// several, each draws in its own.
     /// </summary>
     public static void BeginDraw(SilkWindow window, GlTarget gl)
     {

@@ -150,21 +150,12 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
 
 ### Changed
 
-- **One frame loop: wait for events, swap when the screen asks** (#189).
-  `BibuiApp.WaitForFrame` builds when there is work and the screen has asked
-  for a frame (`ReadyForFrame`) or another thread has
-  (`runtime.RequestedFromOutside`), and otherwise waits in
-  `GetEvents(wait: true)`; it never sleeps on a clock. `Present` swaps only
-  when the screen asked, and otherwise owes the frame. `runtime.RequestFrame`
-  on the loop's thread (the thread of the last `BeginBuild`) only counts; from
-  another thread it also wakes the loop. A hidden Wayland window now builds
-  and draws what other threads ask for, so a test client or a worker's result
-  is answered; an animation alone stops, and the newest frame is shown at the
-  first ask once the window is shown again. Every window has `GetEvents`,
-  `ReadyForFrame`, `Swap()` and `Wake()`. **Breaking:** the Silk window swaps
-  with vsync (interval 1) and is always ready; `WaylandWindow.EndDraw` and
-  `SilkGl.EndDraw` are now `window.Swap()`. On Linux the samples run on
-  `Bibui.App.Wayland` unless `-p:App=...` says otherwise.
+- **Breaking: one frame loop** (#189). The loop waits for events and builds
+  when the screen asks (`ReadyForFrame`) or another thread asked
+  (`runtime.RequestedFromOutside`), so a hidden Wayland window answers test
+  clients. Windows have `Swap()` instead of `EndDraw`; `PacesFrames` and
+  `runtime.SleepUntilNextFrame()` are gone. Silk swaps with vsync. The
+  samples run on `Bibui.App.Wayland` on Linux.
 
 - **A paste reads text only when text is offered** (#190). The runtime
   reads the clipboard's text into `PasteData` only when the offered types
@@ -331,10 +322,6 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
   use `Bibui.Gl`'s `GlRenderer`.
 
 ### Removed
-
-- **Breaking: `runtime.SleepUntilNextFrame()`, `PacesFrames` on the Silk and
-  Wayland windows** (#189): the loop waits for events and the screen's ask
-  instead.
 
 - **Breaking: the node types `Icon`, `Spinner` and `UiComponent`** (#179),
   with `Icon.Name`, `Icon.Size`, `Icon.Color`, `Spinner.Size`,

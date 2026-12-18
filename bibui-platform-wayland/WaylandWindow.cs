@@ -92,12 +92,7 @@ internal struct FramePacing
     /// <summary>Whether a callback is pending: a swap not yet answered.</summary>
     public static bool Pending(in FramePacing p) => p.SwapGen != p.FrameDoneGen;
 
-    /// <summary>
-    /// Whether the screen has asked for a frame: every swap has been answered,
-    /// or a configure waits to be acked. A configure is answered at once,
-    /// whether or not the last swap was, also on a hidden window, which gets
-    /// no callbacks.
-    /// </summary>
+    /// <summary>The screen asks: every swap answered, or a configure to ack, answered at once.</summary>
     public static bool Ready(in FramePacing p, bool configureToAck) =>
         !Pending(p) || configureToAck;
 
@@ -140,13 +135,9 @@ internal struct FramePacing
 /// <see cref="Swap"/> (which attaches the driver's buffer and commits). The
 /// context is current on the loop's thread from <c>Open</c> on, and
 /// <see cref="Gl"/> is sized when the window's size or scale changes.</item>
-/// <item><b>Pacing</b>: the screen asks for a frame (<see cref="ReadyForFrame"/>)
-/// when every swap has had its <c>wl_surface.frame</c> callback, or a
-/// configure waits to be acked. A waiting <see cref="GetEvents"/> returns on
-/// the callback, so the compositor sets the frame rate, as vsync would, and
-/// nothing blocks: the swap interval is 0. A hidden window gets no callbacks,
-/// and the screen does not ask. <see cref="Frame"/>'s refresh rate is the
-/// output's the window is on.</item>
+/// <item><b>Pacing</b>: the compositor's frame callback is the screen's ask
+/// (<see cref="ReadyForFrame"/>); the swap interval is 0. <see cref="Frame"/>'s
+/// refresh rate is the output's the window is on.</item>
 /// <item><b>Configure</b>: the xdg handshake is state
 /// (<see cref="ToplevelConfigure"/>); the new size is in <see cref="Frame"/>,
 /// <see cref="OnRefresh"/> asks for a frame, and the serial is acked just before the
@@ -164,28 +155,6 @@ internal struct FramePacing
 /// timerfd is polled by <see cref="Pump"/> beside the display; the clipboard
 /// is <see cref="WaylandClipboard"/>; scale and the cursor are
 /// <see cref="WaylandScaleAndCursor"/>, which input tells of the pointer.</para>
-///
-/// <code>
-/// using var window = WaylandWindow.Open(new("My app", 960, 640));
-/// runtime.OS = window.OS;
-/// window.OnRefresh = runtime.RequestFrame;
-/// using var renderer = new GlRenderer(window.Gl);
-/// while (!window.IsClosing)
-/// {
-///     bool work = runtime.FramesRequested > 0 || window.Events.Count > 0;
-///     bool build = work &amp;&amp; (window.ReadyForFrame || runtime.RequestedFromOutside);
-///     var events = window.GetEvents(wait: !build);
-///     if (!build) continue;
-///     runtime.ConsumeFrame();
-///     runtime.BeginBuild(window.Frame, events);
-///     // ... build ...
-///     runtime.EndBuild();
-///     WaylandWindow.BeginDraw(window);
-///     renderer.Draw(runtime.DrawList);
-///     if (window.ReadyForFrame) window.Swap();
-///     else runtime.RequestFrame();   // owed: built again at the screen's next ask
-/// }
-/// </code>
 ///
 /// <para>Scale (<see cref="WaylandScaleAndCursor"/>): the buffer is
 /// round(logical × scale) at the compositor's preferred fractional scale, shown
@@ -325,18 +294,14 @@ public sealed unsafe class WaylandWindow : IDisposable
     /// <summary>This frame's window, for <c>runtime.BeginBuild(window.Frame, window.Events)</c>.</summary>
     public WindowFrame Frame => new(Math.Max(1, FramebufferWidth), Math.Max(1, FramebufferHeight), Scale, RefreshRate);
 
-    /// <summary>
-    /// Whether the screen has asked for a frame and not yet had it: the last
-    /// swap's frame callback has come, or a configure waits to be acked
-    /// (<see cref="FramePacing.Ready"/>).
-    /// </summary>
+    /// <summary>Whether the screen has asked for a frame (<see cref="FramePacing.Ready"/>).</summary>
     public bool ReadyForFrame => FramePacing.Ready(_pacing, _ackSerial is not null);
 
     /// <summary>
     /// Called from <see cref="GetEvents"/> when the window must be drawn without
     /// input asking: a configure to answer, a new size or scale. On Wayland it
-    /// is a request for a frame (<c>runtime.RequestFrame</c>): nothing holds the
-    /// loop, so the window never draws a frame itself.
+    /// is a request for a frame (<c>runtime.RequestFrame</c>); the window never
+    /// draws a frame itself.
     /// </summary>
     public Action? OnRefresh { get; set; }
 
@@ -552,13 +517,10 @@ public sealed unsafe class WaylandWindow : IDisposable
 
     /// <summary>
     /// Takes what the compositor has queued into <see cref="Events"/> and returns
-    /// them. With <paramref name="wait"/>, for when no frame is built, it first
-    /// waits until something happens: input, a configure, the frame callback
-    /// (<see cref="ReadyForFrame"/>), a <see cref="Wake"/> (from any thread), or
-    /// the window closing. Pings are answered inside the wait. It takes a
-    /// configure that came meanwhile, so the frame is built at the size it will
-    /// be shown at. A resize is not an event: it is in <see cref="Frame"/>, and
-    /// <see cref="OnRefresh"/> is called for it.
+    /// them. With <paramref name="wait"/>, it first waits until something
+    /// happens: input, a configure, the frame callback, a <see cref="Wake"/>
+    /// (from any thread), or the window closing. A resize is not an event: it
+    /// is in <see cref="Frame"/>, and <see cref="OnRefresh"/> is called for it.
     /// </summary>
     public List<WindowEvent> GetEvents(bool wait)
     {
@@ -850,7 +812,7 @@ public sealed unsafe class WaylandWindow : IDisposable
         callback.DestroyProxy(); // done is a destructor event
     }
 
-    // ── The module: open, then open every frame's drawing ───────────────────
+    // ── The module: open, then bracket every frame's drawing ────────────────
 
     /// <summary>
     /// Opens a window: connects, makes the toplevel and waits for its first
@@ -870,7 +832,7 @@ public sealed unsafe class WaylandWindow : IDisposable
     /// context is current on the loop's thread from <c>Open</c> to
     /// <c>Dispose</c>, nothing unbinds it, and <see cref="Gl"/> is sized when
     /// the window's size or scale changes. It stays so the drawing is
-    /// opened the same way on every platform.
+    /// bracketed the same way on every platform.
     /// </summary>
     public static void BeginDraw(WaylandWindow window) { }
 }

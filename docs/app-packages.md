@@ -31,14 +31,13 @@ void Frame()
 ```
 
 - `app.WaitForFrame()` waits until a frame is wanted (input, or one the
-  runtime owes) and the screen has asked for one, or another thread has,
-  collects its input into `app.Events`, and returns false once the window is
-  closing. With nothing happening it waits on the OS and uses no CPU.
+  runtime owes) and due, collects its input into `app.Events`, and returns
+  false once the window is closing. With nothing happening it waits on the OS
+  and uses no CPU.
 - `app.Window.Frame` is the window as the frame starts: its size, scale and
   refresh rate, which the runtime lays the frame out on and steps animations
   by.
-- `app.Present()` draws the runtime's draw list into the window and shows it
-  if the screen asked for a frame; if not, the frame is owed until it asks.
+- `app.Present()` draws the runtime's draw list into the window and shows it.
 - `app.Frame` is the app's frame, for the window to call where the loop cannot
   run: a resize, which on Windows and macOS holds the loop. Without one, a
   resize asks the loop for a frame.
@@ -143,20 +142,13 @@ while (!window.IsClosing)
 ```
 
 The window knows no runtime: the loop wires its wake and clipboard to the
-runtime, hands the runtime its `Frame` and events each frame, and decides when
-to wait. Every window has the same four members: `GetEvents(wait)`,
-`ReadyForFrame` (the screen has asked for a frame), `Swap()` and `Wake()`. A
-frame is built when there is work and the screen has asked, or another thread
-has (`runtime.RequestedFromOutside`); otherwise `GetEvents(wait: true)` sleeps
-until input, a wake or the screen's ask. A request on the loop's own thread
-only counts, so the loop never wakes itself. The Silk window is always ready:
-its swap waits for vsync. The Wayland window is ready once the compositor has
-answered the last swap's frame callback, or while a configure waits to be
-acked; hidden, it is not, so only requests from other threads build, and it
-still answers the compositor. A renderer draws into `window.Gl` (or into a
-`GlCpuFramebuffer` on it) after `WaylandWindow.BeginDraw`.
-`window.OnRefresh` is what the window calls on a resize: the frame (build and
-draw) on Silk, whose resize holds the loop on Windows and macOS, or
-`runtime.RequestFrame` (always, on Wayland).
+runtime and hands it the window's `Frame` and events. Every window has four
+members: `GetEvents(wait)`, `ReadyForFrame` (the screen asks for a frame:
+Wayland's frame callback; always on Silk, whose swap waits for vsync),
+`Swap()` and `Wake()`. The rule: build when there is work and the screen asks
+or another thread did (`runtime.RequestedFromOutside`); otherwise wait.
+`window.OnRefresh` is what the window calls on a resize: the frame on Silk,
+whose resize holds the loop on Windows and macOS; `runtime.RequestFrame` on
+Wayland.
 
 More at https://github.com/Navisurg/bibui.

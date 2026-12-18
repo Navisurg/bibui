@@ -20,6 +20,6 @@
   <ItemGroup>
     <Compile Include="../../bibui-apps/BibuiApp.cs" />
     <Using Include="AppPackagesTests.TestWindow" Alias="AppWindow" />
-    <Using Include="AppPackagesTests.TestRenderer" Alias="AppRenderer" />
+    <Using Include="System.Object" Alias="AppRenderer" />
   </ItemGroup>
 </Project>

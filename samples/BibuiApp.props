@@ -1,9 +1,9 @@
 <Project>
   <!--
     The Bibui.App package a sample runs on, chosen at build time with the
-    property App (dotnet run, build or publish with -p:App=SilkSkiaGl, say).
-    Wayland on Linux and SilkSkiaGl elsewhere unless given: Silk swaps with
-    vsync, which GLFW cannot do for a hidden window on Wayland. One package per build: BibuiApp is the same type
+    property App (dotnet run, build or publish with -p:App=Wayland, say).
+    Wayland on Linux, where GLFW hangs a hidden window's vsynced swap, and
+    SilkSkiaGl elsewhere, unless given. One package per build: BibuiApp is the same type
     in every package, so an app references exactly one. APP_SKIA is defined
     when the package brings Skia, for code that draws with it headless.
   -->

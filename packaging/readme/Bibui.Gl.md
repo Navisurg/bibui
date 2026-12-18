@@ -24,7 +24,7 @@ using var renderer = new GlRenderer(window.Gl);
 // each frame, after the build:
 WaylandWindow.BeginDraw(window);
 renderer.Draw(runtime.DrawList);
-if (window.ReadyForFrame) window.Swap();
+window.Swap();
 ```
 
 Text is drawn as it is measured: each glyph the text layer records is a glyph

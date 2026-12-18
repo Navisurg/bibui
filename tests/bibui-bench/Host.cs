@@ -73,6 +73,8 @@ internal sealed class Host : IDisposable
             host.Silk = SilkWindow.Open(SilkGl.Options(options));
             runtime.OS = host.Silk.OS;
             host.Gl = SilkGl.Target(host.Silk);
+            // Interval 0: on Wayland, GLFW hangs a hidden window's vsynced swap.
+            host.Silk.Native.GLContext!.SwapInterval(0);
             if (kind == HostKind.SilkGl) host.GlRenderer = new GlRenderer(host.Gl);
             else host.Skia = new SkiaGlRenderer(host.Gl);
         }
@@ -117,8 +119,7 @@ internal sealed class Host : IDisposable
     public List<WindowEvent> Events()
     {
         while (Wayland is { } w && !w.ReadyForFrame && !w.IsClosing) w.GetEvents(wait: true);
-        return Wayland is { } wayland ? wayland.GetEvents(wait: false)
-            : Silk is { } s ? s.GetEvents(wait: false) : NoEvents;
+        return Wayland?.GetEvents(wait: false) ?? Silk?.GetEvents(wait: false) ?? NoEvents;
     }
 
     public void BeginDraw()

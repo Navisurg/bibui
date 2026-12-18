@@ -11,6 +11,7 @@
   <ItemGroup>
     <!-- The app is samples/counter; this project only picks its package. -->
     <Compile Include="../counter/*.cs" />
-    <ProjectReference Include="../../bibui-apps/silk-skia-gl/bibui-app-silk-skia-gl.csproj" />
   </ItemGroup>
+  <!-- SilkSkiaGl, but Wayland on Linux (../BibuiApp.props). -->
+  <Import Project="../BibuiApp.props" />
 </Project>
