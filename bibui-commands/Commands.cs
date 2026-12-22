@@ -326,7 +326,7 @@ public sealed class Commands<TCtx> where TCtx : struct
                             else if (node == Model.Root || node.Parent == Model.Root) Refusals.Add($"node.set {set.Node}: it is {Placed(node)}: the app's setup names it.");
                             else
                             {
-                                node.Value = set.Value;
+                                Model.SetValue(node, set.Value);
                                 logged = true;
                             }
                             break;
