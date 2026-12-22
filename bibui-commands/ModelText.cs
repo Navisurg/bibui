@@ -29,7 +29,7 @@ public static class ModelText
     //- a string: written, read
 
     /// <summary>Whether <paramref name="s"/> is written in quotes: it would not read back as written bare.</summary>
-    public static bool NeedsQuotes(NodeString s)
+    public static bool NeedsQuotes(string s)
     {
         if (s.Length == 0 || s.StartsWith("//", StringComparison.Ordinal)) return true;
         foreach (var c in s)
@@ -38,7 +38,7 @@ public static class ModelText
     }
 
     /// <summary><paramref name="s"/> as it is written: as it is, or quoted with escapes (see above).</summary>
-    public static void AppendString(StringBuilder into, NodeString s)
+    public static void AppendString(StringBuilder into, string s)
     {
         if (!NeedsQuotes(s))
         {
@@ -63,7 +63,7 @@ public static class ModelText
     /// read), or bare up to whitespace, :, {, } or ". <paramref name="at"/> moves past it. False, with why, when there is
     /// none there, or a quote is not closed, or an escape is none of \" \\ \n \r \t.
     /// </summary>
-    public static bool ReadString(string line, ref int at, out NodeString s, out string why)
+    public static bool ReadString(string line, ref int at, out string s, out string why)
     {
         (s, why) = ("", "");
         at = SkipSpace(line, at);
@@ -180,7 +180,7 @@ public static class ModelText
     //- the tree: read
 
     /// <summary>One node as read: how deep (0 under where it is read), and its string. A named value is two: its name, and its atom one deeper.</summary>
-    public readonly record struct Read(int Depth, NodeString Value);
+    public readonly record struct Read(int Depth, string Value);
 
     /// <summary>
     /// <paramref name="text"/>, as Save (or an outline) writes it, read into <paramref name="into"/>, a node at a time in

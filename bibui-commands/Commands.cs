@@ -281,7 +281,7 @@ public sealed class Commands<TCtx> where TCtx : struct
     public void SetContext(in TCtx ctx) => _stack[0] = ctx;
 
     /// <summary>Queues the built-in node.set: <paramref name="node"/>'s string set to <paramref name="value"/> (from a drawer).</summary>
-    public void SetNode(NodeId node, NodeString value) => Push(new BuiltinCmd.Node_Set { Node = CmdArgs.StringFromNodeId(node), Value = value });
+    public void SetNode(NodeId node, string value) => Push(new BuiltinCmd.Node_Set { Node = CmdArgs.StringFromNodeId(node), Value = value });
 
     /// <summary>
     /// Pushes <paramref name="cmd"/> and runs it now, with whatever was pushed before it: for code

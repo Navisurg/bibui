@@ -1,7 +1,3 @@
-// What a node holds: a string. The one place its type is said: every function of the model reads and writes it by
-// this name, so changing what a string is changes it here.
-global using NodeString = string;
-
 using System.Globalization;
 using Bibui.Stdlib;
 
@@ -45,7 +41,7 @@ namespace Bibui.Commands;
 public sealed class ModelNode : IDllClassNode<ModelNode>
 {
     public NodeId Id;                     // given when taken from the model, never again: a stale NodeId finds nothing
-    public NodeString Value = "";         // what it holds: a container's name, an atom's text; never null
+    public string Value = "";             // what it holds: a container's name, an atom's text; never null
     public ModelNode? Parent, First, Last;          // the tree's: its parent, and its children's list
     public ModelNode? Next { get; set; }            // its siblings' list (Dll); Next also links the free list (Sll)
     public ModelNode? Prev { get; set; }
@@ -69,7 +65,7 @@ public sealed class Model
     public readonly Dictionary<NodeId, ModelNode> ById = new();  // a live node's id → the node
     public readonly HashSet<NodeId> Touched = new();             // scratch's top-level nodes looked up or made since the last prune: the rest go at it
     public NodeMeta[] Meta = [];                                 // the app's names, written by hand
-    public readonly Dictionary<NodeString, NodeMeta> MetaByName = new();
+    public readonly Dictionary<string, NodeMeta> MetaByName = new();
 
     //- reading: null in, null out
 
@@ -82,7 +78,7 @@ public sealed class Model
     }
 
     /// <summary>The first child of <paramref name="parent"/> whose string is <paramref name="name"/>; null for none, or a null parent.</summary>
-    public ModelNode? Child(ModelNode? parent, NodeString name)
+    public ModelNode? Child(ModelNode? parent, string name)
     {
         for (var c = parent?.First; c is not null; c = c.Next)
             if (c.Value == name)
@@ -94,13 +90,13 @@ public sealed class Model
     }
 
     /// <summary>Every child of <paramref name="parent"/> whose string is <paramref name="name"/>, in order, for a foreach (no garbage); one released while met is passed safely.</summary>
-    public NamedChildren Children(ModelNode? parent, NodeString name) => new(parent?.First, name);
+    public NamedChildren Children(ModelNode? parent, string name) => new(parent?.First, name);
 
     /// <summary>
     /// The child of <paramref name="parent"/> named <paramref name="name"/> whose first child holds <paramref name="about"/>:
     /// state kept for another thing (a panel's player time, under it the panel's id #50, in scratch); null for none.
     /// </summary>
-    public ModelNode? ChildFor(ModelNode? parent, NodeString name, NodeString about)
+    public ModelNode? ChildFor(ModelNode? parent, string name, string about)
     {
         for (var c = parent?.First; c is not null; c = c.Next)
             if (c.Value == name && c.First is { } first && first.Value == about)
@@ -115,7 +111,7 @@ public sealed class Model
     /// The string an atom holds; "" for null. A named value's is its atom's:
     /// <c>m.ValueOf(m.Child(panel, "width")?.First)</c>.
     /// </summary>
-    public NodeString ValueOf(ModelNode? node) => node?.Value ?? "";
+    public string ValueOf(ModelNode? node) => node?.Value ?? "";
 
     //- writing: a node in and out, by id
 
@@ -125,7 +121,7 @@ public sealed class Model
     /// child; stamped when that is scratch. A named value is two: the name, then its atom under it. Any other place
     /// (first, after a sibling) is the caller's: Dll on the parent's children, and the node's Parent.
     /// </summary>
-    public ModelNode ModelNodeFromParent(ModelNode parent, NodeString value)
+    public ModelNode ModelNodeFromParent(ModelNode parent, string value)
     {
         var node = Nodes.Take(this, value, scratch: Nodes.InScratch(this, parent));
         Dll.PushBack(ref parent.First, ref parent.Last, node);
@@ -184,7 +180,7 @@ public sealed class Model
 }
 
 /// <summary>The children of a parent that hold a string, met by a foreach: a value, no garbage. The next is read before the one met is handed out, so it may be released.</summary>
-public struct NamedChildren(ModelNode? first, NodeString name)
+public struct NamedChildren(ModelNode? first, string name)
 {
     ModelNode? _next = first;
     public ModelNode Current { get; private set; } = null!;
@@ -266,7 +262,7 @@ public static class Nodes
     /// parameters its parent's metadata says it has (by its name: bitmap's w) that parameter's; any other its name's,
     /// the app's; <see cref="NodeMeta.None"/> for a name the app has none for.
     /// </summary>
-    public static NodeMeta MetaOfChild(Model m, ModelNode? parent, NodeString name)
+    public static NodeMeta MetaOfChild(Model m, ModelNode? parent, string name)
     {
         var parentMeta = parent is null ? null : m.MetaByName.GetValueOrDefault(parent.Value);
         foreach (var param in parentMeta?.Params ?? [])
@@ -275,7 +271,7 @@ public static class Nodes
     }
 
     // A node from the free list, or a new one: an id never given before (scratch's from its own count), no links.
-    internal static ModelNode Take(Model m, NodeString value, bool scratch)
+    internal static ModelNode Take(Model m, string value, bool scratch)
     {
         var node = Sll.NodeFromFreeList(ref m.FreeFirst);
         node.Id = new NodeId(scratch ? m.NextScratchId-- : m.NextId++);

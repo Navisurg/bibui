@@ -8,7 +8,7 @@ namespace Bibui.Commands;
 /// <summary>What an app says about a name.</summary>
 public sealed class NodeMeta
 {
-    public NodeString Name = "";   // the string a node it describes holds
+    public string Name = "";   // the string a node it describes holds
     public string Label = "";           // a few words for people: a menu's line, an editor's field
     public string Description = "";     // what it is: for an agent (the outline's --describe), a tooltip
     public NodeMeta[] Params = [];      // its parameters, in order (bitmap's pixels, w, h, fmt): a child of one of these names under a node of it is described by the parameter, not by its own name's (Nodes.MetaOfChild)
