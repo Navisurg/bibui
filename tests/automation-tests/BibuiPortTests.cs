@@ -66,7 +66,7 @@ static class BibuiPortTests
             Eq((0, ""), (click.Code, click.Err), "click");
             IsTrue(click.Out.StartsWith("clicked #add at "), $"says where: {click.Out}");
             Eq("Count 1", Shown(socket), "the click ran before the answer came");
-            var set = Tool("--socket", socket, "cmd", "counter.set(10)", "--json");
+            var set = Tool("--socket", socket, "cmd", "counter.set 10", "--json");
             Eq(0, set.Code, "cmd");
             Eq(10, JsonNode.Parse(set.Out)!["count"]!.GetValue<int>(), "answered with its effect, by the app");
             Eq("Count 10", Shown(socket), "and shown");
@@ -110,15 +110,15 @@ static class BibuiPortTests
             using var app = new CounterApp();
             var socket = app.Port.SocketPath!;
             var ops = Tool("--socket", socket, "ops");
-            IsTrue(ops.Code == 0 && ops.Out.Contains("counter.set  Set count") && ops.Out.Contains("Value: int  The new count."), $"listed: {ops.Out}");
+            IsTrue(ops.Code == 0 && ops.Out.Contains("counter.set  Set count") && ops.Out.Contains("Value: string  The new count."), $"listed: {ops.Out}");
 
             var missing = Tool("--socket", socket, "cmd", "counter.set");
-            Eq((1, true), (missing.Code, missing.Err.Contains("counter.set needs Value (int): The new count.")), $"a missing argument, in the command's words: {missing.Err}");
-            var wrong = Tool("--socket", socket, "cmd", "counter.set(ten)");
-            Eq((1, true), (wrong.Code, wrong.Err.Contains("is an integer, not ten")), $"a wrong kind: {wrong.Err}");
+            Eq((1, true), (missing.Code, missing.Err.Contains("counter.set needs Value: The new count.")), $"a missing argument, in the command's words: {missing.Err}");
+            var wrong = Tool("--socket", socket, "cmd", "counter.set \"ten");
+            Eq((1, true), (wrong.Code, wrong.Err.Contains("a quote is not closed")), $"a line that does not read: {wrong.Err}");
             var unknown = Tool("--socket", socket, "cmd", "counter.sett");
             Eq((1, true), (unknown.Code, unknown.Err.Contains("bibui-port ops")), "an unknown command");
-            var confirmed = Tool("--socket", socket, "cmd", "counter.set(", "3", ")", "--json");
+            var confirmed = Tool("--socket", socket, "cmd", "counter.set", "3", "--json");
             Eq(0, confirmed.Code, "a line in pieces, joined");
             Eq(3, JsonNode.Parse(confirmed.Out)!["count"]!.GetValue<int>(), "and it ran");
         });

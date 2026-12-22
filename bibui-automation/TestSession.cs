@@ -19,7 +19,7 @@ namespace Bibui.Automation;
 /// drawn on request. Left to the app is what only it knows: where its commands go and when it
 /// has settled. What a client reads of the app is its model, not its runtime.
 ///
-/// A command comes as a line, its name and its arguments (<c>panel.open(cases.keys)</c>), read by its
+/// A command comes as a line, its name and its arguments (<c>panel.focus #9</c>), read by its
 /// entry in the app's table (CmdText); never with a context: it runs in the one the app sets from its
 /// tree (Commands.SetContext).
 ///
@@ -64,7 +64,7 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
     private long _cmdFrom = -1;                    // the model's generation when the command or events in hand were pulled; -1 with none
     private readonly IReadOnlyList<OpInfo> _ops;    // the app's commands and the library's: what a line is read by
     private readonly StringBuilder _outline = new(4096);           // model.get's, model.log's and model.schema's text, written here
-    private readonly Func<string>? _text;          // model.text answers it: the app drawn as text, through its lenses
+    private readonly Func<string>? _text;          // model.text answers it: the app drawn as text
 
     internal TestSession(BibuiRuntime runtime, TestPort port,
         Func<RasterPixels, bool>? screenshots, AgentCursor? agent, bool waitForAnimations, Commands<TCtx>? commands,
@@ -105,7 +105,7 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
                 case TestCmdKind.App:
                     if (request.Line.TrimStart(" \t"u8) is [(byte)'{', ..])
                     {
-                        if (_commands is null || !AnswerModel(_commands, request.Line)) Port.RefuseCmd("Not a request: a command is a line, its name and its arguments, panel.open(cases.keys).");
+                        if (_commands is null || !AnswerModel(_commands, request.Line)) Port.RefuseCmd("Not a request: a command is a line, its name and its arguments, panel.focus #9.");
                         break;
                     }
                     var line = Encoding.UTF8.GetString(request.Line);
@@ -148,7 +148,7 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
             {
                 var names = new StringBuilder();
                 for (var subtree = commands.Model.Root.First; subtree is not null; subtree = subtree.Next)
-                    names.Append(names.Length > 0 ? ", " : "").Append(subtree.Value is Expr.Name { Id: var name } ? name : "");
+                    names.Append(names.Length > 0 ? ", " : "").Append(subtree.Value);
                 error = $"No node at '{path}': a path is a subtree under the root ({names}) or a node's id (#50), then children's names or ids.";
             }
             if (error is null)
@@ -161,7 +161,7 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
         }
         else if (verb == "model.log")
         {
-            // A line per command, as it was sent and can be sent again: gen 41: player.seek(338).
+            // A line per command, as it was sent and can be sent again: gen 41: player.seek 338.
             long since = root.TryGetProperty("since", out var g) && g.TryGetInt64(out var n) ? n : 0;
             _outline.Clear();
             CmdText.Log(_outline, commands, _ops, since);
@@ -238,7 +238,7 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
         {
             // What the command (or the input) did: the generation it was pulled at and the one the model is at now
             // (equal: nothing changed; what did, a client reads, model.get since from), what the commands
-            // answered (an eval's value), joined in the order they ran, and why any did nothing (error); then the
+            // answered, joined in the order they ran, and why any did nothing (error); then the
             // outputs and refusals are this answer's, and go.
             _answer.ResetWrittenCount();
             _answerJson.Reset(_answer);

@@ -52,7 +52,7 @@ public readonly struct Pushes<TCtx> where TCtx : struct
     }
 
     /// <summary>
-    /// What the command running answers, as text: a read's result (an eval's value), kept with the
+    /// What the command running answers, as text: a read's result, kept with the
     /// model's <see cref="Commands{TCtx}.Outputs"/> until whoever asked takes them. A command has no return value
     /// (it is queued and runs later), so this is how a read answers its caller.
     /// </summary>
@@ -76,71 +76,69 @@ public abstract record BuiltinCmd : Cmd
     private BuiltinCmd() { }
 
     /// <summary>
-    /// Sets a node's value to <see cref="Value"/>, kept as written: the node itself, or with <see cref="Key"/> its child
-    /// of that name (made when it has none). Refused, nothing made, for a node gone (ModelEval.Set). The generic setter, for what knows a node
-    /// only by its place (a drawer, an agent): code that knows what it writes pushes a command of its own.
+    /// Sets the string of the node <see cref="Node"/> names (#16) to <see cref="Value"/>: a named value's is its atom's,
+    /// its own id after it in an outline (title #16: nir #17). Refused for a node gone, the root or a subtree itself
+    /// (the app's setup names them). The generic setter, for what knows a node only by its place (a drawer, an agent):
+    /// code that knows what it writes pushes a command of its own.
     /// </summary>
     public sealed record Node_Set : BuiltinCmd
     {
-        public NodeId Node;        // the node, or its parent when Key names a child
-        public Expr? Value;        // what it says: an expression, its text on the wire
-        public string Key = "";    // a child's name; empty: the node itself
+        public string Node = "";     // the node's id, as the outline writes it: #16
+        public string Value = "";    // its string from here on
     }
 
-    /// <summary>Makes a node named <see cref="Name"/>, saying <see cref="Value"/>, the last child of <see cref="Node"/>. Refused under a node gone, the root itself (its subtrees are the app's setup's) or scratch (drawing's), or a name that does not read back from text.</summary>
+    /// <summary>Makes a node holding <see cref="Name"/>, the last child of <see cref="Node"/>, and under it an atom holding <see cref="Value"/> when that is not "". Refused under a node gone, the root itself (its subtrees are the app's setup's) or scratch (drawing's).</summary>
     public sealed record Node_New : BuiltinCmd
     {
-        public NodeId Node;        // its parent
+        public string Node = "";     // its parent's id
         public string Name = "";
-        public Expr? Value;
+        public string Value = "";    // "": none, a flag or a container to fill
     }
 
     /// <summary>Releases a node and everything under it. Refused for a node gone, a subtree itself (the root's child), or one in scratch.</summary>
     public sealed record Node_Delete : BuiltinCmd
     {
-        public NodeId Node;
+        public string Node = "";
     }
 
-    /// <summary>Moves a node, everything under it with it, to be <see cref="To"/>'s child after <see cref="After"/> (its last when none). Refused for a node gone, a subtree itself, one in scratch, a place under the node itself or in another subtree, or an After that is no child of To.</summary>
+    /// <summary>Moves a node, everything under it with it, to be <see cref="To"/>'s child after <see cref="After"/> (its last when ""). Refused for a node gone, a subtree itself, one in scratch, a place under the node itself or in another subtree, or an After that is no child of To.</summary>
     public sealed record Node_Move : BuiltinCmd
     {
-        public NodeId Node;
-        public NodeId To;
-        public NodeId After;
+        public string Node = "";
+        public string To = "";
+        public string After = "";
     }
 
-    /// <summary>The built-in commands as a client lists them and a line writes them, beside the app's: node.set($9, 5, "fps").</summary>
+    /// <summary>The built-in commands as a client lists them and a line writes them, beside the app's: node.set #9 5.</summary>
     public static readonly OpInfo[] Ops =
     [
         new("node.set", "Set node",
-            "Sets a node's value, kept as written: the node itself, or with Key its child of that name (made when it has none). Nothing for a node gone.",
+            "Sets a node's string: a named value's is its atom's (title #16: nir #17: node.set #17 bob). Not the root or a subtree itself.",
             OpKind.Command, OpFlags.None, typeof(Node_Set),
-            [new("Node", "NodeId", "The node, or its parent when Key names a child."),
-             new("Value", "Expr", "An expression: a literal (2, \"text\", true, $7) or any other, kept as written."),
-             new("Key", "string?", "A child's name (title); left out: the node itself.")])
+            [new("Node", "string", "The node's id: #17."), new("Value", "string", "Its string from here on.")])
         {
-            FromArgs = (ReadOnlySpan<Expr> a, ref string why) => new Node_Set { Node = CmdArgs.Node(a, 0, ref why), Value = CmdArgs.Expr(a, 1), Key = CmdArgs.Text(a, 2, ref why) },
-            ArgsOf = c => c is Node_Set set ? (set.Key.Length > 0 ? [CmdArgs.Of(set.Node), CmdArgs.Of(set.Value), CmdArgs.Of(set.Key)] : [CmdArgs.Of(set.Node), CmdArgs.Of(set.Value)]) : [],
+            FromArgs = a => new Node_Set { Node = CmdArgs.At(a, 0), Value = CmdArgs.At(a, 1) },
+            ArgsOf = c => c is Node_Set set ? [set.Node, set.Value] : [],
         },
-        new("node.new", "New node", "Makes a node, the last child of Node: named Name (letters, digits and _), saying Value. Only in a subtree outside scratch.",
+        new("node.new", "New node", "Makes a node holding Name, the last child of Node, and under it an atom holding Value when given. Only in a subtree outside scratch.",
             OpKind.Command, OpFlags.None, typeof(Node_New),
-            [new("Node", "NodeId", "Its parent."), new("Name", "string", "What it is: view, title."), new("Value", "Expr?", "What it says; left out for a container.")])
+            [new("Node", "string", "Its parent's id: #15."), new("Name", "string", "What it holds: view, title."), new("Value", "string?", "What it says, an atom under it; left out for a flag or a container.")])
         {
-            FromArgs = (ReadOnlySpan<Expr> a, ref string why) => new Node_New { Node = CmdArgs.Node(a, 0, ref why), Name = CmdArgs.Text(a, 1, ref why), Value = CmdArgs.Expr(a, 2) },
-            ArgsOf = c => c is Node_New made ? (made.Value is null ? [CmdArgs.Of(made.Node), CmdArgs.Of(made.Name)] : [CmdArgs.Of(made.Node), CmdArgs.Of(made.Name), made.Value]) : [],
+            FromArgs = a => new Node_New { Node = CmdArgs.At(a, 0), Name = CmdArgs.At(a, 1), Value = CmdArgs.At(a, 2) },
+            ArgsOf = c => c is Node_New made ? (made.Value.Length == 0 ? [made.Node, made.Name] : [made.Node, made.Name, made.Value]) : [],
         },
         new("node.delete", "Delete node", "Releases a node and everything under it; not a subtree itself, and only outside scratch.",
-            OpKind.Command, OpFlags.None, typeof(Node_Delete), [new("Node", "NodeId", "The node.")])
+            OpKind.Command, OpFlags.None, typeof(Node_Delete), [new("Node", "string", "The node's id.")])
         {
-            FromArgs = (ReadOnlySpan<Expr> a, ref string why) => new Node_Delete { Node = CmdArgs.Node(a, 0, ref why) },
-            ArgsOf = c => c is Node_Delete gone ? [CmdArgs.Of(gone.Node)] : [],
+            FromArgs = a => new Node_Delete { Node = CmdArgs.At(a, 0) },
+            ArgsOf = c => c is Node_Delete gone ? [gone.Node] : [],
         },
         new("node.move", "Move node", "Moves a node, all under it, to be To's child after After (a child of To; left out: last), in the same subtree, outside scratch.",
             OpKind.Command, OpFlags.None, typeof(Node_Move),
-            [new("Node", "NodeId", "The node."), new("To", "NodeId", "Its new parent."), new("After", "NodeId?", "The child it goes after; left out: last.")])
+            [new("Node", "string", "The node's id."), new("To", "string", "Its new parent's id."), new("After", "string?", "The id of the child it goes after; left out: last.")])
         {
-            FromArgs = (ReadOnlySpan<Expr> a, ref string why) => new Node_Move { Node = CmdArgs.Node(a, 0, ref why), To = CmdArgs.Node(a, 1, ref why), After = CmdArgs.Node(a, 2, ref why) },
-            ArgsOf = c => c is Node_Move move ? (move.After.IsNone ? [CmdArgs.Of(move.Node), CmdArgs.Of(move.To)] : [CmdArgs.Of(move.Node), CmdArgs.Of(move.To), CmdArgs.Of(move.After)]) : [],
+            FromArgs = a => new Node_Move { Node = CmdArgs.At(a, 0), To = CmdArgs.At(a, 1), After = CmdArgs.At(a, 2) },
+            ArgsOf = c => c is Node_Move move ? (move.After.Length == 0 ? [move.Node, move.To] : [move.Node, move.To, move.After]) : [],
         },
     ];
 }
@@ -282,8 +280,8 @@ public sealed class Commands<TCtx> where TCtx : struct
     /// </summary>
     public void SetContext(in TCtx ctx) => _stack[0] = ctx;
 
-    /// <summary>Queues the built-in node.set: <paramref name="node"/> set to <paramref name="value"/> (a literal, Exprs.Lit, from a drawer; any expression).</summary>
-    public void SetNode(NodeId node, Expr? value) => Push(new BuiltinCmd.Node_Set { Node = node, Value = value });
+    /// <summary>Queues the built-in node.set: <paramref name="node"/>'s string set to <paramref name="value"/> (from a drawer).</summary>
+    public void SetNode(NodeId node, NodeString value) => Push(new BuiltinCmd.Node_Set { Node = CmdArgs.StringFromNodeId(node), Value = value });
 
     /// <summary>
     /// Pushes <paramref name="cmd"/> and runs it now, with whatever was pushed before it: for code
@@ -323,27 +321,31 @@ public sealed class Commands<TCtx> where TCtx : struct
                     {
                         case BuiltinCmd.Node_Set set:
                         {
-                            var node = Model.FromId(set.Node);
-                            var why = ModelEval.Set(Model, node, set.Key, set.Value);
-                            if (why.Length > 0) Refusals.Add($"node.set {set.Node}: {why}");
-                            else logged = true;
+                            var node = Model.FromId(CmdArgs.NodeIdFromString(set.Node));
+                            if (node is null) Refusals.Add($"node.set {set.Node}: no such node: it is gone, or never was.");
+                            else if (node == Model.Root || node.Parent == Model.Root) Refusals.Add($"node.set {set.Node}: it is {Placed(node)}: the app's setup names it.");
+                            else
+                            {
+                                node.Value = set.Value;
+                                logged = true;
+                            }
                             break;
                         }
                         case BuiltinCmd.Node_New made:
                         {
-                            var parent = Model.FromId(made.Node);
-                            if (!Nodes.IsName(made.Name)) Refusals.Add($"node.new: '{made.Name}' is no name: a letter or _, then letters, digits and _.");
-                            else if (Nodes.SubtreeOf(Model, parent) is null || Nodes.InScratch(Model, parent)) Refusals.Add($"node.new: {made.Node} is {Placed(parent)}: a node is made only in a subtree outside scratch.");
+                            var parent = Model.FromId(CmdArgs.NodeIdFromString(made.Node));
+                            if (Nodes.SubtreeOf(Model, parent) is null || Nodes.InScratch(Model, parent)) Refusals.Add($"node.new: {made.Node} is {Placed(parent)}: a node is made only in a subtree outside scratch.");
                             else
                             {
-                                Model.ModelNodeFromParent(parent!, made.Name, made.Value);
+                                var node = Model.ModelNodeFromParent(parent!, made.Name);
+                                if (made.Value.Length > 0) Model.ModelNodeFromParent(node, made.Value);
                                 logged = true;
                             }
                             break;
                         }
                         case BuiltinCmd.Node_Delete gone:
                         {
-                            var node = Model.FromId(gone.Node);
+                            var node = Model.FromId(CmdArgs.NodeIdFromString(gone.Node));
                             if (!InASubtree(node)) Refusals.Add($"node.delete: {gone.Node} is {Placed(node)}: only a node in a subtree outside scratch is deleted, never a subtree itself.");
                             else
                             {
@@ -354,7 +356,9 @@ public sealed class Commands<TCtx> where TCtx : struct
                         }
                         case BuiltinCmd.Node_Move move:
                         {
-                            var (node, to, after) = (Model.FromId(move.Node), Model.FromId(move.To), Model.FromId(move.After));
+                            var node = Model.FromId(CmdArgs.NodeIdFromString(move.Node));
+                            var to = Model.FromId(CmdArgs.NodeIdFromString(move.To));
+                            var after = Model.FromId(CmdArgs.NodeIdFromString(move.After));
                             if (node is null || !InASubtree(node))
                             {
                                 Refusals.Add($"node.move: {move.Node} is {Placed(node)}: only a node in a subtree outside scratch is moved, never a subtree itself.");
@@ -364,10 +368,11 @@ public sealed class Commands<TCtx> where TCtx : struct
                             bool under = false;
                             for (var up = to; up is not null; up = up.Parent) under |= up == node;
                             bool sameSubtree = to is not null && Nodes.SubtreeOf(Model, to) == Nodes.SubtreeOf(Model, node);
-                            bool afterFits = move.After.IsNone || (after is not null && after != node && after.Parent == to);
+                            bool afterFits = move.After.Length == 0 || (after is not null && after != node && after.Parent == to);
                             if (to is null || under || !sameSubtree || !afterFits)
                             {
-                                Refusals.Add($"node.move: {move.Node} does not go to {move.To} after {(move.After.IsNone ? "its last" : move.After.ToString())}: To must be in its subtree and not under it, After a child of To.");
+                                var where = move.After.Length == 0 ? "its last" : move.After;
+                                Refusals.Add($"node.move: {move.Node} does not go to {move.To} after {where}: To must be in its subtree and not under it, After a child of To.");
                                 break;
                             }
                             var from = node.Parent!;
@@ -410,8 +415,8 @@ public sealed class Commands<TCtx> where TCtx : struct
     string Placed(ModelNode? node) =>
         node is null ? "gone"
         : node == Model.Root ? "the root"
-        : node.Parent == Model.Root ? $"the subtree {Nodes.NameOf(node)}"
-        : Nodes.SubtreeOf(Model, node) is { } subtree ? $"in {Nodes.NameOf(subtree)}"
+        : node.Parent == Model.Root ? $"the subtree {node.Value}"
+        : Nodes.SubtreeOf(Model, node) is { } subtree ? $"in {subtree.Value}"
         : "in no tree";
 
     // The model's generation moved on by one, and the command logged with it.

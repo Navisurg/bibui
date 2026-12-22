@@ -1,4 +1,3 @@
-using Bibui.Stdlib;
 using System.Text;
 
 namespace Bibui.Commands;
@@ -7,26 +6,120 @@ namespace Bibui.Commands;
 // compares. A node a line, its children indented under it in braces:
 //
 //   page #15 {
-//     title #16: "Cases"
+//     title #16: Cases #17
+//     selected #18
 //     panel #49 {
-//       view #50 {
-//         shows #51: grid(cases.keys)
-//       }
+//       view #50: "two words" #51
 //     }
 //   }
 //
-// A node is its value (a symbol: its name; any other expression as it prints, Exprs.Text, and the parser reads it back,
-// ExpParser), then its id (#15), in an outline only: on disk a node is new when it is read, so its id is the store's
-// then. What a named value says (its atom child: Nodes.AtomOf) is written after a colon on its line, not as a line of
-// its own; a flag (an atom that is a symbol) is its name alone. A node whose only child is a container named by a symbol
-// (a reflected call: values { range { … } }) is written on one line with it, values: range { … }, and read back the
-// same; a name its metadata says is a container is written with braces even when its only child is a flag. An outline may
-// say what each name is (--describe: its label, description, and what a menu on it offers), and stop at a depth (… N
-// under it). What a command changed, a reader sees by getting a subtree before it and after. A line that starts with
-// // is a comment, skipped when read.
+// A node is its string, then its id (#15), in an outline only: on disk a node is new when it is read, so its id is the
+// store's then. A node whose one child is an atom (a named value) is written on one line with it, after a colon, the
+// atom's id after it in an outline; an atom alone is itself (selected); any other node with children has them in braces,
+// as has a node whose name the metadata says is a container, even with one atom under it (panel { selected }). An
+// outline may say what each name is (--describe: its label, description, and what a menu on it offers), and stop at a
+// depth (… N under it). A line that starts with // is a comment, skipped when read.
+//
+// A string is written as it is, or quoted: one that would not read back as written (empty, with whitespace or a control
+// character, a :, {, }, # or ", or that starts with //) is written in quotes, a " as \", a \ as \\, a newline as \n, a
+// return as \r, a tab as \t. A command line's arguments are written by the same rule (CmdText), so one rule covers both.
 
 public static class ModelText
 {
+    //- a string: written, read
+
+    /// <summary>Whether <paramref name="s"/> is written in quotes: it would not read back as written bare.</summary>
+    public static bool NeedsQuotes(NodeString s)
+    {
+        if (s.Length == 0 || s.StartsWith("//", StringComparison.Ordinal)) return true;
+        foreach (var c in s)
+            if (char.IsWhiteSpace(c) || char.IsControl(c) || c is ':' or '{' or '}' or '#' or '"') return true;
+        return false;
+    }
+
+    /// <summary><paramref name="s"/> as it is written: as it is, or quoted with escapes (see above).</summary>
+    public static void AppendString(StringBuilder into, NodeString s)
+    {
+        if (!NeedsQuotes(s))
+        {
+            into.Append(s);
+            return;
+        }
+        into.Append('"');
+        foreach (var c in s)
+        {
+            if (c == '"') into.Append("\\\"");
+            else if (c == '\\') into.Append("\\\\");
+            else if (c == '\n') into.Append("\\n");
+            else if (c == '\r') into.Append("\\r");
+            else if (c == '\t') into.Append("\\t");
+            else into.Append(c);
+        }
+        into.Append('"');
+    }
+
+    /// <summary>
+    /// The string written at <paramref name="at"/> in <paramref name="line"/>, after any whitespace: quoted (its escapes
+    /// read), or bare up to whitespace, :, {, } or ". <paramref name="at"/> moves past it. False, with why, when there is
+    /// none there, or a quote is not closed, or an escape is none of \" \\ \n \r \t.
+    /// </summary>
+    public static bool ReadString(string line, ref int at, out NodeString s, out string why)
+    {
+        (s, why) = ("", "");
+        at = SkipSpace(line, at);
+        if (at >= line.Length || line[at] is ':' or '{' or '}')
+        {
+            why = "a string was expected.";
+            return false;
+        }
+        if (line[at] != '"')
+        {
+            int start = at;
+            while (at < line.Length && !char.IsWhiteSpace(line[at]) && line[at] is not (':' or '{' or '}' or '"')) at++;
+            s = line[start..at];
+            return true;
+        }
+        var text = new StringBuilder();
+        for (at++; at < line.Length; at++)
+        {
+            char c = line[at];
+            if (c == '"')
+            {
+                at++;
+                s = text.ToString();
+                return true;
+            }
+            if (c != '\\')
+            {
+                text.Append(c);
+                continue;
+            }
+            at++;
+            char escaped = at < line.Length ? line[at] : ' ';
+            if (escaped == '"') text.Append('"');
+            else if (escaped == '\\') text.Append('\\');
+            else if (escaped == 'n') text.Append('\n');
+            else if (escaped == 'r') text.Append('\r');
+            else if (escaped == 't') text.Append('\t');
+            else
+            {
+                why = $"\\{escaped} is no escape: \\\" \\\\ \\n \\r \\t.";
+                return false;
+            }
+        }
+        why = "a quote is not closed.";
+        return false;
+    }
+
+    /// <summary>The first place at or after <paramref name="at"/> in <paramref name="line"/> that is no whitespace; its length for none.</summary>
+    public static int SkipSpace(string line, int at)
+    {
+        while (at < line.Length && char.IsWhiteSpace(line[at])) at++;
+        return at;
+    }
+
+    //- the tree: written
+
     /// <summary>How an outline is written: ids, how deep, and whether each name is described. <c>new Outline()</c> is every default: ids, all of it, nothing described.</summary>
     public readonly record struct Outline(bool Ids = true, int Depth = int.MaxValue, bool Describe = false)
     {
@@ -37,23 +130,21 @@ public static class ModelText
     public static void Write(StringBuilder into, Model m, ModelNode? node, in Outline how, int level = 0)
     {
         if (node is null) return;
-        into.Append(' ', 2 * level).Append(Exprs.Text(node.Value));
+        into.Append(' ', 2 * level);
+        AppendString(into, node.Value);
         if (how.Ids) into.Append(" #").Append(node.Id.Value);
         var meta = Nodes.MetaOf(m, node);
-        var said = meta.Container ? null : Nodes.AtomOf(node);
-        if (said is not null) into.Append(": ").Append(Exprs.Text(said.Value));
-        // a holder of one call: written on its line with it, the call's parts under both; a container (the metadata's)
-        // holds parts, so neither it nor what it holds is written so (layout { page { … } })
-        if (said is null && !meta.Container && node.First is { Next: null, Value: Expr.Name, First: not null } held && Nodes.AtomOf(held) is null
-            && !Nodes.MetaOf(m, held).Container)
+        // a named value: its one child an atom, on its line after a colon; not for a name the metadata says is a container
+        bool named = node.First is { First: null, Next: null } && !meta.Container;
+        if (named)
         {
-            into.Append(": ").Append(Exprs.Text(held.Value));
-            if (how.Ids) into.Append(" #").Append(held.Id.Value);
-            node = held;
+            var atom = node.First!;
+            into.Append(": ");
+            AppendString(into, atom.Value);
+            if (how.Ids) into.Append(" #").Append(atom.Id.Value);
         }
         if (how.Describe && meta != NodeMeta.None) Describe(into, meta);
-        var rest = said is null ? node.First : said.Next;
-        if (rest is null)
+        if (named || node.First is null)
         {
             into.Append('\n');
             return;
@@ -61,12 +152,12 @@ public static class ModelText
         if (level >= how.Depth)
         {
             int count = 0;
-            for (var c = rest; c is not null; c = c.Next) count++;
+            for (var c = node.First; c is not null; c = c.Next) count++;
             into.Append(" { … ").Append(count).Append(" }\n");
             return;
         }
         into.Append(" {\n");
-        for (var c = rest; c is not null; c = c.Next) Write(into, m, c, how, level + 1);
+        for (var c = node.First; c is not null; c = c.Next) Write(into, m, c, how, level + 1);
         into.Append(' ', 2 * level).Append("}\n");
     }
 
@@ -78,7 +169,7 @@ public static class ModelText
         foreach (var op in meta.Row) into.Append(" → ").Append(op.Wire);
     }
 
-    /// <summary>The children of a node (a subtree of the app's) as saved: no ids, no marks.</summary>
+    /// <summary>The children of a node (a subtree of the app's) as saved: no ids.</summary>
     public static string Save(Model m, ModelNode node)
     {
         var text = new StringBuilder();
@@ -86,68 +177,66 @@ public static class ModelText
         return text.ToString();
     }
 
-    /// <summary>One node as read: how deep (0 under where it is read), what it is (a symbol, or an atom's expression), and what it says (after a colon: its atom child), none for none.</summary>
-    public readonly record struct Read(int Depth, Expr Head, Expr? Said);
+    //- the tree: read
+
+    /// <summary>One node as read: how deep (0 under where it is read), and its string. A named value is two: its name, and its atom one deeper.</summary>
+    public readonly record struct Read(int Depth, NodeString Value);
 
     /// <summary>
-    /// <paramref name="text"/>, as Save writes it, read into <paramref name="into"/>, a node a line in order, nothing made;
-    /// "" when it all reads, or why not: a line that is no node (its number: a name that does not read back, a value
-    /// that does not parse), a brace that closes nothing, braces left open.
+    /// <paramref name="text"/>, as Save (or an outline) writes it, read into <paramref name="into"/>, a node at a time in
+    /// order, nothing made; "" when it all reads, or why not: a line that is no node (its number, and why), a brace that
+    /// closes nothing, braces left open.
     /// </summary>
     public static string Parse(string text, List<Read> into)
     {
-        int depth = 0, line = 0;
-        var opened = new Stack<int>();   // how many levels each open brace opened: 2 for a holder written with its call
-        foreach (var raw in text.Split('\n'))
+        int depth = 0, number = 0;
+        foreach (var line in text.Split('\n'))
         {
-            line++;
-            var s = raw.Trim();
-            if (s.Length == 0 || s.StartsWith("//", StringComparison.Ordinal)) continue;
-            if (s == "}")
+            number++;
+            int at = SkipSpace(line, 0);
+            if (at == line.Length || line.AsSpan(at).StartsWith("//")) continue;
+            if (line[at] == '}')
             {
-                if (opened.Count == 0) return $"line {line}: a }} that closes nothing.";
-                depth -= opened.Pop();
+                if (SkipSpace(line, at + 1) != line.Length) return $"line {number}: a }} stands alone on its line.";
+                if (depth == 0) return $"line {number}: a }} that closes nothing.";
+                depth--;
                 continue;
             }
-            bool opens = s.EndsWith('{');
-            if (opens) s = s[..^1].TrimEnd();
-            int colon = s.IndexOf(':');
-            var head = colon < 0 ? s : s[..colon].TrimEnd();
-            int hash = head.IndexOf(" #", StringComparison.Ordinal);
-            var name = hash < 0 ? head : head[..hash];
-            Expr? what = Nodes.IsName(name) ? new Expr.Name(name) : colon < 0 && !opens ? ExpParser.Parse(name, out _) : null;
-            if (what is null) return $"line {line}: '{raw.Trim()}' is no node: a name (letters, digits and _), then : and its value.";
-            Expr? value = null;
-            if (colon >= 0)
+            if (!ReadString(line, ref at, out var value, out var why)) return $"line {number}: {why}";
+            into.Add(new Read(depth, value));
+            SkipId(line, ref at);
+            at = SkipSpace(line, at);
+            if (at < line.Length && line[at] == ':')
             {
-                var written = s[(colon + 1)..].Trim();
-                int writtenHash = written.IndexOf(" #", StringComparison.Ordinal);
-                var held = writtenHash < 0 ? written : written[..writtenHash];
-                if (opens && Nodes.IsName(held))
-                {
-                    // a holder of one call (values: range { … }): the holder, then the call under it, its parts under that
-                    into.Add(new Read(depth, what, null));
-                    into.Add(new Read(depth + 1, new Expr.Name(held), null));
-                    depth += 2;
-                    opened.Push(2);
-                    continue;
-                }
-                value = ExpParser.Parse(written, out var error);
-                if (value is null) return $"line {line}: {ExpParser.Describe(written, error)}";
+                at++;
+                if (!ReadString(line, ref at, out var said, out why)) return $"line {number}: after the colon, {why}";
+                into.Add(new Read(depth + 1, said));
+                SkipId(line, ref at);
+                at = SkipSpace(line, at);
             }
-            into.Add(new Read(depth, what, value));
-            if (opens)
+            else if (at < line.Length && line[at] == '{')
             {
+                at = SkipSpace(line, at + 1);
                 depth++;
-                opened.Push(1);
             }
+            if (at != line.Length) return $"line {number}: '{line.Trim()}' is no node: a string, then : and its value, or {{.";
         }
         return depth == 0 ? "" : "the text ends inside a node's braces.";
     }
 
+    // An outline's id after a string (#15): passed over.
+    static void SkipId(string line, ref int at)
+    {
+        int after = SkipSpace(line, at);
+        if (after >= line.Length || line[after] != '#') return;
+        int end = after;
+        while (end < line.Length && !char.IsWhiteSpace(line[end]) && line[end] is not (':' or '{' or '}')) end++;
+        if (NodeId.TryParse(line.AsSpan(after, end - after), out _)) at = end;
+    }
+
     /// <summary>
-    /// <paramref name="text"/>, as Save writes it, read under <paramref name="parent"/> (after what is there): each line a
-    /// node made. "" when made, or why not (<see cref="Parse"/>): then nothing is made.
+    /// <paramref name="text"/>, as Save writes it, read under <paramref name="parent"/> (after what is there): each
+    /// string a node made. "" when made, or why not (<see cref="Parse"/>): then nothing is made.
     /// </summary>
     public static string Load(Model m, ModelNode parent, string text)
     {
@@ -168,7 +257,7 @@ public static class ModelText
         {
             for (; depth < r.Depth; depth++) at = last;
             for (; depth > r.Depth; depth--) at = at.Parent!;
-            last = r.Head is Expr.Name name ? m.ModelNodeFromParent(at, name.Id, r.Said) : m.AtomFromParent(at, r.Head);
+            last = m.ModelNodeFromParent(at, r.Value);
         }
     }
 
@@ -198,7 +287,7 @@ public static class ModelText
 
     /// <summary>
     /// The node a path names: its first step a subtree's name (a child of the root: scratch, an app's) or a node's id
-    /// (#50), then each a child's name (its first of that name) or id; null for none. An empty path is null.
+    /// (#50), then each a child's string (its first of that string) or id; null for none. An empty path is null.
     /// </summary>
     public static ModelNode? NodeFromPath(Model m, string path)
     {
@@ -206,8 +295,14 @@ public static class ModelText
         bool first = true;
         foreach (var step in path.Split('/', StringSplitOptions.RemoveEmptyEntries))
         {
+            var parent = first ? m.Root : node!;
             if (NodeId.TryParse(step, out var id)) node = m.ById.GetValueOrDefault(id) is { } n && (first || n.Parent == node) ? n : null;
-            else node = Nodes.FirstNamed(first ? m.Root : node!, step);
+            else
+            {
+                node = null;
+                for (var c = parent.First; c is not null && node is null; c = c.Next)
+                    if (c.Value == step) node = c;
+            }
             first = false;
             if (node is null) return null;
         }

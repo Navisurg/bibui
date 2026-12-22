@@ -7,10 +7,14 @@
 // nested in it. For each set it writes:
 //
 //   - its wire names, Counter_Set is "counter.set", and how each command is read from a line and written back
-//     (OpInfo.FromArgs, ArgsOf: counter.set(42)), in its table below;
+//     (OpInfo.FromArgs, ArgsOf: counter.set 42), in its table below;
 //   - a push method per command, reached through `model.Cmds` on a Model of that set, and
-//     `push.Cmds` on the Pushes an apply is given: model.Cmds.CounterSet(42) pushes
-//     new Cmd.Counter_Set(42);
+//     `push.Cmds` on the Pushes an apply is given: model.Cmds.CounterSet("42") pushes
+//     new Cmd.Counter_Set("42");
+//
+// A command's arguments are strings, every one (a line is a name and strings: Bibui.Commands' CmdText); a number
+// or a node's id goes in through CmdArgs' helpers (StringFromLong, LongFromString). Anything else a command needs is
+// in its context.
 //   - its table, <Set>Ops: each command's wire name, label ([Label]), description
 //     ([Description], on the record and on its arguments), contracts ([ReadsOnly]), type and
 //     arguments, looked up by command, wire name, type or label.
@@ -67,13 +71,6 @@ foreach (var type in roots.SelectMany(r => r.DescendantNodes().OfType<TypeDeclar
         if (field.Modifiers.Any(m => m.Text == "const") && field.Declaration.Variables is [{ Initializer.Value: LiteralExpressionSyntax { Token.Value: string name } } v])
             nodeNames.TryAdd(v.Identifier.Text, name);
 
-// The plain enums: any enum declared here (ArtifactType). A context field of one is filled from its name or number.
-foreach (var e in roots.SelectMany(r => r.DescendantNodes().OfType<EnumDeclarationSyntax>()))
-{
-    var outer = e.Ancestors().OfType<TypeDeclarationSyntax>().Reverse().Select(t => t.Identifier.Text + ".");
-    Enums.Plain[e.Identifier.Text] = $"global::{(NamespaceOf(e) is { } pns ? pns + "." : "")}{string.Concat(outer)}{e.Identifier.Text}";
-}
-
 //- the commands nothing handles: a command whose type no `case` or pattern names anywhere is
 // dropped when pushed, and only the app's log would say so. A warning, not an error: one may be
 // pushed before its handler is written.
@@ -109,9 +106,9 @@ void Fail(SyntaxNode at, string message)
 
 //- the context: what each command reads from it. [Context.DependsOn(N.Panel, Role.From)]: a node of a name (a
 // constant of the app's), in a role (This when none is said), its field named by the constant and the
-// role (PanelFrom), on the wire panel_from, its handle "#7" checked to name a node of that name.
+// role (PanelFrom), its wire name panel_from.
 // [Context.DependsOn<T>(Role)]: a value of any type, its field named by the type, its name with Id or Key cut from
-// its end (NodeId: Node; CaseKey: Case), a NodeId its handle, any other type its own JSON. Or a field the app
+// its end (NodeId: Node; CaseKey: Case). Or a field the app
 // declares itself, in its own part of Context (public string CaseId { get; init; }), named:
 // [Context.DependsOn(nameof(Context.CaseId))]; its type is the declaration's, on the wire case_id.
 // The Context is every field some command declares, each once, in the order first declared.
@@ -204,7 +201,7 @@ foreach (var (set, ns, commands) in sets)
     code.AppendLine($$"""
         /// <summary>
         /// The commands of <see cref="{{set}}"/>, as methods that push them onto a model:
-        /// <c>model.Cmds.CounterSet(42)</c>. A push only queues the command: it runs when the
+        /// <c>model.Cmds.CounterSet("42")</c>. A push only queues the command: it runs when the
         /// model runs its commands.
         /// </summary>
         public readonly struct {{set}}Queue({{pushes}} push)
@@ -254,9 +251,9 @@ foreach (var (set, ns, commands) in sets)
         var description = Text(Attribute(c.AttributeLists, "Description")) ?? "\"\"";
         var flags = string.Join(" | ", new[] { ("ReadsOnly", "OpFlags.ReadOnly") }
             .Where(f => Attribute(c.AttributeLists, f.Item1) is not null).Select(f => f.Item2).DefaultIfEmpty("OpFlags.None"));
-        // a parameter with a default may be left out of a line: its type says so with a ? (CmdText)
+        // a parameter with a default may be left out of a line, "" in its place: its type says so with a ? (CmdText)
         var argInfos = string.Join(", ", (c.ParameterList?.Parameters ?? default).Select(p =>
-            $"new(\"{p.Identifier.Text}\", \"{p.Type}{(p.Default is not null && !p.Type!.ToString().EndsWith('?') ? "?" : "")}\", {Text(Attribute(p.AttributeLists, "Description")) ?? "\"\""})"));
+            $"new(\"{p.Identifier.Text}\", \"{p.Type}{(p.Default is not null ? "?" : "")}\", {Text(Attribute(p.AttributeLists, "Description")) ?? "\"\""})"));
         var shortText = Text(Attribute(c.AttributeLists, "Short"));
         var icon = Text(Attribute(c.AttributeLists, "Icon"));
         // What it reads from the context, by its fields' wire names; and the command itself when it takes no
@@ -267,10 +264,13 @@ foreach (var (set, ns, commands) in sets)
         if ((c.ParameterList?.Parameters.Count ?? 0) == 0) builders.Add($"Cmd = new {set}.{name}()");
         // read from a line's arguments, in order, each as its parameter's type; and written back
         var parameters = (c.ParameterList?.Parameters ?? default).ToList();
-        var reads2 = parameters.Select((p, i) => ArgRead(p.Type!.ToString(), i, $"{set}.{name}", p)).ToList();
-        builders.Add($"FromArgs = (global::System.ReadOnlySpan<Expr> a, ref string why) => new {set}.{name}({string.Join(", ", reads2)})");
+        foreach (var p in parameters)
+            if (p.Type!.ToString() != "string")
+                Fail(p, $"{set}.{name}'s {p.Identifier.Text} is a {p.Type}: a command's arguments are strings (a number goes in through CmdArgs.StringFromLong); anything else it needs is in its context.");
+        var reads2 = parameters.Select((p, i) => $"CmdArgs.At(a, {i})");
+        builders.Add(parameters.Count == 0 ? $"FromArgs = _ => new {set}.{name}()" : $"FromArgs = a => new {set}.{name}({string.Join(", ", reads2)})");
         builders.Add(parameters.Count == 0 ? "ArgsOf = _ => []"
-            : $"ArgsOf = c => c is {set}.{name} x ? [{string.Join(", ", parameters.Select(p => $"CmdArgs.Of(x.{p.Identifier.Text})"))}] : []");
+            : $"ArgsOf = c => c is {set}.{name} x ? [{string.Join(", ", parameters.Select(p => $"x.{p.Identifier.Text}"))}] : []");
         var init = builders.Count == 0 ? "" : $" {{ {string.Join(", ", builders)} }}";
         code.AppendLine($"        new(\"{WireName(name)}\", {label}, {description}, OpKind.Command, {flags}, typeof({set}.{name}), [{argInfos}]{(shortText is null ? "" : $", Short: {shortText}")}{(icon is null ? "" : $", Icon: {icon}")}){init},");
     }
@@ -332,7 +332,7 @@ if (sets.Count > 0)
         /// </summary>
         public readonly partial record struct Context
         {
-            /// <summary>The node the view being drawn is for: whose view state its lens keeps. Set by the app before it draws a lens; no command reads it.</summary>
+            /// <summary>The node the view being drawn is for: whose view state it keeps. Set by the app before it draws the view; no command reads it.</summary>
             public global::Bibui.Commands.NodeId View { get; init; }
         """);
     foreach (var f in contextFields)
@@ -377,6 +377,7 @@ if (sets.Count > 0)
     if (sets[0].Namespace is not null) code.AppendLine("}");
 }
 
+if (failed) return 1;   // an argument that is no string
 
 var text = code.ToString();
 if (!File.Exists(output) || File.ReadAllText(output) != text)
@@ -385,22 +386,6 @@ if (!File.Exists(output) || File.ReadAllText(output) != text)
     File.WriteAllText(output, text);
 }
 return 0;
-
-// How argument i of a line is read as a parameter of this type (CmdArgs): an expression as written, a number, a
-// text, a bool, a node's id; any other type cannot come in a line, and stops cmdgen.
-static string ArgRead(string type, int i, string where, ParameterSyntax p) => type switch
-{
-    "Expr?" => $"CmdArgs.Expr(a, {i})",
-    "Expr" => $"CmdArgs.Expr(a, {i}) ?? CmdArgs.Required(a, {i}, ref why)",
-    "long" => $"CmdArgs.Long(a, {i}, ref why)",
-    "int" => $"(int)CmdArgs.Long(a, {i}, ref why)",
-    "double" => $"CmdArgs.Double(a, {i}, ref why)",
-    "float" => $"(float)CmdArgs.Double(a, {i}, ref why)",
-    "bool" => $"CmdArgs.Bool(a, {i}, ref why)",
-    "string" or "string?" => $"CmdArgs.Text(a, {i}, ref why)",
-    "NodeId" => $"CmdArgs.Node(a, {i}, ref why)",
-    _ => throw new InvalidOperationException($"{Where(p)}: {where}'s {p.Identifier.Text} is a {type}: a command takes simple values (a number, a text, a bool, a NodeId) or an Expr, what a line can say."),
-};
 
 // A type's name without its qualifier and nullability: Tests.Queue.Job? is Job.
 static string LastName(string type) => type.TrimEnd('?') is var t ? t[(t.LastIndexOf('.') + 1)..] : type;
@@ -457,10 +442,4 @@ static string Argument(ParameterSyntax p)
     var name = p.Identifier.Text;
     name = char.ToLowerInvariant(name[0]) + name[1..];
     return SyntaxFacts.GetKeywordKind(name) != SyntaxKind.None ? "@" + name : name;
-}
-
-// The enums declared here, by name: their full names, what a context field of one is filled with.
-static class Enums
-{
-    public static readonly Dictionary<string, string> Plain = new();
 }

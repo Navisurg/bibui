@@ -33,8 +33,7 @@ public static class PortTool
                                         commands a menu on it offers
           log [since]                   the commands logged after generation since, a line each, as
                                         cmd sends them: a replay sends them again, in order
-          text                          the app as text, drawn through its lenses (as its screen is,
-                                        through theirs): its model, and what it has open; for an
+          text                          the app as text: its model, and what it has open; for an
                                         app that answers it
           schema                        what each name in the model is, its arguments, and the commands a
                                         menu on it offers
@@ -49,32 +48,30 @@ public static class PortTool
           type <text>                   type into what has the keyboard
           key <key> [--ctrl --shift --alt --super] [--repeat N]
                                         press and release a key (Enter, Tab, Left, A, ...)
-          cmd <line>                    an app command, as the log writes it: its name and its arguments
-                                        in order, each a number, a text, true or false, a node's id ($9)
-                                        or an expression, as written ('panel.open(cases.keys)',
-                                        'node.set($18, 5, "fps")'); a name alone takes none. Answers the
-                                        generation it left the model at (--json: as JSON). Its name is
-                                        checked against the app's commands first
-          eval <expr>                   the app's eval command: an expression evaluated against the
-                                        model, answered as text through its lenses (cmd 'eval(expr)')
+          cmd <line>                    an app command, as the log writes it: its name, then its arguments
+                                        in order, each a string, quoted when it holds a space, a :, {, },
+                                        # or " ('node.set "#18" 5', 'node.new "#15" title "two words"');
+                                        sent as typed, the words given joined by a space, so quote the
+                                        line as one word for the shell. Answers the generation it left
+                                        the model at (--json: as JSON). Its name is checked against the
+                                        app's commands first
           screenshot <path> [--id <id>] the frame on screen as a PNG the app writes; one node's rect with --id
 
-        The model is a tree of nodes, each a name, maybe a value (an expression), and children,
-        under one root, each of its children a subtree: scratch, built in (what is drawn and not
-        kept), and the app's, each by its name (its document, its settings). Every command run is
-        in the log.
-        A node is named by its id (#50; $50 in a line), never given twice, so an id of a gone node
-        resolves to nothing. Ids increase in the order nodes are made. Set a node with
-        'node.set($50, <expression>)', or a child of it by name with 'node.set($50, "x", "title")'.
-        A command never carries where it acts: the app's context is what is selected in its tree,
-        set by a command of its own (panel.focus($7)).
+        The model is a tree of nodes, each a string and children, under one root, each of its
+        children a subtree: scratch, built in (what is drawn and not kept), and the app's, each by
+        its name (its document, its settings). A node with one atom under it is written on one line
+        with it: title #16: nir #17. Every command run is in the log.
+        A node is named by its id (#50), never given twice, so an id of a gone node resolves to
+        nothing. Ids increase in the order nodes are made. Set a node's string with
+        'node.set "#17" bob'. A command never carries where it acts: the app's context is what is
+        selected in its tree, set by a command of its own (panel.focus "#7").
 
         cmd answers the generation it left the model at: "gen 40 → 41" (every command run is one,
         and logged); "gen 41: no change" when it was refused, with why. What it changed: get the
         same path before and after. A click,
         key, type, drag, scroll or hover that changed the model says so the same way. With
         --json, cmd prints the answer as it came: {"from":40,"gen":41}. A command that answers
-        (eval) prints what it answered after it.
+        prints what it answered after it.
 
         With no --app or --socket, the only app running.
         Coordinates are logical pixels from the window's top-left.
@@ -113,7 +110,7 @@ public static class PortTool
         var needs = command switch
         {
             "find" or "type" => "a text", "click" or "hover" => "an id", "drag" => "an id, x and y", "scroll" => "an id and wheel steps",
-            "move" => "x and y", "key" => "a key", "cmd" => "a command's name", "eval" => "an expression", "screenshot" => "a path", _ => null,
+            "move" => "x and y", "key" => "a key", "cmd" => "a command's name", "screenshot" => "a path", _ => null,
         };
         if (needs is not null && argv.Count == 0) return Fail(error, $"{command} takes {needs}.");
 
@@ -244,11 +241,12 @@ public static class PortTool
                 PrintMade(output, port.Made, always: false);
                 return 0;
 
-            case "eval" or "cmd":
-                // A line, the rest as typed; eval's expression the argument of the app's eval command. A name alone takes none.
-                var line = command == "eval" ? $"eval({string.Join(' ', argv)})" : string.Join(' ', argv);
-                if (!line.Contains('(')) line += "()";
-                string wire = line[..line.IndexOf('(')].Trim();
+            case "cmd":
+                // A line, the rest as typed; its name the first word.
+                var line = string.Join(' ', argv);
+                var trimmed = line.TrimStart();
+                int space = trimmed.IndexOfAny([' ', '\t']);
+                string wire = space < 0 ? trimmed : trimmed[..space];
                 // Its name checked against the app's commands before it is sent; its arguments the app reads, and says why not.
                 var ops = Ops(port);
                 if (ops.Count > 0 && !ops.Any(o => o["wire"]?.GetValue<string>() == wire))
@@ -277,7 +275,7 @@ public static class PortTool
         port.Ask("""{"$cmd":"test.ops"}""") is JsonArray list ? [.. list.OfType<JsonNode>()] : [];
 
     // What the requests did to the model: "gen 40 → 41" when they changed it, "gen 41: no change" when they did not
-    // (only when always: a hover that did nothing says nothing); then what the commands answered (an eval's value).
+    // (only when always: a hover that did nothing says nothing); then what the commands answered.
     private static void PrintMade(TextWriter output, List<JsonObject> made, bool always)
     {
         long from = -1, gen = -1;

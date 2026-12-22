@@ -55,13 +55,13 @@ static class TestPortSocketTests
             IsTrue(ops.Any(o => o!["wire"]!.GetValue<string>() == "counter.set") && ops.Any(o => o!["wire"]!.GetValue<string>() == "counter.increment"),
                 "the app's commands, listed from its table");
 
-            var set = client.Ask("counter.set(5)");
+            var set = client.Ask("counter.set 5");
             IsTrue(Ok(set), "an app command");
             Eq(5, Count(set), "answered with its effect, by the app");
 
             var unknown = client.Ask("{\"$cmd\":\"test.nope\"}");
             IsTrue(!Ok(unknown) && unknown["error"]!.GetValue<string>().Contains("test.nope"), $"a refusal naming the command: {unknown.ToJsonString()}");
-            var notTheApps = client.Ask("counter.nope()");
+            var notTheApps = client.Ask("counter.nope");
             IsTrue(!Ok(notTheApps) && notTheApps["error"]!.GetValue<string>().Contains("counter.nope"), $"an app command the app cannot read: {notTheApps.ToJsonString()}");
 
             var png = Path.Combine(app.Folder, "frame.png");
@@ -82,7 +82,7 @@ static class TestPortSocketTests
             Eq("Sets the count to a value.", set["description"]?.GetValue<string>(), "its description");
             Eq(false, set["readOnly"]?.GetValue<bool>(), "its contract: not read-only");
             var value = set["args"]![0]!;
-            Eq(("Value", "int", "The new count."), (value["name"]!.GetValue<string>(), value["type"]!.GetValue<string>(), value["description"]!.GetValue<string>()), "its argument");
+            Eq(("Value", "string", "The new count."), (value["name"]!.GetValue<string>(), value["type"]!.GetValue<string>(), value["description"]!.GetValue<string>()), "its argument");
             Eq(0, Op("counter.increment")["args"]!.AsArray().Count, "a command without arguments takes none");
         });
 
@@ -122,7 +122,7 @@ static class TestPortSocketTests
         {
             using var app = new CounterApp();
             using var client = app.Connect();
-            client.Send("counter.set(1)\ncounter.increment()\r\n\ncounter.increment()\n");
+            client.Send("counter.set 1\ncounter.increment\r\n\ncounter.increment\n");
             Eq(1, Count(client.Read()), "the first");
             Eq(2, Count(client.Read()), "the second (an empty line between asks nothing)");
             Eq(3, Count(client.Read()), "the third saw both");
@@ -132,7 +132,7 @@ static class TestPortSocketTests
         {
             using var app = new CounterApp(requestBytes: 64);
             using var client = app.Connect();
-            var refused = client.Ask("counter.set(1, \"" + new string('x', 200) + "\")");
+            var refused = client.Ask("counter.set 1 \"" + new string('x', 200) + "\"");
             IsTrue(!Ok(refused) && refused["error"]!.GetValue<string>().Contains("longer than the request buffer"), "refused");
             IsTrue(Ok(client.Ask("{\"$cmd\":\"test.ops\"}")), "the next request");
         });
@@ -144,7 +144,7 @@ static class TestPortSocketTests
             stalled.Send("{\"$cmd\":\"test.tree\"}\n");          // megabytes, never read
             var watch = Stopwatch.StartNew();
             using var next = app.Connect();                     // waits for the port to drop the first
-            Eq(1, Count(next.Ask("counter.increment()")), "the next client is served");
+            Eq(1, Count(next.Ask("counter.increment")), "the next client is served");
             IsTrue(watch.Elapsed < TimeSpan.FromSeconds(5), $"soon after the timeout: {watch.Elapsed.TotalMilliseconds:F0} ms");
             stalled.Dispose();
         });
@@ -178,8 +178,8 @@ static class TestPortSocketTests
         {
             using var app = new CounterApp(rows: 8000);
             using var client = app.Connect();
-            for (int i = 0; i < 3; i++) { app.Time(client, "counter.increment()", out _); app.Time(client, "{\"$cmd\":\"test.tree\"}", out _); }   // warm
-            var small = app.Time(client, "counter.increment()", out _);
+            for (int i = 0; i < 3; i++) { app.Time(client, "counter.increment", out _); app.Time(client, "{\"$cmd\":\"test.tree\"}", out _); }   // warm
+            var small = app.Time(client, "counter.increment", out _);
             var big = app.Time(client, "{\"$cmd\":\"test.tree\"}", out var answer);
             var tree = answer.ToJsonString().Length;
             IsTrue(tree > 4 * 64 * 1024 && Ok(answer), $"one well-formed answer, larger than four pieces: {tree} bytes");
@@ -299,7 +299,7 @@ static class TestPortSocketTests
 
                 //- the app's commands, then the build
                 foreach (var c in _pending)
-                    _state.Count = c switch { CounterCmd.Increment => _state.Count + 1, CounterCmd.Set s => s.Value, _ => _state.Count };
+                    _state.Count = c switch { CounterCmd.Increment => _state.Count + 1, CounterCmd.Set s => (int)CmdArgs.LongFromString(s.Value), _ => _state.Count };
                 _pending.Clear();
                 _runtime.BeginBuild(Window, _events);
                 _runtime.Text($"Count {_state.Count}");
@@ -311,7 +311,7 @@ static class TestPortSocketTests
                     list.ChildLayoutAxis = LayoutAxis.Y;
                     _runtime.BeginParent(list);
                     for (int i = 0; i < 30; i++)
-                        if (_runtime.Button($"row-{i}", $"Row {i}").Clicked) _pending.Add(new CounterCmd.Set(100 + i));
+                        if (_runtime.Button($"row-{i}", $"Row {i}").Clicked) _pending.Add(new CounterCmd.Set(CmdArgs.StringFromLong(100 + i)));
                     _runtime.EndParent(list);
                     _runtime.InteractionsFor(list);
                     (list.SizeX, list.SizeY) = (SemanticSize.Pixels(200), SemanticSize.Pixels(100));
@@ -381,18 +381,18 @@ sealed class CounterState
 abstract record CounterCmd : Cmd
 {
     public sealed record Increment : CounterCmd;
-    public sealed record Set(int Value) : CounterCmd;
+    public sealed record Set(string Value) : CounterCmd;
 
     public static readonly OpInfo[] Ops =
     [
-        new("counter.set", "Set count", "Sets the count to a value.", OpKind.Command, OpFlags.None, typeof(Set), [new("Value", "int", "The new count.")])
+        new("counter.set", "Set count", "Sets the count to a value.", OpKind.Command, OpFlags.None, typeof(Set), [new("Value", "string", "The new count.")])
         {
-            FromArgs = (ReadOnlySpan<Expr> a, ref string why) => new Set((int)CmdArgs.Long(a, 0, ref why)),
-            ArgsOf = c => c is Set set ? [CmdArgs.Of(set.Value)] : [],
+            FromArgs = a => new Set(CmdArgs.At(a, 0)),
+            ArgsOf = c => c is Set set ? [set.Value] : [],
         },
         new("counter.increment", "Add one", "", OpKind.Command, OpFlags.None, typeof(Increment), [])
         {
-            FromArgs = (ReadOnlySpan<Expr> a, ref string why) => new Increment(),
+            FromArgs = _ => new Increment(),
             ArgsOf = _ => [],
         },
     ];
