@@ -113,6 +113,14 @@ public sealed class Model
     /// </summary>
     public string ValueOf(ModelNode? node) => node?.Value ?? "";
 
+    /// <summary>The string of the named value <paramref name="name"/> under <paramref name="parent"/>: <c>background: "#ffaaffff"</c> gives "#ffaaffff"; "" when it is missing.</summary>
+    public string ValueOfChild(ModelNode? parent, string name) => ValueOf(Child(parent, name)?.First);
+
+    public long LongOfChild(ModelNode? parent, string name) => CmdArgs.LongFromString(ValueOfChild(parent, name));
+    public double DoubleOfChild(ModelNode? parent, string name) => CmdArgs.DoubleFromString(ValueOfChild(parent, name));
+    public bool BoolOfChild(ModelNode? parent, string name) => CmdArgs.BoolFromString(ValueOfChild(parent, name));
+    public uint U32HexOfChild(ModelNode? parent, string name) => CmdArgs.U32HexFromString(ValueOfChild(parent, name));
+
     //- writing: a node in and out, by id
 
     /// <summary>
@@ -129,6 +137,32 @@ public sealed class Model
         Stamp(node);
         return node;
     }
+
+    /// <summary>
+    /// Sets the named value <paramref name="name"/> under <paramref name="parent"/> to <paramref name="value"/>: its
+    /// first child's string, the name and its atom made when missing. A direct write, not a command: not logged, for
+    /// what a person drags live (a colour, a size), as a command's apply writes. A write that changes the tree outside
+    /// scratch counts the generation, so readers that compare it rebuild; one that changes nothing, or writes scratch
+    /// (derived, rewritten every frame), does not.
+    /// </summary>
+    public void SetValueOfChild(ModelNode parent, string name, string value)
+    {
+        var child = Child(parent, name);
+        var atom = child?.First;
+        if (atom is not null && atom.Value == value) return;
+
+        child ??= ModelNodeFromParent(parent, name);
+        if (atom is null) ModelNodeFromParent(child, value);
+        else atom.Value = value;
+
+        bool derived = Nodes.InScratch(this, parent);
+        if (!derived) Gen += 1;
+    }
+
+    public void SetLongOfChild(ModelNode parent, string name, long n) => SetValueOfChild(parent, name, CmdArgs.StringFromLong(n));
+    public void SetDoubleOfChild(ModelNode parent, string name, double d) => SetValueOfChild(parent, name, CmdArgs.StringFromDouble(d));
+    public void SetBoolOfChild(ModelNode parent, string name, bool b) => SetValueOfChild(parent, name, CmdArgs.StringFromBool(b));
+    public void SetU32HexOfChild(ModelNode parent, string name, uint u) => SetValueOfChild(parent, name, CmdArgs.StringFromU32Hex(u));
 
     /// <summary>
     /// <paramref name="node"/> back to the model, everything under it with it: taken out of its parent's children, their

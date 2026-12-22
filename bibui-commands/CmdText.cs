@@ -113,6 +113,29 @@ public static class CmdArgs
     public static long LongFromString(string s) =>
         long.TryParse(s, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var n) ? n : 0;
 
+    // "R": the shortest string that reads back as the same double.
+    public static string StringFromDouble(double d) => d.ToString("R", CultureInfo.InvariantCulture);
+
+    public static double DoubleFromString(string s) =>
+        double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? d : 0;
+
+    public static string StringFromBool(bool b) => b ? "true" : "false";
+
+    /// <summary>true for "true" only; anything else false.</summary>
+    public static bool BoolFromString(string s) => s == "true";
+
+    /// <summary>A u32 as eight hex digits after a #, high byte first: a colour 0xrrggbbaa is "#rrggbbaa".</summary>
+    public static string StringFromU32Hex(uint u) => "#" + u.ToString("x8", CultureInfo.InvariantCulture);
+
+    /// <summary>A u32 from # and one to eight hex digits; 0 for anything else, a string without its # too.</summary>
+    public static uint U32HexFromString(string s)
+    {
+        bool hashed = s.Length is >= 2 and <= 9 && s[0] == '#';
+        if (!hashed) return 0;
+        var digits = s.AsSpan(1);
+        return uint.TryParse(digits, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var u) ? u : 0;
+    }
+
     /// <summary>A node's id as the outline writes it: #9.</summary>
     public static string StringFromNodeId(NodeId id) => id.ToString();
 

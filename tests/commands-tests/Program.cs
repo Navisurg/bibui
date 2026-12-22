@@ -639,6 +639,41 @@ Run("CmdArgs: a number or a node's id to an argument's string and back, mirrored
     Eq("#9", CmdArgs.StringFromNodeId(new NodeId(9)), "a node's id, as the outline writes it");
     Eq((new NodeId(9), new NodeId(9)), (CmdArgs.NodeIdFromString("#9"), CmdArgs.NodeIdFromString("9")), "and back, with or without its #");
     Eq((NodeId.None, NodeId.None), (CmdArgs.NodeIdFromString("x"), CmdArgs.NodeIdFromString("")), "no id: none");
+    Eq("0.25", CmdArgs.StringFromDouble(0.25), "a double");
+    Eq((0.25, 0.0), (CmdArgs.DoubleFromString("0.25"), CmdArgs.DoubleFromString("half")), "and back; no double: 0");
+    Eq(("true", "false"), (CmdArgs.StringFromBool(true), CmdArgs.StringFromBool(false)), "a bool");
+    Eq((true, false, false), (CmdArgs.BoolFromString("true"), CmdArgs.BoolFromString("false"), CmdArgs.BoolFromString("yes")), "and back; anything but true: false");
+    Eq("#aaffaaff", CmdArgs.StringFromU32Hex(0xaaffaaff), "a u32 in hex, after a #");
+    Eq((0xaaffaaffu, 0xffu), (CmdArgs.U32HexFromString("#aaffaaff"), CmdArgs.U32HexFromString("#ff")), "and back");
+    Eq((0u, 0u, 0u), (CmdArgs.U32HexFromString("aaffaaff"), CmdArgs.U32HexFromString("#xyz"), CmdArgs.U32HexFromString("#aaffaaff0")), "no #, not hex, too long: 0");
+});
+
+Run("Tree: a named value set and read by its name, typed; the name and atom made when missing; a change outside scratch counts the generation", () =>
+{
+    var t = Nodes.NewModel([]);
+    var theme = t.ModelNodeFromParent(t.Root, "theme");
+    long gen = t.Gen;
+
+    t.SetU32HexOfChild(theme, "background", 0xffaaffff);
+    var text = new System.Text.StringBuilder();
+    ModelText.Write(text, t, theme.First, new ModelText.Outline(Ids: false));
+    Eq("background: \"#ffaaffff\"", text.ToString().Trim(), "made, as the text form writes it: quoted, for its #");
+    Eq(0xffaaffffu, t.U32HexOfChild(theme, "background"), "read back");
+    Eq(gen + 1, t.Gen, "a change: one generation");
+
+    t.SetU32HexOfChild(theme, "background", 0xffaaffff);
+    Eq(gen + 1, t.Gen, "the same value again: no generation");
+    Eq("background", Kids(theme), "and no second child");
+
+    t.SetLongOfChild(theme, "font_size", 13);
+    t.SetDoubleOfChild(theme, "radius", 6.5);
+    t.SetBoolOfChild(theme, "shadows", true);
+    Eq((13L, 6.5, true), (t.LongOfChild(theme, "font_size"), t.DoubleOfChild(theme, "radius"), t.BoolOfChild(theme, "shadows")), "each type read back");
+    Eq(("", 0L), (t.ValueOfChild(theme, "missing"), t.LongOfChild(null, "font_size")), "missing, or a null parent: the zero value");
+
+    gen = t.Gen;
+    t.SetValueOfChild(Subtree(t, Nodes.Scratch), "hover", "#3");
+    Eq(gen, t.Gen, "scratch is derived: a write there counts nothing");
 });
 
 Run("cmdgen: the table holds each command's wire name, label, description, contracts and arguments, all strings", () =>
