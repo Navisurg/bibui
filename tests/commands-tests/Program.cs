@@ -459,6 +459,36 @@ Run("Text: a tree saved, loaded and saved again reads the same: flags, named val
     Eq((true, "Cases"), (t.Child(Kid(other, "page"), "selected") is not null, TextOf(Kid(Kid(other, "page"), "title"))), "a flag and a named value, as they were");
 });
 
+Run("Text: awkward strings are quoted with escapes and read back as they were: save, load, save gives the same text", () =>
+{
+    string[] awkward =
+    [
+        "", " ", "two words", " lead", "trail ", "a:b", ":", "{", "}", "{}", "#7", "a#b", "#", "say \"hi\"", "\"",
+        "line\nbreak", "tab\there", "return\r", "back\\slash", "\\", "//not a comment", "/", "ünïcode ✓", "plain_word", "-3.5",
+    ];
+    var t = Nodes.NewModel();
+    var shelf = New(t, t.Root, "shelf");
+    foreach (var s in awkward)
+    {
+        New(t, shelf, "value", s);           // a named value saying it
+        New(t, shelf, s);                    // an atom alone
+        var box = New(t, shelf, s);          // a container named by it
+        New(t, box, s);
+        New(t, box, s, s);
+    }
+    var saved = ModelText.Save(t, shelf);
+    var other = New(t, t.Root, "other");
+    Eq("", ModelText.Load(t, other, saved), "it reads");
+    Eq(saved, ModelText.Save(t, other), "saved again: the same text");
+    var (x, y) = (shelf.First, other.First);
+    for (; x is not null && y is not null; x = x.Next, y = y.Next)
+        Eq($"{x.Value}|{Kids(x)}", $"{y.Value}|{Kids(y)}", "each node's string, as it was");
+    Eq((ModelNode?)null, x ?? y, "as many nodes");
+    Eq(true, saved.Contains("value: \"two words\"\n") && saved.Contains("value: \"say \\\"hi\\\"\"\n") && saved.Contains("value: \"line\\nbreak\"\n"), saved);
+    Eq(true, saved.Contains("value: plain_word\n") && saved.Contains("value: -3.5\n") && saved.Contains("value: back\\slash\n"), "a string that reads back bare: as it is");
+    Eq(true, saved.Contains("value: \"\"\n") && saved.Contains("\"//not a comment\"\n"), "empty, and a comment's start: quoted");
+});
+
 Run("ModelText: new Outline() is every default; past its depth, how many under it", () =>
 {
     var (t, lists, a, _) = ShelfWithItems();
@@ -649,6 +679,11 @@ Run("CmdText: a command is a line, its name and its string arguments in order, q
     Eq("counter.reset", CmdText.LineOf(new TestCmd.Counter_Reset(), ops), "none");
     Eq(new TestCmd.Counter_Note(""), CmdText.FromLine("counter.note", ops, out _), "one left out that may be: \"\"");
     Eq("counter.note \"\"", CmdText.LineOf(new TestCmd.Counter_Note(""), ops), "written: an empty string, quoted");
+    foreach (var awkward in (string[])["", "a:b", "{ }", "say \"hi\"", "line\nbreak", "//x", "#", "back\\slash"])
+    {
+        var note = new TestCmd.Counter_Note(awkward);
+        Eq(note, CmdText.FromLine(CmdText.LineOf(note, ops), ops, out _), $"read back: {CmdText.LineOf(note, ops)}");
+    }
 
     Eq(null, CmdText.FromLine("counter.increment_by", ops, out var why), "an argument left out it needs");
     Eq("counter.increment_by needs Amount: How much to add.", why, "why, in the command's words");
