@@ -135,27 +135,21 @@ public sealed class Model
 
     /// <summary>
     /// Sets <paramref name="node"/>'s string to <paramref name="value"/>, and nothing else: the bottom of every write to
-    /// the tree (node.set's apply, a view state written back). True when the string changed. It counts no generation:
-    /// a command counts one for its whole run, a frame's write-back one when any of its writes changed something.
+    /// the tree (node.set's apply, a view state written back). Written whether or not it differs: what reads the tree
+    /// reads it again next frame, nothing tracks a change.
     /// </summary>
-    public bool SetValue(ModelNode node, string value)
-    {
-        if (node.Value == value) return false;
-        node.Value = value;
-        return true;
-    }
+    public void SetValue(ModelNode node, string value) => node.Value = value;
 
     /// <summary>
     /// Writes the named value <paramref name="name"/> under <paramref name="parent"/>: its first child's string set to
-    /// <paramref name="value"/>, the child <paramref name="name"/> and its atom added when missing. True when the tree
-    /// changed. A value of another type is made a string by the caller (CmdArgs.StringFromBool and its kin).
+    /// <paramref name="value"/>, the child <paramref name="name"/> and its atom added when missing. A value of another
+    /// type is made a string by the caller (CmdArgs.StringFromBool and its kin).
     /// </summary>
-    public bool AddChildOrWrite(ModelNode parent, string name, string value)
+    public void AddChildOrWrite(ModelNode parent, string name, string value)
     {
         var child = Child(parent, name) ?? ModelNodeFromParent(parent, name);
-        if (child.First is { } atom) return SetValue(atom, value);
-        ModelNodeFromParent(child, value);
-        return true;
+        if (child.First is { } atom) SetValue(atom, value);
+        else ModelNodeFromParent(child, value);
     }
 
     /// <summary>

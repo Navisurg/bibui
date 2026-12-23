@@ -648,27 +648,42 @@ Run("CmdArgs: a number or a node's id to an argument's string and back, mirrored
     Eq((0u, 0u, 0u), (CmdArgs.U32HexFromString("aaffaaff"), CmdArgs.U32HexFromString("#xyz"), CmdArgs.U32HexFromString("#aaffaaff0")), "no #, not hex, too long: 0");
 });
 
-Run("Tree: SetValue sets a node's string and nothing else; AddChildOrWrite writes a named value, adding it when missing; neither counts a generation", () =>
+Run("Tree: a state struct read from a subtree, updated a few times, written back: the subtree says what the struct says", () =>
 {
     var t = Nodes.NewModel([]);
     var theme = t.ModelNodeFromParent(t.Root, "theme");
-    long gen = t.Gen;
+    Eq("", ModelText.Load(t, theme, """
+        background: "#14141aff"
+        font: Inter
+        font_size: 13
+        """), "the theme as saved");
 
-    Eq(true, t.AddChildOrWrite(theme, "background", CmdArgs.StringFromU32Hex(0xffaaffff)), "added: a change");
-    var text = new System.Text.StringBuilder();
-    ModelText.Write(text, t, theme.First, new ModelText.Outline(Ids: false));
-    Eq("background: \"#ffaaffff\"", text.ToString().Trim(), "as the text form writes it: quoted, for its #");
-    Eq(0xffaaffffu, CmdArgs.U32HexFromString(t.ValueOfChild(theme, "background")), "read back, made a u32 by the reader");
+    // as an app's frame does: the struct from the tree at its start, edits on the struct, the struct back at its end
+    var state = (
+        Background: CmdArgs.U32HexFromString(t.ValueOfChild(theme, "background")),
+        Font: t.ValueOfChild(theme, "font"),
+        FontSize: CmdArgs.LongFromString(t.ValueOfChild(theme, "font_size")),
+        Shadows: CmdArgs.BoolFromString(t.ValueOfChild(theme, "shadows")));
+    Eq((0x14141affu, "Inter", 13L, false), state, "read: a missing value its zero value");
 
-    Eq(false, t.AddChildOrWrite(theme, "background", "#ffaaffff"), "the same value again: no change");
-    Eq("background", Kids(theme), "and no second child");
-    Eq(true, t.AddChildOrWrite(theme, "background", "#000000ff"), "another value: a change");
-    Eq("background", Kids(theme), "written, not added");
+    state.Background = 0x3b82f6ff;
+    state.FontSize += 2;
+    state.FontSize += 1;
+    state.Font = "Iosevka Term";
+    state.Shadows = true;
 
-    var atom = t.Child(theme, "background")!.First!;
-    Eq((true, false), (t.SetValue(atom, "#111111ff"), t.SetValue(atom, "#111111ff")), "SetValue: true only when the string changed");
-    Eq(("", ""), (t.ValueOfChild(theme, "missing"), t.ValueOfChild(null, "background")), "missing, or a null parent: empty");
-    Eq(gen, t.Gen, "no generation: a command or a frame's write-back counts it");
+    t.AddChildOrWrite(theme, "background", CmdArgs.StringFromU32Hex(state.Background));
+    t.AddChildOrWrite(theme, "font", state.Font);
+    t.AddChildOrWrite(theme, "font_size", CmdArgs.StringFromLong(state.FontSize));
+    t.AddChildOrWrite(theme, "shadows", CmdArgs.StringFromBool(state.Shadows));
+
+    Eq("""
+        background: "#3b82f6ff"
+        font: "Iosevka Term"
+        font_size: 16
+        shadows: true
+
+        """.Replace("\r", ""), ModelText.Save(t, theme), "written back: each value in its place, the missing one added last");
 });
 
 Run("cmdgen: the table holds each command's wire name, label, description, contracts and arguments, all strings", () =>
