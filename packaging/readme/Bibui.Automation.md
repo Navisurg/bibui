@@ -70,7 +70,7 @@ void Frame()
   `port.ResultCmd(json)` before `AnswerCmds` makes it `{"ok":true,"result":…}`.
   There is no request for the app's whole state: a client reads what the app
   chooses to answer, not its runtime.
-- **An app with a Bibui.Commands model** can open a `TestSession` instead of a
+- **An app with a Bibui.Models model** can open a `TestSession` instead of a
   bare port. It does the per-frame work for the app (events into the frame,
   screenshots, the agent cursor) and answers one request from the model
   itself: `model.get` (the tree as text, every subtree with its ids). A

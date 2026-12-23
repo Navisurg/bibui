@@ -1,4 +1,4 @@
-namespace Bibui.Commands;
+namespace Bibui.Models;
 
 // The context: the environment a command runs in, which panel, which case, which node; its arguments are
 // what to do. A field holds any type: a node of the model, or a key of a layer's (a case's). It is the

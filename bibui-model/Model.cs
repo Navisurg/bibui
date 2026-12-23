@@ -1,6 +1,6 @@
 using Bibui.Stdlib;
 
-namespace Bibui.Commands;
+namespace Bibui.Models;
 
 /// <summary>
 /// A command: the one way a model changes. The library's own (<see cref="BuiltinCmd"/>) and each app's

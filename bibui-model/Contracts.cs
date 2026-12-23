@@ -1,4 +1,4 @@
-namespace Bibui.Commands;
+namespace Bibui.Models;
 
 // What a command is, written on its record and read by cmdgen from the source: no
 // reflection at run time. Its meaning is the standard [Description]

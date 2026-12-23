@@ -1,10 +1,10 @@
 // A TestPort with what an app does with it every frame, over bibui's public API, and the app's model
-// read by a client: its tree as text, a command as a line (Bibui.Commands' Parse).
+// read by a client: its tree as text, a command as a line (Bibui.Models' Parse).
 
 using System.Buffers;
 using System.Text;
 using System.Text.Json;
-using Bibui.Commands;
+using Bibui.Models;
 using Bibui.Core;
 using Bibui.Core.Draw;
 using Bibui.Core.Runtime;

@@ -1,4 +1,4 @@
-# Bibui.Commands
+# Bibui.Models
 
 An app's model and the commands that change it. The model is a tree of nodes, each with a typed
 row of facts; every change is a command record, pushed from wherever it starts (a button, a key,
@@ -10,7 +10,7 @@ of what each command is.
 ```csharp
 using System.ComponentModel;
 using System.Text.Json.Serialization;
-using Bibui.Commands;
+using Bibui.Models;
 
 [NodeSet]
 public static partial class Node

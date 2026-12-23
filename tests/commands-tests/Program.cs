@@ -1,10 +1,10 @@
-// Bibui.Commands as an app uses it: the command set below is run through cmdgen before this
+// Bibui.Models as an app uses it: the command set below is run through cmdgen before this
 // compiles, and the tests read what it wrote, and run a Model of it; and the model's tree of nodes.
 //
 //   dotnet run --project tests/commands-tests
 
 using System.ComponentModel;
-using Bibui.Commands;
+using Bibui.Models;
 using Bibui.Stdlib;
 
 int passed = 0, failed = 0;
@@ -508,7 +508,7 @@ Run("Context: a command is offered only where the context holds what it declares
     var (t, _, a, _) = ShelfWithItems();
     var model = new Model<Context>((_, _, in _, _) => { }, tree: t, context: Context.Ops);
     var mark = TestCmdOps.Of(new TestCmd.Item_Mark());
-    Eq("item:global::Bibui.Commands.NodeId:item", string.Join(",", mark.Context.Select(f => $"{f.Name}:{f.Type}:{f.Kind}")), "what it declares, by wire name, and the name of node it is");
+    Eq("item:global::Bibui.Models.NodeId:item", string.Join(",", mark.Context.Select(f => $"{f.Name}:{f.Type}:{f.Kind}")), "what it declares, by wire name, and the name of node it is");
     Eq(true, mark.Cmd is TestCmd.Item_Mark, "no arguments: the command itself");
     Eq(true, TestCmdOps.Of(new TestCmd.Counter_Set("1")).Cmd is null, "arguments: none");
     Eq(false, model.Offers(mark), "no item: not offered");

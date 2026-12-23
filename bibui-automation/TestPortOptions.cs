@@ -17,12 +17,12 @@ public sealed class TestPortOptions
     public string? Directory { get; init; }
 
     /// <summary>
-    /// What the app's commands are: their table, as Bibui.Commands' cmdgen writes it from
+    /// What the app's commands are: their table, as Bibui.Models' cmdgen writes it from
     /// their records (<c>&lt;Set&gt;Ops.All</c>). A command line is read by it (its name, its
     /// arguments in order), and <c>test.ops</c> lists it, the library's beside: each command's
     /// label, description, whether it only reads, and its arguments. Null: the library's only.
     /// </summary>
-    public IReadOnlyList<Bibui.Commands.OpInfo>? Ops { get; init; }
+    public IReadOnlyList<Bibui.Models.OpInfo>? Ops { get; init; }
 
     /// <summary>The request buffer: the longest line a client may send.</summary>
     public int RequestBytes { get; init; } = 1 << 20;

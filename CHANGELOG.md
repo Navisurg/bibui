@@ -9,7 +9,7 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
 
 ### Added
 
-- **`Bibui.Commands`: an app's model and the commands that change it.** A `[NodeSet]`
+- **`Bibui.Models`: an app's model and the commands that change it.** A `[NodeSet]`
   declares the app's kinds of node as records; each kind gets a typed id whose zero value is
   no node, and a table of rows, read with `RowFromId` and written whole with `Modify`. A
   command is a record in a `[CommandSet]`; a `Model` applies them in the order pushed, as the
@@ -23,9 +23,9 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
   layer's key), kept on the model's stack and
   queued with each command (`Model<Context>`), never sent: the app sets it from its tree.
   A command is one line, its name and its arguments, a simple value or an expression each
-  (`CmdText`), sent, logged and sent again as written; `ModelText` reads the model as text. See `packaging/readme/Bibui.Commands.md`.
+  (`CmdText`), sent, logged and sent again as written; `ModelText` reads the model as text. See `packaging/readme/Bibui.Models.md`.
 
-- **`samples/board`: an app built on Bibui.Commands.** (It drew through Bibui.Views, which is gone: how an
+- **`samples/board`: an app built on Bibui.Models.** (It drew through Bibui.Views, which is gone: how an
   app draws its model is the app's own code; it does not build until it has its own.) Cases shown as cards on
   a board, and panels that show any node through a lens: a case opened as its vessel tree, a
   query typed into a panel. Its own lenses (the board, the tree), an app data layer (a
@@ -49,7 +49,7 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
   runtime. A command can answer with a result (`TestPort.ResultCmd`).
 
 - **`TestSession`: a test port with the per-frame work done, and the model answered.** For an
-  app with a Bibui.Commands model: events into the frame, screenshots, the agent cursor, and
+  app with a Bibui.Models model: events into the frame, screenshots, the agent cursor, and
   `model.get`, `model.log`, `model.schema` and `model.text` answered from the model. A
   command's answer says what it changed. `bibui-port` gains `get` (`--outline`), `log`,
   `schema` and `text`, and `cmd` sends an argument the command takes as text or an

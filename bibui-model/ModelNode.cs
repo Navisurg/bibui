@@ -1,6 +1,6 @@
 using Bibui.Stdlib;
 
-namespace Bibui.Commands;
+namespace Bibui.Models;
 
 // The model's tree: one kind of node. A node is who it is (its id), what it holds (a string, never null: "" for
 // nothing), and where it sits (its links). A node with no children is an atom; structure is children; a name is just a

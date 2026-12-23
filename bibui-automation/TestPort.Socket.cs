@@ -170,14 +170,14 @@ public sealed partial class TestPort : IDisposable
         using (var writer = new Utf8JsonWriter(buffer, Relaxed))
         {
             writer.WriteStartArray();
-            foreach (var op in (IEnumerable<Bibui.Commands.OpInfo>)[.. options.Ops ?? [], .. Bibui.Commands.BuiltinCmd.Ops])
+            foreach (var op in (IEnumerable<Bibui.Models.OpInfo>)[.. options.Ops ?? [], .. Bibui.Models.BuiltinCmd.Ops])
             {
                 writer.WriteStartObject();
                 writer.WriteString("kind", "command");
                 writer.WriteString("wire", op.Wire);
                 writer.WriteString("label", op.Label);
                 writer.WriteString("description", op.Description);
-                writer.WriteBoolean("readOnly", (op.Flags & Bibui.Commands.OpFlags.ReadOnly) != 0);
+                writer.WriteBoolean("readOnly", (op.Flags & Bibui.Models.OpFlags.ReadOnly) != 0);
                 writer.WriteStartArray("args");
                 foreach (var arg in op.Args)
                 {

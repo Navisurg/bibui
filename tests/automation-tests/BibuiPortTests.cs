@@ -1,5 +1,5 @@
 using System.Text.Json.Nodes;
-using Bibui.Commands;
+using Bibui.Models;
 using Bibui.Port;
 using CounterApp = TestPortSocketTests.CounterApp;
 

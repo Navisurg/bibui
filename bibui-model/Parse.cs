@@ -3,7 +3,7 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 
-namespace Bibui.Commands;
+namespace Bibui.Models;
 
 // All the text there is: the tree (what a subtree is saved as, what a client reads, what a test compares), a command
 // as a line (what the log holds and the port sends), and an argument's string as a value. The grammar, context-free,

@@ -86,7 +86,7 @@ jobs:
             tools/wayland-scanner/wayland-scanner.csproj \
             tools/bibui-port/bibui-port.csproj \
             tools/cmdgen/cmdgen.csproj \
-            bibui-commands/bibui-commands.csproj \
+            bibui-model/bibui-model.csproj \
             bibui-raster-managed/tests/Bibui.Raster.Managed.Tests.csproj \
             tests/stdlib-tests/stdlib-tests.csproj \
             tests/bibui-runtime-tests/bibui-runtime-tests.csproj \
