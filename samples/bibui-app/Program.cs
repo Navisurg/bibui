@@ -3,7 +3,11 @@
 //
 //   dotnet run --project samples/bibui-app
 //   dotnet run --project samples/bibui-app -- --first-frame   # one frame headless, then exit (CI)
+//   BIBUI_SOCKET=1 dotnet run --project samples/bibui-app     # with a socket an agent drives it through (bibui-cli)
 
+using Bibui.Agent;
+using Bibui.Models;
+using Bibui.Socket;
 using Bibui.Core.Runtime;
 using Bibui.Core.Runtime.Platform;
 using Bibui.Raster.Skia;
@@ -25,11 +29,25 @@ if (args.Contains("--first-frame"))
     return;
 }
 
-// The window and Skia on its GL context, from Bibui.App.SilkSkiaGl. Its test
-// server runs only with BIBUI_TEST_SERVER=1 in the environment.
+// The window and Skia on its GL context, from Bibui.App.SilkSkiaGl.
 using var app = App.Open(runtime, new("bibui — interactive demo", 720, 1200));
+
+// A socket, off unless asked for (BIBUI_SOCKET=1): a client drives the app through it with
+// the agent's commands, the only ones its model listens to: the demo has none of its own.
+var model = new Model<NoContext>(wake: runtime.RequestFrame);
+model.Listen(AgentCmdOps.All, Agent.ApplyFor<NoContext>(runtime, app.Window.Events));
+using var socket = Environment.GetEnvironmentVariable("BIBUI_SOCKET") == "1"
+    ? AppSocket.Open("bibui-app", runtime.RequestFrame, model.PushCmdString, model.TryTakeAnswer) : null;
+if (socket is not null) Console.Error.WriteLine($"Socket: {socket.Path}");
+
 app.Frame = Frame;
-while (app.WaitForFrame()) Frame();
+while (app.WaitForFrame())
+{
+    socket?.Pull();
+    model.Run();
+    socket?.Answer();
+    Frame();
+}
 
 void Frame()
 {
@@ -38,3 +56,6 @@ void Frame()
     runtime.EndBuild();
     app.Present();
 }
+
+// The context of an app with no commands of its own: nothing to say where code is.
+readonly record struct NoContext;

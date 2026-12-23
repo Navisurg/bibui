@@ -43,9 +43,11 @@ public unsafe struct GlFunctions
     public const uint GL_CLAMP_TO_EDGE = 0x812F;
     public const uint GL_R8 = 0x8229;
     public const uint GL_RG8 = 0x822B;
+    public const uint GL_RGB8 = 0x8051;
     public const uint GL_RGBA8 = 0x8058;
     public const uint GL_RED = 0x1903;
     public const uint GL_RG = 0x8227;
+    public const uint GL_RGB = 0x1907;
     public const uint GL_RGBA = 0x1908;
     public const uint GL_BGRA = 0x80E1;
     public const uint GL_UNSIGNED_BYTE = 0x1401;
@@ -57,6 +59,7 @@ public unsafe struct GlFunctions
     public const uint GL_UNPACK_ALIGNMENT = 0x0CF5;
     public const uint GL_UNPACK_ROW_LENGTH = 0x0CF2;
     public const uint GL_PACK_ALIGNMENT = 0x0D05;
+    public const uint GL_PACK_ROW_LENGTH = 0x0D02;
     public const uint GL_FRAMEBUFFER = 0x8D40;
     public const uint GL_READ_FRAMEBUFFER = 0x8CA8;
     public const uint GL_DRAW_FRAMEBUFFER = 0x8CA9;

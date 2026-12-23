@@ -1,9 +1,6 @@
-// The managed renderer is named here on purpose: GL draws into the window, not into memory, so the test server's screenshots are drawn by a managed renderer, obsolete (#164), until a GL readback replaces it.
-#pragma warning disable CS0618
 using Bibui.Core.Draw;
 using Bibui.Gl;
 using Bibui.Platform.Wayland;
-using Bibui.Raster.Managed.Backend;
 using Bibui.Core.Runtime;
 using Bibui.Core.Runtime.Platform;
 using Bibui.Text;
@@ -16,9 +13,8 @@ public sealed partial class BibuiApp
     // On Linux, the system's colour emoji font is fontconfig's.
     private static partial void SetUpText(Fonts fonts) => Fontconfig.UseColorEmoji(fonts);
 
-    // Test-server screenshots: GL draws into the window, not into memory, so a
-    // managed renderer of its own draws them. Textures made on Renderer are not in it.
-    private ManagedRenderer? _screenshots;
+    // What reads a frame back out of the window's framebuffer: made the first time a frame is read.
+    private GlFramebufferReader? _read;
 
     private static partial WaylandWindow OpenWindow(BibuiRuntime runtime, PlatformWindowOptions window, BibuiAppOptions options)
     {
@@ -32,20 +28,21 @@ public sealed partial class BibuiApp
 
     private partial GlRenderer MakeRenderer() => new(Window.Gl);
 
-    public partial void Present()
+    private partial void DrawFrame()
     {
         WaylandWindow.BeginDraw(Window);
         Renderer.Draw(Runtime.DrawList);
-        WaylandWindow.EndDraw(Window);
     }
 
-    private partial DrawToPixels ScreenshotDraw() => (_screenshots ??= new ManagedRenderer()).Draw;
+    // Before the swap: after it the back buffer's pixels are undefined.
+    private partial bool ReadFrame(RasterPixels into) => (_read ??= new GlFramebufferReader(Window.Gl)).Read(into);
+
+    private partial void PresentFrame() => WaylandWindow.EndDraw(Window);
 
     private partial void DisposeRenderer()
     {
         // The window goes next: nothing may wake it after. The GL objects go while their context is still there.
         Runtime.OS = default;
         Renderer.Dispose();
-        _screenshots?.Dispose();
     }
 }

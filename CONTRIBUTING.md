@@ -60,6 +60,7 @@ console app; it prints what failed and exits non-zero:
 ```bash
 dotnet run --project tests/stdlib-tests -c Release              # the arena, scratch scopes, intrusive lists, the shelf packer
 dotnet run --project tests/bibui-runtime-tests -c Release       # runtime, components, layout, themes
+dotnet run --project tests/agent-tests -c Release               # an agent driving a headless app: Bibui.Agent, Bibui.Socket, bibui-cli
 dotnet run --project tests/text-tests -c Release
 dotnet run --project tests/png-tests -c Release
 dotnet run --project tests/image-tests -c Release               # JPEG and WebP, through the system's libraries
@@ -81,8 +82,8 @@ node tests/browser-smoke/smoke.mjs out/counter-browser/wwwroot
 ```
 
 Layout is asserted over the laid-out nodes, not over pixels: build the tree,
-then check bounds with `runtime.FindById(...)` or `BibuiPage.GetBounds(...)`
-(`Bibui.Testing`). Add a test beside the change it covers.
+then check bounds with `Nodes.FindById(root, id)` (`Bibui.Testing`), from the
+root the test built. Add a test beside the change it covers.
 
 Tests are deterministic. Do not assert on wall-clock time; a timing ratio
 fails under CI load. Show that something is fast by how it is built, and

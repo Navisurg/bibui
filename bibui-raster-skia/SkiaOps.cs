@@ -528,14 +528,16 @@ internal sealed class SkiaOps : IDisposable
     }
 
     /// <summary>
-    /// How Skia reads a texture format. Gray8 and Rg88 sample as (g, g, g, 1) and
-    /// (r, g, 0, 1) already: the formats' default looks. Alpha8 takes its colour
+    /// How Skia reads a texture format. Gray8, Rg88 and Rgb888x sample as (g, g, g, 1),
+    /// (r, g, 0, 1) and (r, g, b, 1) already: the formats' default looks. Rgb888x is 4
+    /// bytes a pixel, its fourth unread: RGB8 as Skia keeps it. Alpha8 takes its colour
     /// from the paint, which a texture op makes white.
     /// </summary>
     public static SKImageInfo Info(TextureFormat format, int width, int height) => format switch
     {
         TextureFormat.R8 => new(width, height, SKColorType.Gray8, SKAlphaType.Opaque),
         TextureFormat.RG8 => new(width, height, SKColorType.Rg88, SKAlphaType.Opaque),
+        TextureFormat.RGB8 => new(width, height, SKColorType.Rgb888x, SKAlphaType.Opaque),
         TextureFormat.A8 => new(width, height, SKColorType.Alpha8, SKAlphaType.Premul),
         TextureFormat.BGRA8 => new(width, height, SKColorType.Bgra8888, SKAlphaType.Unpremul),
         _ => new(width, height, SKColorType.Rgba8888, SKAlphaType.Unpremul),

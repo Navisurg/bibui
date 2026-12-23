@@ -530,7 +530,7 @@ internal sealed class ManagedTexture(TextureFormat format, TextureKind kind, int
     public void Write(ReadOnlySpan<byte> pixels, int rowBytes)
     {
         // The default looks: R8 grey (r, r, r, 1), A8 white coverage (1, 1, 1, a),
-        // RG8 (r, g, 0, 1), RGBA8 and BGRA8 as they are — premultiplied, as the canvas draws.
+        // RG8 (r, g, 0, 1), RGB8 (r, g, b, 1), RGBA8 and BGRA8 as they are — premultiplied, as the canvas draws.
         for (int y = 0; y < Height; y++)
         {
             var raw = pixels.Slice(y * rowBytes);
@@ -545,6 +545,9 @@ internal sealed class ManagedTexture(TextureFormat format, TextureKind kind, int
                     break;
                 case TextureFormat.RG8:
                     for (int i = 0; i < argb.Length; i++) argb[i] = 0xFF000000u | (uint)raw[2 * i] << 16 | (uint)raw[2 * i + 1] << 8;
+                    break;
+                case TextureFormat.RGB8:
+                    for (int i = 0; i < argb.Length; i++) argb[i] = 0xFF000000u | (uint)raw[3 * i] << 16 | (uint)raw[3 * i + 1] << 8 | raw[3 * i + 2];
                     break;
                 case TextureFormat.BGRA8:
                     for (int i = 0; i < argb.Length; i++)

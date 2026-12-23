@@ -22,6 +22,9 @@ its dependencies are:
 | `Bibui.Raster.Managed.Backend` | drawing with a managed rasterizer and FreeType text, no SkiaSharp |
 | `Bibui.Testing` | headless pages for testing an app |
 
+`Bibui.Socket` and `Bibui.Agent`, for driving a running app from outside, are not
+in it: an app opts in by referencing them.
+
 ## Hello
 
 ```csharp

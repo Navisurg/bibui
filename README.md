@@ -162,13 +162,22 @@ window that produces those; any renderer can draw for it, or a new one can be
 written against the `DrawList`. [Bibui.Platform.Wayland](bibui-platform-wayland/)
 and the managed rasterizer are both built this way.
 
-## The test server
+## Driving an app from outside
 
-The test server lets a test or an agent drive a running app: click, type,
-read the tree, take a screenshot. A `BibuiApp` starts it when asked,
-`BibuiApp.Open(runtime, new("App", 800, 600), new BibuiAppOptions { TestServer = true })`,
-or when the environment variable `BIBUI_TEST_SERVER=1` is set. Otherwise it is
-off.
+An app can open a socket (package `Bibui.Socket`): a Unix socket only the user can reach, of
+command lines in and text answers out. Its model listens to the agent's commands (package
+`Bibui.Agent`: `model.get`, `model.ops`, `ui.tree`, `ui.click`, `ui.type`, `ui.key`, …) beside the
+app's own, so a test, a script or an agent reads the app's state and changes it with the same lines
+a person's clicks become. `bibui-cli` (`tools/bibui-cli`, a native command-line tool) sends them:
+
+```sh
+bibui-cli 'model.get'
+bibui-cli 'ui.click add; ui.type "Hello"'
+bibui-cli 'counter.set 10'
+```
+
+A `BibuiApp` opens none: an app that does not reference `Bibui.Socket` ships no socket code.
+[Its README](packaging/readme/Bibui.Socket.md) has the loop.
 
 ## Component Library
 

@@ -34,7 +34,7 @@ static class StyledTextFieldTests
 
         run("StyledTextField: a range is drawn in its weight and colour, the rest as the field's", () =>
         {
-            var (runtime, _, _) = Field("a bold word, an aside", [new TextStyleRange(2, 4, UiColor.Accent, FontWeight.Bold), new TextStyleRange(16, 5, UiColor.TextSecondary)], 400f);
+            var (runtime, _) = Field("a bold word, an aside", [new TextStyleRange(2, 4, UiColor.Accent, FontWeight.Bold), new TextStyleRange(16, 5, UiColor.TextSecondary)], 400f);
             var texts = Texts(runtime);
             var bold = texts.Single(t => new string(t.Content) == "bold");
             var aside = texts.Single(t => new string(t.Content) == "aside");
@@ -67,7 +67,7 @@ static class StyledTextFieldTests
         run("StyledTextField: the caret after a bold range stands at its end", () =>
         {
             var edit = new TextEditState { Cursor = 6, Mark = 6 };
-            var (runtime, _, _) = Field("a bold word", [new TextStyleRange(2, 4, Weight: FontWeight.Bold)], 400f, edit, focused: true);
+            var (runtime, _) = Field("a bold word", [new TextStyleRange(2, 4, Weight: FontWeight.Bold)], 400f, edit, focused: true);
             var bold = Texts(runtime).Single(t => new string(t.Content) == "bold");
             var caret = Caret(runtime);
             float centre = caret.Rect.X + caret.Extent.X / 2f;
@@ -77,7 +77,7 @@ static class StyledTextFieldTests
         run("StyledTextField: an italic range is drawn in italic and measured by its own widths", () =>
         {
             var edit = new TextEditState { Cursor = 9, Mark = 9 };
-            var (runtime, _, _) = Field("an italic word", [new TextStyleRange(3, 6, Weight: FontWeight.Italic)], 400f, edit, focused: true);
+            var (runtime, _) = Field("an italic word", [new TextStyleRange(3, 6, Weight: FontWeight.Italic)], 400f, edit, focused: true);
             var italic = Texts(runtime).Single(t => new string(t.Content) == "italic");
             Equal(FontWeight.Italic, italic.Weight, "the range's weight");
             Font face;
@@ -120,20 +120,20 @@ static class StyledTextFieldTests
         run("StyledTextField: Up and Down keep the caret's x across bold text", () =>
         {
             var edit = new TextEditState { Cursor = 8, Mark = 8 };   // after "WWWWWWWW" on the first line
-            var (runtime, page, _) = Field("WWWWWWWW\n" + new string('i', 40), [new TextStyleRange(0, 8, Weight: FontWeight.Bold)], 400f, edit, focused: true);
-            page.Press(Key.Down);
+            var (runtime, _) = Field("WWWWWWWW\n" + new string('i', 40), [new TextStyleRange(0, 8, Weight: FontWeight.Bold)], 400f, edit, focused: true);
+            runtime.Press(Key.Down);
             float boldWidth = Texts(runtime).Single(t => new string(t.Content) == "WWWWWWWW").Extent.X;
             float below = Width(runtime, new string('i', edit.Cursor - 9), runtime.FontInScope());
             IsTrue(MathF.Abs(below - boldWidth) < Width(runtime, "i", runtime.FontInScope()), $"at {below} below a bold line {boldWidth} wide");
-            page.Press(Key.Up);
+            runtime.Press(Key.Up);
             Equal(8, edit.Cursor, "and back to the end of the bold line");
         });
 
         run("StyledTextField: a selection across a range is highlighted over all of it", () =>
         {
             var edit = new TextEditState { Cursor = 9, Mark = 0 };
-            var (runtime, _, _) = Field("a bold word", [new TextStyleRange(2, 4, Weight: FontWeight.Bold)], 400f, edit, focused: true);
-            var selection = Below(runtime.FindById("field")!).OfType<Box>().Single(b => Equals(b.Style.BackgroundColor, (UiColor?)TextField.Highlight));
+            var (runtime, _) = Field("a bold word", [new TextStyleRange(2, 4, Weight: FontWeight.Bold)], 400f, edit, focused: true);
+            var selection = Below(Nodes.FindById(runtime.Root, "field")!).OfType<Box>().Single(b => Equals(b.Style.BackgroundColor, (UiColor?)TextField.Highlight));
             Equal("a bold wo", string.Concat(Below(selection).OfType<Text>().Select(t => new string(t.Content))), "every piece it covers");
             IsTrue(Below(selection).OfType<Text>().Any(t => t.Weight == FontWeight.Bold), "the bold one among them");
         });
@@ -141,20 +141,20 @@ static class StyledTextFieldTests
         run("StyledTextField: without focus, the selection is drawn dimmer and no caret", () =>
         {
             var edit = new TextEditState { Cursor = 6, Mark = 2 };   // "bold"
-            var (runtime, _, _) = Field("a bold word", [new TextStyleRange(2, 4, Weight: FontWeight.Bold)], 400f, edit);
+            var (runtime, _) = Field("a bold word", [new TextStyleRange(2, 4, Weight: FontWeight.Bold)], 400f, edit);
             var dimmer = TextField.Highlight.WithAlpha(55 / 255f);
-            var behind = Below(runtime.FindById("field")!).OfType<Box>().Select(b => b.Style.BackgroundColor).OfType<UiColor>()
+            var behind = Below(Nodes.FindById(runtime.Root, "field")!).OfType<Box>().Select(b => b.Style.BackgroundColor).OfType<UiColor>()
                 .Where(c => c.Equals(dimmer) || c.Equals(TextField.Highlight)).ToList();
             Equal(1, behind.Count, "one selection box");
             IsTrue(behind[0].Equals(dimmer), "in the dimmer blue");
-            IsTrue(!Below(runtime.FindById("field")!).OfType<Box>().Any(b => b.Extent.X == TextField.CaretWidth), "no caret");
+            IsTrue(!Below(Nodes.FindById(runtime.Root, "field")!).OfType<Box>().Any(b => b.Extent.X == TextField.CaretWidth), "no caret");
         });
 
         run("StyledTextField: an edit the field makes moves the ranges with it", () =>
         {
             var edit = new TextEditState();
-            var (runtime, page, text) = Field("a bold word", [new TextStyleRange(2, 4, Weight: FontWeight.Bold)], 400f, edit, focused: true);
-            page.TypeChar('X');
+            var (runtime, text) = Field("a bold word", [new TextStyleRange(2, 4, Weight: FontWeight.Bold)], 400f, edit, focused: true);
+            runtime.TypeChar('X');
             Equal("Xa bold word", text.ToString(), "the text");
             Equal("bold", new string(Texts(runtime).Single(t => t.Weight == FontWeight.Bold).Content), "what is drawn bold");
         });
@@ -163,8 +163,8 @@ static class StyledTextFieldTests
         {
             var edit = new TextEditState { Cursor = 2, Mark = 2 };
             TextStyleRange[] ranges = [new(0, 1, UiColor.Accent), new(2, 4, Weight: FontWeight.Bold), new(7, 4, UiColor.Accent)];
-            var (_, page, _) = Field("a bold word", ranges, 400f, edit, focused: true);
-            page.TypeChar('X');
+            var (runtime, _) = Field("a bold word", ranges, 400f, edit, focused: true);
+            runtime.TypeChar('X');
             Equal(new TextStyleRange(0, 1, UiColor.Accent), ranges[0], "before the edit: where it was");
             Equal(new TextStyleRange(3, 4, Weight: FontWeight.Bold), ranges[1], "typed at its start: moved past the X");
             Equal(new TextStyleRange(8, 4, UiColor.Accent), ranges[2], "after it: moved too");
@@ -173,8 +173,8 @@ static class StyledTextFieldTests
         run("StyledTextField: an empty range left by an edit draws nothing", () =>
         {
             var edit = new TextEditState { Cursor = 6, Mark = 2 };   // "bold" selected
-            var (runtime, page, text) = Field("a bold word", [new TextStyleRange(2, 4, Weight: FontWeight.Bold)], 400f, edit, focused: true);
-            page.PressBackspace();
+            var (runtime, text) = Field("a bold word", [new TextStyleRange(2, 4, Weight: FontWeight.Bold)], 400f, edit, focused: true);
+            runtime.Press(Key.Backspace);
             Equal("a  word", text.ToString(), "the bold word deleted");
             IsTrue(Texts(runtime).All(t => t.Content.Length > 0 || t.Weight != FontWeight.Bold), "no empty bold text left");
         });
@@ -242,7 +242,7 @@ static class StyledTextFieldTests
             var text = BibuiStr.FromStrLit(words);
             var runtime = BibuiRuntime.Create();
             Box view = null!;
-            using var page = BibuiPage.From(runtime, () =>
+            runtime.SetBuild(() =>
             {
                 using (runtime.Parent(runtime.Column()))
                 using (runtime.Parent(runtime.Column().Sized(Size.Px(300f))))
@@ -251,14 +251,14 @@ static class StyledTextFieldTests
                     runtime.Focus("field");
                     view = (Box)runtime.StyledTextField("field", text, state, styles).Node;
                 }
-            }, window: new WindowFrame(400, 600, 1f, 60f));
-            page.Frame();
-            page.Frame();
-            page.Press(Key.PageDown);
+            }, new WindowFrame(400, 600, 1f, 60f));
+            runtime.Step();
+            runtime.Step();
+            runtime.Press(Key.PageDown);
             Equal((rows - 1) * stride, edit.Cursor, "a page of ten rows, less one");
             float advance = runtime.Fonts.LineAdvance(runtime.FontInScope());
             IsTrue(MathF.Abs(view.TargetViewOffset.Y - (rows - 1) * advance) < 0.01f, $"the view a page down: {view.TargetViewOffset.Y}");
-            page.Press(Key.PageUp);
+            runtime.Press(Key.PageUp);
             Equal(0, edit.Cursor, "and a page back up");
         });
 
@@ -268,9 +268,9 @@ static class StyledTextFieldTests
             var runtime = BibuiRuntime.Create();
             float width = Width(runtime, words, runtime.FontInScope()) + 2f;
             var edit = new TextEditState();
-            var (styled, page, _) = Field(words, [new TextStyleRange(0, words.Length, Weight: FontWeight.Bold)], width, edit, focused: true, rows: 1);
+            var (styled, _) = Field(words, [new TextStyleRange(0, words.Length, Weight: FontWeight.Bold)], width, edit, focused: true, rows: 1);
             Equal(2, Lines(styled), "bold, two lines");
-            page.Press(Key.PageDown);
+            styled.Press(Key.PageDown);
             IsTrue(edit.Cursor > 0 && edit.Cursor < words.Length, $"a page of one row goes to the second line, not the end: {edit.Cursor}");
         });
 
@@ -297,7 +297,7 @@ static class StyledTextFieldTests
         var runtime = BibuiRuntime.Create();
         var state = new StyledTextState();
         long allocated = 0;
-        using var page = BibuiPage.From(runtime, () =>
+        runtime.SetBuild(() =>
         {
             using (runtime.Parent(runtime.Column()))
             using (runtime.Parent(runtime.Column().Sized(Size.Px(300f))))
@@ -307,29 +307,29 @@ static class StyledTextFieldTests
                 runtime.StyledTextField("field", text, state, styles);
                 allocated = GC.GetAllocatedBytesForCurrentThread() - before;
             }
-        }, window: new WindowFrame(400, 2000, 1f, 60f));
-        for (int k = 0; k < 4; k++) page.Frame();
-        page.Frame();
+        }, new WindowFrame(400, 2000, 1f, 60f));
+        for (int k = 0; k < 4; k++) runtime.Step();
+        runtime.Step();
         return allocated;
     }
 
-    private static (BibuiRuntime Runtime, BibuiPage Page, BibuiStr Text) Field(string words, TextStyleRange[]? styles, float width,
+    private static (BibuiRuntime Runtime, BibuiStr Text) Field(string words, TextStyleRange[]? styles, float width,
         TextEditState? edit = null, bool focused = false, TextWrap wrap = TextWrap.Words, int? rows = null)
     {
         var text = BibuiStr.FromStrLit(words);
         var runtime = BibuiRuntime.Create();
         var state = new StyledTextState { Edit = edit ?? new TextEditState() };
-        var page = BibuiPage.From(runtime, () => Build(runtime, text, styles, width, state, focused, wrap, rows),
-            window: new WindowFrame(500, 300, 1f, 60f));
-        page.Frame();
-        page.Frame();
-        return (runtime, page, text);
+        runtime.SetBuild(() => Build(runtime, text, styles, width, state, focused, wrap, rows),
+            new WindowFrame(500, 300, 1f, 60f));
+        runtime.Step();
+        runtime.Step();
+        return (runtime, text);
     }
 
     private static Pixels Frame(string words, TextStyleRange[]? styles, float width)
     {
-        var (runtime, page, _) = Field(words, styles, width);
-        using (page) return runtime.LastFrame();
+        var (runtime, _) = Field(words, styles, width);
+        return runtime.LastFrame();
     }
 
     // The styled field, or MultilineTextField when styles is null; as tall as
@@ -370,9 +370,9 @@ static class StyledTextFieldTests
         TextLayer.WidthFromChars(runtime.Fonts, text, TextLayer.StyleFromFont(runtime.Fonts, font, font.Scale), font.Scale);
 
     private static Box Caret(BibuiRuntime runtime) =>
-        Below(runtime.FindById("field")!).OfType<Box>().Single(b => b.Extent.X == TextField.CaretWidth);
+        Below(Nodes.FindById(runtime.Root, "field")!).OfType<Box>().Single(b => b.Extent.X == TextField.CaretWidth);
 
-    private static List<Text> Texts(BibuiRuntime runtime) => Below(runtime.FindById("field")!).OfType<Text>().ToList();
+    private static List<Text> Texts(BibuiRuntime runtime) => Below(Nodes.FindById(runtime.Root, "field")!).OfType<Text>().ToList();
 
     // The rows that hold text: one per wrapped line.
     private static int Lines(BibuiRuntime runtime) =>

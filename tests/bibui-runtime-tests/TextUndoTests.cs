@@ -5,6 +5,7 @@ using Bibui.Core.Runtime;
 using Bibui.Core.Runtime.Platform;
 using Bibui.Core.TextEdit;
 using Bibui.Stdlib;
+using Bibui.Testing;
 
 /// <summary>
 /// Undo and redo in the text fields (#177): who takes the events, the steps
@@ -235,7 +236,7 @@ static class TextUndoTests
     // A press and release at the field's first char.
     private static void ClickStart(BibuiRuntime runtime)
     {
-        var field = runtime.FindById("field")!;
+        var field = Nodes.FindById(runtime.Root, "field")!;
         float x = field.Rect.X + 1f, y = field.Rect.Y + 4f;
         runtime.Step([WindowEvent.Mouse(WindowEventKind.MouseMove, x, y, MouseButton.Left),
             WindowEvent.Mouse(WindowEventKind.MouseDown, x, y, MouseButton.Left),

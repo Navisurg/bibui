@@ -1,4 +1,5 @@
 using Bibui.Core;
+using Bibui.Testing;
 using Bibui.Core.Runtime;
 using Bibui.Core.Runtime.Platform;
 
@@ -129,7 +130,7 @@ static class MarkdownEditorTests
             Equal(Sample.IndexOf("- three") + "- three".Length, state.Edit.Cursor, "the caret, at the end of the last line");
             IsTrue(runtime.IsFocused("ed/field"), "the field has focus");
             Equal("- one\n- two\n- three\n", FieldText(runtime), "the field holds the block's source and the blank line after it");
-            IsTrue(runtime.FindById($"ed/blocks/b{list}") is null, "the block is not also rendered");
+            IsTrue(Nodes.FindById(runtime.Root, $"ed/blocks/b{list}") is null, "the block is not also rendered");
 
             var top = Find(runtime, $"ed/blocks/b{list - 1}");
             Press(runtime, top.Rect.X + 20f, top.Rect.Y + 2f);
@@ -166,13 +167,13 @@ static class MarkdownEditorTests
             runtime.Step([WindowEvent.KeyPress(Bibui.Core.Key.Escape)]);
             Steps(runtime, 1);
             Equal(-1, state.Active, "after Escape");
-            IsTrue(runtime.FindById("ed/field") is null, "no field");
+            IsTrue(Nodes.FindById(runtime.Root, "ed/field") is null, "no field");
 
             Open(runtime, state, 0);
             Press(runtime, 500f, 20f);
             Steps(runtime, 2);
             Equal(-1, state.Active, "after a press beside it");
-            IsTrue(runtime.FindById("ed/field") is null, "no field");
+            IsTrue(Nodes.FindById(runtime.Root, "ed/field") is null, "no field");
         });
 
         run("MarkdownEditor: a task box ticks itself in the source and reports Edited, without editing", () =>
@@ -500,7 +501,7 @@ static class MarkdownEditorTests
     }
 
     private static UiNode Find(BibuiRuntime runtime, string id) =>
-        runtime.FindById(id) ?? throw new Exception($"{id} was not built");
+        Nodes.FindById(runtime.Root, id) ?? throw new Exception($"{id} was not built");
 
     private static IEnumerable<UiNode> Descendants(UiNode node)
     {

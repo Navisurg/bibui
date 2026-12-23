@@ -36,6 +36,11 @@ PROJECTS=(
   "bibui-raster-skia/bibui-raster-skia.csproj"
   "bibui-platform-silk/bibui-platform-silk.csproj"
   "bibui-testing/bibui-testing.csproj"
+  # An app's model and its commands as records, with cmdgen as a build step.
+  "bibui-model/bibui-model.csproj"
+  # What an agent drives a running app with: its commands, and the app's socket.
+  "bibui-agent/bibui-agent.csproj"
+  "bibui-socket/bibui-socket.csproj"
   # The raw Wayland host and the managed raster backend
   # with its FreeType/HarfBuzz text — an app on these ships no Skia or Silk.
   "bibui-raster-managed/src/Bibui.Raster.Managed.csproj"

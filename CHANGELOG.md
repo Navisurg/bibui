@@ -9,6 +9,50 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
 
 ### Added
 
+- **`Bibui.Models`: an app's model and the commands that change it.** A `[NodeSet]`
+  declares the app's kinds of node as records; each kind gets a typed id whose zero value is
+  no node, and a table of rows, read with `RowFromId` and written whole with `Modify`. A
+  command is a record in a `[CommandSet]`; a `Model` applies them in the order pushed, as the
+  only writer of the tree, and logs a generation per change. The built-in `node.set` (a field
+  set to the value of an expression) goes through the same model and wire.
+  Values are read through a small expression language (`Expr`) over the model and the symbols
+  the app adds for its layers, and seen through lenses. cmdgen, a build step
+  the package brings, writes the typed ids, tables, wire names, push methods, an `OpInfo`
+  per command, and the app's `Context`: the environment a command runs in, a field per value a
+  command declares it reads (`[Context.DependsOn<PanelId>]`: a node, or any type, such as a
+  layer's key), kept on the model's stack and
+  queued with each command (`Model<Context>`), never sent: the app sets it from its tree.
+  A command is one line, its name and its arguments, a simple value or an expression each
+  (`CmdText`), sent, logged and sent again as written; `ModelText` reads the model as text. See `packaging/readme/Bibui.Models.md`.
+
+- **`samples/board`: an app built on Bibui.Models.** (It drew through Bibui.Views, which is gone: how an
+  app draws its model is the app's own code; it does not build until it has its own.) Cases shown as cards on
+  a board, and panels that show any node through a lens: a case opened as its vessel tree, a
+  query typed into a panel. Its own lenses (the board, the tree), an app data layer (a
+  segmentation cache as a `[Place]`), and an app socket, so `bibui-cli` reads and drives
+  its model.
+
+- **Driving an app from outside: `Bibui.Socket`, `Bibui.Agent` and `bibui-cli`.** An app opens
+  a socket (`AppSocket.Open(name, wake, model.PushCmdString, model.TryTakeAnswer)`): a Unix
+  socket only the user can reach (`$XDG_RUNTIME_DIR/bibui/<name>-<pid>.sock`), of command lines
+  in and text answers out, with `socket.Pull()` at the top of a frame and `socket.Answer()` after
+  `model.Run()`. Its model listens to the agent's commands (`model.Listen(AgentCmdOps.All,
+  Agent.ApplyFor(runtime, app.Window.Events))`): `model.get`, `model.ops`, `ui.tree`,
+  `ui.click`, `ui.click_at`, `ui.drag`, `ui.type`, `ui.key`, `ui.scroll`, `ui.hover` and
+  `ui.move`, which become the frame's window events. Screenshots are the app's own command.
+  `tools/bibui-cli`, published with Native AOT, sends lines (`bibui-cli 'ui.click add; model.get'`).
+  No JSON. An app that references neither package ships none of it.
+
+- **`AgentCursor`: what an agent driving the app does, drawn for a person
+  watching.** `AgentCursor.FromWindowEvents` folds the agent's pointer from the
+  events it sends; `AgentCursorUi.Build(runtime, cursor, size)` draws an arrow
+  there with a tag naming the agent and a ring on each click, gliding, fading in
+  while a client is connected and out a while after. `ui.move` moves the pointer
+  without a click. The gallery draws it when started with its socket.
+- **`runtime.IsAnimating`**: whether the frame just built left anything moving
+  (an eased value, a hover fade, an `Animate`, a transition, a drawing's own
+  animation). The runtime asked itself this every frame to request the next;
+  now it keeps the answer.
 - **Drag and drop as a paste** (#192): a box that claims
   `InteractionKinds.Paste` takes a paste as `Interaction.Pasted`: Ctrl+V
   while it has focus, and a drop from another app while it is hot. While
@@ -477,6 +521,24 @@ changes and removes public API; each change below says what to use instead.
   in Inter. A family whose only file is a 400 is now set in it where the theme
   asks for 600, not in Inter SemiBold.
 
+- **Breaking:** `Bibui.Testing` is `Nodes`: `Nodes.FindById(root, id)` finds a
+  node under a root you hand it, and `Nodes.Centre(node)` is where a person
+  would click it. `BibuiPage` is gone: a test runs the app's loop itself —
+  `BeginBuild` with the window events a mouse and keyboard would send, the
+  build, `EndBuild` — and reads the tree the app built into. The package no
+  longer depends on `Bibui.Raster.Skia`.
+- **Breaking:** `BibuiRuntime.FindById` and `DispatchClick` are gone. Find a
+  node with `Nodes.FindById` under the app's own root; click it with a press
+  and a release at its centre, as a window would send them.
+- **Breaking:** `BIBUI_PROFILE` prints nothing: time the build, the renderer's
+  `Draw` and the window's `EndDraw` in the app's own loop.
+- `test.tree` has the runtime's root at the top, a box the window's size with
+  no id, also when the app built one node.
+- `runtime.FontOf(text)`: the font a text is set in, in the frame's theme,
+  so measuring its content in it is the width layout gave it.
+- The gallery's layout check measures a text in its own weight: a bold label
+  was measured as regular, and could be cut without being reported.
+
 ### Removed
 
 - **Breaking:** a font file's weight given by hand: `FontRegistry.Register(family,
@@ -489,6 +551,18 @@ changes and removes public API; each change below says what to use instead.
   alone. A TrueType collection (`.ttc`) or a WOFF/WOFF2 file, which only the
   numbered `Register` took, can no longer be registered. Removed without a
   deprecated release first.
+
+- **Breaking: the test server is gone; `TestPort` replaces it.** `BibuiTestServer`,
+  `BIBUI_TEST_SERVER` and `BIBUI_TEST_SERVER_OUT`, `WorkflowClient`,
+  `BibuiAppOptions.TestServer` and `TestServerPort`, and `BibuiApp.TestServer`.
+  A `BibuiApp` opens no port: an app that wants one references `Bibui.Automation`
+  and opens a `TestPort`. The samples open one with `BIBUI_TEST_PORT=1`, and the
+  gallery's page walk is `samples/component-gallery/test_all_pages.sh`.
+- **Breaking: the test server no longer records video.** `start_recording` and
+  `stop_recording` are gone from `BibuiTestServer`, and `StartRecording` and
+  `StopRecording` from `WorkflowClient`. Encoding video is not the test
+  server's job: an app that wants a recording takes screenshots, or captures
+  its window with a tool of its own.
 
 ### Fixed
 
@@ -985,7 +1059,7 @@ and `samples/counter` is the whole of a loop.
   `CreateTexture(rgba, width, height)`, and `UpdateTexture(texture, pixels,
   rowBytes = 0)` takes the whole texture at the size and format it was made
   with.
-  - Formats, rad's names: `RGBA8` and `BGRA8` (straight alpha), `R8`, `RG8`
+  - Formats: `RGBA8` and `BGRA8` (straight alpha), `R8`, `RG8`
     and `A8`. Each draws with a default look: R8 grey, A8 white coverage, RG8
     as red and green.
   - Kinds: a `Static` texture is made once; an update to it is ignored. A

@@ -38,6 +38,9 @@ void Frame()
   refresh rate, which the runtime lays the frame out on and steps animations
   by.
 - `app.Present()` draws the runtime's draw list into the window and shows it.
+  A frame that wants its pixels (a screenshot) splits it: `app.Draw()`, then
+  `app.ReadPixels(into)` as often as it likes, then `app.Present()`. The
+  pixels are what the window shows, drawn by its own renderer, textures too.
 - `app.Frame` is the app's frame, for the window to call where the loop cannot
   run: a resize, which on Windows and macOS holds the loop. Without one, a
   resize asks the loop for a frame.
@@ -91,9 +94,6 @@ Where they differ:
   `requestAnimationFrame` instead. A browser app references
   `Bibui.Platform.Browser` and a renderer, as [bibui in the
   browser](https://github.com/Navisurg/bibui/blob/main/docs/browser.md) shows.
-- **Test-server screenshots** are drawn by the app's own renderer, so they hold
-  its textures, except on `SilkSkiaGl` and `Wayland`, where the GPU draws
-  into the window and a separate CPU renderer draws the screenshots.
 
 The counter is one app, [`samples/counter`](https://github.com/Navisurg/bibui/tree/main/samples/counter),
 compiled by three projects that differ only in their package:
@@ -102,13 +102,22 @@ compiled by three projects that differ only in their package:
 (`SilkSkiaCpu`) and [`samples/counter-wayland`](https://github.com/Navisurg/bibui/tree/main/samples/counter-wayland)
 (`Wayland`, one Native AOT binary).
 
-## The test server
+## Driving an app from outside
 
-The test server lets a test or an agent drive a running app: click, type,
-read the tree, take a screenshot. It starts when the app asks,
-`BibuiApp.Open(runtime, new("App", 800, 600), new BibuiAppOptions { TestServer = true })`,
-or when the environment variable `BIBUI_TEST_SERVER=1` is set. Otherwise it is
-off.
+An app can open a socket (package `Bibui.Socket`): a Unix socket only the user can reach, of
+command lines in and text answers out. Its model listens to the agent's commands (package
+`Bibui.Agent`: `model.get`, `model.ops`, `ui.tree`, `ui.click`, `ui.type`, `ui.key`, …) beside the
+app's own, so a test, a script or an agent reads the app's state and changes it with the same lines
+a person's clicks become. `bibui-cli` (`tools/bibui-cli`, a native command-line tool) sends them:
+
+```sh
+bibui-cli 'model.get'
+bibui-cli 'ui.click add; ui.type "Hello"'
+bibui-cli 'counter.set 10'
+```
+
+A `BibuiApp` opens none: an app that does not reference `Bibui.Socket` ships no socket code.
+[Its README](../packaging/readme/Bibui.Socket.md) has the loop.
 
 ## Writing the loop yourself
 

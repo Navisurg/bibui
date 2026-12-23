@@ -2,6 +2,7 @@ using Bibui.Core;
 using Bibui.Core.Runtime;
 using Bibui.Core.Runtime.Platform;
 using Bibui.Core.TextEdit;
+using Bibui.Testing;
 
 /// <summary>
 /// The pointer's shape (#178): what reaches <see cref="OSWindow.SetCursor"/> as
@@ -24,7 +25,7 @@ static class CursorTests
 
             (float X, float Y) At(string id)
             {
-                var node = runtime.FindById(id)!;
+                var node = Nodes.FindById(runtime.Root, id)!;
                 return (node.Rect.X + node.Extent.X / 2f, node.Rect.Y + node.Extent.Y / 2f);
             }
             void Expect(CursorShape expected, WindowEventKind kind, (float X, float Y) at, string what)

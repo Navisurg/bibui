@@ -15,5 +15,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../bibui-apps/wayland/bibui-app-wayland.csproj" />
+    <!-- The headless first frame: the managed rasterizer, no longer brought by the app package. -->
+    <ProjectReference Include="../../bibui-raster-managed/backend/Bibui.Raster.Managed.Backend.csproj" />
   </ItemGroup>
 </Project>

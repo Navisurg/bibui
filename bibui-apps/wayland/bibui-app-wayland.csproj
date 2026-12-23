@@ -33,8 +33,6 @@
     <ProjectReference Include="../../bibui-core/bibui-core.csproj" />
     <ProjectReference Include="../../bibui-platform-wayland/bibui-platform-wayland.csproj" />
     <ProjectReference Include="../../bibui-gl/bibui-gl.csproj" />
-    <!-- Test-server screenshots: GL draws into the window, not into memory, so the managed rasterizer draws them. -->
-    <ProjectReference Include="../../bibui-raster-managed/backend/Bibui.Raster.Managed.Backend.csproj" />
   </ItemGroup>
 
   <ItemGroup>

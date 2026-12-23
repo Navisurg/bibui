@@ -6,6 +6,7 @@ using Bibui.Core.Runtime;
 using Bibui.Core.Runtime.Platform;
 using Bibui.Core.TextEdit;
 using Bibui.Raster.Skia;
+using Bibui.Testing;
 
 /// <summary>
 /// The Markdown parser and viewer: what a source parses to, written as a short
@@ -340,8 +341,8 @@ static class MarkdownTests
             foreach (var range in new[] { 1.., code.. })
             {
                 var (runtime, _, _) = Viewer(doc, range);
-                IsTrue(runtime.FindById($"md/b{code}") is not null, $"block {code}'s box, drawing {range}");
-                IsTrue(runtime.FindById($"md/b{code}/0") is not null, $"block {code}'s code view, drawing {range}");
+                IsTrue(Nodes.FindById(runtime.Root, $"md/b{code}") is not null, $"block {code}'s box, drawing {range}");
+                IsTrue(Nodes.FindById(runtime.Root, $"md/b{code}/0") is not null, $"block {code}'s code view, drawing {range}");
             }
         });
 
@@ -350,21 +351,19 @@ static class MarkdownTests
             var doc = MarkdownDocument.Parse(RangeSample);
             int plain = IndexOf(doc, MarkdownBlockKind.Paragraph), list = IndexOf(doc, MarkdownBlockKind.List);
             var (runtime, last, _) = Viewer(doc, ..);
-            using var page = Bibui.Testing.BibuiPage.From(runtime, runtime.BuildTree);
-
-            page.Click($"md/b{plain}");
+            runtime.Click($"md/b{plain}");
             Equal(plain, last().Pressed, "the pressed block");
-            var box = runtime.FindById($"md/b{plain}")!;
+            var box = Nodes.FindById(runtime.Root, $"md/b{plain}")!;
             IsTrue(last().At.X > 0f && last().At.Y >= 0f && last().At.Y <= box.Extent.Y,
                 $"pressed at {last().At}, inside {box.Extent}");
             Equal(box.Extent, last().Size, "the pressed block's size");
 
             int link = IndexOf(doc, MarkdownBlockKind.Paragraph, withLink: true);
-            page.Click($"md/b{link}/0");
+            runtime.Click($"md/b{link}/0");
             Equal("https://example.com", last().Widget.ClickedLink, "the clicked link");
             Equal(-1, last().Pressed, "a block, under the link");
 
-            page.Click($"md/b{list}/0");
+            runtime.Click($"md/b{list}/0");
             IsTrue(last().Widget.TaskClicked, "the task box should report its click");
             Equal(-1, last().Pressed, "a block, under the task box");
         });
@@ -374,7 +373,7 @@ static class MarkdownTests
             var doc = MarkdownDocument.Parse(RangeSample);
             int plain = IndexOf(doc, MarkdownBlockKind.Paragraph);
             var (runtime, last, _) = Viewer(doc, ..);
-            var box = runtime.FindById($"md/b{plain}")!;
+            var box = Nodes.FindById(runtime.Root, $"md/b{plain}")!;
             float x = box.Rect.X + 12f, y = box.Rect.Y + 7f;
             runtime.Step([WindowEvent.Mouse(WindowEventKind.MouseMove, x, y, MouseButton.Unknown),
                 WindowEvent.Mouse(WindowEventKind.MouseDown, x, y, MouseButton.Left)]);
@@ -393,13 +392,13 @@ static class MarkdownTests
                 Markdown.DrawRange(runtime, "after", doc, (active + 1).., 300f, ComponentSize.Md, "doc", out _, out _, out _);
             }), new WindowFrame(400, 600, 1f, 60f));
             for (int i = 0; i < 3; i++) runtime.Step();
-            var view = (Box)(runtime.FindById("doc/b1/0") ?? throw new Exception("the code view, in the range after"));
+            var view = (Box)(Nodes.FindById(runtime.Root, "doc/b1/0") ?? throw new Exception("the code view, in the range after"));
             view.TargetViewOffset = view.ViewOffset = new Vector2(80f, 0f);
             runtime.Step();
 
             active = 2;   // the code block moves into the range before
             for (int i = 0; i < 3; i++) runtime.Step();
-            IsTrue(ReferenceEquals(view, runtime.FindById("doc/b1/0")), "the same retained view");
+            IsTrue(ReferenceEquals(view, Nodes.FindById(runtime.Root, "doc/b1/0")), "the same retained view");
             Equal(80f, view.TargetViewOffset.X, "its scroll kept");
         });
 
@@ -493,8 +492,8 @@ static class MarkdownTests
             runtime.Step();
             runtime.Step();
             IsTrue(last.ClickedLink is null, "nothing was clicked yet");
-            using var page = runtime.Page();
-            page.Click("md/0");
+            runtime.Step();
+            runtime.Click("md/0");
             Equal("https://example.com/docs", last.ClickedLink, "clicked link");
             Equal("Go to [the docs](https://example.com/docs) now.", source.ToString(), "source");
         });
@@ -508,8 +507,8 @@ static class MarkdownTests
                 TestBuild.Window(400, 200, 1f));
             runtime.Step();
             runtime.Step();
-            using var page = runtime.Page();
-            page.Click("tasks/0");
+            runtime.Step();
+            runtime.Click("tasks/0");
             IsTrue(last.TaskClicked, "the first task box should report its click");
             Markdown.ToggleTask(source, last.ToggledTask);
             Equal("- [x] write it\n- [x] test it", source.ToString(), "source after toggling");
@@ -534,7 +533,7 @@ static class MarkdownTests
                 return page;
             }, surface);
             long frame = SteadyFrame(runtime);
-            var texts = Descendants(runtime.FindById("same")!).OfType<Text>().Select(t => t.Content.ToArray()).ToArray();
+            var texts = Descendants(Nodes.FindById(runtime.Root, "same")!).OfType<Text>().Select(t => t.Content.ToArray()).ToArray();
 
             var plain = BibuiRuntime.Create();
             plain.SetBuild(() =>
@@ -633,7 +632,7 @@ static class MarkdownTests
             new WindowFrame(400, 900, 1f, 60f));
         runtime.Step();
         runtime.Step();
-        return (runtime, () => last, runtime.FindById("md") ?? throw new Exception("the viewer was not built"));
+        return (runtime, () => last, Nodes.FindById(runtime.Root, "md") ?? throw new Exception("the viewer was not built"));
     }
 
     private static float Height(MarkdownDocument doc, Range? range) => Viewer(doc, range).Root.Extent.Y;
@@ -666,7 +665,7 @@ static class MarkdownTests
             TestBuild.Window((int)width + 40, 1200, 1f));
         runtime.Step();
         runtime.Step();
-        return (runtime, runtime.FindById("md") ?? throw new Exception("the viewer was not built"));
+        return (runtime, Nodes.FindById(runtime.Root, "md") ?? throw new Exception("the viewer was not built"));
     }
 
     // A paragraph's lines: the children of the viewer that hold something (the rest are gaps).

@@ -1,5 +1,8 @@
 // The managed renderer is named here on purpose: the gallery still offers the managed renderer, obsolete (#164), while it exists.
 #pragma warning disable CS0618
+using System.ComponentModel;
+using System.Runtime.CompilerServices;
+using Bibui.Agent;
 using Bibui.App;
 using Bibui.Core;
 using Bibui.Core.Runtime;
@@ -9,7 +12,9 @@ using static ComponentGallery.GalleryShell;
 using Bibui.Core.Draw;
 using Bibui.Raster.Skia;
 using Bibui.Core.Runtime.Platform;
+using Bibui.Models;
 using Bibui.Raster.Managed.Backend;
+using Bibui.Socket;
 using Bibui.Text;
 
 // ── Component Gallery ─────────────────────────────────────────────────────────
@@ -82,31 +87,87 @@ if (options.FirstFrame)
 }
 
 // The window and renderer of the Bibui.App package the gallery was built with.
-// Its test server runs only with BIBUI_TEST_SERVER=1 in the environment.
 using var app = BibuiApp.Open(runtime, new("Component Gallery", StartWidth, StartHeight), new BibuiAppOptions
 {
     AppId = "bibui-component-gallery",
     MinWidth = ShellLayout.MinWidth,
     MinHeight = ShellLayout.MinHeight,
-    TestServerPort = options.Port,
 });
 // The texture page's textures, on the renderer that draws them.
 object renderer = app.Renderer;
 (DemoTexture.SkiaGl, DemoTexture.SkiaCpu, DemoTexture.Managed, DemoTexture.Gl) =
     (renderer as SkiaGlRenderer, renderer as SkiaCpuRenderer, renderer as ManagedRenderer, renderer as Bibui.Gl.GlRenderer);
+
+// A socket, off unless asked for: BIBUI_SOCKET=1 (test_all_pages.sh says how). Its model
+// listens to the agent's commands and the gallery's one: a screenshot, the frame the window
+// shows, copied out between Draw and Present, so it holds what the window's renderer drew,
+// textures too. The agent is drawn over the gallery while one is connected, unless
+// BIBUI_AGENT_CURSOR=off.
+var agent = new StrongBox<AgentCursor>(AgentCursor.Start("Agent", UiColor.Hex("#3B82F6")));
+bool drawAgent = Environment.GetEnvironmentVariable("BIBUI_AGENT_CURSOR") != "off";
+var model = new Model<Context>(wake: runtime.RequestFrame);
+model.Listen(AgentCmdOps.All, Agent.ApplyFor<Context>(runtime, app.Window.Events, agent));
+// A screenshot asked for: Asked until the frame drawn next is read (Frame, below), Taken after, with why
+// when it was not written; its command, held by Again meanwhile, is answered then.
+var shot = (State: Shot.None, Path: "", Why: "");
+model.Listen(GalleryCmdOps.All, (Model<Context> _, Cmd cmd, in Context _, Pushes<Context> push) =>
+{
+    if (cmd is not GalleryCmd.Screenshot asked) return;
+    if (shot.State == Shot.None) shot = (Shot.Asked, asked.Path, "");
+    if (shot.State == Shot.Asked)
+    {
+        push.Again();
+        return;
+    }
+    if (shot.Why.Length > 0) push.Refuse(shot.Why);
+    shot = (Shot.None, "", "");
+});
+using var socket = Environment.GetEnvironmentVariable("BIBUI_SOCKET") == "1"
+    ? AppSocket.Open("component-gallery", runtime.RequestFrame, model.PushCmdString, model.TryTakeAnswer) : null;
+if (socket is not null) Console.Error.WriteLine($"Socket: {socket.Path}");
+
 // Undo in the fields that edit: 16 blocks of 64 KB, 1 MB of history each.
 // The fields release it when they lose focus; the gallery when it closes.
 TextEditState[] undoable = [.. DemoInputs.EditableStates(), DemoStyledTextField.State.Edit];
 foreach (var edit in undoable) (edit.UndoMaxBlocks, edit.UndoBlockSize) = (16, 64 * 1024);
 app.Frame = Frame;
-while (app.WaitForFrame()) Frame();
+while (app.WaitForFrame())
+{
+    socket?.Pull();
+    model.Run();
+    socket?.Answer();
+    Frame();
+}
 foreach (var edit in undoable) TextEditState.ClearUndo(edit);
 
 void Frame()
 {
     runtime.BeginBuild(app.Window.Frame, app.Events);
     BuildGallery(runtime, gallery);
+    // The agent's cursor, last in the frame so it is over everything.
+    if (socket is not null && drawAgent)
+    {
+        agent.Value.Connected = socket.HasClient;
+        AgentCursorUi.Build(runtime, agent.Value, size: 1.5f);
+    }
     runtime.EndBuild();
+
+    // Drawn, then read for a screenshot asked for, then shown.
+    app.Draw();
+    if (shot.State == Shot.Asked)
+    {
+        var (w, h) = (runtime.Window.Width, runtime.Window.Height);
+        var pixels = GC.AllocateArray<byte>(Math.Max(1, w * h * 4), pinned: true);
+        var into = new RasterPixels(System.Runtime.InteropServices.Marshal.UnsafeAddrOfPinnedArrayElement(pixels, 0), w, h, w * 4);
+        string why = "";
+        try
+        {
+            if (app.ReadPixels(into)) File.WriteAllBytes(shot.Path, FramePixels.Png(pixels, w, h, runtime.ScaleFactor));
+            else why = "The window changed size as the screenshot was taken: ask again.";
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { why = $"The screenshot was not written: {e.Message}"; }
+        shot = (Shot.Taken, shot.Path, why);
+    }
     app.Present();
 }
 
@@ -145,7 +206,7 @@ static void WriteReference(string outDir, string name, GalleryState state, strin
     if (dropDown is not null) runtime.OpenDropDown(dropDown);
     try
     {
-        File.WriteAllBytes(Path.Combine(outDir, $"{name}.png"), RenderSettled(runtime, new Gallery { State = state }, skia, window));
+        File.WriteAllBytes(Path.Combine(outDir, $"{name}.png"), RenderSettled(runtime, new Gallery { State = state }, skia, window, out _));
         Console.WriteLine($"  wrote {name}.png");
     }
     catch (Exception e)
@@ -155,13 +216,15 @@ static void WriteReference(string outDir, string name, GalleryState state, strin
     }
 }
 
-// Three frames on the window: laid out, and wrapped at that width; the last drawn with Skia.
-static byte[] RenderSettled(BibuiRuntime runtime, Gallery gallery, SkiaCpuRenderer skia, WindowFrame window)
+// Three frames on the window: laid out, and wrapped at that width; the last drawn
+// with Skia. Its root is the gallery's box, as the last frame laid it out.
+static byte[] RenderSettled(BibuiRuntime runtime, Gallery gallery, SkiaCpuRenderer skia, WindowFrame window, out Box root)
 {
+    root = null!;
     for (int i = 0; i < 3; i++)
     {
         runtime.BeginBuild(window);
-        BuildGallery(runtime, gallery);
+        root = BuildGallery(runtime, gallery);
         runtime.EndBuild();
     }
     return FramePixels.Png(runtime, skia.Draw);
@@ -195,9 +258,9 @@ static int CheckLayouts(GalleryOptions options)
             List<LayoutCheck.Fault> faults;
             try
             {
-                byte[] png = RenderSettled(runtime, new Gallery { State = state }, skia, new WindowFrame(width, height, 1f, 60f));
+                byte[] png = RenderSettled(runtime, new Gallery { State = state }, skia, new WindowFrame(width, height, 1f, 60f), out var root);
                 if (dir is not null) File.WriteAllBytes(Path.Combine(dir, $"{name}.png"), png);
-                faults = LayoutCheck.Check(runtime, runtime.FindById("gallery")!, width, height);
+                faults = LayoutCheck.Check(runtime, root, width, height);
             }
             catch (Exception e)
             {
@@ -211,4 +274,15 @@ static int CheckLayouts(GalleryOptions options)
     }
     Console.WriteLine($"{pages - faulty}/{pages} pages laid out whole at {string.Join(", ", sizes.Select(s => $"{s.Width}x{s.Height}"))}");
     return faulty == 0 ? 0 : 1;
+}
+
+// Where a screenshot asked for is: none, asked and not yet read, read (written, or why not).
+enum Shot { None, Asked, Taken }
+
+/// <summary>The gallery's own commands, beside the agent's.</summary>
+[CommandSet]
+public abstract partial record GalleryCmd
+{
+    [ReadsOnly, Description("Writes the frame the window shows as a PNG: it changes no model.")]
+    public sealed record Screenshot([Description("The file to write: absolute, or from the folder the gallery was started in.")] string Path) : GalleryCmd;
 }

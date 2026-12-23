@@ -228,8 +228,9 @@ internal static class GalleryShell
     // ── The whole window ──────────────────────────────────────────────────────────
 
     // Wide, the sidebar sits beside the page; narrow, it folds behind a menu bar and
-    // takes the page's place while it is open.
-    internal static void BuildGallery(BibuiRuntime runtime, Gallery gallery)
+    // takes the page's place while it is open. Returns the gallery's box: the
+    // frame's tree once the build returns, and the root a layout check walks.
+    internal static Box BuildGallery(BibuiRuntime runtime, Gallery gallery)
     {
         var state = gallery.State;
         var shell = ShellLayout.For(runtime.SurfaceWidth);
@@ -252,6 +253,7 @@ internal static class GalleryShell
             else BuildContentPanel(runtime, state, gallery, shell);
         }
         runtime.EndParent(page);
+        return page;
     }
 
     internal static GalleryState InitialState() => new(Route: "Button", OpenSidebarGroup: "Inputs & Forms");

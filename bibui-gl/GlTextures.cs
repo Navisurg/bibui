@@ -46,7 +46,7 @@ public static unsafe class GlTextures
     {
         if (!GlFunctions.Loaded(gl)) return;
         gl.glBindTexture(GL_TEXTURE_2D, texture);
-        // Rows of a 1- or 2-byte format need not start on 4 bytes.
+        // Rows of a 1-, 2- or 3-byte format need not start on 4 bytes.
         gl.glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         gl.glPixelStorei(GL_UNPACK_ROW_LENGTH, rowBytes / format.BytesPerPixel());
         fixed (byte* p = pixels)
@@ -71,6 +71,7 @@ public static unsafe class GlTextures
     {
         TextureFormat.R8 or TextureFormat.A8 => GL_R8,
         TextureFormat.RG8 => GL_RG8,
+        TextureFormat.RGB8 => GL_RGB8,   // the driver keeps it as it likes, alpha 1
         _ => GL_RGBA8,   // RGBA8 and BGRA8: the driver swizzles BGRA on upload
     };
 
@@ -79,6 +80,7 @@ public static unsafe class GlTextures
     {
         TextureFormat.R8 or TextureFormat.A8 => GL_RED,
         TextureFormat.RG8 => GL_RG,
+        TextureFormat.RGB8 => GL_RGB,
         TextureFormat.BGRA8 => GL_BGRA,
         _ => GL_RGBA,
     };
