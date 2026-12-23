@@ -42,6 +42,9 @@ void Frame()
     //- ModelNode -> Context, Theme, panels, view state
     model.SetContext(Read.ContextFromModelNode(model.Tree));
     state.Theme = Read.ThemeFromModelNode(model.Tree);
+    // NOTE(k): a stopgap, not the design. The theme is read from the tree every frame, but bibui's ThemeTokens is
+    // handed over only when it differs: SetTheme asks for a frame (called every frame, the loop never idles) and a
+    // ThemeTokens allocates. It goes when bibui's theming is replaced by a flat struct the runtime reads each frame.
     if (state.Theme != state.Shown)
     {
         runtime.SetTheme(Read.ThemeTokensFromTheme(state.Theme));
