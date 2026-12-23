@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Bibui.Models;
 using Bibui.Stdlib;
 using Bibui.Text;
@@ -203,6 +205,59 @@ static class App
                     closed = true;
                 }
                 if (closed && floating.Last is { } top) push.Cmds.PanelFocus(Parse.StringFromNodeId(top.Id));
+                return;
+            }
+
+            case ThemeCmd.Font_Load load:
+            {
+                // Each step only while none before it refused: the file's kind, its bytes, then the text layer's read of them.
+                string why = "";
+                string extension = Path.GetExtension(load.Path);
+                bool font = extension.Equals(".ttf", StringComparison.OrdinalIgnoreCase) || extension.Equals(".otf", StringComparison.OrdinalIgnoreCase);
+                if (!font) why = "not a .ttf or .otf file";
+
+                byte[] bytes = [];
+                if (why.Length == 0)
+                {
+                    try
+                    {
+                        bytes = File.ReadAllBytes(load.Path);
+                    }
+                    catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+                    {
+                        why = "no such file";
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                    {
+                        why = $"not read: {e.Message}";
+                    }
+                }
+
+                string family = Path.GetFileNameWithoutExtension(load.Path);
+                if (why.Length == 0)
+                {
+                    try
+                    {
+                        FontRegistry.Register(family, bytes);
+                    }
+                    catch (ArgumentException)
+                    {
+                        why = "not a font bibui can read";
+                    }
+                }
+
+                // Refused: said to whoever pushed it with the whole path, and, when it was pushed in a panel, under
+                // that panel's font box with the file's name only, so it fits the panel.
+                if (why.Length > 0)
+                {
+                    push.Refuse($"font.load {load.Path}: {why}.");
+                    ref var view = ref CollectionsMarshal.GetValueRefOrNullRef(state.Views, ctx.Panel);
+                    if (!Unsafe.IsNullRef(ref view)) view.Refusal = ($"{Path.GetFileName(load.Path)}: {why}.", Environment.TickCount64 + 3000);
+                    return;
+                }
+
+                if (Array.IndexOf(state.Fonts, family) < 0) state.Fonts = [.. state.Fonts, family];
+                tree.AddChildOrWrite(theme, "font", family);
                 return;
             }
 

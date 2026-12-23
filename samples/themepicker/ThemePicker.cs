@@ -26,7 +26,7 @@ sealed class AppState
 
     public Dictionary<NodeId, ViewState> Views = new();      // keyed on a panel's id; stamped by Read, evicted by Write when not stamped this frame
 
-    public string[] Fonts = [];                // setup's: the families the font chooser offers, Inter (built in) first
+    public string[] Fonts = [];                // setup's: the families the font chooser offers, Inter (built in) first; font.load adds to it
 
     // The surface's sample controls: they only show the theme, so their values are not the model's.
     public BibuiStr SampleText = new(64);
@@ -73,6 +73,7 @@ struct ViewState
     public uint StartRgba;       // the colour Hsva was made from or last wrote: the tree differing from it means it changed elsewhere
     public Vector2 DragOffset;   // the pointer's offset from the panel's corner when the title was pressed
     public bool Dragging;        // the title is held this frame: Write writes x and y back
+    public (string Why, long UntilMs) Refusal;   // App.Apply's, when a font.load pushed in this panel is refused: shown under the font box until Environment.TickCount64 passes UntilMs
 }
 
 /// <summary>Where a screenshot asked for is: none, asked and not yet read, read (written, or why not).</summary>

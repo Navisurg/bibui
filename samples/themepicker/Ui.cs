@@ -2,7 +2,9 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using Bibui.Core;
 using Bibui.Core.Runtime;
+using Bibui.Core.TextEdit;
 using Bibui.Models;
+using Bibui.Stdlib;
 
 /// <summary>
 /// The frame's UI, from the app's types: the floating panels over the surface. The build reads Theme, Panels and the
@@ -135,12 +137,23 @@ static class Ui
         ColorRow(runtime, state, panel, tree.Child(theme, "active"), "swatch-active", "Active", state.Theme.Active);
         runtime.Gap(8f);
 
-        // font: its name on a button that opens the chooser
-        var font = runtime.BeginParent(runtime.Row().Sized(Size.Fill, Size.Px(32f)));
+        // font: its name on a button that opens the chooser. The row is a font box: it asks after the button, so the
+        // button keeps its clicks, and a drag from outside passes the button by.
+        var font = runtime.BoxFromId("font-drop", InteractionKinds.LeftPress | InteractionKinds.Keyboard | InteractionKinds.Paste);
+        runtime.BeginParent(font);
+        font.ChildLayoutAxis = LayoutAxis.X;
+        font.Sized(Size.Fill, Size.Px(36f));
         runtime.BeginCenterAcross();
         runtime.Text("Font");
         runtime.EndCenterAcross();
         runtime.Spacer(Size.Fill);
+        if (runtime.Dragging)
+        {
+            runtime.BeginCenterAcross();
+            runtime.Text("Drop a font", ComponentSize.Sm, TextColor.Secondary);
+            runtime.EndCenterAcross();
+            runtime.Gap(8f);
+        }
         runtime.BeginCenterAcross();
         if (runtime.Button("font-open", state.Theme.Font, size: ComponentSize.Sm).Clicked)
         {
@@ -149,6 +162,7 @@ static class Ui
         }
         runtime.EndCenterAcross();
         runtime.EndParent(font);
+        FontBox(runtime, state, panel, ref view, font);
         runtime.Gap(8f);
 
         // the sizes, each a slider over its range
@@ -280,6 +294,11 @@ static class Ui
     static void FontChooser(BibuiRuntime runtime, AppState state, ref FloatingPanel panel, ref ViewState view)
     {
         var frame = BeginPanel(runtime, state, ref panel, ref view, "Font", 220f);
+        // The list is a font box: it asks after its rows, so each row keeps its clicks, and a drag from outside passes them by.
+        var list = runtime.BoxFromId("font-list", InteractionKinds.LeftPress | InteractionKinds.Keyboard | InteractionKinds.Paste);
+        runtime.BeginParent(list);
+        list.ChildLayoutAxis = LayoutAxis.Y;
+        list.Sized(Size.Fill, Size.Fit);
         for (int i = 0; i < state.Fonts.Length; i++)
         {
             bool chosen = state.Fonts[i] == state.Theme.Font;
@@ -297,7 +316,56 @@ static class Ui
             Focus(state, panel);
             state.Theme.Font = state.Fonts[i];
         }
+        if (runtime.Dragging)
+        {
+            var hint = runtime.BeginParent(runtime.Row().Sized(Size.Fill, Size.Fit));
+            hint.Style.Padding = EdgeInsets.Symmetric(horizontal: 10f, vertical: 6f);
+            runtime.Text("Drop a font", ComponentSize.Sm, TextColor.Secondary);
+            runtime.EndParent(hint);
+        }
+        runtime.EndParent(list);
+        FontBox(runtime, state, panel, ref view, list);
         EndPanel(runtime, state, panel, frame);
+    }
+
+    // A font box, after its children: a font file dropped on it, or a path pasted into it while it has focus (a click
+    // on it gives it), pushes font.load in its panel. While a file is dragged over the window its edge says so, a
+    // little more under the pointer, where a drop would land; under it, a refusal for its time.
+    static void FontBox(BibuiRuntime runtime, AppState state, in FloatingPanel panel, ref ViewState view, Box box)
+    {
+        var drop = runtime.InteractionsFor(box);
+        bool dragging = runtime.Dragging;
+        bool over = dragging && drop.Hovering;
+
+        // Padded always, so the edge a drag shows moves nothing.
+        box.Style.Padding = EdgeInsets.Symmetric(horizontal: 4f, vertical: 2f);
+        box.Style.CornerRadius = 4f;
+        box.Style.BorderColor = dragging ? UiColor.Accent : (UiColor?)null;
+        box.Style.BorderWidth = dragging ? 1f : 0f;
+        box.Style.BackgroundColor = over ? UiColor.SurfaceRaisedHover : (UiColor?)null;
+
+        if (drop.Pressed) Focus(state, panel);
+
+        // A drop carries a URI list, its first file the one loaded; Ctrl+V the path as text.
+        var pasted = drop.Pasted;
+        if (pasted.Source != DataSource.None)
+        {
+            string data = pasted.PasteData ?? "";
+            string path = data.Trim();
+            if (pasted.Source == DataSource.Drop)
+            {
+                var paths = UriList.PathsFromText(data);
+                path = paths.Count > 0 ? paths[0] : "";
+            }
+            state.Model.Cmds.FontLoad(path);
+        }
+
+        // Shown until its time passes; frames asked for meanwhile, so it goes when it is up, not at the next input.
+        long now = Environment.TickCount64;
+        if (view.Refusal.UntilMs <= now) return;
+        runtime.Gap(4f);
+        runtime.Text(view.Refusal.Why, ComponentSize.Sm, TextColor.Secondary);
+        runtime.RequestFrame();
     }
 
     // A panel's frame and title bar, begun: the frame floats at the panel's place, which a drag on the title moves.
