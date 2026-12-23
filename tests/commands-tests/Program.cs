@@ -80,23 +80,26 @@ Run("Model: lines from outside run with typed commands in the order pushed, by t
     catch (InvalidOperationException) { threw = true; }
     Eq(true, threw, "a name listened to twice fails at start");
 
-    model.PushCmdString("counter.set 2", answers.Add);
+    model.PushCmdString("counter.set 2");
     model.Cmds.CounterIncrementBy("3");
-    model.PushCmdString("counter.peek", answers.Add);
-    model.PushCmdString("counter.nope 1", answers.Add);
-    model.PushCmdString("counter.set", answers.Add);
-    model.PushCmdString($"node.set {Parse.StringFromNodeId(NodeId.None)} x", answers.Add);
+    model.PushCmdString("counter.peek");
+    model.PushCmdString("counter.nope 1");
+    model.PushCmdString("counter.set");
+    model.PushCmdString($"node.set {Parse.StringFromNodeId(NodeId.None)} x");
     model.Run();
+    while (model.TryTakeAnswer(out var a)) answers.Add(a);
     Eq("gen 1\n|gen 2\n5\n|refused: counter.nope: no such command.|refused: counter.set needs Value.|refused: node.set #0: no such node: it is gone, or never was.",
         string.Join('|', answers), "in order: a set, a read with its output, nobody's, one that does not read, a built-in refused");
     Eq((5L, 0, 0), (CountOf(model.Tree), model.Outputs.Count, model.Refusals.Count), "a line's output and refusals are its answer's alone");
 
     answers.Clear();
-    model.PushCmdString("counter.note hi", answers.Add);
+    model.PushCmdString("counter.note hi");
     model.Run();
+    while (model.TryTakeAnswer(out var a)) answers.Add(a);
     Eq((0, false), (answers.Count, model.HasPending), "held by Again: no answer yet, nothing pending");
     model.Cmds.CounterIncrementBy("1");
     model.Run();
+    while (model.TryTakeAnswer(out var a)) answers.Add(a);
     Eq("gen 4\n", string.Join('|', answers), "run again after what was pushed before this Run (the increment, gen 3), then published and answered");
 });
 

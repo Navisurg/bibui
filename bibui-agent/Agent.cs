@@ -110,7 +110,7 @@ public static class Agent
 
                 case AgentCmd.Ui_Tree tree:
                 {
-                    var root = RootOf(runtime);
+                    var root = runtime.Root;
                     var from = tree.Id.Length == 0 ? root : NodeFromId(root, tree.Id);
                     int depth = int.MaxValue;
                     if (from is null) push.Refuse($"No node '{tree.Id}' in the tree.");
@@ -148,7 +148,7 @@ public static class Agent
                 float x = 0, y = 0;
                 if (id.Length > 0)
                 {
-                    var node = NodeFromId(RootOf(runtime), id);
+                    var node = NodeFromId(runtime.Root, id);
                     if (node is null)
                     {
                         inFlight = null;
@@ -302,11 +302,6 @@ public static class Agent
 
     private static readonly System.Buffers.SearchValues<char> KeyNameChars =
         System.Buffers.SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
-
-    // The tree the last frame laid out: the runtime's own, internal to it. Read in place, as it stands between
-    // EndBuild and the next BeginBuild, which is when a model runs.
-    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_Root")]
-    private static extern UiNode RootOf(BibuiRuntime runtime);
 
     // The node with this UI id, in tree order, or null; #id as the outline writes it is the same.
     private static UiNode? NodeFromId(UiNode node, string id)

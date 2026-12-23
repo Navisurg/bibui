@@ -132,9 +132,9 @@ foreach (var edit in undoable) (edit.UndoMaxBlocks, edit.UndoBlockSize) = (16, 6
 app.Frame = Frame;
 while (app.WaitForFrame())
 {
-    if (socket is not null)
-        while (socket.TryPull(out var line)) model.PushCmdString(line, socket.Answer);
+    socket?.PullInto(model.PushCmdString);
     model.Run();
+    socket?.AnswerFrom(model.TryTakeAnswer);
     Frame();
 }
 foreach (var edit in undoable) TextEditState.ClearUndo(edit);

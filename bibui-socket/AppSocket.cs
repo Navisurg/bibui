@@ -7,10 +7,13 @@ namespace Bibui.Socket;
 /// A running app's socket: a Unix domain socket only the user can reach, at
 /// <c>$XDG_RUNTIME_DIR/bibui/&lt;name&gt;-&lt;pid&gt;.sock</c>. A client sends lines; one thread reads them, one
 /// at a time, and wakes the app's loop; the loop pulls each (<see cref="TryPull"/>) and answers it
-/// (<see cref="Answer"/>) with text lines followed by one empty line. What a line means is the app's.
+/// (<see cref="Answer"/>) with text lines followed by one empty line. What a line means is the app's: the socket
+/// is given functions, never the thing that reads the lines.
 /// <code>
 /// using var socket = AppSocket.Open("counter", runtime.RequestFrame);
-/// while (socket.TryPull(out var line)) model.PushCmdString(line, socket.Answer);
+/// socket.PullInto(model.PushCmdString);     // top of the frame
+/// model.Run();
+/// socket.AnswerFrom(model.TryTakeAnswer);
 /// </code>
 /// <para>
 /// One line is out at a time, and the state word says whose it is: <see cref="Free"/>, the reader
@@ -20,6 +23,9 @@ namespace Bibui.Socket;
 /// One client at a time: the next waits until the one connected leaves.
 /// </para>
 /// </summary>
+/// <summary>Hands out a text while it has one: what <see cref="AppSocket.AnswerFrom"/> takes answers from.</summary>
+public delegate bool TryTake(out string text);
+
 public sealed class AppSocket : IDisposable
 {
     const int Free = 0, Published = 1, Pulled = 2;
@@ -127,6 +133,18 @@ public sealed class AppSocket : IDisposable
         }
         Volatile.Write(ref _state, Free);
         _free.Set();
+    }
+
+    /// <summary>Every line a client sent and not yet pulled, each given to <paramref name="push"/>. The loop's.</summary>
+    public void PullInto(Action<string> push)
+    {
+        while (TryPull(out var line)) push(line);
+    }
+
+    /// <summary>Takes an answer from <paramref name="take"/> while it has one, and answers the line pulled with it. The loop's.</summary>
+    public void AnswerFrom(TryTake take)
+    {
+        while (take(out var text)) Answer(text);
     }
 
     /// <summary>Closes the socket, ends its thread and deletes the socket file.</summary>

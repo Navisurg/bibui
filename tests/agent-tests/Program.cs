@@ -175,8 +175,9 @@ sealed class CounterApp : IDisposable
             if (_runtime.FramesRequested == 0) { Thread.Sleep(1); continue; }
             _runtime.ConsumeFrame();
 
-            while (Socket.TryPull(out var line)) _model.PushCmdString(line, Socket.Answer);
+            Socket.PullInto(_model.PushCmdString);
             _model.Run();
+            Socket.AnswerFrom(_model.TryTakeAnswer);
 
             _runtime.BeginBuild(window, _events);
             var counter = _model.Tree.Child(_model.Tree.Root, "counter");

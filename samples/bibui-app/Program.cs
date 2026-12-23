@@ -42,9 +42,9 @@ model.Listen(AgentCmdOps.All, Agent.ApplyFor<NoContext>(runtime, app.Window.Even
 app.Frame = Frame;
 while (app.WaitForFrame())
 {
-    if (socket is not null)
-        while (socket.TryPull(out var line)) model.PushCmdString(line, socket.Answer);
+    socket?.PullInto(model.PushCmdString);
     model.Run();
+    socket?.AnswerFrom(model.TryTakeAnswer);
     Frame();
 }
 

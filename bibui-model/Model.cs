@@ -220,14 +220,20 @@ public sealed class Model<TCtx> where TCtx : struct
     /// </summary>
     public readonly Dictionary<string, (OpInfo Op, OpInfo[] Set, Apply<TCtx>? Apply)> Listening = new();
 
+    /// <summary>
+    /// The answers to the lines pushed from outside (<see cref="PushCmdString"/>), in the order they finished: written
+    /// by Run, taken by whoever sent the lines (<see cref="TryTakeAnswer"/>), so the caller decides how to answer.
+    /// </summary>
+    public readonly Queue<string> Answers = new();
+
     /// <summary>Set by <see cref="Pushes{TCtx}.Again"/> while a command runs; read and cleared by Run after it.</summary>
     internal bool Again;
 
     private readonly Action? _wake;   // asks the loop for a frame, so what is pushed gets run (runtime.RequestFrame)
     // Each entry a typed command (Line "") or a line from outside (Cmd null, read when it runs), in its context, with the
-    // generation that pushed it and, for a line, where its answer goes.
+    // generation that pushed it; a line's answer goes to Answers.
     private List<Entry> _pending = new(64), _running = new(64), _held = new(8);   // held: ran and called Again, for the next Run
-    private record struct Entry(Cmd? Cmd, string Line, Action<string>? Answer, TCtx Ctx, long Cause);
+    private record struct Entry(Cmd? Cmd, string Line, TCtx Ctx, long Cause);
     private TCtx[] _stack = new TCtx[64];   // the context scopes open now; [0] the app's, set from its tree (SetContext), never popped
     private int _top;
 
@@ -308,22 +314,25 @@ public sealed class Model<TCtx> where TCtx : struct
     /// </summary>
     public void Push(Cmd cmd, in TCtx ctx)
     {
-        _pending.Add(new Entry(cmd, "", null, ctx, 0));
+        _pending.Add(new Entry(cmd, "", ctx, 0));
         _wake?.Invoke();
     }
 
     /// <summary>
     /// Queues a command line from outside (a client's: its name and its arguments, <see cref="Parse"/>'s grammar) as
     /// text, in the context on top, and wakes the loop. Read when it runs, by the table of the set that listens to its
-    /// name. <paramref name="answer"/> is given its answer once it has run: <c>gen 41</c>, the generation it left the
+    /// name. Its answer goes to <see cref="Answers"/> once it has run: <c>gen 41</c>, the generation it left the
     /// model at, and after it what it output (model.get's tree); or <c>refused: </c> and why, for a line that does not
     /// read, names no command listened to, or that its handler refused.
     /// </summary>
-    public void PushCmdString(string line, Action<string>? answer = null)
+    public void PushCmdString(string line)
     {
-        _pending.Add(new Entry(null, line, answer, _stack[_top], 0));
+        _pending.Add(new Entry(null, line, _stack[_top], 0));
         _wake?.Invoke();
     }
+
+    /// <summary>The next answer to a line pushed from outside, once: false when there is none.</summary>
+    public bool TryTakeAnswer(out string text) => Answers.TryDequeue(out text!);
 
     /// <summary>
     /// The context at the bottom of the stack: what a command pushed with no scope (a line from a client) runs in. The
@@ -498,7 +507,7 @@ public sealed class Model<TCtx> where TCtx : struct
                 long by = entry.Cause;
                 if (logged) by = Publish(cmd!, ctx, entry.Cause);
                 for (int k = pushedBefore; k < _pending.Count; k++) _pending[k] = _pending[k] with { Cause = by };
-                if (entry.Answer is { } answer)
+                if (entry.Line.Length > 0)
                 {
                     // What this line output and why it was refused are its asker's: taken from the model's lists.
                     int refused = Refusals.Count - refusalsBefore, said = Outputs.Count - outputsBefore;
@@ -507,7 +516,7 @@ public sealed class Model<TCtx> where TCtx : struct
                         : $"gen {Gen}\n" + string.Concat(Outputs.GetRange(outputsBefore, said));
                     Refusals.RemoveRange(refusalsBefore, refused);
                     Outputs.RemoveRange(outputsBefore, said);
-                    answer(text);
+                    Answers.Enqueue(text);
                 }
             }
             _running.Clear();
