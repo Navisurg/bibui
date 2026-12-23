@@ -60,7 +60,7 @@ console app; it prints what failed and exits non-zero:
 ```bash
 dotnet run --project tests/stdlib-tests -c Release              # the arena, scratch scopes, intrusive lists, the shelf packer
 dotnet run --project tests/bibui-runtime-tests -c Release       # runtime, components, layout, themes
-dotnet run --project tests/automation-tests -c Release          # Bibui.Automation's test port, and bibui-port
+dotnet run --project tests/agent-tests -c Release               # an agent driving a headless app: Bibui.Agent, Bibui.Socket, bibui-cli
 dotnet run --project tests/text-tests -c Release
 dotnet run --project tests/png-tests -c Release
 dotnet run --project tests/image-tests -c Release               # JPEG and WebP, through the system's libraries

@@ -70,7 +70,7 @@ jobs:
             bibui-imaging/bibui-imaging.csproj \
             bibui-gl/bibui-gl.csproj \
             bibui-testing/bibui-testing.csproj \
-            bibui-automation/bibui-automation.csproj \
+            bibui-socket/bibui-socket.csproj \
             bibui-raster-skia/bibui-raster-skia.csproj \
             bibui-raster-managed/src/Bibui.Raster.Managed.csproj \
             bibui-raster-managed/backend/Bibui.Raster.Managed.Backend.csproj \
@@ -84,14 +84,15 @@ jobs:
             bibui-apps/wayland/bibui-app-wayland.csproj \
             bibui-all/bibui-all.csproj \
             tools/wayland-scanner/wayland-scanner.csproj \
-            tools/bibui-port/bibui-port.csproj \
+            tools/bibui-cli/bibui-cli.csproj \
             tools/cmdgen/cmdgen.csproj \
             bibui-model/bibui-model.csproj \
+            bibui-agent/bibui-agent.csproj \
             bibui-raster-managed/tests/Bibui.Raster.Managed.Tests.csproj \
             tests/stdlib-tests/stdlib-tests.csproj \
             tests/bibui-runtime-tests/bibui-runtime-tests.csproj \
-            tests/automation-tests/automation-tests.csproj \
             tests/commands-tests/commands-tests.csproj \
+            tests/agent-tests/agent-tests.csproj \
             tests/text-tests/text-tests.csproj \
             tests/png-tests/png-tests.csproj \
             tests/image-tests/image-tests.csproj \
@@ -121,8 +122,8 @@ jobs:
           for proj in \
             tests/stdlib-tests/stdlib-tests.csproj \
             tests/bibui-runtime-tests/bibui-runtime-tests.csproj \
-            tests/automation-tests/automation-tests.csproj \
             tests/commands-tests/commands-tests.csproj \
+            tests/agent-tests/agent-tests.csproj \
             tests/text-tests/text-tests.csproj \
             tests/png-tests/png-tests.csproj \
             tests/image-tests/image-tests.csproj \
@@ -182,20 +183,20 @@ jobs:
             --output aot/counter-wayland
           ls -l aot/counter-wayland/counter-wayland
 
-      # bibui-port is published as one native file, so a shell or an agent
-      # calling it pays no runtime start; tests/automation-tests runs its
-      # commands in-process, and this checks it publishes and starts.
-      - name: Native AOT publish of bibui-port
+      # bibui-cli is published as one native file, so a shell or an agent
+      # calling it pays no runtime start; tests/agent-tests runs its code
+      # in-process, and this checks it publishes and starts.
+      - name: Native AOT publish of bibui-cli
         shell: bash
         run: |
           set -euo pipefail
-          dotnet publish tools/bibui-port/bibui-port.csproj \
+          dotnet publish tools/bibui-cli/bibui-cli.csproj \
             --configuration Release -r linux-x64 \
             -p:TreatWarningsAsErrors=true \
-            --output aot/bibui-port
-          ls -l aot/bibui-port/bibui-port
-          aot/bibui-port/bibui-port help
-          aot/bibui-port/bibui-port list
+            --output aot/bibui-cli
+          ls -l aot/bibui-cli/bibui-cli
+          aot/bibui-cli/bibui-cli --help
+          aot/bibui-cli/bibui-cli list
 
   # The browser route: the wasm-tools workload, FreeType and HarfBuzz built
   # for the browser from their pinned releases, the package and the sample

@@ -10,7 +10,8 @@
             "bibui-raster-skia/bibui-raster-skia.csproj",
             "bibui-platform-silk/bibui-platform-silk.csproj",
             "bibui-testing/bibui-testing.csproj",
-            "bibui-automation/bibui-automation.csproj"
+            "bibui-agent/bibui-agent.csproj",
+            "bibui-socket/bibui-socket.csproj"
           ]
         }
       ],

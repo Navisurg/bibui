@@ -97,7 +97,8 @@ jobs:
             bibui-gl/bibui-gl.csproj
             bibui-testing/bibui-testing.csproj
             bibui-model/bibui-model.csproj
-            bibui-automation/bibui-automation.csproj
+            bibui-agent/bibui-agent.csproj
+            bibui-socket/bibui-socket.csproj
             bibui-raster-skia/bibui-raster-skia.csproj
             bibui-raster-managed/src/Bibui.Raster.Managed.csproj
             bibui-raster-managed/backend/Bibui.Raster.Managed.Backend.csproj
