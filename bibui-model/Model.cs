@@ -58,15 +58,26 @@ public readonly struct Pushes<TCtx> where TCtx : struct
     public void Output(string text) => _model?.Outputs.Add(text);
 
     /// <summary>
-    /// Why the command running did nothing (a node it may not touch, one gone), as text: kept with the model's
-    /// <see cref="Model{TCtx}.Refusals"/> until whoever asked takes them (a test port answers it as an error).
+    /// Why the command running did nothing (a node it may not touch, one gone), as text: a line's answer, or for a
+    /// command pushed from code kept with the model's <see cref="Model{TCtx}.Refusals"/> until whoever reads them takes them.
     /// </summary>
     public void Refuse(string why) => _model?.Refusals.Add(why);
+
+    /// <summary>
+    /// The command running is not done: it runs again in the next <see cref="Model{TCtx}.Run"/>, after what was pushed
+    /// before that Run, and the loop is woken for it. For one that spreads over frames (a click: a move, a press, a
+    /// release, each in a frame of its own) or waits for what a frame does (a screenshot read after Draw). It publishes
+    /// nothing, and a line's answer waits, until a run of it does not call this.
+    /// </summary>
+    public void Again()
+    {
+        if (_model is not null) _model.Again = true;
+    }
 }
 
 /// <summary>
 /// The commands every model runs itself, beside its app's: the library's, so an app neither declares
-/// nor applies them (Model.Run runs them; the app's apply never sees one). Pushed as any command is
+/// nor applies them (Model.Run runs them; no listener's apply sees one). Pushed as any command is
 /// (<see cref="Model{TCtx}.SetNode"/> pushes one), logged as any is, and on the wire by their names, beside the
 /// app's (<see cref="Parse"/>).
 /// </summary>
@@ -152,7 +163,7 @@ public readonly record struct LogEntry<TCtx>(long Gen, long CauseGen, Cmd Cmd, T
 
 /// <summary>
 /// An app's model: its tree of facts (<see cref="Tree"/>, a <see cref="ModelTree"/>) and the commands that change
-/// it, the one place it changes outside scratch. Commands are pushed from anywhere on the owner thread (the build, key bindings, a test port) and run
+/// it, the one place it changes outside scratch. Commands are pushed from anywhere on the owner thread (the build, key bindings, a client's line) and run
 /// together, in the order pushed, when the loop calls <see cref="Run"/>, usually at the top of a
 /// frame. Every command publishes a generation and is kept in the log, in order, so a replay runs them again:
 /// one that writes only scratch (a menu opened, a player sought) too. The tree is one, written in place. The app's runtime
@@ -165,7 +176,8 @@ public readonly record struct LogEntry<TCtx>(long Gen, long CauseGen, Cmd Cmd, T
 /// it back, so it needs nothing of <typeparamref name="TCtx"/> but that it is a value.
 /// </para>
 /// <code>
-/// var ui = new Model&lt;Context&gt;(App.Apply, wake: runtime.RequestFrame, context: Context.Ops);
+/// var ui = new Model&lt;Context&gt;(wake: runtime.RequestFrame, context: Context.Ops);
+/// ui.Listen(AppCmdOps.All, App.Apply);
 /// using (ui.ContextScope(ui.GetCtx() with { Panel = p }))
 ///     ui.Push(new AppCmd.Panel_Close());   // queued with { Panel = p }
 /// ui.Run();                                // applied in that context, published and logged
@@ -183,10 +195,9 @@ public sealed class Model<TCtx> where TCtx : struct
     public readonly List<LogEntry<TCtx>> Log = new();
 
     /// <summary>
-    /// What the commands run answered, in the order they ran (<see cref="Pushes{TCtx}.Output"/>):
-    /// written by the apply, inside <see cref="Run"/>; taken and cleared by whoever answers for them
-    /// (a test port, once its answer is due). A command that only answers changes nothing, so it
-    /// publishes no generation and the log does not keep it.
+    /// What the commands pushed from code answered, in the order they ran (<see cref="Pushes{TCtx}.Output"/>):
+    /// written by the apply, inside <see cref="Run"/>; taken and cleared by whoever reads them. What a line
+    /// outputs is its answer's, and never stays here.
     /// </summary>
     public readonly List<string> Outputs = new();
 
@@ -202,20 +213,34 @@ public sealed class Model<TCtx> where TCtx : struct
     /// </summary>
     public readonly Func<OpInfo, bool> Offers;
 
-    private readonly Apply<TCtx> _apply;
+    /// <summary>
+    /// Every command the model runs, by its name: the built-in node.* (no apply: Run runs them itself) and each set
+    /// <see cref="Listen"/> was given, with the set's table a line naming it is read by and its handler. Written by
+    /// the constructor and Listen, before the loop; read by Run and by whatever lists the commands.
+    /// </summary>
+    public readonly Dictionary<string, (OpInfo Op, OpInfo[] Set, Apply<TCtx>? Apply)> Listening = new();
+
+    /// <summary>Set by <see cref="Pushes{TCtx}.Again"/> while a command runs; read and cleared by Run after it.</summary>
+    internal bool Again;
+
     private readonly Action? _wake;   // asks the loop for a frame, so what is pushed gets run (runtime.RequestFrame)
-    private List<(Cmd Cmd, TCtx Ctx, long Cause)> _pending = new(64), _running = new(64);   // each in its context, with the generation that pushed it
+    // Each entry a typed command (Line "") or a line from outside (Cmd null, read when it runs), in its context, with the
+    // generation that pushed it and, for a line, where its answer goes.
+    private List<Entry> _pending = new(64), _running = new(64), _held = new(8);   // held: ran and called Again, for the next Run
+    private record struct Entry(Cmd? Cmd, string Line, Action<string>? Answer, TCtx Ctx, long Cause);
     private TCtx[] _stack = new TCtx[64];   // the context scopes open now; [0] the app's, set from its tree (SetContext), never popped
     private int _top;
 
     /// <summary>
-    /// A model. <paramref name="wake"/> is called on every push. Its commands change <paramref name="tree"/>
-    /// (made by the app, its subtrees set up), or a new one. <paramref name="context"/> is the app's context functions
-    /// (cmdgen's Context.Ops): what a command lacks, so a row offers only what can run where it is drawn.
+    /// A model, running the built-in node.* only until <see cref="Listen"/> gives it more. <paramref name="wake"/> is
+    /// called on every push. Its commands change <paramref name="tree"/> (made by the app, its subtrees set up), or a
+    /// new one. <paramref name="context"/> is the app's context functions (cmdgen's Context.Ops): what a command lacks,
+    /// so a row offers only what can run where it is drawn.
     /// </summary>
-    public Model(Apply<TCtx> apply, Action? wake = null, ModelTree? tree = null, ContextOps<TCtx>? context = null)
+    public Model(Action? wake = null, ModelTree? tree = null, ContextOps<TCtx>? context = null)
     {
-        (_apply, _wake, Context) = (apply, wake, context);
+        (_wake, Context) = (wake, context);
+        foreach (var op in BuiltinCmd.Ops) Listening.Add(op.Wire, (op, BuiltinCmd.Ops, null));
         Tree = tree ?? new ModelTree();
         Offers = op =>
         {
@@ -229,7 +254,7 @@ public sealed class Model<TCtx> where TCtx : struct
     /// <summary>Whether a context field is a node: given where code is (a press, the wire), never asked for.</summary>
     public static bool IsNode(ArgInfo field) => field.Kind is not null || field.Type == "NodeId";
 
-    /// <summary>Commands are pushed and not yet run: what a test port waits for before it answers.</summary>
+    /// <summary>Commands are pushed and not yet run.</summary>
     public bool HasPending => _pending.Count > 0;
 
     //- the context
@@ -260,6 +285,18 @@ public sealed class Model<TCtx> where TCtx : struct
         public void Dispose() => _model._top--;
     }
 
+    /// <summary>
+    /// Runs <paramref name="ops"/>' commands (a set's table, cmdgen's <c>&lt;Set&gt;Ops.All</c>) with
+    /// <paramref name="apply"/>: each name goes into <see cref="Listening"/>. Before the loop. Throws for a name
+    /// another set, or the built-ins, already has: two handlers for one command is the app's mistake, found at start.
+    /// </summary>
+    public void Listen(OpInfo[] ops, Apply<TCtx> apply)
+    {
+        foreach (var op in ops)
+            if (!Listening.TryAdd(op.Wire, (op, ops, apply)))
+                throw new InvalidOperationException($"{op.Wire} is listened to twice: one handler runs a command.");
+    }
+
     //- pushing
 
     /// <summary>Queues <paramref name="cmd"/> for the next <see cref="Run"/> in the context on top, and wakes the loop for it.</summary>
@@ -271,7 +308,20 @@ public sealed class Model<TCtx> where TCtx : struct
     /// </summary>
     public void Push(Cmd cmd, in TCtx ctx)
     {
-        _pending.Add((cmd, ctx, 0));
+        _pending.Add(new Entry(cmd, "", null, ctx, 0));
+        _wake?.Invoke();
+    }
+
+    /// <summary>
+    /// Queues a command line from outside (a client's: its name and its arguments, <see cref="Parse"/>'s grammar) as
+    /// text, in the context on top, and wakes the loop. Read when it runs, by the table of the set that listens to its
+    /// name. <paramref name="answer"/> is given its answer once it has run: <c>gen 41</c>, the generation it left the
+    /// model at, and after it what it output (model.get's tree); or <c>refused: </c> and why, for a line that does not
+    /// read, names no command listened to, or that its handler refused.
+    /// </summary>
+    public void PushCmdString(string line, Action<string>? answer = null)
+    {
+        _pending.Add(new Entry(null, line, answer, _stack[_top], 0));
         _wake?.Invoke();
     }
 
@@ -300,113 +350,169 @@ public sealed class Model<TCtx> where TCtx : struct
     //- running
 
     /// <summary>
-    /// Runs what is pushed, one command at a time, in the order pushed, each in its context: on top of the
-    /// stack while it runs, and given to the apply. Each command publishes a generation and is kept in the log, but a
-    /// built-in that was refused (it wrote nothing). Commands pushed while one runs (its follow-ups) run in the
-    /// same Run, after the batch they were pushed in, and remember which generation pushed them; a follow-up of a
-    /// command that published nothing inherits that command's cause.
+    /// Runs what is pushed, one command at a time, in the order pushed, each in its context: on top of the stack while
+    /// it runs, and given to its handler. A built-in node.* is run here; any other goes to the apply that listens to its
+    /// name, a line read first by that set's table; one nobody listens to is refused. Each command publishes a generation
+    /// and is kept in the log, but a built-in that was refused (it wrote nothing), a [ReadsOnly] one (it changes no
+    /// model: a read, or the UI driven), and a run that called Again. Commands pushed while one runs (its follow-ups) run
+    /// in the same Run, after the batch they were pushed in, and remember which generation pushed them; a follow-up of
+    /// a command that published nothing inherits that command's cause. Commands held by Again run first after what was
+    /// pushed before this Run.
     /// </summary>
     public void Run()
     {
+        _pending.AddRange(_held);
+        _held.Clear();
         while (_pending.Count > 0)
         {
             (_pending, _running) = (_running, _pending);
             for (int i = 0; i < _running.Count; i++)
             {
-                var (cmd, ctx, cause) = _running[i];
-                int pushedBefore = _pending.Count;
+                var entry = _running[i];
+                var ctx = entry.Ctx;
+                int pushedBefore = _pending.Count, outputsBefore = Outputs.Count, refusalsBefore = Refusals.Count;
                 bool logged = false;
-                using (ContextScope(ctx))
+                Again = false;
+
+                //- the command and its handler: a line read by the table of the set listening to its name
+                var cmd = entry.Cmd;
+                (OpInfo Op, OpInfo[] Set, Apply<TCtx>? Apply) listener = default;
+                bool known = false;
+                if (cmd is null)
                 {
-                    // The library's commands, the app's never seeing them; then the app's.
-                    switch (cmd)
+                    var trimmed = entry.Line.AsSpan().TrimStart();
+                    int space = trimmed.IndexOfAny(' ', '\t');
+                    var name = (space < 0 ? trimmed : trimmed[..space]).ToString();
+                    known = Listening.TryGetValue(name, out listener);
+                    if (!known) Refusals.Add($"{name}: no such command.");
+                    else
                     {
-                        case BuiltinCmd.Node_Set set:
+                        cmd = Parse.CmdFromString(entry.Line, listener.Set, out var why);
+                        if (cmd is null) Refusals.Add(why);
+                    }
+                }
+                else
+                {
+                    var type = cmd.GetType();
+                    foreach (var each in Listening.Values)
+                        if (each.Op.Type == type) { (listener, known) = (each, true); break; }
+                    if (!known) Refusals.Add($"{type.Name}: no such command.");
+                }
+
+                if (cmd is not null && known)
+                {
+                    using (ContextScope(ctx))
+                    {
+                        // The built-ins, no app's handler seeing them; then the listener's.
+                        switch (cmd)
                         {
-                            var node = Tree.FromId(Parse.NodeIdFromString(set.Node));
-                            if (node is null) Refusals.Add($"node.set {set.Node}: no such node: it is gone, or never was.");
-                            else if (node == Tree.Root || node.Parent == Tree.Root) Refusals.Add($"node.set {set.Node}: it is {Placed(node)}: the app's setup names it.");
-                            else
+                            case BuiltinCmd.Node_Set set:
                             {
-                                Tree.SetValue(node, set.Value);
-                                logged = true;
-                            }
-                            break;
-                        }
-                        case BuiltinCmd.Node_New made:
-                        {
-                            var parent = Tree.FromId(Parse.NodeIdFromString(made.Node));
-                            if (Tree.SubtreeOf(parent) is null || Tree.InScratch(parent)) Refusals.Add($"node.new: {made.Node} is {Placed(parent)}: a node is made only in a subtree outside scratch.");
-                            else
-                            {
-                                var node = Tree.ModelNodeFromParent(parent!, made.Name);
-                                if (made.Value.Length > 0) Tree.ModelNodeFromParent(node, made.Value);
-                                logged = true;
-                            }
-                            break;
-                        }
-                        case BuiltinCmd.Node_Delete gone:
-                        {
-                            var node = Tree.FromId(Parse.NodeIdFromString(gone.Node));
-                            if (!InASubtree(node)) Refusals.Add($"node.delete: {gone.Node} is {Placed(node)}: only a node in a subtree outside scratch is deleted, never a subtree itself.");
-                            else
-                            {
-                                Tree.ReleaseModelNode(node);
-                                logged = true;
-                            }
-                            break;
-                        }
-                        case BuiltinCmd.Node_Move move:
-                        {
-                            var node = Tree.FromId(Parse.NodeIdFromString(move.Node));
-                            var to = Tree.FromId(Parse.NodeIdFromString(move.To));
-                            var after = Tree.FromId(Parse.NodeIdFromString(move.After));
-                            if (node is null || !InASubtree(node))
-                            {
-                                Refusals.Add($"node.move: {move.Node} is {Placed(node)}: only a node in a subtree outside scratch is moved, never a subtree itself.");
+                                var node = Tree.FromId(Parse.NodeIdFromString(set.Node));
+                                if (node is null) Refusals.Add($"node.set {set.Node}: no such node: it is gone, or never was.");
+                                else if (node == Tree.Root || node.Parent == Tree.Root) Refusals.Add($"node.set {set.Node}: it is {Placed(node)}: the app's setup names it.");
+                                else
+                                {
+                                    Tree.SetValue(node, set.Value);
+                                    logged = true;
+                                }
                                 break;
                             }
-                            // To in the node's subtree and not under the node; After, when given, a child of To and not the node
-                            bool under = false;
-                            for (var up = to; up is not null; up = up.Parent) under |= up == node;
-                            bool sameSubtree = to is not null && Tree.SubtreeOf(to) == Tree.SubtreeOf(node);
-                            bool afterFits = move.After.Length == 0 || (after is not null && after != node && after.Parent == to);
-                            if (to is null || under || !sameSubtree || !afterFits)
+                            case BuiltinCmd.Node_New made:
                             {
-                                var where = move.After.Length == 0 ? "its last" : move.After;
-                                Refusals.Add($"node.move: {move.Node} does not go to {move.To} after {where}: To must be in its subtree and not under it, After a child of To.");
+                                var parent = Tree.FromId(Parse.NodeIdFromString(made.Node));
+                                if (Tree.SubtreeOf(parent) is null || Tree.InScratch(parent)) Refusals.Add($"node.new: {made.Node} is {Placed(parent)}: a node is made only in a subtree outside scratch.");
+                                else
+                                {
+                                    var node = Tree.ModelNodeFromParent(parent!, made.Name);
+                                    if (made.Value.Length > 0) Tree.ModelNodeFromParent(node, made.Value);
+                                    logged = true;
+                                }
                                 break;
                             }
-                            var from = node.Parent!;
-                            Dll.Remove(ref from.First, ref from.Last, node);
-                            node.Parent = to;
-                            if (after is null) Dll.PushBack(ref to.First, ref to.Last, node);
-                            else
+                            case BuiltinCmd.Node_Delete gone:
                             {
-                                // after a child: Dll has no insert in the middle, so its links here
-                                var next = after.Next;
-                                (node.Prev, node.Next) = (after, next);
-                                after.Next = node;
-                                if (next is not null) next.Prev = node;
-                                else to.Last = node;
+                                var node = Tree.FromId(Parse.NodeIdFromString(gone.Node));
+                                if (!InASubtree(node)) Refusals.Add($"node.delete: {gone.Node} is {Placed(node)}: only a node in a subtree outside scratch is deleted, never a subtree itself.");
+                                else
+                                {
+                                    Tree.ReleaseModelNode(node);
+                                    logged = true;
+                                }
+                                break;
                             }
-                            logged = true;
-                            break;
-                        }
-                        default:
-                        {
-                            _apply(this, cmd, ctx, new Pushes<TCtx>(this));
-                            logged = true;
-                            break;
+                            case BuiltinCmd.Node_Move move:
+                            {
+                                var node = Tree.FromId(Parse.NodeIdFromString(move.Node));
+                                var to = Tree.FromId(Parse.NodeIdFromString(move.To));
+                                var after = Tree.FromId(Parse.NodeIdFromString(move.After));
+                                if (node is null || !InASubtree(node))
+                                {
+                                    Refusals.Add($"node.move: {move.Node} is {Placed(node)}: only a node in a subtree outside scratch is moved, never a subtree itself.");
+                                    break;
+                                }
+                                // To in the node's subtree and not under the node; After, when given, a child of To and not the node
+                                bool under = false;
+                                for (var up = to; up is not null; up = up.Parent) under |= up == node;
+                                bool sameSubtree = to is not null && Tree.SubtreeOf(to) == Tree.SubtreeOf(node);
+                                bool afterFits = move.After.Length == 0 || (after is not null && after != node && after.Parent == to);
+                                if (to is null || under || !sameSubtree || !afterFits)
+                                {
+                                    var where = move.After.Length == 0 ? "its last" : move.After;
+                                    Refusals.Add($"node.move: {move.Node} does not go to {move.To} after {where}: To must be in its subtree and not under it, After a child of To.");
+                                    break;
+                                }
+                                var from = node.Parent!;
+                                Dll.Remove(ref from.First, ref from.Last, node);
+                                node.Parent = to;
+                                if (after is null) Dll.PushBack(ref to.First, ref to.Last, node);
+                                else
+                                {
+                                    // after a child: Dll has no insert in the middle, so its links here
+                                    var next = after.Next;
+                                    (node.Prev, node.Next) = (after, next);
+                                    after.Next = node;
+                                    if (next is not null) next.Prev = node;
+                                    else to.Last = node;
+                                }
+                                logged = true;
+                                break;
+                            }
+                            default:
+                            {
+                                listener.Apply!(this, cmd, ctx, new Pushes<TCtx>(this));
+                                logged = (listener.Op!.Flags & OpFlags.ReadOnly) == 0;
+                                break;
+                            }
                         }
                     }
                 }
-                long by = cause;
-                if (logged) by = Publish(cmd, ctx, cause);
+
+                //- held for the next Run, or done: published, and a line answered
+                if (Again)
+                {
+                    Again = false;
+                    _held.Add(entry with { Cmd = cmd });
+                    continue;
+                }
+                long by = entry.Cause;
+                if (logged) by = Publish(cmd!, ctx, entry.Cause);
                 for (int k = pushedBefore; k < _pending.Count; k++) _pending[k] = _pending[k] with { Cause = by };
+                if (entry.Answer is { } answer)
+                {
+                    // What this line output and why it was refused are its asker's: taken from the model's lists.
+                    int refused = Refusals.Count - refusalsBefore, said = Outputs.Count - outputsBefore;
+                    string text = refused > 0
+                        ? "refused: " + string.Join("; ", Refusals.GetRange(refusalsBefore, refused))
+                        : $"gen {Gen}\n" + string.Concat(Outputs.GetRange(outputsBefore, said));
+                    Refusals.RemoveRange(refusalsBefore, refused);
+                    Outputs.RemoveRange(outputsBefore, said);
+                    answer(text);
+                }
             }
             _running.Clear();
         }
+        if (_held.Count > 0) _wake?.Invoke();
     }
 
     // Whether a built-in may delete or move node: one in a subtree outside scratch, not the subtree itself.

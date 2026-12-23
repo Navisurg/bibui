@@ -73,8 +73,8 @@ public delegate Cmd CmdFromArgs(ReadOnlySpan<string> args);
 /// <summary>
 /// One operation, as its set's generated table holds it: its wire name, label,
 /// description, contracts, type and arguments, its text in a row (<see cref="ShortAttribute"/>;
-/// null: its label) and its icon (<see cref="IconAttribute"/>). For anything that lists or explains the app's commands: a palette, a test
-/// port's schema, an MCP server, a node's row.
+/// null: its label) and its icon (<see cref="IconAttribute"/>). For anything that lists or explains the app's commands: a palette, an agent's
+/// model.ops, an MCP server, a node's row.
 /// </summary>
 public sealed record OpInfo(string Wire, string Label, string Description, OpKind Kind, OpFlags Flags, Type Type, ArgInfo[] Args, string? Short = null, string? Icon = null)
 {

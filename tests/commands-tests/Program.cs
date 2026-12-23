@@ -35,7 +35,7 @@ static void Eq<T>(T expected, T actual, string message)
 Run("Model: commands run in the order pushed, and follow-ups in the same Run, after their batch", () =>
 {
     var log = new Log();
-    var model = new Model<Context>((tree, cmd, in _, m) =>
+    var model = Listening((tree, cmd, in _, m) =>
     {
         log.Ran.Add(TestCmdOps.Of((TestCmd)cmd).Wire);
         if (cmd is TestCmd.Counter_Reset) m.Cmds.CounterSet("0");   // a follow-up
@@ -51,7 +51,7 @@ Run("Model: commands run in the order pushed, and follow-ups in the same Run, af
 
 Run("Model: a command that only answers is logged as any is, its output kept until taken", () =>
 {
-    var model = new Model<Context>((tree, cmd, in _, push) => push.Output($"ran {TestCmdOps.Of((TestCmd)cmd).Wire}\n"));
+    var model = Listening((tree, cmd, in _, push) => push.Output($"ran {TestCmdOps.Of((TestCmd)cmd).Wire}\n"));
     model.Cmds.CounterReset();
     model.Cmds.CounterIncrementBy("2");
     model.Run();
@@ -63,6 +63,50 @@ Run("Model: a command that only answers is logged as any is, its output kept unt
     Eq(1, model.Outputs.Count, "taken, then only the next run's");
 });
 
+
+Run("Model: lines from outside run with typed commands in the order pushed, by the set listening to their name, and are answered", () =>
+{
+    var answers = new List<string>();
+    int held = 0;
+    var model = Listening((m, cmd, in ctx, push) =>
+    {
+        // a note is held for one Run more, as a click spread over frames is
+        if (cmd is TestCmd.Counter_Note && held++ == 0) push.Again();
+        else if (cmd is TestCmd.Counter_Peek) push.Output("5\n");
+        else Count(m, cmd, ctx, push);
+    }, tree: Shelf());
+    var threw = false;
+    try { model.Listen([TestCmdOps.ByWire("counter.set")!], (_, _, in _, _) => { }); }
+    catch (InvalidOperationException) { threw = true; }
+    Eq(true, threw, "a name listened to twice fails at start");
+
+    model.PushCmdString("counter.set 2", answers.Add);
+    model.Cmds.CounterIncrementBy("3");
+    model.PushCmdString("counter.peek", answers.Add);
+    model.PushCmdString("counter.nope 1", answers.Add);
+    model.PushCmdString("counter.set", answers.Add);
+    model.PushCmdString($"node.set {Parse.StringFromNodeId(NodeId.None)} x", answers.Add);
+    model.Run();
+    Eq("gen 1\n|gen 2\n5\n|refused: counter.nope: no such command.|refused: counter.set needs Value.|refused: node.set #0: no such node: it is gone, or never was.",
+        string.Join('|', answers), "in order: a set, a read with its output, nobody's, one that does not read, a built-in refused");
+    Eq((5L, 0, 0), (CountOf(model.Tree), model.Outputs.Count, model.Refusals.Count), "a line's output and refusals are its answer's alone");
+
+    answers.Clear();
+    model.PushCmdString("counter.note hi", answers.Add);
+    model.Run();
+    Eq((0, false), (answers.Count, model.HasPending), "held by Again: no answer yet, nothing pending");
+    model.Cmds.CounterIncrementBy("1");
+    model.Run();
+    Eq("gen 4\n", string.Join('|', answers), "run again after what was pushed before this Run (the increment, gen 3), then published and answered");
+});
+
+// A model listening to the tests' set with apply, as an app makes one.
+static Model<Context> Listening(Apply<Context> apply, Action? wake = null, ModelTree? tree = null, ContextOps<Context>? context = null)
+{
+    var model = new Model<Context>(wake, tree, context);
+    model.Listen(TestCmdOps.All, apply);
+    return model;
+}
 
 // The tests' names: what a shelf's nodes are called (N, below); its one subtree, shelf, made under the root as an app makes its own.
 static ModelTree Shelf()
@@ -115,31 +159,31 @@ static string Kids(ModelNode parent)
 Run("Model: a push wakes the loop, once per push", () =>
 {
     int wakes = 0;
-    var model = new Model<Context>((Model<Context> _, Cmd _, in Context _, Pushes<Context> _) => { }, wake: () => wakes++);
+    var model = Listening((Model<Context> _, Cmd _, in Context _, Pushes<Context> _) => { }, wake: () => wakes++);
     model.Cmds.CounterReset();
     model.Cmds.CounterReset();
     Eq(2, wakes, "wakes");
 });
 
-Run("Model: every command publishes one generation and is logged, one that writes nothing too", () =>
+Run("Model: every command publishes one generation and is logged, but a [ReadsOnly] one", () =>
 {
-    var model = new Model<Context>(Count, tree: Shelf());
+    var model = Listening(Count, tree: Shelf());
     model.Cmds.CounterIncrementBy("2");
     model.Cmds.CounterPeek();
     model.Cmds.CounterIncrementBy("3");
     model.Run();
-    Eq(3L, model.Gen, "three generations: the peek's too");
-    Eq(3, model.Log.Count, "all logged");
-    Eq(new TestCmd.Counter_IncrementBy("3"), model.Log[2].Cmd, "the third, made by the second increment");
+    Eq(2L, model.Gen, "two generations: the peek changes no model");
+    Eq(2, model.Log.Count, "the peek not logged: a replay has nothing to run again");
+    Eq(new TestCmd.Counter_IncrementBy("3"), model.Log[1].Cmd, "the second, made by the second increment");
     Eq(5L, CountOf(model.Tree), "the model now");
     model.Cmds.CounterSet("5");   // the same value: written again, nothing compared
     model.Run();
-    Eq(4L, model.Gen, "a write is a write");
+    Eq(3L, model.Gen, "a write is a write");
 });
 
 Run("Model: a command that writes only scratch is logged as any is: a replay runs it too", () =>
 {
-    var model = new Model<Context>(Count, tree: Shelf());
+    var model = Listening(Count, tree: Shelf());
     model.Cmds.CounterIncrementBy("1");
     model.Cmds.CounterScratch();
     model.Run();
@@ -150,7 +194,7 @@ Run("Model: a command that writes only scratch is logged as any is: a replay run
 
 Run("Model: a follow-up remembers the generation that pushed it", () =>
 {
-    var model = new Model<Context>(Count, tree: Shelf());
+    var model = Listening(Count, tree: Shelf());
     model.Cmds.CounterIncrementBy("4");
     model.Run();
     model.Cmds.CounterReset();   // writes nothing itself, pushes Set(0)
@@ -160,7 +204,7 @@ Run("Model: a follow-up remembers the generation that pushed it", () =>
     Eq(new TestCmd.Counter_Set("0"), set.Cmd, "the follow-up made generation 3");
     Eq(2L, set.CauseGen, "its cause: the reset, generation 2");
 
-    var chained = new Model<Context>((t, cmd, in c, m) =>
+    var chained = Listening((t, cmd, in c, m) =>
     {
         Count(t, cmd, c, m);
         if (cmd is TestCmd.Counter_IncrementBy("1")) m.Cmds.CounterIncrementBy("10");   // a follow-up of a command that changed the model
@@ -270,7 +314,7 @@ Run("Tree: state kept for another node is found by its string and what its first
 
 Run("node.set, node.new, node.delete, node.move: built-ins over strings, sent as lines; a set written as given", () =>
 {
-    var model = new Model<Context>((_, _, in _, _) => { }, tree: Shelf());
+    var model = Listening((_, _, in _, _) => { }, tree: Shelf());
     var t = model.Tree;
     var shelf = Subtree(t, N.Shelf);
     var lists = New(t, shelf, N.Lists);
@@ -347,11 +391,11 @@ Run("Text: written with ids, a node a line, a named value on one line with its a
 
 Run("Model: a replay of the log gives the logged nodes the ids they had", () =>
 {
-    var live = new Model<Context>(Count, tree: Shelf());
+    var live = Listening(Count, tree: Shelf());
     live.Cmds.CounterScratch();
     live.Cmds.CounterIncrementBy("2");
     live.Run();
-    var replayed = new Model<Context>(Count, tree: Shelf());
+    var replayed = Listening(Count, tree: Shelf());
     foreach (var entry in live.Log) replayed.Push(entry.Cmd, entry.Ctx);
     replayed.Run();
     var (a, b) = (Kid(Subtree(live.Tree, N.Shelf), N.Count), Kid(Subtree(replayed.Tree, N.Shelf), N.Count));
@@ -360,13 +404,13 @@ Run("Model: a replay of the log gives the logged nodes the ids they had", () =>
 
 Run("Model: a replay of the log's lines, sent again as text, gives the same tree", () =>
 {
-    var live = new Model<Context>(Count, tree: Shelf());
+    var live = Listening(Count, tree: Shelf());
     OpInfo[] ops = [.. TestCmdOps.All, .. BuiltinCmd.Ops];
     var lists = New(live.Tree, Subtree(live.Tree, N.Shelf), N.Lists);
     live.Push(new BuiltinCmd.Node_New { Node = Parse.StringFromNodeId(lists.Id), Name = "two words", Value = "a \"quoted\" {value}" });
     live.Cmds.CounterIncrementBy("7");
     live.Run();
-    var replayed = new Model<Context>(Count, tree: Shelf());
+    var replayed = Listening(Count, tree: Shelf());
     New(replayed.Tree, Subtree(replayed.Tree, N.Shelf), N.Lists);   // the same setup
     foreach (var entry in live.Log)
     {
@@ -380,7 +424,7 @@ Run("Model: a replay of the log's lines, sent again as text, gives the same tree
 Run("node.new, node.delete, node.move, node.set: only in a subtree outside scratch, never a subtree itself; refused, they say why", () =>
 {
     var (t, lists, a, b) = ShelfWithItems();
-    var model = new Model<Context>((_, _, in _, _) => { }, tree: t);
+    var model = Listening((_, _, in _, _) => { }, tree: t);
     var scratch = Subtree(t, "scratch");
     var drawn = New(t, scratch, N.Item);
     static string S(NodeId id) => Parse.StringFromNodeId(id);
@@ -464,7 +508,7 @@ Run("Text: awkward strings are quoted with escapes and read back as they were: s
 Run("Context: a scope puts a context on top until it ends; one built from the top keeps what outer scopes set", () =>
 {
     var (t, _, a, b) = ShelfWithItems();
-    var model = new Model<Context>((_, _, in _, _) => { }, tree: t);
+    var model = Listening((_, _, in _, _) => { }, tree: t);
     Eq(true, model.GetCtx().Item.IsNone && model.GetCtx().View.IsNone, "empty to begin with");
     using (model.ContextScope(model.GetCtx() with { Item = a.Id, View = a.Id }))
     {
@@ -485,7 +529,7 @@ Run("Context: a command is queued with the top and its apply is given it; a foll
     var (t, _, na, nb) = ShelfWithItems();
     var (a, b) = (na.Id, nb.Id);
     var ran = new List<string>();
-    var model = new Model<Context>((_, cmd, in ctx, push) =>
+    var model = Listening((_, cmd, in ctx, push) =>
     {
         ran.Add($"{TestCmdOps.Of((TestCmd)cmd).Wire} {ctx.Item} {ctx.ItemFrom} {ctx.ItemTo}");
         if (cmd is TestCmd.Item_Swap) push.Push(new TestCmd.Item_Mark());                     // in the running command's context
@@ -506,7 +550,7 @@ Run("Context: a command is queued with the top and its apply is given it; a foll
 Run("Context: a command is offered only where the context holds what it declares; one with no arguments is its own value", () =>
 {
     var (t, _, a, _) = ShelfWithItems();
-    var model = new Model<Context>((_, _, in _, _) => { }, tree: t, context: Context.Ops);
+    var model = Listening((_, _, in _, _) => { }, tree: t, context: Context.Ops);
     var mark = TestCmdOps.Of(new TestCmd.Item_Mark());
     Eq("item:global::Bibui.Models.NodeId:item", string.Join(",", mark.Context.Select(f => $"{f.Name}:{f.Type}:{f.Kind}")), "what it declares, by wire name, and the name of node it is");
     Eq(true, mark.Cmd is TestCmd.Item_Mark, "no arguments: the command itself");
@@ -521,7 +565,7 @@ Run("Context: a field holds any type, not only a node: a key, named by its type 
 {
     var t = Shelf();
     var seen = new List<int>();
-    var model = new Model<Context>((_, cmd, in ctx, _) => seen.Add(ctx.Shelf.Id), tree: t, context: Context.Ops);
+    var model = Listening((_, cmd, in ctx, _) => seen.Add(ctx.Shelf.Id), tree: t, context: Context.Ops);
     var pick = TestCmdOps.Of(new TestCmd.Shelf_Pick());
     Eq("shelf:ShelfKey", string.Join(",", pick.Context.Select(f => $"{f.Name}:{f.Type}")), "what it declares, by wire name and type");
     model.Push(new TestCmd.Shelf_Pick());
@@ -541,7 +585,7 @@ Run("Context: never on a line: the log writes a command's arguments only; the co
 {
     var (t, _, na, nb) = ShelfWithItems();
     var (a, b) = (na.Id, nb.Id);
-    var model = new Model<Context>((m, _, in _, _) => SetChild(m.Tree, Subtree(m.Tree, N.Shelf), N.Count, "1"), tree: t, context: Context.Ops);
+    var model = Listening((m, _, in _, _) => SetChild(m.Tree, Subtree(m.Tree, N.Shelf), N.Count, "1"), tree: t, context: Context.Ops);
     using (model.ContextScope(model.GetCtx() with { Item = a, ItemFrom = a, ItemTo = b }))
         model.Push(new TestCmd.Item_Swap());
     model.Run();

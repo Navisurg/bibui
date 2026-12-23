@@ -15,7 +15,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <IsAotCompatible>true</IsAotCompatible>
     <PackageId>Bibui.Models</PackageId>
-    <Description>An app's model and its commands as records, applied in one place: a Model holds the app's tree of facts and runs the commands that change it in the order they were pushed, and cmdgen writes, before the app compiles, each command's wire name, a push method, and a table of its label, description and contracts (destructive, read-only), for a command palette, a test port's schema or an MCP server.</Description>
+    <Description>An app's model and its commands as records, applied in one place: a Model holds the app's tree of facts and runs the commands that change it in the order they were pushed, and cmdgen writes, before the app compiles, each command's wire name, a push method, and a table of its label, description and contracts (destructive, read-only), for a command palette, an agent's model.ops or an MCP server.</Description>
     <PackageTags>$(PackageTags);commands;state</PackageTags>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <IsPackable>true</IsPackable>

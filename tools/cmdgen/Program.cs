@@ -359,7 +359,7 @@ if (sets.Count > 0)
                 public global::Bibui.Models.Role Role { get; } = role;
             }
 
-            /// <summary>Its functions, for library code that knows a field only by its wire name: the model's, a test port's.</summary>
+            /// <summary>Its functions, for library code that knows a field only by its wire name: the model's, an agent's.</summary>
             public static readonly global::Bibui.Models.ContextOps<Context> Ops = new() { Lacks = LacksOf };
 
             static bool LacksOf(in Context c, string field) => field switch
