@@ -34,3 +34,18 @@ documents that hold the rules; they do not repeat them.
    `docs/architecture.md`).
 8. Fill in the pull request template. Building, testing and the rest of the
    process are in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Building an app with bibui
+
+Agents building bibui apps: read these documents first. They say how to structure and build your app.
+
+- [docs/model-architecture.md](docs/model-architecture.md): the model, its tree, commands and context, view state and scratch.
+
+Before writing code, present the app's nodes, the data structures they are read into, and its commands and context,
+and agree them with the user.
+
+To see and drive a running app, use `bibui-cli`: read its state with `model.get`, change it with its commands. Use
+`ui.*` only to show or test the UI itself.
+
+An app can always follow this design. If you are sure you cannot, you are most likely doing something wrong: stop
+and tell the user, and talk it through before going on.
