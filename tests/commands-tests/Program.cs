@@ -67,7 +67,7 @@ Run("Model: a command that only answers is logged as any is, its output kept unt
 // The tests' names: what a shelf's nodes are called (N, below); its one subtree, shelf, made under the root as an app makes its own.
 static Model Shelf()
 {
-    var t = Nodes.NewModel();
+    var t = new Model();
     New(t, t.Root, N.Shelf);
     return t;
 }
@@ -83,7 +83,7 @@ static void Count(Model t, Cmd cmd, in Context ctx, Pushes<Context> m)
         case TestCmd.Counter_IncrementBy(var amount): Say(t, count, Parse.StringFromLong(n + Parse.LongFromString(amount))); break;
         case TestCmd.Counter_Set(var value): Say(t, count, value); break;
         case TestCmd.Counter_Reset: m.Cmds.CounterSet("0"); break;
-        case TestCmd.Counter_Scratch: SetChild(t, Subtree(t, Nodes.Scratch), N.Count, Parse.StringFromLong(n)); break;
+        case TestCmd.Counter_Scratch: SetChild(t, Subtree(t, "scratch"), N.Count, Parse.StringFromLong(n)); break;
         case TestCmd.Counter_Peek or TestCmd.Counter_Point or TestCmd.Counter_Note or TestCmd.Item_Mark or TestCmd.Item_Swap or TestCmd.Shelf_Pick or TestCmd.Shelf_Label: break;
     }
 }
@@ -144,7 +144,7 @@ Run("Model: a command that writes only scratch is logged as any is: a replay run
     model.Run();
     Eq(2L, model.Model.Gen, "both published");
     Eq("counter.increment_by,counter.scratch", string.Join(",", model.Log.Select(e => TestCmdOps.Of((TestCmd)e.Cmd).Wire)), "both in the log");
-    Eq(1L, IntOf(Kid(Subtree(model.Model, Nodes.Scratch), N.Count)), "scratch written");
+    Eq(1L, IntOf(Kid(Subtree(model.Model, "scratch"), N.Count)), "scratch written");
 });
 
 Run("Model: a follow-up remembers the generation that pushed it", () =>
@@ -218,9 +218,9 @@ Run("Tree: a move takes a node and all under it to another parent", () =>
 Run("Tree: one root, its children subtrees: scratch built in, the app's made under it", () =>
 {
     var t = Shelf();
-    Eq("scratch", Kids(Nodes.NewModel().Root), "a new model: the root, scratch alone under it");
+    Eq("scratch", Kids(new Model().Root), "a new model: the root, scratch alone under it");
     Eq("scratch shelf", Kids(t.Root), "the app's after it");
-    Eq(t.Root.First, Subtree(t, Nodes.Scratch), "scratch: the root's first child");
+    Eq(t.Root.First, Subtree(t, "scratch"), "scratch: the root's first child");
 });
 
 Run("Tree: the children of a string, met by a foreach; one released while met is passed safely", () =>
@@ -237,7 +237,7 @@ Run("Tree: the children of a string, met by a foreach; one released while met is
 Run("Tree: scratch keeps what is looked up: a top-level scratch node no lookup touched since the last prune goes at it", () =>
 {
     var (t, _, a, _) = ShelfWithItems();
-    var scratch = Subtree(t, Nodes.Scratch);
+    var scratch = Subtree(t, "scratch");
     var menu = New(t, scratch, N.Count, Parse.StringFromNodeId(a.Id));
     var time = New(t, scratch, N.Name);
     New(t, time, N.Title);
@@ -258,7 +258,7 @@ Run("Tree: scratch keeps what is looked up: a top-level scratch node no lookup t
 Run("Tree: state kept for another node is found by its string and what its first child holds (#50), made when there is none", () =>
 {
     var (t, _, a, b) = ShelfWithItems();
-    var scratch = Subtree(t, Nodes.Scratch);
+    var scratch = Subtree(t, "scratch");
     var forA = ChildForOrNew(t, scratch, N.Count, a.Id);
     ChildForOrNew(t, scratch, N.Count, b.Id);
     Eq(forA, t.ChildFor(scratch, N.Count, Parse.StringFromNodeId(a.Id)), "found by the node it is for");
@@ -344,25 +344,10 @@ Run("Text: written with ids, a node a line, a named value on one line with its a
     Eq("count flag a", Kids(scratch), "nothing made by what did not read");
 });
 
-Run("Tree: scratch's ids count down from -1, apart from the rest: drawing takes no id a command's node would have had", () =>
-{
-    var drawn = Shelf();
-    var quiet = Shelf();
-    var first = New(drawn, Subtree(drawn, N.Shelf), N.Lists);
-    var x = New(drawn, Subtree(drawn, Nodes.Scratch), N.Count, "1");
-    var second = New(drawn, Subtree(drawn, N.Shelf), N.Lists);
-    New(quiet, Subtree(quiet, N.Shelf), N.Lists);
-    var again = New(quiet, Subtree(quiet, N.Shelf), N.Lists);
-    Eq(true, x.Id.Value < 0 && Subtree(drawn, Nodes.Scratch).Id.Value < 0, $"scratch's below 0: {x.Id}");
-    Eq(again.Id, second.Id, "the shelf node's id whether scratch was drawn or not");
-    Eq(true, first.Id.Value > 0, "the rest's above 0");
-    Eq(x, drawn.FromId(x.Id), "found by its id");
-});
-
-Run("Model: a replay of the log gives the logged nodes the ids they had, whatever scratch was drawn", () =>
+Run("Model: a replay of the log gives the logged nodes the ids they had", () =>
 {
     var live = new Commands<Context>(Count, model: Shelf());
-    live.Cmds.CounterScratch();   // scratch first: its node takes no id the count would have had
+    live.Cmds.CounterScratch();
     live.Cmds.CounterIncrementBy("2");
     live.Run();
     var replayed = new Commands<Context>(Count, model: Shelf());
@@ -395,7 +380,7 @@ Run("node.new, node.delete, node.move, node.set: only in a subtree outside scrat
 {
     var (t, lists, a, b) = ShelfWithItems();
     var model = new Commands<Context>((_, _, in _, _) => { }, model: t);
-    var scratch = Subtree(t, Nodes.Scratch);
+    var scratch = Subtree(t, "scratch");
     var drawn = New(t, scratch, N.Item);
     static string S(NodeId id) => Parse.StringFromNodeId(id);
     model.Push(new BuiltinCmd.Node_New { Node = S(scratch.Id), Name = N.Item });                    // scratch is drawing's
@@ -421,7 +406,7 @@ Run("node.new, node.delete, node.move, node.set: only in a subtree outside scrat
 
 Run("Text: a tree saved, loaded and saved again reads the same: flags, named values, a node with only a flag (panel: selected), a container holding one, an atom beside parts", () =>
 {
-    var t = Nodes.NewModel();
+    var t = new Model();
     var shelf = New(t, t.Root, "shelf");
     var panel = New(t, shelf, "panel");
     New(t, panel, "selected");
@@ -452,7 +437,7 @@ Run("Text: awkward strings are quoted with escapes and read back as they were: s
         "", " ", "two words", " lead", "trail ", "a:b", ":", "{", "}", "{}", "#7", "a#b", "#", "say \"hi\"", "\"",
         "line\nbreak", "tab\there", "return\r", "back\\slash", "\\", "//not a comment", "/", "ünïcode ✓", "plain_word", "-3.5",
     ];
-    var t = Nodes.NewModel();
+    var t = new Model();
     var shelf = New(t, t.Root, "shelf");
     foreach (var s in awkward)
     {
@@ -569,7 +554,7 @@ Run("Context: never on a line: the log writes a command's arguments only; the co
 
 Run("Tree: a state struct read from a subtree, updated a few times, written back: the subtree says what the struct says, each value by Parse's pairs", () =>
 {
-    var t = Nodes.NewModel();
+    var t = new Model();
     var theme = t.ModelNodeFromParent(t.Root, "theme");
     Eq("", Parse.ModelNodeFromString(t, theme, """
         background: "#14141aff"

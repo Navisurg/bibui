@@ -10,11 +10,12 @@ namespace Bibui.Commands;
 //   a named value   a node with one atom child: title, under it nir (written title: nir)
 //   a container     a node with children: panel { … }
 //
-// Nothing else: what a string means is the app's (the types it reads a subtree into), and the shape a tree has is what the commands that write it give it. Code reads a node by
-// following its links and comparing strings (Child, Children, ChildFor), and writes a node's string directly.
+// Nothing else: what a string means is the app's (the types it reads a subtree into), and the shape a tree has is what
+// the commands that write it give it. Code reads a node by following its links and comparing strings (Child, Children,
+// ChildFor), and writes a node's string directly.
 //
-// The tree has one root, the model's: every child of it is a subtree of its own, a path's first step. scratch is the
-// one built in: what is drawn and not kept (UI state), written by drawing every frame, and the one the built-in
+// The tree has one root, the model's (its string root): every child of it is a subtree of its own. scratch is the one
+// built in, the root's first child, found as any other is (m.Child(m.Root, "scratch")): what is drawn and not kept (UI state), written by drawing every frame, and the one the built-in
 // commands keep out of. Every other child is the app's, made at its setup: its document, its settings, each saved to a
 // file of the app's choosing (Parse on that subtree). The library knows none of their names, and treats them all
 // alike.
@@ -23,10 +24,8 @@ namespace Bibui.Commands;
 // First and Last); "no node" is null. Ids are the one thing the library keeps for the code that writes the tree: a
 // node comes from the model (ModelNodeFromParent: fresh or off the free list, the caller need not know which, made its
 // parent's last child) with an id never given before, and goes back to it (ReleaseModelNode: its id, and its
-// subtree's, find nothing from then on). One id space over the whole tree: a node in scratch may name one elsewhere by
-// its id (an atom #50). Scratch's ids count down from -1, the rest's up from 1: what drawing makes never takes an id a
-// command's node would have had, so a replay of the log, after the same setup, gives the nodes outside scratch the ids
-// they had.
+// subtree's, find nothing from then on). One id space and one count over the whole tree, scratch's nodes too: a node in
+// scratch may name one elsewhere by its id (an atom #50).
 //
 // Generations (rule S6) are the commands': each command run is one, and the log's entry is stamped with it
 // (Commands.Run). A node keeps none: who wants to know what a command changed reads the tree before it and after.
@@ -46,21 +45,30 @@ public sealed class ModelNode : IDllClassNode<ModelNode>
 }
 
 /// <summary>
-/// The model's state behind one handle, and the tree's functions: its tree, its clock, its ids and its pool. On the model's thread: its ids and pool written only by its functions below, its clock by the model
-/// (Commands.Run). The tree is read by following links and through the functions here, which are the ordinary tree's:
+/// The model's state behind one handle, and the tree's functions: its tree, its clock, its ids and its pool. On the
+/// model's thread: its ids and pool written only by its functions below, its clock by the model (Commands.Run). The tree is read by following links and through the functions here, which are the ordinary tree's:
 /// a node by its id, a child by its string, the children of a string, the state kept for another node, an atom's
 /// string; a node in and out. A lookup that finds a node directly under scratch stamps it touched: what nothing looks
 /// up in a frame is let go at its end (PruneScratch).
 /// </summary>
 public sealed class Model
 {
-    public ModelNode Root = null!;                               // the tree: its children each a subtree (scratch first, the app's); never released
+    public readonly ModelNode Root;                              // the tree: its children each a subtree (scratch first, the app's); never released
     public long Gen;                                             // the app's one generation: one per command run, 0 before any (Commands.Run); readers compare it
-    public long NextId = 1;                                      // the id the next node outside scratch gets
-    public long NextScratchId = -1;                              // the id the next node in scratch gets: down from -1
+    public long NextId = 1;                                      // the id the next node gets
     public ModelNode? FreeFirst;                                 // released nodes, linked through Next
     public readonly Dictionary<NodeId, ModelNode> ById = new();  // a live node's id → the node
     public readonly HashSet<NodeId> Touched = new();             // scratch's top-level nodes looked up or made since the last prune: the rest go at it
+
+    /// <summary>
+    /// A model: its root, and under it scratch, built in; nothing else (the app makes its own subtrees under the root at
+    /// its setup, before any command runs and in the same order every time, so a replay finds the ids it logged).
+    /// </summary>
+    public Model()
+    {
+        Root = Take("root");
+        ModelNodeFromParent(Root, "scratch");
+    }
 
     //- reading: null in, null out
 
@@ -115,13 +123,13 @@ public sealed class Model
 
     /// <summary>
     /// A node taken from the model (fresh or off the free list: the caller need not know which), holding
-    /// <paramref name="value"/>, given its id (scratch's from its own count), and made <paramref name="parent"/>'s last
+    /// <paramref name="value"/>, given its id, and made <paramref name="parent"/>'s last
     /// child; stamped when that is scratch. A named value is two: the name, then its atom under it. Any other place
     /// (first, after a sibling) is the caller's: Dll on the parent's children, and the node's Parent.
     /// </summary>
     public ModelNode ModelNodeFromParent(ModelNode parent, string value)
     {
-        var node = Nodes.Take(this, value, scratch: Nodes.InScratch(this, parent));
+        var node = Take(value);
         Dll.PushBack(ref parent.First, ref parent.Last, node);
         node.Parent = parent;
         Stamp(node);
@@ -194,6 +202,30 @@ public sealed class Model
     {
         if (node?.Parent is { } parent && parent == Root.First && parent.Parent == Root) Touched.Add(node.Id);
     }
+
+    //- where a node is: the library's (the built-ins' guards)
+
+    // The root's child node is under, or is (scratch, an app's subtree); null for null, the root, or a node not in the tree.
+    internal ModelNode? SubtreeOf(ModelNode? node)
+    {
+        for (; node is not null; node = node.Parent)
+            if (node.Parent == Root) return node;
+        return null;
+    }
+
+    // Whether node is scratch or under it: scratch is the root's first child.
+    internal bool InScratch(ModelNode? node) => SubtreeOf(node) is { } subtree && subtree == Root.First;
+
+    // A node from the free list, or a new one: an id never given before, no links.
+    ModelNode Take(string value)
+    {
+        var node = Sll.NodeFromFreeList(ref FreeFirst);
+        node.Id = new NodeId(NextId++);
+        node.Value = value;
+        (node.Parent, node.First, node.Last, node.Next, node.Prev) = (null, null, null, null, null);
+        ById[node.Id] = node;
+        return node;
+    }
 }
 
 /// <summary>The children of a parent that hold a string, met by a foreach: a value, no garbage. The next is read before the one met is handed out, so it may be released.</summary>
@@ -216,58 +248,10 @@ public struct NamedChildren(ModelNode? first, string name)
     }
 }
 
-/// <summary>Who a node is: an id given once and never reused, so a handle to a node that is gone never names another. 0 is none; scratch's are below it. Written <c>#42</c>, <c>#-7</c>.</summary>
+/// <summary>Who a node is: an id given once and never reused, so a handle to a node that is gone never names another. 0 is none. Written <c>#42</c>.</summary>
 public readonly record struct NodeId(long Value)
 {
     public static readonly NodeId None = default;
     public bool IsNone => Value == 0;
     public override string ToString() => $"#{Value}";
-}
-
-
-public static class Nodes
-{
-    /// <summary>The tree's root: the model's, never released.</summary>
-    public const string Root = "root";
-
-    /// <summary>What is drawn and not kept: UI state. Built in, the root's first child: never saved, kept out of by the built-in commands, its ids its own.</summary>
-    public const string Scratch = "scratch";
-
-    /// <summary>
-    /// A model: its root, and under it scratch, built in; nothing else (the app makes its own subtrees under the root at
-    /// its setup, before any command runs and in the same order every time, so a replay finds the ids it logged).
-    /// </summary>
-    public static Model NewModel()
-    {
-        var m = new Model();
-        m.Root = Take(m, Root, scratch: false);
-        var scratch = Take(m, Scratch, scratch: true);   // not ModelNodeFromParent: the root is not scratch, its child is
-        Dll.PushBack(ref m.Root.First, ref m.Root.Last, scratch);
-        scratch.Parent = m.Root;
-        return m;
-    }
-
-    //- where a node is: the library's (the built-ins' guards, the port)
-
-    /// <summary>The root's child <paramref name="node"/> is under, or is (scratch, an app's subtree); null for null, the root, or a node not in the tree.</summary>
-    internal static ModelNode? SubtreeOf(Model m, ModelNode? node)
-    {
-        for (; node is not null; node = node.Parent)
-            if (node.Parent == m.Root) return node;
-        return null;
-    }
-
-    /// <summary>Whether <paramref name="node"/> is scratch or under it: scratch is the root's first child.</summary>
-    internal static bool InScratch(Model m, ModelNode? node) => SubtreeOf(m, node) is { } subtree && subtree == m.Root.First;
-
-    // A node from the free list, or a new one: an id never given before (scratch's from its own count), no links.
-    internal static ModelNode Take(Model m, string value, bool scratch)
-    {
-        var node = Sll.NodeFromFreeList(ref m.FreeFirst);
-        node.Id = new NodeId(scratch ? m.NextScratchId-- : m.NextId++);
-        node.Value = value;
-        (node.Parent, node.First, node.Last, node.Next, node.Prev) = (null, null, null, null, null);
-        m.ById[node.Id] = node;
-        return node;
-    }
 }

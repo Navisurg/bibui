@@ -308,5 +308,5 @@ public static class Parse
 
     /// <summary>A node's id from a # and digits; none for anything else.</summary>
     public static NodeId NodeIdFromString(string s) =>
-        s.Length > 1 && s[0] == '#' && long.TryParse(s.AsSpan(1), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var v) ? new NodeId(v) : default;
+        s.Length > 1 && s[0] == '#' && long.TryParse(s.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out var v) ? new NodeId(v) : default;
 }

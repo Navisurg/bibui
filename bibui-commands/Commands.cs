@@ -208,13 +208,13 @@ public sealed class Commands<TCtx> where TCtx : struct
 
     /// <summary>
     /// The commands of a model. <paramref name="wake"/> is called on every push. They change <paramref name="model"/>
-    /// (Nodes.NewModel with the app's names), or an empty one. <paramref name="context"/> is the app's context functions
+    /// (made by the app, its subtrees set up), or a new one. <paramref name="context"/> is the app's context functions
     /// (cmdgen's Context.Ops): what a command lacks, so a row offers only what can run where it is drawn.
     /// </summary>
     public Commands(Apply<TCtx> apply, Action? wake = null, Model? model = null, ContextOps<TCtx>? context = null)
     {
         (_apply, _wake, Context) = (apply, wake, context);
-        Model = model ?? Nodes.NewModel();
+        Model = model ?? new Model();
         Offers = op =>
         {
             if (Context is not { } ops) return true;
@@ -334,7 +334,7 @@ public sealed class Commands<TCtx> where TCtx : struct
                         case BuiltinCmd.Node_New made:
                         {
                             var parent = Model.FromId(Parse.NodeIdFromString(made.Node));
-                            if (Nodes.SubtreeOf(Model, parent) is null || Nodes.InScratch(Model, parent)) Refusals.Add($"node.new: {made.Node} is {Placed(parent)}: a node is made only in a subtree outside scratch.");
+                            if (Model.SubtreeOf(parent) is null || Model.InScratch(parent)) Refusals.Add($"node.new: {made.Node} is {Placed(parent)}: a node is made only in a subtree outside scratch.");
                             else
                             {
                                 var node = Model.ModelNodeFromParent(parent!, made.Name);
@@ -367,7 +367,7 @@ public sealed class Commands<TCtx> where TCtx : struct
                             // To in the node's subtree and not under the node; After, when given, a child of To and not the node
                             bool under = false;
                             for (var up = to; up is not null; up = up.Parent) under |= up == node;
-                            bool sameSubtree = to is not null && Nodes.SubtreeOf(Model, to) == Nodes.SubtreeOf(Model, node);
+                            bool sameSubtree = to is not null && Model.SubtreeOf(to) == Model.SubtreeOf(node);
                             bool afterFits = move.After.Length == 0 || (after is not null && after != node && after.Parent == to);
                             if (to is null || under || !sameSubtree || !afterFits)
                             {
@@ -409,14 +409,14 @@ public sealed class Commands<TCtx> where TCtx : struct
 
     // Whether a built-in may delete or move node: one in a subtree outside scratch, not the subtree itself.
     bool InASubtree(ModelNode? node) =>
-        node?.Parent is { } parent && parent != Model.Root && Nodes.SubtreeOf(Model, node) is not null && !Nodes.InScratch(Model, node);
+        node?.Parent is { } parent && parent != Model.Root && Model.SubtreeOf(node) is not null && !Model.InScratch(node);
 
     // Where a node is, for a refusal: gone, the root, a subtree, or in which subtree.
     string Placed(ModelNode? node) =>
         node is null ? "gone"
         : node == Model.Root ? "the root"
         : node.Parent == Model.Root ? $"the subtree {node.Value}"
-        : Nodes.SubtreeOf(Model, node) is { } subtree ? $"in {subtree.Value}"
+        : Model.SubtreeOf(node) is { } subtree ? $"in {subtree.Value}"
         : "in no tree";
 
     // The model's generation moved on by one, and the command logged with it.
