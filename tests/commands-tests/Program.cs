@@ -633,7 +633,7 @@ Run("cmdgen: the table holds each command's wire name, label, description, contr
     Eq(12, TestCmdOps.All.Length, "every command");
 });
 
-Run("CmdText: a command is a line, its name and its string arguments in order, quoted as the text form quotes; the app's and the library's alike; written as read", () =>
+Run("Parse: a command is a line, its name and its string arguments in order, quoted as the text form quotes; the app's and the library's alike; written as read", () =>
 {
     OpInfo[] ops = [.. TestCmdOps.All, .. BuiltinCmd.Ops];
     Eq(new TestCmd.Counter_IncrementBy("4"), Parse.CmdFromString("counter.increment_by 4", ops, out _), "the app's");

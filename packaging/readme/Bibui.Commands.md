@@ -53,7 +53,7 @@ using (model.ContextScope(model.GetCtx() with { Panel = panel }))
 - **Commands.** A command is a record nested in an `abstract partial record` marked
   `[CommandSet]`. Its wire name comes from its type name (`Panel_Close` is `panel.close`), and
   it is sent and logged as one line, its name and its arguments in order, each a simple value or
-  an expression: `panel.open(cases.keys, "Cases")`, `node.set($18, 5, "fps")` (`CmdText`). The
+  an expression: `panel.open(cases.keys, "Cases")`, `node.set($18, 5, "fps")` (`Parse`). The
   expression parser reads it, so a line of the log can be sent again as it is. The library's own
   commands (`BuiltinCmd`: `node.set`, `node.new`, `node.delete`, `node.move`) go through the
   same model, log and wire.
@@ -81,8 +81,8 @@ using (model.ContextScope(model.GetCtx() with { Panel = panel }))
   `<Set>Ops.All`: an `OpInfo` per command, with what it reads from the context and, for one
   without arguments, the command itself (`OpInfo.Cmd`), so library code can show a node's row of
   commands for any app and the app pushes the one pressed. Nothing is reflected.
-- **Reading the model from outside.** `ModelText` answers a node and what is under it as an
-  outline, `CmdText` the command log as lines and the names as text, for a test port or a CLI.
+- **Reading the model from outside.** `Parse` writes the tree as text, with ids or without, and
+  a command as a line, and reads both back, for a test port, a CLI or a saved subtree.
 
 cmdgen runs as a build step the package brings (`buildTransitive`), before the compiler. It
 warns of a command no `case` handles (CMDGEN4), and of one with no `[Description]` (CMDGEN5).

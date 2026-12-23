@@ -56,7 +56,7 @@ void Frame()
   window's renderer drew, textures too. An app that takes none refuses them:
   `port.RefuseCmd("…")`.
 - **The app's own commands** come as lines, `counter.set(10)`, handed over as
-  bytes (`cmd.Line`), which `CmdText.FromLine` reads with the app's table
+  bytes (`cmd.Line`), which `Parse.CmdFromString` reads with the app's table
   (`TestPortOptions.Ops`, cmdgen's); one it cannot read is refused with
   `port.RefuseCmd`. `test.ops` lists the table, the library's commands beside the
   app's: an entry per command with its `kind`, `wire` name, `label`,
