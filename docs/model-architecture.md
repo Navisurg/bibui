@@ -135,13 +135,28 @@ Instead of updating the application state and `ModelNode` tree directly in the i
 ```
 public abstract record Cmd { }
 
-public static void Apply(Model model, Cmd cmd, in Context ctx, Pushes<Context> push) {}
+public static void Apply(Model<Context> model, Cmd cmd, in Context ctx, Pushes<Context> push) {}
 ```
 
 You subclass `Cmd` into different Cmd types. Except for UI only changes, all state updates should happen by pushing a named `Cmd` which is then handled at the next app frame in the above `Apply` function. 
 This is similar to a monadic effect system together with a reader monad. Your immediate-mode pass triggers a `Cmd` to be run in some `Context` handled in `Apply` updating `Model->Model`. 
 
-With this, you may run the app headlessly, or the agent can issue commands to interact with the app.
+Before the loop, the app says which commands its `Apply` handles with `model.Listen`, giving it the command set's table (each command's name and arguments). At the top of each frame `model.Run()` runs every command pushed, in the order pushed: the built-in `node.*` by the model itself, every other by the `Apply` that listens to its name. Several sets may listen, each with its own `Apply`, and none of them knows the others:
+
+```
+model.Listen(AgentCmdOps.All, Agent.ApplyFor<Context>(runtime, app.Window.Events));   // bibui-agent's: model.get, ui.click, ...
+model.Listen(AppCmdOps.All, App.Apply);                                               // the app's own
+
+while (app.WaitForFrame())
+{
+    socket?.Pull();       // the lines a client sent, pushed as commands
+    model.Run();
+    socket?.Answer();     // each line's answer, back to the client
+    // build, draw
+}
+```
+
+With this, you may run the app headlessly, or the agent can issue commands to interact with the app: the app opens a socket (`bibui-socket`), and a client (`bibui-cli`) sends it command lines and reads the answers.
 
 `Model` holds a stack of Context objects, and when you push a `Cmd`, the top of the Context stack gets copied, and scheduled to run with the `Cmd` in `Apply`. 
 
