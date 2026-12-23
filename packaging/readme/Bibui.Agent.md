@@ -27,6 +27,7 @@ while (app.WaitForFrame())
 | `model.ops` | every command the model listens to: its line and what it does |
 | `ui.tree [Id] [Depth]` | the UI tree the last frame laid out, as an outline |
 | `ui.click Id [Button]` | a click at a node's centre, once it holds still and is scrolled into view |
+| `ui.click_at X Y [Button]` | a click at a point, for what has no UI id |
 | `ui.hover Id`, `ui.move X Y` | the pointer moved, no press |
 | `ui.drag IdOrX XOrY YOrToX [ToY]` | from a node to x y, or from x y to x y |
 | `ui.scroll Id Steps` | wheel steps over a node |

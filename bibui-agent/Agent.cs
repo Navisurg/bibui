@@ -29,6 +29,12 @@ public abstract partial record AgentCmd
         [Description("The node's UI id, as ui.tree writes it.")] string Id,
         [Description("left, right or middle; left when left out.")] string Button = "") : AgentCmd;
 
+    [ReadsOnly, Description("Clicks at x y, in logical pixels from the window's top-left: for what has no UI id. A move, a press and a release, a frame each.")]
+    public sealed record Ui_ClickAt(
+        string X,
+        string Y,
+        [Description("left, right or middle; left when left out.")] string Button = "") : AgentCmd;
+
     [ReadsOnly, Description("Drags from a node's centre to x y (three arguments), or from x y to x y (four): a press, moves a few pixels apart, a release, a frame each.")]
     public sealed record Ui_Drag(
         [Description("The node's UI id, or x to drag from.")] string IdOrX,
@@ -213,6 +219,18 @@ public static class Agent
                         steps.Add(WindowEvent.Mouse(WindowEventKind.MouseMove, x, y, MouseButton.Unknown));
                         steps.Add(WindowEvent.Mouse(WindowEventKind.MouseDown, x, y, button));
                         steps.Add(WindowEvent.Mouse(WindowEventKind.MouseUp, x, y, button));
+                        break;
+                    }
+                    case AgentCmd.Ui_ClickAt clickAt:
+                    {
+                        var button = clickAt.Button switch { "" or "left" => MouseButton.Left, "right" => MouseButton.Right, "middle" => MouseButton.Middle, _ => MouseButton.Unknown };
+                        bool read = float.TryParse(clickAt.X, NumberStyles.Float, CultureInfo.InvariantCulture, out var cx)
+                                    & float.TryParse(clickAt.Y, NumberStyles.Float, CultureInfo.InvariantCulture, out var cy);
+                        if (!read) { why = "ui.click_at takes x and y, in logical pixels."; break; }
+                        if (button == MouseButton.Unknown) { why = "ui.click_at's Button is left, right or middle."; break; }
+                        steps.Add(WindowEvent.Mouse(WindowEventKind.MouseMove, cx, cy, MouseButton.Unknown));
+                        steps.Add(WindowEvent.Mouse(WindowEventKind.MouseDown, cx, cy, button));
+                        steps.Add(WindowEvent.Mouse(WindowEventKind.MouseUp, cx, cy, button));
                         break;
                     }
                     case AgentCmd.Ui_Hover:

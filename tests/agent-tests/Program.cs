@@ -84,6 +84,13 @@ Run("ui.click reaches a button through a real frame, and is answered once the co
     Eq((0, "gen 1\n"), (click.Code, click.Out), "a move, a press and a release, a frame each; the increment ran before the answer");
     IsTrue(Cli("model.get").Out.Contains("count #4: 1 #"), "the model says so");
 
+    // The same button by where it is, as for what has no UI id: its centre from the outline's [x,y wxh].
+    var at = System.Text.RegularExpressions.Regex.Match(Cli("ui.tree add 0").Out, @"\[([\d.]+),([\d.]+) ([\d.]+)x([\d.]+)\]");
+    float F(int g) => float.Parse(at.Groups[g].Value, System.Globalization.CultureInfo.InvariantCulture);
+    var centre = $"{F(1) + F(3) / 2} {F(2) + F(4) / 2}".Replace(',', '.');
+    var clickAt = Cli($"ui.click_at {centre}");
+    Eq((0, "gen 2\n"), (clickAt.Code, clickAt.Out), $"ui.click_at {centre}: the same click by a point");
+
     var tree = Cli("ui.tree list 1").Out;
     IsTrue(tree.Contains("box #list [") && tree.Contains("ViewScrollY ClampY Clip") && tree.Contains("\n  box #row-0 ") && !tree.Contains("\"Row 0\""),
         $"ui.tree: one node and a level under it, with its claims: {tree}");
