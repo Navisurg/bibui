@@ -11,7 +11,8 @@
   <ItemGroup>
     <!-- The window (GLFW + GL) and Skia drawing into it, as one Bibui.App package. -->
     <ProjectReference Include="../../bibui-apps/silk-skia-gl/bibui-app-silk-skia-gl.csproj" />
-    <!-- The test port, opened when BIBUI_TEST_PORT=1. -->
-    <ProjectReference Include="../../bibui-automation/bibui-automation.csproj" />
+    <!-- The socket and the agent's commands, opened when BIBUI_SOCKET=1. -->
+    <ProjectReference Include="../../bibui-agent/bibui-agent.csproj" />
+    <ProjectReference Include="../../bibui-socket/bibui-socket.csproj" />
   </ItemGroup>
 </Project>

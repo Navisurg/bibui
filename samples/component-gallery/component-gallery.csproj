@@ -11,12 +11,20 @@
   <!-- The window and renderer: a Bibui.App package, SilkSkiaGl unless -p:App=... -->
   <Import Project="../BibuiApp.props" />
   <ItemGroup>
-    <!-- The test port, opened when BIBUI_TEST_PORT=1 (test_all_pages.sh). -->
-    <ProjectReference Include="../../bibui-automation/bibui-automation.csproj" />
+    <!-- The socket and the agent's commands, opened when BIBUI_SOCKET=1 (test_all_pages.sh). -->
+    <ProjectReference Include="../../bibui-agent/bibui-agent.csproj" />
+    <ProjectReference Include="../../bibui-socket/bibui-socket.csproj" />
+    <ProjectReference Include="../../bibui-model/bibui-model.csproj" />
+    <ProjectReference Include="../../tools/cmdgen/cmdgen.csproj" ReferenceOutputAssembly="false" Private="false" />
     <!-- Skia on the CPU draws the headless pages (reference, check, first frame);
          the texture page names each renderer it may run on. -->
     <ProjectReference Include="../../bibui-raster-skia/bibui-raster-skia.csproj" />
     <ProjectReference Include="../../bibui-raster-managed/backend/Bibui.Raster.Managed.Backend.csproj" />
     <ProjectReference Include="../../bibui-gl/bibui-gl.csproj" />
   </ItemGroup>
+  <!-- cmdgen writes the gallery's command set (its screenshot) before it compiles. -->
+  <PropertyGroup>
+    <BibuiCmdGenDll>$(MSBuildThisFileDirectory)../../tools/cmdgen/bin/$(Configuration)/net10.0/cmdgen.dll</BibuiCmdGenDll>
+  </PropertyGroup>
+  <Import Project="../../bibui-model/buildTransitive/Bibui.Models.targets" />
 </Project>
