@@ -291,7 +291,7 @@ static class TestPortSocketTests
                             else File.WriteAllBytes(cmd.Path!, FramePixels.Png(_runtime, _cpu.Draw, cmd.Region));
                             break;
                         case TestCmdKind.App:
-                            if (CmdText.FromLine(Encoding.UTF8.GetString(cmd.Line), _ops, out var why) is { } read) _pending.Add(read);
+                            if (Parse.CmdFromString(Encoding.UTF8.GetString(cmd.Line), _ops, out var why) is { } read) _pending.Add(read);
                             else Port.RefuseCmd(why);
                             break;
                     }
@@ -299,7 +299,7 @@ static class TestPortSocketTests
 
                 //- the app's commands, then the build
                 foreach (var c in _pending)
-                    _state.Count = c switch { CounterCmd.Increment => _state.Count + 1, CounterCmd.Set s => (int)CmdArgs.LongFromString(s.Value), _ => _state.Count };
+                    _state.Count = c switch { CounterCmd.Increment => _state.Count + 1, CounterCmd.Set s => (int)Parse.LongFromString(s.Value), _ => _state.Count };
                 _pending.Clear();
                 _runtime.BeginBuild(Window, _events);
                 _runtime.Text($"Count {_state.Count}");
@@ -311,7 +311,7 @@ static class TestPortSocketTests
                     list.ChildLayoutAxis = LayoutAxis.Y;
                     _runtime.BeginParent(list);
                     for (int i = 0; i < 30; i++)
-                        if (_runtime.Button($"row-{i}", $"Row {i}").Clicked) _pending.Add(new CounterCmd.Set(CmdArgs.StringFromLong(100 + i)));
+                        if (_runtime.Button($"row-{i}", $"Row {i}").Clicked) _pending.Add(new CounterCmd.Set(Parse.StringFromLong(100 + i)));
                     _runtime.EndParent(list);
                     _runtime.InteractionsFor(list);
                     (list.SizeX, list.SizeY) = (SemanticSize.Pixels(200), SemanticSize.Pixels(100));
@@ -387,7 +387,7 @@ abstract record CounterCmd : Cmd
     [
         new("counter.set", "Set count", "Sets the count to a value.", OpKind.Command, OpFlags.None, typeof(Set), [new("Value", "string", "The new count.")])
         {
-            FromArgs = a => new Set(CmdArgs.At(a, 0)),
+            FromArgs = a => new Set(a[0]),
             ArgsOf = c => c is Set set ? [set.Value] : [],
         },
         new("counter.increment", "Add one", "", OpKind.Command, OpFlags.None, typeof(Increment), [])

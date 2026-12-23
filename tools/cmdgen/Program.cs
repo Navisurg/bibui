@@ -12,8 +12,8 @@
 //     `push.Cmds` on the Pushes an apply is given: model.Cmds.CounterSet("42") pushes
 //     new Cmd.Counter_Set("42");
 //
-// A command's arguments are strings, every one (a line is a name and strings: Bibui.Commands' CmdText); a number
-// or a node's id goes in through CmdArgs' helpers (StringFromLong, LongFromString). Anything else a command needs is
+// A command's arguments are strings, every one (a line is a name and strings: Bibui.Commands' Parse); a number
+// or a node's id goes in through Parse's pairs (StringFromLong, LongFromString). Anything else a command needs is
 // in its context.
 //   - its table, <Set>Ops: each command's wire name, label ([Label]), description
 //     ([Description], on the record and on its arguments), contracts ([ReadsOnly]), type and
@@ -193,7 +193,7 @@ foreach (var (set, ns, commands) in sets)
     if (ns is not null) code.AppendLine($"namespace {ns}\n{{");
 
     // The set is a library Cmd: the model, its log and the wire take the app's and the library's alike, each a line
-    // its entry reads and writes (FromArgs, ArgsOf, below; Bibui.Commands.CmdText).
+    // its entry reads and writes (FromArgs, ArgsOf, below; Bibui.Commands.Parse).
     code.AppendLine($"public abstract partial record {set} : global::Bibui.Commands.Cmd;");
     code.AppendLine();
 
@@ -251,7 +251,7 @@ foreach (var (set, ns, commands) in sets)
         var description = Text(Attribute(c.AttributeLists, "Description")) ?? "\"\"";
         var flags = string.Join(" | ", new[] { ("ReadsOnly", "OpFlags.ReadOnly") }
             .Where(f => Attribute(c.AttributeLists, f.Item1) is not null).Select(f => f.Item2).DefaultIfEmpty("OpFlags.None"));
-        // a parameter with a default may be left out of a line, "" in its place: its type says so with a ? (CmdText)
+        // a parameter with a default may be left out of a line, "" in its place: its type says so with a ? (Parse.CmdFromString)
         var argInfos = string.Join(", ", (c.ParameterList?.Parameters ?? default).Select(p =>
             $"new(\"{p.Identifier.Text}\", \"{p.Type}{(p.Default is not null ? "?" : "")}\", {Text(Attribute(p.AttributeLists, "Description")) ?? "\"\""})"));
         var shortText = Text(Attribute(c.AttributeLists, "Short"));
@@ -266,8 +266,8 @@ foreach (var (set, ns, commands) in sets)
         var parameters = (c.ParameterList?.Parameters ?? default).ToList();
         foreach (var p in parameters)
             if (p.Type!.ToString() != "string")
-                Fail(p, $"{set}.{name}'s {p.Identifier.Text} is a {p.Type}: a command's arguments are strings (a number goes in through CmdArgs.StringFromLong); anything else it needs is in its context.");
-        var reads2 = parameters.Select((p, i) => $"CmdArgs.At(a, {i})");
+                Fail(p, $"{set}.{name}'s {p.Identifier.Text} is a {p.Type}: a command's arguments are strings (a number goes in through Parse.StringFromLong); anything else it needs is in its context.");
+        var reads2 = parameters.Select((p, i) => $"a[{i}]");
         builders.Add(parameters.Count == 0 ? $"FromArgs = _ => new {set}.{name}()" : $"FromArgs = a => new {set}.{name}({string.Join(", ", reads2)})");
         builders.Add(parameters.Count == 0 ? "ArgsOf = _ => []"
             : $"ArgsOf = c => c is {set}.{name} x ? [{string.Join(", ", parameters.Select(p => $"x.{p.Identifier.Text}"))}] : []");

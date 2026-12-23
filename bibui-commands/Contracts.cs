@@ -67,7 +67,7 @@ public enum OpFlags { None = 0, ReadOnly = 1 }
 /// </summary>
 public sealed record ArgInfo(string Name, string Type, string Description, string? Kind = null);
 
-/// <summary>A command made from its arguments, as a line gives them (CmdText), in order: strings, one left out "".</summary>
+/// <summary>A command made from its arguments, as a line gives them (Parse.CmdFromString), in order: strings, every one there, one left out "".</summary>
 public delegate Cmd CmdFromArgs(ReadOnlySpan<string> args);
 
 /// <summary>
@@ -81,7 +81,7 @@ public sealed record OpInfo(string Wire, string Label, string Description, OpKin
     // cmdgen's, per command.
     public ArgInfo[] Context = [];   // what it reads from the context ([Context.DependsOn]): each field by its wire name (panel_from) and kind
     public Cmd? Cmd;                 // the command, for one that takes no arguments: all it needs is the context, so a row pushes this; null for one with arguments
-    public CmdFromArgs? FromArgs;    // the command made from its arguments as a line gives them, in order (CmdText)
+    public CmdFromArgs? FromArgs;    // the command made from its arguments as a line gives them, in order (Parse.CmdFromString)
     public Func<Cmd, string[]>? ArgsOf;   // its arguments as a line writes them, in order: what FromArgs reads back
 
     /// <summary>The argument named <paramref name="name"/>, or null.</summary>

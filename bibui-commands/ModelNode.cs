@@ -1,4 +1,3 @@
-using System.Globalization;
 using Bibui.Stdlib;
 
 namespace Bibui.Commands;
@@ -17,7 +16,7 @@ namespace Bibui.Commands;
 // The tree has one root, the model's: every child of it is a subtree of its own, a path's first step. scratch is the
 // one built in: what is drawn and not kept (UI state), written by drawing every frame, and the one the built-in
 // commands keep out of. Every other child is the app's, made at its setup: its document, its settings, each saved to a
-// file of the app's choosing (ModelText on that subtree). The library knows none of their names, and treats them all
+// file of the app's choosing (Parse on that subtree). The library knows none of their names, and treats them all
 // alike.
 //
 // A parent's children are a doubly linked list (bibui-stdlib's Dll: PushBack, PushFront, Remove, on the parent's
@@ -139,7 +138,7 @@ public sealed class Model
     /// <summary>
     /// Writes the named value <paramref name="name"/> under <paramref name="parent"/>: its first child's string set to
     /// <paramref name="value"/>, the child <paramref name="name"/> and its atom added when missing. A value of another
-    /// type is made a string by the caller (CmdArgs.StringFromBool and its kin).
+    /// type is made a string by the caller (Parse.StringFromBool and its kin).
     /// </summary>
     public void AddChildOrWrite(ModelNode parent, string name, string value)
     {
@@ -223,15 +222,6 @@ public readonly record struct NodeId(long Value)
     public static readonly NodeId None = default;
     public bool IsNone => Value == 0;
     public override string ToString() => $"#{Value}";
-
-    /// <summary>Reads <c>#42</c> (or <c>42</c>, <c>#-7</c>); false for anything else.</summary>
-    public static bool TryParse(ReadOnlySpan<char> s, out NodeId id)
-    {
-        if (s.Length > 0 && s[0] == '#') s = s[1..];
-        bool ok = long.TryParse(s, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long v) && v != 0;
-        id = ok ? new(v) : default;
-        return ok;
-    }
 }
 
 

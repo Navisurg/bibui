@@ -5,7 +5,7 @@ namespace Bibui.Commands;
 /// <summary>
 /// A command: the one way a model changes. The library's own (<see cref="BuiltinCmd"/>) and each app's
 /// (its [CommandSet], a record deriving from this, cmdgen's table beside it) are one set to the model, its
-/// log and the wire, told apart by their names, as a line writes them (<see cref="CmdText"/>). Not closed: a set
+/// log and the wire, told apart by their names, as a line writes them (<see cref="Parse"/>). Not closed: a set
 /// is closed in its own assembly, and cmdgen checks the app's against its apply.
 /// </summary>
 public abstract record Cmd;
@@ -69,7 +69,7 @@ public readonly struct Pushes<TCtx> where TCtx : struct
 /// The commands every model runs itself, beside its app's: the library's, so an app neither declares
 /// nor applies them (Commands.Run runs them; the app's apply never sees one). Pushed as any command is
 /// (<see cref="Commands{TCtx}.SetNode"/> pushes one), logged as any is, and on the wire by their names, beside the
-/// app's (<see cref="CmdText"/>).
+/// app's (<see cref="Parse"/>).
 /// </summary>
 public abstract record BuiltinCmd : Cmd
 {
@@ -117,27 +117,27 @@ public abstract record BuiltinCmd : Cmd
             OpKind.Command, OpFlags.None, typeof(Node_Set),
             [new("Node", "string", "The node's id: #17."), new("Value", "string", "Its string from here on.")])
         {
-            FromArgs = a => new Node_Set { Node = CmdArgs.At(a, 0), Value = CmdArgs.At(a, 1) },
+            FromArgs = a => new Node_Set { Node = a[0], Value = a[1] },
             ArgsOf = c => c is Node_Set set ? [set.Node, set.Value] : [],
         },
         new("node.new", "New node", "Makes a node holding Name, the last child of Node, and under it an atom holding Value when given. Only in a subtree outside scratch.",
             OpKind.Command, OpFlags.None, typeof(Node_New),
             [new("Node", "string", "Its parent's id: #15."), new("Name", "string", "What it holds: view, title."), new("Value", "string?", "What it says, an atom under it; left out for a flag or a container.")])
         {
-            FromArgs = a => new Node_New { Node = CmdArgs.At(a, 0), Name = CmdArgs.At(a, 1), Value = CmdArgs.At(a, 2) },
+            FromArgs = a => new Node_New { Node = a[0], Name = a[1], Value = a[2] },
             ArgsOf = c => c is Node_New made ? (made.Value.Length == 0 ? [made.Node, made.Name] : [made.Node, made.Name, made.Value]) : [],
         },
         new("node.delete", "Delete node", "Releases a node and everything under it; not a subtree itself, and only outside scratch.",
             OpKind.Command, OpFlags.None, typeof(Node_Delete), [new("Node", "string", "The node's id.")])
         {
-            FromArgs = a => new Node_Delete { Node = CmdArgs.At(a, 0) },
+            FromArgs = a => new Node_Delete { Node = a[0] },
             ArgsOf = c => c is Node_Delete gone ? [gone.Node] : [],
         },
         new("node.move", "Move node", "Moves a node, all under it, to be To's child after After (a child of To; left out: last), in the same subtree, outside scratch.",
             OpKind.Command, OpFlags.None, typeof(Node_Move),
             [new("Node", "string", "The node's id."), new("To", "string", "Its new parent's id."), new("After", "string?", "The id of the child it goes after; left out: last.")])
         {
-            FromArgs = a => new Node_Move { Node = CmdArgs.At(a, 0), To = CmdArgs.At(a, 1), After = CmdArgs.At(a, 2) },
+            FromArgs = a => new Node_Move { Node = a[0], To = a[1], After = a[2] },
             ArgsOf = c => c is Node_Move move ? (move.After.Length == 0 ? [move.Node, move.To] : [move.Node, move.To, move.After]) : [],
         },
     ];
@@ -281,7 +281,7 @@ public sealed class Commands<TCtx> where TCtx : struct
     public void SetContext(in TCtx ctx) => _stack[0] = ctx;
 
     /// <summary>Queues the built-in node.set: <paramref name="node"/>'s string set to <paramref name="value"/> (from a drawer).</summary>
-    public void SetNode(NodeId node, string value) => Push(new BuiltinCmd.Node_Set { Node = CmdArgs.StringFromNodeId(node), Value = value });
+    public void SetNode(NodeId node, string value) => Push(new BuiltinCmd.Node_Set { Node = Parse.StringFromNodeId(node), Value = value });
 
     /// <summary>
     /// Pushes <paramref name="cmd"/> and runs it now, with whatever was pushed before it: for code
@@ -321,7 +321,7 @@ public sealed class Commands<TCtx> where TCtx : struct
                     {
                         case BuiltinCmd.Node_Set set:
                         {
-                            var node = Model.FromId(CmdArgs.NodeIdFromString(set.Node));
+                            var node = Model.FromId(Parse.NodeIdFromString(set.Node));
                             if (node is null) Refusals.Add($"node.set {set.Node}: no such node: it is gone, or never was.");
                             else if (node == Model.Root || node.Parent == Model.Root) Refusals.Add($"node.set {set.Node}: it is {Placed(node)}: the app's setup names it.");
                             else
@@ -333,7 +333,7 @@ public sealed class Commands<TCtx> where TCtx : struct
                         }
                         case BuiltinCmd.Node_New made:
                         {
-                            var parent = Model.FromId(CmdArgs.NodeIdFromString(made.Node));
+                            var parent = Model.FromId(Parse.NodeIdFromString(made.Node));
                             if (Nodes.SubtreeOf(Model, parent) is null || Nodes.InScratch(Model, parent)) Refusals.Add($"node.new: {made.Node} is {Placed(parent)}: a node is made only in a subtree outside scratch.");
                             else
                             {
@@ -345,7 +345,7 @@ public sealed class Commands<TCtx> where TCtx : struct
                         }
                         case BuiltinCmd.Node_Delete gone:
                         {
-                            var node = Model.FromId(CmdArgs.NodeIdFromString(gone.Node));
+                            var node = Model.FromId(Parse.NodeIdFromString(gone.Node));
                             if (!InASubtree(node)) Refusals.Add($"node.delete: {gone.Node} is {Placed(node)}: only a node in a subtree outside scratch is deleted, never a subtree itself.");
                             else
                             {
@@ -356,9 +356,9 @@ public sealed class Commands<TCtx> where TCtx : struct
                         }
                         case BuiltinCmd.Node_Move move:
                         {
-                            var node = Model.FromId(CmdArgs.NodeIdFromString(move.Node));
-                            var to = Model.FromId(CmdArgs.NodeIdFromString(move.To));
-                            var after = Model.FromId(CmdArgs.NodeIdFromString(move.After));
+                            var node = Model.FromId(Parse.NodeIdFromString(move.Node));
+                            var to = Model.FromId(Parse.NodeIdFromString(move.To));
+                            var after = Model.FromId(Parse.NodeIdFromString(move.After));
                             if (node is null || !InASubtree(node))
                             {
                                 Refusals.Add($"node.move: {move.Node} is {Placed(node)}: only a node in a subtree outside scratch is moved, never a subtree itself.");

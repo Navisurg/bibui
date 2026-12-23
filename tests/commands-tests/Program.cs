@@ -80,10 +80,10 @@ static void Count(Model t, Cmd cmd, in Context ctx, Pushes<Context> m)
     long n = IntOf(count);
     switch (cmd)
     {
-        case TestCmd.Counter_IncrementBy(var amount): Say(t, count, CmdArgs.StringFromLong(n + CmdArgs.LongFromString(amount))); break;
+        case TestCmd.Counter_IncrementBy(var amount): Say(t, count, Parse.StringFromLong(n + Parse.LongFromString(amount))); break;
         case TestCmd.Counter_Set(var value): Say(t, count, value); break;
         case TestCmd.Counter_Reset: m.Cmds.CounterSet("0"); break;
-        case TestCmd.Counter_Scratch: SetChild(t, Subtree(t, Nodes.Scratch), N.Count, CmdArgs.StringFromLong(n)); break;
+        case TestCmd.Counter_Scratch: SetChild(t, Subtree(t, Nodes.Scratch), N.Count, Parse.StringFromLong(n)); break;
         case TestCmd.Counter_Peek or TestCmd.Counter_Point or TestCmd.Counter_Note or TestCmd.Item_Mark or TestCmd.Item_Swap or TestCmd.Shelf_Pick or TestCmd.Shelf_Label: break;
     }
 }
@@ -238,12 +238,12 @@ Run("Tree: scratch keeps what is looked up: a top-level scratch node no lookup t
 {
     var (t, _, a, _) = ShelfWithItems();
     var scratch = Subtree(t, Nodes.Scratch);
-    var menu = New(t, scratch, N.Count, CmdArgs.StringFromNodeId(a.Id));
+    var menu = New(t, scratch, N.Count, Parse.StringFromNodeId(a.Id));
     var time = New(t, scratch, N.Name);
     New(t, time, N.Title);
     t.PruneScratch();
     Eq("count name", Kids(scratch), "made since the last prune: made is touched");
-    t.ChildFor(scratch, N.Count, CmdArgs.StringFromNodeId(a.Id));
+    t.ChildFor(scratch, N.Count, Parse.StringFromNodeId(a.Id));
     t.PruneScratch();
     Eq("count", Kids(scratch), "the one looked up kept; the other let go, its subtree with it");
     t.FromId(menu.Id);
@@ -261,9 +261,9 @@ Run("Tree: state kept for another node is found by its string and what its first
     var scratch = Subtree(t, Nodes.Scratch);
     var forA = ChildForOrNew(t, scratch, N.Count, a.Id);
     ChildForOrNew(t, scratch, N.Count, b.Id);
-    Eq(forA, t.ChildFor(scratch, N.Count, CmdArgs.StringFromNodeId(a.Id)), "found by the node it is for");
+    Eq(forA, t.ChildFor(scratch, N.Count, Parse.StringFromNodeId(a.Id)), "found by the node it is for");
     Eq(forA, ChildForOrNew(t, scratch, N.Count, a.Id), "made once");
-    Eq(a.Id, CmdArgs.NodeIdFromString(t.ValueOf(forA.First)), "its atom names the node");
+    Eq(a.Id, Parse.NodeIdFromString(t.ValueOf(forA.First)), "its atom names the node");
     Eq(2, ChildCount(scratch), "one each");
 });
 
@@ -276,7 +276,7 @@ Run("node.set, node.new, node.delete, node.move: built-ins over strings, sent as
     OpInfo[] ops = [.. TestCmdOps.All, .. BuiltinCmd.Ops];
     void Send(string line)
     {
-        var cmd = CmdText.FromLine(line, ops, out var why);
+        var cmd = Parse.CmdFromString(line, ops, out var why);
         Eq("", why, line);
         model.Push(cmd!);
         model.Run();
@@ -294,7 +294,7 @@ Run("node.set, node.new, node.delete, node.move: built-ins over strings, sent as
     model.Run();
     Eq("plum", TextOf(name), "pushed by code");
     Eq(true, model.Log[^1].Cmd is BuiltinCmd.Node_Set, "logged as the library's");
-    Eq($"node.set \"{name.First!.Id}\" plum", CmdText.LineOf(model.Log[^1].Cmd, ops), "its line");
+    Eq($"node.set \"{name.First!.Id}\" plum", Parse.StringFromCmd(model.Log[^1].Cmd, ops), "its line");
     model.SetNode(name.Id, "label");                    // a named value's own string: renamed
     model.Run();
     Eq(("label", "plum"), (Kids(item), TextOf(name)), "a node's own string, whatever it holds");
@@ -311,36 +311,37 @@ Run("node.set, node.new, node.delete, node.move: built-ins over strings, sent as
     var gone = item.Id;
     Send($"node.delete {gone}");
     Eq(false, (t.FromId(gone) is not null), "node.delete");
-    model.Push(CmdText.FromLine($"node.delete {shelf.Id}", ops, out _)!);
+    model.Push(Parse.CmdFromString($"node.delete {shelf.Id}", ops, out _)!);
     model.Run();
     Eq(true, (t.FromId(shelf.Id) is not null), "a subtree: not deleted");
 });
 
-Run("ModelText: an outline, a node a line, ids, a named value on one line with its atom's id; saved without ids, read back the same", () =>
+Run("Text: written with ids, a node a line, a named value on one line with its atom's id; without, saved; either read back the same; one that does not read says why, by its line", () =>
 {
     var (t, lists, a, _) = ShelfWithItems();
     Say(t, Kid(a, N.Name), "apple");
-    var text = new System.Text.StringBuilder();
-    ModelText.Write(text, t, lists, new ModelText.Outline());
-    var said = text.ToString();
+    var shelf = Subtree(t, N.Shelf);
+    var said = Parse.StringFromModelNode(shelf, ids: true);
     Eq(true, said.StartsWith($"lists #{lists.Id.Value} {{\n  title #"), $"a line each, its id, children braced: {said}");
     var name = Kid(a, N.Name);
     Eq(true, said.Contains($"name #{name.Id.Value}: apple #{name.First!.Id.Value}\n"), $"a named value, its atom's id after it: {said}");
-    text.Clear();
-    ModelText.Write(text, t, lists, new ModelText.Outline(Depth: 0));
-    Eq($"lists #{lists.Id.Value} {{ … 3 }}\n", text.ToString(), "past its depth: how many under it");
 
-    var saved = ModelText.Save(t, Subtree(t, N.Shelf));
+    var saved = Parse.StringFromModelNode(shelf, ids: false);
     Eq(false, saved.Contains('#'), "saved: no ids");
     var copy = Shelf();
-    Eq("", ModelText.Load(copy, Subtree(copy, N.Shelf), saved), "read back");
-    Eq(saved, ModelText.Save(copy, Subtree(copy, N.Shelf)), "the same text again");
-    Eq("apple", TextOf(t.Child(Kid(Kid(Subtree(copy, N.Shelf), N.Lists), N.Item), N.Name)), "its values");
+    Eq("", Parse.ModelNodeFromString(copy, Subtree(copy, N.Shelf), saved), "read back");
+    Eq(saved, Parse.StringFromModelNode(Subtree(copy, N.Shelf), ids: false), "the same text again");
     var outlined = Shelf();
-    Eq("", ModelText.Load(outlined, Subtree(outlined, N.Shelf), said), "an outline reads too: its ids passed over");
-    Eq(ModelText.Save(t, lists), ModelText.Save(outlined, Kid(Subtree(outlined, N.Shelf), N.Lists)), "the same nodes");
-    Eq(true, ModelText.Load(copy, Subtree(copy, Nodes.Scratch), "item: \"open") is { } why && why.StartsWith("line 1:"), "a quote not closed: why, by its line");
-    Eq(true, ModelText.Load(copy, Subtree(copy, Nodes.Scratch), "item {\n").Length > 0, "braces left open: said");
+    Eq("", Parse.ModelNodeFromString(outlined, Subtree(outlined, N.Shelf), said), "an outline reads too: its ids passed over");
+    Eq(saved, Parse.StringFromModelNode(Subtree(outlined, N.Shelf), ids: false), "the same nodes");
+
+    var scratch = Subtree(copy, "scratch");
+    Eq("", Parse.ModelNodeFromString(copy, scratch, "// a comment\ncount: 4 // and one after\nflag a { b c }\n"), "comments passed over; a line's breaks are whitespace");
+    Eq("count flag a", Kids(scratch), "every node read");
+    Eq(true, Parse.ModelNodeFromString(copy, scratch, "// a comment\ncount: 4\ncount: \"5\n") is var why && why.StartsWith("line 3:"), $"a quote not closed, by its line: {why}");
+    Eq(true, Parse.ModelNodeFromString(copy, scratch, "item {\n").Length > 0, "braces left open: said");
+    Eq(true, Parse.ModelNodeFromString(copy, scratch, "item }\n").Length > 0, "a brace that closes nothing: said");
+    Eq("count flag a", Kids(scratch), "nothing made by what did not read");
 });
 
 Run("Tree: scratch's ids count down from -1, apart from the rest: drawing takes no id a command's node would have had", () =>
@@ -355,7 +356,6 @@ Run("Tree: scratch's ids count down from -1, apart from the rest: drawing takes 
     Eq(true, x.Id.Value < 0 && Subtree(drawn, Nodes.Scratch).Id.Value < 0, $"scratch's below 0: {x.Id}");
     Eq(again.Id, second.Id, "the shelf node's id whether scratch was drawn or not");
     Eq(true, first.Id.Value > 0, "the rest's above 0");
-    Eq(true, NodeId.TryParse("#-7", out var back) && back == new NodeId(-7), "#-7 reads");
     Eq(x, drawn.FromId(x.Id), "found by its id");
 });
 
@@ -377,18 +377,18 @@ Run("Model: a replay of the log's lines, sent again as text, gives the same tree
     var live = new Commands<Context>(Count, model: Shelf());
     OpInfo[] ops = [.. TestCmdOps.All, .. BuiltinCmd.Ops];
     var lists = New(live.Model, Subtree(live.Model, N.Shelf), N.Lists);
-    live.Push(new BuiltinCmd.Node_New { Node = CmdArgs.StringFromNodeId(lists.Id), Name = "two words", Value = "a \"quoted\" {value}" });
+    live.Push(new BuiltinCmd.Node_New { Node = Parse.StringFromNodeId(lists.Id), Name = "two words", Value = "a \"quoted\" {value}" });
     live.Cmds.CounterIncrementBy("7");
     live.Run();
     var replayed = new Commands<Context>(Count, model: Shelf());
     New(replayed.Model, Subtree(replayed.Model, N.Shelf), N.Lists);   // the same setup
     foreach (var entry in live.Log)
     {
-        var line = CmdText.LineOf(entry.Cmd, ops);
-        replayed.Push(CmdText.FromLine(line, ops, out var why) ?? throw new Exception($"{line}: {why}"));
+        var line = Parse.StringFromCmd(entry.Cmd, ops);
+        replayed.Push(Parse.CmdFromString(line, ops, out var why) ?? throw new Exception($"{line}: {why}"));
     }
     replayed.Run();
-    Eq(ModelText.Save(live.Model, Subtree(live.Model, N.Shelf)), ModelText.Save(replayed.Model, Subtree(replayed.Model, N.Shelf)), "the same text");
+    Eq(Parse.StringFromModelNode(Subtree(live.Model, N.Shelf), ids: false), Parse.StringFromModelNode(Subtree(replayed.Model, N.Shelf), ids: false), "the same text");
 });
 
 Run("node.new, node.delete, node.move, node.set: only in a subtree outside scratch, never a subtree itself; refused, they say why", () =>
@@ -397,7 +397,7 @@ Run("node.new, node.delete, node.move, node.set: only in a subtree outside scrat
     var model = new Commands<Context>((_, _, in _, _) => { }, model: t);
     var scratch = Subtree(t, Nodes.Scratch);
     var drawn = New(t, scratch, N.Item);
-    static string S(NodeId id) => CmdArgs.StringFromNodeId(id);
+    static string S(NodeId id) => Parse.StringFromNodeId(id);
     model.Push(new BuiltinCmd.Node_New { Node = S(scratch.Id), Name = N.Item });                    // scratch is drawing's
     model.Push(new BuiltinCmd.Node_Set { Node = S(scratch.Id), Value = "x" });                     // a subtree's name is the setup's
     model.Push(new BuiltinCmd.Node_Delete { Node = S(drawn.Id) });                                 // scratch's
@@ -430,18 +430,18 @@ Run("Text: a tree saved, loaded and saved again reads the same: flags, named val
     New(t, page, "title", "Cases");
     New(t, page, "fmt", "RGBA8");
     var time = New(t, shelf, "player_time");
-    New(t, time, CmdArgs.StringFromNodeId(page.Id));
+    New(t, time, Parse.StringFromNodeId(page.Id));
     New(t, time, "start_frame", "338");
     var holder = New(t, shelf, "holder");   // a container holding one container: braces, both
     var inner = New(t, holder, "panel");
     New(t, inner, "title", "x");
-    var saved = ModelText.Save(t, shelf);
+    var saved = Parse.StringFromModelNode(shelf, ids: false);
     Eq(true, saved.Contains("panel: selected\n") && saved.Contains("holder {\n  panel {\n    title: x\n  }\n}"), saved);
     Eq(true, saved.Contains("page {\n  selected\n  title: Cases\n  fmt: RGBA8\n}"), saved);
     Eq(true, saved.Contains($"player_time {{\n  \"#{page.Id.Value}\"\n  start_frame: 338\n}}"), saved);
     var other = New(t, t.Root, "other");
-    Eq("", ModelText.Load(t, other, saved), "it reads");
-    Eq(saved, ModelText.Save(t, other), "saved again: the same text");
+    Eq("", Parse.ModelNodeFromString(t, other, saved), "it reads");
+    Eq(saved, Parse.StringFromModelNode(other, ids: false), "saved again: the same text");
     Eq((true, "Cases"), (t.Child(Kid(other, "page"), "selected") is not null, TextOf(Kid(Kid(other, "page"), "title"))), "a flag and a named value, as they were");
 });
 
@@ -462,10 +462,10 @@ Run("Text: awkward strings are quoted with escapes and read back as they were: s
         New(t, box, s);
         New(t, box, s, s);
     }
-    var saved = ModelText.Save(t, shelf);
+    var saved = Parse.StringFromModelNode(shelf, ids: false);
     var other = New(t, t.Root, "other");
-    Eq("", ModelText.Load(t, other, saved), "it reads");
-    Eq(saved, ModelText.Save(t, other), "saved again: the same text");
+    Eq("", Parse.ModelNodeFromString(t, other, saved), "it reads");
+    Eq(saved, Parse.StringFromModelNode(other, ids: false), "saved again: the same text");
     var (x, y) = (shelf.First, other.First);
     for (; x is not null && y is not null; x = x.Next, y = y.Next)
         Eq($"{x.Value}|{Kids(x)}", $"{y.Value}|{Kids(y)}", "each node's string, as it was");
@@ -473,44 +473,6 @@ Run("Text: awkward strings are quoted with escapes and read back as they were: s
     Eq(true, saved.Contains("value: \"two words\"\n") && saved.Contains("value: \"say \\\"hi\\\"\"\n") && saved.Contains("value: \"line\\nbreak\"\n"), saved);
     Eq(true, saved.Contains("value: plain_word\n") && saved.Contains("value: -3.5\n") && saved.Contains("value: back\\slash\n"), "a string that reads back bare: as it is");
     Eq(true, saved.Contains("value: \"\"\n") && saved.Contains("\"//not a comment\"\n"), "empty, and a comment's start: quoted");
-});
-
-Run("ModelText: new Outline() is every default; past its depth, how many under it", () =>
-{
-    var (t, lists, a, _) = ShelfWithItems();
-    var text = new System.Text.StringBuilder();
-    ModelText.Write(text, t, lists, new ModelText.Outline());
-    Eq(true, text.ToString().Contains($"name #{Kid(a, N.Name).Id.Value}: pear #"), $"ids, all of it: {text}");
-    text.Clear();
-    ModelText.Write(text, t, lists, new ModelText.Outline(Depth: 0));
-    Eq($"lists #{lists.Id.Value} {{ … 3 }}\n", text.ToString(), "past its depth: how many under it");
-});
-
-Run("ModelText: a subtree's file read whole or not at all; saved whole, beside it first; comments skipped, a line that does not read refused by its number", () =>
-{
-    var (t, lists, _, _) = ShelfWithItems();
-    var file = Path.Combine(Path.GetTempPath(), $"commands-tests-{Environment.ProcessId}.model");
-    var theme = New(t, t.Root, "theme");
-    New(t, theme, N.Count, "3");
-    ModelText.SaveFile(t, theme, file);
-    Eq((true, false), (File.Exists(file), File.Exists(file + ".new")), "written, nothing left beside it");
-    File.WriteAllText(file, "// a comment\ncount: 4\ncount: \"5\n");
-    Eq(true, ModelText.LoadFile(t, theme, file) is var why && why.Contains("line 3:"), $"refused by its line: {ModelText.LoadFile(t, theme, file)}");
-    Eq(3L, IntOf(t.Child(theme, N.Count)), "the subtree as it was");
-    File.WriteAllText(file, "// a comment\ncount: 4\n");
-    Eq("", ModelText.LoadFile(t, theme, file), "reads");
-    Eq((4L, 1), (IntOf(t.Child(theme, N.Count)), ChildCount(theme)), "in place of what it held");
-    File.Delete(file);
-});
-
-Run("ModelText: a path, a root's name or a node's id, then children's strings or ids", () =>
-{
-    var (t, lists, a, b) = ShelfWithItems();
-    Eq(lists, ModelText.NodeFromPath(t, "shelf/lists"), "by names");
-    Eq(t.Child(b, N.Name), ModelText.NodeFromPath(t, $"shelf/lists/{b.Id}/name"), "an id among its children");
-    Eq(a, ModelText.NodeFromPath(t, a.Id.ToString()), "an id alone");
-    Eq((ModelNode?)null, ModelText.NodeFromPath(t, "shelf/nope"), "a name it has not: nil");
-    Eq((ModelNode?)null, ModelText.NodeFromPath(t, $"shelf/{a.Id}"), "an id that is not a child there: nil");
 });
 
 Run("Context: a scope puts a context on top until it ends; one built from the top keeps what outer scopes set", () =>
@@ -597,7 +559,7 @@ Run("Context: never on a line: the log writes a command's arguments only; the co
     using (model.ContextScope(model.GetCtx() with { Item = a, ItemFrom = a, ItemTo = b }))
         model.Push(new TestCmd.Item_Swap());
     model.Run();
-    Eq("item.swap", CmdText.LineOf(model.Log[^1].Cmd, [.. TestCmdOps.All, .. BuiltinCmd.Ops]), "its name, no context");
+    Eq("item.swap", Parse.StringFromCmd(model.Log[^1].Cmd, [.. TestCmdOps.All, .. BuiltinCmd.Ops]), "its name, no context");
 
     model.SetContext(new Context { Item = a });
     Eq(a, model.GetCtx().Item, "the bottom of the stack: what a line sent runs in");
@@ -605,69 +567,60 @@ Run("Context: never on a line: the log writes a command's arguments only; the co
     Eq(a, model.GetCtx().Item, "and back");
 });
 
-Run("NodeId: written #1043, read back (with or without its #)", () =>
-{
-    var id = new NodeId(1043);
-    Eq("#1043", id.ToString(), "its text");
-    Eq(true, NodeId.TryParse("#1043", out var back) && back == id, "read back");
-    Eq(true, NodeId.TryParse("1043", out back) && back == id, "and without its #");
-    Eq(false, NodeId.TryParse("23#1043", out _), "a slot and an id: not an id");
-    Eq(false, NodeId.TryParse("a7", out _), "not a number");
-});
-
-Run("CmdArgs: a number or a node's id to an argument's string and back, mirrored; a string that is none gives the zero value", () =>
-{
-    Eq("-7", CmdArgs.StringFromLong(-7), "a long");
-    Eq(-7L, CmdArgs.LongFromString("-7"), "and back");
-    Eq((0L, 0L, 0L), (CmdArgs.LongFromString("seven"), CmdArgs.LongFromString(""), CmdArgs.LongFromString("1.5")), "no long: 0");
-    Eq("#9", CmdArgs.StringFromNodeId(new NodeId(9)), "a node's id, as the outline writes it");
-    Eq((new NodeId(9), new NodeId(9)), (CmdArgs.NodeIdFromString("#9"), CmdArgs.NodeIdFromString("9")), "and back, with or without its #");
-    Eq((NodeId.None, NodeId.None), (CmdArgs.NodeIdFromString("x"), CmdArgs.NodeIdFromString("")), "no id: none");
-    Eq("0.25", CmdArgs.StringFromDouble(0.25), "a double");
-    Eq((0.25, 0.0), (CmdArgs.DoubleFromString("0.25"), CmdArgs.DoubleFromString("half")), "and back; no double: 0");
-    Eq(("true", "false"), (CmdArgs.StringFromBool(true), CmdArgs.StringFromBool(false)), "a bool");
-    Eq((true, false, false), (CmdArgs.BoolFromString("true"), CmdArgs.BoolFromString("false"), CmdArgs.BoolFromString("yes")), "and back; anything but true: false");
-    Eq("#aaffaaff", CmdArgs.StringFromU32Hex(0xaaffaaff), "a u32 in hex, after a #");
-    Eq((0xaaffaaffu, 0xffu), (CmdArgs.U32HexFromString("#aaffaaff"), CmdArgs.U32HexFromString("#ff")), "and back");
-    Eq((0u, 0u, 0u), (CmdArgs.U32HexFromString("aaffaaff"), CmdArgs.U32HexFromString("#xyz"), CmdArgs.U32HexFromString("#aaffaaff0")), "no #, not hex, too long: 0");
-});
-
-Run("Tree: a state struct read from a subtree, updated a few times, written back: the subtree says what the struct says", () =>
+Run("Tree: a state struct read from a subtree, updated a few times, written back: the subtree says what the struct says, each value by Parse's pairs", () =>
 {
     var t = Nodes.NewModel();
     var theme = t.ModelNodeFromParent(t.Root, "theme");
-    Eq("", ModelText.Load(t, theme, """
+    Eq("", Parse.ModelNodeFromString(t, theme, """
         background: "#14141aff"
         font: Inter
         font_size: 13
+        scale: 1.25
+        focus: "#9"
+        accent: "#fff"      // not eight digits: read as its zero value
+        border: wide
         """), "the theme as saved");
 
     // as an app's frame does: the struct from the tree at its start, edits on the struct, the struct back at its end
     var state = (
-        Background: CmdArgs.U32HexFromString(t.ValueOfChild(theme, "background")),
+        Background: Parse.U32HexFromString(t.ValueOfChild(theme, "background")),
         Font: t.ValueOfChild(theme, "font"),
-        FontSize: CmdArgs.LongFromString(t.ValueOfChild(theme, "font_size")),
-        Shadows: CmdArgs.BoolFromString(t.ValueOfChild(theme, "shadows")));
-    Eq((0x14141affu, "Inter", 13L, false), state, "read: a missing value its zero value");
+        FontSize: Parse.LongFromString(t.ValueOfChild(theme, "font_size")),
+        Scale: Parse.DoubleFromString(t.ValueOfChild(theme, "scale")),
+        Focus: Parse.NodeIdFromString(t.ValueOfChild(theme, "focus")),
+        Accent: Parse.U32HexFromString(t.ValueOfChild(theme, "accent")),
+        Border: Parse.LongFromString(t.ValueOfChild(theme, "border")),
+        Shadows: Parse.BoolFromString(t.ValueOfChild(theme, "shadows")));
+    Eq((0x14141affu, "Inter", 13L, 1.25, new NodeId(9), 0u, 0L, false), state, "read: what does not read, or is missing, its zero value");
 
     state.Background = 0x3b82f6ff;
     state.FontSize += 2;
     state.FontSize += 1;
     state.Font = "Iosevka Term";
+    state.Scale = 0.5;
+    state.Focus = new NodeId(12);
     state.Shadows = true;
 
-    t.AddChildOrWrite(theme, "background", CmdArgs.StringFromU32Hex(state.Background));
+    t.AddChildOrWrite(theme, "background", Parse.StringFromU32Hex(state.Background));
     t.AddChildOrWrite(theme, "font", state.Font);
-    t.AddChildOrWrite(theme, "font_size", CmdArgs.StringFromLong(state.FontSize));
-    t.AddChildOrWrite(theme, "shadows", CmdArgs.StringFromBool(state.Shadows));
+    t.AddChildOrWrite(theme, "font_size", Parse.StringFromLong(state.FontSize));
+    t.AddChildOrWrite(theme, "scale", Parse.StringFromDouble(state.Scale));
+    t.AddChildOrWrite(theme, "focus", Parse.StringFromNodeId(state.Focus));
+    t.AddChildOrWrite(theme, "accent", Parse.StringFromU32Hex(state.Accent));
+    t.AddChildOrWrite(theme, "border", Parse.StringFromLong(state.Border));
+    t.AddChildOrWrite(theme, "shadows", Parse.StringFromBool(state.Shadows));
 
     Eq("""
         background: "#3b82f6ff"
         font: "Iosevka Term"
         font_size: 16
+        scale: 0.5
+        focus: "#12"
+        accent: "#00000000"
+        border: 0
         shadows: true
 
-        """.Replace("\r", ""), ModelText.Save(t, theme), "written back: each value in its place, the missing one added last");
+        """.Replace("\r", ""), Parse.StringFromModelNode(theme, ids: false), "written back: each value in its place, the missing one added last");
 });
 
 Run("cmdgen: the table holds each command's wire name, label, description, contracts and arguments, all strings", () =>
@@ -698,31 +651,31 @@ Run("cmdgen: the table holds each command's wire name, label, description, contr
 Run("CmdText: a command is a line, its name and its string arguments in order, quoted as the text form quotes; the app's and the library's alike; written as read", () =>
 {
     OpInfo[] ops = [.. TestCmdOps.All, .. BuiltinCmd.Ops];
-    Eq(new TestCmd.Counter_IncrementBy("4"), CmdText.FromLine("counter.increment_by 4", ops, out _), "the app's");
-    Eq(new TestCmd.Counter_IncrementBy("4"), CmdText.FromLine("  counter.increment_by \t \"4\"  ", ops, out _), "spaces around, a quoted argument");
-    var set = CmdText.FromLine("node.set #4 \"two words\"", ops, out _) as BuiltinCmd.Node_Set;
+    Eq(new TestCmd.Counter_IncrementBy("4"), Parse.CmdFromString("counter.increment_by 4", ops, out _), "the app's");
+    Eq(new TestCmd.Counter_IncrementBy("4"), Parse.CmdFromString("  counter.increment_by \t \"4\"  ", ops, out _), "spaces around, a quoted argument");
+    var set = Parse.CmdFromString("node.set #4 \"two words\"", ops, out _) as BuiltinCmd.Node_Set;
     Eq("#4|two words", set is null ? "none" : $"{set.Node}|{set.Value}", "the library's, an id as the outline writes it");
-    Eq("node.set \"#4\" \"two words\"", CmdText.LineOf(set!, ops), "written back, each string by the text form's rule");
-    Eq(set, CmdText.FromLine(CmdText.LineOf(set!, ops), ops, out _), "and read again: the same command");
-    Eq("counter.point \"#9\"", CmdText.LineOf(new TestCmd.Counter_Point("#9"), ops), "a node's id");
-    Eq("counter.reset", CmdText.LineOf(new TestCmd.Counter_Reset(), ops), "none");
-    Eq(new TestCmd.Counter_Note(""), CmdText.FromLine("counter.note", ops, out _), "one left out that may be: \"\"");
-    Eq("counter.note \"\"", CmdText.LineOf(new TestCmd.Counter_Note(""), ops), "written: an empty string, quoted");
+    Eq("node.set \"#4\" \"two words\"", Parse.StringFromCmd(set!, ops), "written back, each string by the text form's rule");
+    Eq(set, Parse.CmdFromString(Parse.StringFromCmd(set!, ops), ops, out _), "and read again: the same command");
+    Eq("counter.point \"#9\"", Parse.StringFromCmd(new TestCmd.Counter_Point("#9"), ops), "a node's id");
+    Eq("counter.reset", Parse.StringFromCmd(new TestCmd.Counter_Reset(), ops), "none");
+    Eq(new TestCmd.Counter_Note(""), Parse.CmdFromString("counter.note", ops, out _), "one left out that may be: \"\"");
+    Eq("counter.note \"\"", Parse.StringFromCmd(new TestCmd.Counter_Note(""), ops), "written: an empty string, quoted");
     foreach (var awkward in (string[])["", "a:b", "{ }", "say \"hi\"", "line\nbreak", "//x", "#", "back\\slash"])
     {
         var note = new TestCmd.Counter_Note(awkward);
-        Eq(note, CmdText.FromLine(CmdText.LineOf(note, ops), ops, out _), $"read back: {CmdText.LineOf(note, ops)}");
+        Eq(note, Parse.CmdFromString(Parse.StringFromCmd(note, ops), ops, out _), $"read back: {Parse.StringFromCmd(note, ops)}");
     }
 
-    Eq(null, CmdText.FromLine("counter.increment_by", ops, out var why), "an argument left out it needs");
+    Eq(null, Parse.CmdFromString("counter.increment_by", ops, out var why), "an argument left out it needs");
     Eq("counter.increment_by needs Amount: How much to add.", why, "why, in the command's words");
-    Eq(null, CmdText.FromLine("counter.increment_by 1 2", ops, out why), "too many");
+    Eq(null, Parse.CmdFromString("counter.increment_by 1 2", ops, out why), "too many");
     Eq("counter.increment_by takes 1 arguments: Amount.", why, "why");
-    Eq(null, CmdText.FromLine("counter.nope", ops, out why), "no such command");
+    Eq(null, Parse.CmdFromString("counter.nope", ops, out why), "no such command");
     Eq("counter.nope: no command of this app.", why, "why");
-    Eq(null, CmdText.FromLine("counter.set \"4", ops, out why), "a quote not closed");
+    Eq(null, Parse.CmdFromString("counter.set \"4", ops, out why), "a quote not closed");
     Eq("counter.set: argument 1: a quote is not closed.", why, "why");
-    Eq(null, CmdText.FromLine("   ", ops, out why), "no name");
+    Eq(null, Parse.CmdFromString("   ", ops, out why), "no name");
 });
 
 //- the tree as a test writes it: a node from its parent, a named value with its atom
@@ -739,7 +692,7 @@ static ModelNode Subtree(Model t, string name) => t.Child(t.Root, name) ?? throw
 
 // What a named value says: its atom's string, as text or as a number.
 static string TextOf(ModelNode? node) => node?.First?.Value ?? "";
-static long IntOf(ModelNode? node) => CmdArgs.LongFromString(TextOf(node));
+static long IntOf(ModelNode? node) => Parse.LongFromString(TextOf(node));
 
 // A named value made to say value: its atom's string set, or its atom made.
 static void Say(Model t, ModelNode node, string value)
@@ -791,7 +744,7 @@ static ModelNode ChildOrNew(Model t, ModelNode parent, string name) => t.Child(p
 static void SetChild(Model t, ModelNode parent, string name, string value) => Say(t, ChildOrNew(t, parent, name), value);
 
 static ModelNode ChildForOrNew(Model t, ModelNode parent, string name, NodeId key) =>
-    t.ChildFor(parent, name, CmdArgs.StringFromNodeId(key)) ?? New(t, parent, name, CmdArgs.StringFromNodeId(key));
+    t.ChildFor(parent, name, Parse.StringFromNodeId(key)) ?? New(t, parent, name, Parse.StringFromNodeId(key));
 
 // a move as a test makes it: out of its parent's list, the last of the new one
 static void Move(Model t, ModelNode node, ModelNode parent)

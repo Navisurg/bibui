@@ -1,5 +1,5 @@
 // A TestPort with what an app does with it every frame, over bibui's public API, and the app's model
-// read by a client: its tree as text (Bibui.Commands' ModelText), a command as a line (CmdText).
+// read by a client: its tree as text, a command as a line (Bibui.Commands' Parse).
 
 using System.Buffers;
 using System.Text;
@@ -20,7 +20,7 @@ namespace Bibui.Automation;
 /// has settled. What a client reads of the app is its model, not its runtime.
 ///
 /// A command comes as a line, its name and its arguments (<c>panel.focus #9</c>), read by its
-/// entry in the app's table (CmdText); never with a context: it runs in the one the app sets from its
+/// entry in the app's table (Parse.CmdFromString); never with a context: it runs in the one the app sets from its
 /// tree (Commands.SetContext).
 ///
 /// <code>
@@ -63,7 +63,6 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
     private readonly Utf8JsonWriter _answerJson;
     private long _cmdFrom = -1;                    // the model's generation when the command or events in hand were pulled; -1 with none
     private readonly IReadOnlyList<OpInfo> _ops;    // the app's commands and the library's: what a line is read by
-    private readonly StringBuilder _outline = new(4096);           // model.get's text, written here
 
     internal TestSession(BibuiRuntime runtime, TestPort port,
         Func<RasterPixels, bool>? screenshots, AgentCursor? agent, bool waitForAnimations, Commands<TCtx>? commands,
@@ -107,7 +106,7 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
                         break;
                     }
                     var line = Encoding.UTF8.GetString(request.Line);
-                    if (CmdText.FromLine(line, _ops, out var why) is not { } read) { Port.RefuseCmd(why); break; }
+                    if (Parse.CmdFromString(line, _ops, out var why) is not { } read) { Port.RefuseCmd(why); break; }
                     cmd = read;
                     _cmdFrom = _commands?.Model.Gen ?? -1;
                     return true;
@@ -124,13 +123,11 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
         using var doc = JsonDocument.ParseValue(ref reader);
         bool get = doc.RootElement.TryGetProperty("$cmd", out var verb) && verb.ValueKind == JsonValueKind.String && verb.ValueEquals("model.get");
         if (!get) return false;
-        _outline.Clear();
-        for (var subtree = commands.Model.Root.First; subtree is not null; subtree = subtree.Next) ModelText.Write(_outline, commands.Model, subtree, new ModelText.Outline());
         _answer.ResetWrittenCount();
         _answerJson.Reset(_answer);
         _answerJson.WriteStartObject();
         _answerJson.WriteNumber("gen", commands.Model.Gen);
-        _answerJson.WriteString("text", _outline.ToString());
+        _answerJson.WriteString("text", Parse.StringFromModelNode(commands.Model.Root, ids: true));
         _answerJson.WriteEndObject();
         _answerJson.Flush();
         Port.ResultCmd(_answer.WrittenSpan);
