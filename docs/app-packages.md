@@ -104,20 +104,20 @@ compiled by three projects that differ only in their package:
 
 ## Driving an app from outside
 
-`TestPort` (package `Bibui.Automation`) lets a test, a script or an agent drive
-a running app over a Unix socket only the user can reach: read the UI tree,
-send input events and the app's own commands, ask for screenshots. The app opens it, and calls `TryPullCmd` at the top of each frame
-and `AnswerCmds` at its end; a client sends one JSON line per request:
+An app can open a socket (package `Bibui.Socket`): a Unix socket only the user can reach, of
+command lines in and text answers out. Its model listens to the agent's commands (package
+`Bibui.Agent`: `model.get`, `model.ops`, `ui.tree`, `ui.click`, `ui.type`, `ui.key`, …) beside the
+app's own, so a test, a script or an agent reads the app's state and changes it with the same lines
+a person's clicks become. `bibui-cli` (`tools/bibui-cli`, a native command-line tool) sends them:
 
 ```sh
-echo '{"$cmd":"test.tree"}' | socat - UNIX-CONNECT:$XDG_RUNTIME_DIR/bibui/<app>-<pid>.sock
+bibui-cli 'model.get'
+bibui-cli 'ui.click add; ui.type "Hello"'
+bibui-cli 'counter.set 10'
 ```
 
-`bibui-port` (`tools/bibui-port`) does the same in a word: `bibui-port tree`,
-`bibui-port click add`, `bibui-port type "Hello"`.
-
-A `BibuiApp` opens none: an app that does not reference `Bibui.Automation` ships
-no automation code. [Its README](../packaging/readme/Bibui.Automation.md) has the loop, the requests, and a click from a shell.
+A `BibuiApp` opens none: an app that does not reference `Bibui.Socket` ships no socket code.
+[Its README](../packaging/readme/Bibui.Socket.md) has the loop.
 
 ## Writing the loop yourself
 

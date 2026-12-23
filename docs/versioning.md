@@ -6,7 +6,7 @@ a part of that API is retired.
 ## Version numbers
 
 bibui does not follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
-for now. Every public package (`Bibui`, `Bibui.Core`, `Bibui.Text`, `Bibui.Stdlib`, `Bibui.Gl`, `Bibui.Testing`, `Bibui.Automation`,
+for now. Every public package (`Bibui`, `Bibui.Core`, `Bibui.Text`, `Bibui.Stdlib`, `Bibui.Gl`, `Bibui.Testing`, `Bibui.Models`, `Bibui.Agent`, `Bibui.Socket`,
 `Bibui.Raster.Skia`, `Bibui.Raster.Managed`, `Bibui.Raster.Managed.Backend`,
 `Bibui.Platform.Silk`, `Bibui.Platform.Wayland`, `Bibui.Platform.Portal`, `Bibui.Platform.Browser`, `Bibui.Imaging` and
 the four `Bibui.App` packages, `silk-skia-gl`, `silk-skia-cpu`, `silk-managed` and `wayland`) is released together, at the same version, from one tag. Depend on one version of all of them.

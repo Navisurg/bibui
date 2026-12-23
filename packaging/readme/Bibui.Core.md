@@ -20,7 +20,8 @@ that puts them together:
 | `Bibui.Platform.Portal` | The desktop's own file chooser, through xdg-desktop-portal |
 | `Bibui.Imaging` | JPEG and WebP decode, and any picture by its first bytes |
 | `Bibui.Testing` | Headless pages for testing an app |
-| `Bibui.Automation` | A test port: drive a running app over a socket |
+| `Bibui.Socket` | An app's socket: command lines in, text answers out |
+| `Bibui.Agent` | The commands an agent drives an app with: read its model, click, type |
 | `Bibui.Text` | The text layer this package lays text out with (a dependency of it): fonts, measuring, line breaking |
 
 ## Hello

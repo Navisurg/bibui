@@ -371,7 +371,7 @@ Assert on the app's state where you can, and read the tree for what the app
 shows. Read a node between frames, after `EndBuild`: the next `BeginBuild`
 reuses it. Ids come from `BoxFromId`, `TextFromId` and the `id` you pass to a
 component. To drive the running app from outside instead, over a socket, see
-`Bibui.Automation`'s `TestPort`.
+`Bibui.Socket` and `Bibui.Agent`.
 
 ## 7. Publishing with Native AOT
 

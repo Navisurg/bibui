@@ -29,57 +29,30 @@ public API, marked **Breaking** below ([versioning](docs/versioning.md)).
   app draws its model is the app's own code; it does not build until it has its own.) Cases shown as cards on
   a board, and panels that show any node through a lens: a case opened as its vessel tree, a
   query typed into a panel. Its own lenses (the board, the tree), an app data layer (a
-  segmentation cache as a `[Place]`), and a `TestSession`, so `bibui-port` reads and drives
+  segmentation cache as a `[Place]`), and an app socket, so `bibui-cli` reads and drives
   its model.
 
-- **`Bibui.Automation`: a test port for a running app.** `TestPort.Open(runtime, options)`
-  makes a Unix socket only the user can reach (`$XDG_RUNTIME_DIR/bibui/<name>-<pid>.sock`)
-  and one thread that reads it; the app calls `port.TryPullCmd` at the top of each
-  frame and `port.AnswerCmds` at its end, so everything else happens on its loop.
-  A client sends one JSON line per request: `test.tree` (the UI tree the last frame
-  laid out, each box with its claims by name), `test.ops`, `test.events` (input, as a window reports
-  it), `test.screenshot` (written by the app, with a renderer of its choosing) and
-  the app's own commands; events and commands are answered once the app has
-  settled. An app that does not reference the package ships none of it. See
-  `packaging/readme/Bibui.Automation.md`.
+- **Driving an app from outside: `Bibui.Socket`, `Bibui.Agent` and `bibui-cli`.** An app opens
+  a socket (`AppSocket.Open(name, wake, model.PushCmdString, model.TryTakeAnswer)`): a Unix
+  socket only the user can reach (`$XDG_RUNTIME_DIR/bibui/<name>-<pid>.sock`), of command lines
+  in and text answers out, with `socket.Pull()` at the top of a frame and `socket.Answer()` after
+  `model.Run()`. Its model listens to the agent's commands (`model.Listen(AgentCmdOps.All,
+  Agent.ApplyFor(runtime, app.Window.Events))`): `model.get`, `model.ops`, `ui.tree`,
+  `ui.click`, `ui.click_at`, `ui.drag`, `ui.type`, `ui.key`, `ui.scroll`, `ui.hover` and
+  `ui.move`, which become the frame's window events. Screenshots are the app's own command.
+  `tools/bibui-cli`, published with Native AOT, sends lines (`bibui-cli 'ui.click add; model.get'`).
+  No JSON. An app that references neither package ships none of it.
 
-- **`test.ops`: what an app can be asked to do,** an entry per command with its wire name,
-  label, description, arguments and whether it only reads: the shape of an MCP tool. It
-  replaces `test.state` and `test.schema`; a client reads what the app answers, not its
-  runtime. A command can answer with a result (`TestPort.ResultCmd`).
-
-- **`TestSession`: a test port with the per-frame work done, and the model answered.** For an
-  app with a Bibui.Models model: events into the frame, screenshots, the agent cursor, and
-  `model.get`, `model.log`, `model.schema` and `model.text` answered from the model. A
-  command's answer says what it changed. `bibui-port` gains `get` (`--outline`), `log`,
-  `schema` and `text`, and `cmd` sends an argument the command takes as text or an
-  expression as written.
-
-- **`bibui-port`: the test port from a shell.** `tools/bibui-port`, a
-  command-line client published with Native AOT: one native file that starts in
-  milliseconds, for scripts and agents. It finds the app's socket, prints the
-  tree as an outline (`tree`, `find`), clicks a node by id once it holds still
-  and is scrolled into view (`click add`), and sends the app's commands
-  (`cmd counter.set Value=10`), `ops` and `screenshot`. The
-  gallery's page walk, `samples/component-gallery/test_all_pages.sh`, is a
-  shell script on it.
 - **`AgentCursor`: what an agent driving the app does, drawn for a person
   watching.** `AgentCursor.FromWindowEvents` folds the agent's pointer from the
   events it sends; `AgentCursorUi.Build(runtime, cursor, size)` draws an arrow
   there with a tag naming the agent and a ring on each click, gliding, fading in
-  while `TestPort.HasClient` and out a while after, and says when it has shown
-  what the agent did. `bibui-port move` moves the pointer without a click. The
-  gallery draws it when started with its test port.
+  while a client is connected and out a while after. `ui.move` moves the pointer
+  without a click. The gallery draws it when started with its socket.
 - **`runtime.IsAnimating`**: whether the frame just built left anything moving
   (an eased value, a hover fade, an `Animate`, a transition, a drawing's own
   animation). The runtime asked itself this every frame to request the next;
   now it keeps the answer.
-- **Driving an app, further.** `test.screenshot` takes an `id` for one node's
-  rect, which the app passes on as `cmd.Region` to
-  `FramePixels.Png(runtime, draw, region)`. `bibui-port` gets `type`, `key`
-  (modifiers, `--repeat`), `drag`, `hover`, `scroll`, `click --right/--middle`,
-  and `screenshot --id`. While a button is held the agent
-  cursor follows the pointer at once, so a drag reads as one.
 - **Drag and drop as a paste** (#192): a box that claims
   `InteractionKinds.Paste` takes a paste as `Interaction.Pasted`: Ctrl+V
   while it has focus, and a drop from another app while it is hot. While

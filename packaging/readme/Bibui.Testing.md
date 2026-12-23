@@ -19,7 +19,7 @@ runtime.EndBuild();
 `Nodes.Centre(node)` is where a person would click it. Nothing here builds a
 frame or keeps a node: the next `BeginBuild` reuses the tree. To draw a frame,
 hand `FramePixels` a renderer's `Draw`. To drive a running app instead, over a
-socket, see `Bibui.Automation`'s `TestPort`.
+socket, see `Bibui.Socket` and `Bibui.Agent`.
 
 Part of bibui, a code-first native UI library for .NET:
 <https://github.com/Navisurg/bibui>. Licensed under Apache-2.0.
