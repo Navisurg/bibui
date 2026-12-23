@@ -52,40 +52,40 @@ public static class Parse
     /// <paramref name="text"/> read under <paramref name="parent"/>, after what is there: each string a node made. Read
     /// whole first, so nothing is made unless it all reads. "" when made, or why not, by its line.
     /// </summary>
-    public static string ModelNodeFromString(Model m, ModelNode parent, string text)
+    public static string ModelNodeFromString(ModelTree tree, ModelNode parent, string text)
     {
         int at = 0;
-        var why = ReadNodes(m, null, text, ref at);
+        var why = ReadNodes(tree, null, text, ref at);
         if (why.Length == 0 && at < text.Length) why = "a } that closes nothing.";
         if (why.Length > 0) return $"line {1 + text.AsSpan(0, at).Count('\n')}: {why}";
         at = 0;
-        ReadNodes(m, parent, text, ref at);
+        ReadNodes(tree, parent, text, ref at);
         return "";
     }
 
     // The nodes at text[at..] up to its end or a } (left there), each made under parent; nothing made for a null
     // parent, which only reads. "" when they read, or why not, at stopped where.
-    static string ReadNodes(Model m, ModelNode? parent, string text, ref int at)
+    static string ReadNodes(ModelTree tree, ModelNode? parent, string text, ref int at)
     {
         while (true)
         {
             at = Skip(text, at);
             if (at == text.Length || text[at] == '}') return "";
             if (!ReadString(text, ref at, out var value, out var why)) return why;
-            var node = parent is null ? null : m.ModelNodeFromParent(parent, value);
+            var node = parent is null ? null : tree.ModelNodeFromParent(parent, value);
             SkipId(text, ref at);
             at = Skip(text, at);
             if (at < text.Length && text[at] == ':')
             {
                 at++;
                 if (!ReadString(text, ref at, out var atom, out why)) return $"after the colon, {why}";
-                if (node is not null) m.ModelNodeFromParent(node, atom);
+                if (node is not null) tree.ModelNodeFromParent(node, atom);
                 SkipId(text, ref at);
             }
             else if (at < text.Length && text[at] == '{')
             {
                 at++;
-                why = ReadNodes(m, node, text, ref at);
+                why = ReadNodes(tree, node, text, ref at);
                 if (why.Length > 0) return why;
                 if (at == text.Length) return "the text ends inside a node's braces.";
                 at++;

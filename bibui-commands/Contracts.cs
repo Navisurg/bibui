@@ -8,7 +8,7 @@ namespace Bibui.Commands;
 /// <summary>
 /// A command set: an <c>abstract partial record</c> whose nested records are its commands. cmdgen
 /// makes it a <see cref="Cmd"/>, and writes their wire names (<c>Panel_Close</c> is <c>panel.close</c>),
-/// a push method each on a <see cref="Commands{TCtx}"/>, and the set's table of <see cref="OpInfo"/>.
+/// a push method each on a <see cref="Model{TCtx}"/>, and the set's table of <see cref="OpInfo"/>.
 /// </summary>
 [AttributeUsage(AttributeTargets.Class)]
 public sealed class CommandSetAttribute : Attribute;

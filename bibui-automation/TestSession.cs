@@ -21,11 +21,11 @@ namespace Bibui.Automation;
 ///
 /// A command comes as a line, its name and its arguments (<c>panel.focus #9</c>), read by its
 /// entry in the app's table (Parse.CmdFromString); never with a context: it runs in the one the app sets from its
-/// tree (Commands.SetContext).
+/// tree (Model.SetContext).
 ///
 /// <code>
 /// using var test = TestSession.Open(runtime,
-///     new TestPortOptions { Name = "counter", Ops = AppCmdOps.All }, screenshots: app.ReadPixels, commands: ui);
+///     new TestPortOptions { Name = "counter", Ops = AppCmdOps.All }, screenshots: app.ReadPixels, model: ui);
 /// while (app.WaitForFrame())
 /// {
 ///     while (test.TryPull(app.Events, out var cmd)) ui.Push(cmd);   // begin
@@ -58,17 +58,17 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
     private RectF? _shotRegion;
     private byte[] _shot = [];                     // what it is read into, pinned; kept while the frame's size holds
     private RasterPixels _shotPixels;
-    private readonly Commands<TCtx>? _commands;    // model.get reads it; a command's answer says the generation it made
+    private readonly Model<TCtx>? _model;          // model.get reads its tree; a command's answer says the generation it made
     private readonly ArrayBufferWriter<byte> _answer = new(4096);   // a model.* answer is written here, then handed to the port
     private readonly Utf8JsonWriter _answerJson;
     private long _cmdFrom = -1;                    // the model's generation when the command or events in hand were pulled; -1 with none
     private readonly IReadOnlyList<OpInfo> _ops;    // the app's commands and the library's: what a line is read by
 
     internal TestSession(BibuiRuntime runtime, TestPort port,
-        Func<RasterPixels, bool>? screenshots, AgentCursor? agent, bool waitForAnimations, Commands<TCtx>? commands,
+        Func<RasterPixels, bool>? screenshots, AgentCursor? agent, bool waitForAnimations, Model<TCtx>? model,
         IReadOnlyList<OpInfo> ops)
     {
-        (_runtime, Port, _screenshots, _waitForAnimations, _commands, _ops) = (runtime, port, screenshots, waitForAnimations, commands, ops);
+        (_runtime, Port, _screenshots, _waitForAnimations, _model, _ops) = (runtime, port, screenshots, waitForAnimations, model, ops);
         _answerJson = new Utf8JsonWriter(_answer);
         Agent = agent ?? AgentCursor.Start("Agent", UiColor.Hex("#3B82F6"));
     }
@@ -89,7 +89,7 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
             {
                 case TestCmdKind.Events:
                     events.AddRange(request.Events);
-                    _cmdFrom = _commands?.Model.Gen ?? -1;   // a click or a key may run a command: its answer says what changed
+                    _cmdFrom = _model?.Gen ?? -1;   // a click or a key may run a command: its answer says what changed
                     Agent = AgentCursor.FromWindowEvents(Agent, request.Events);
                     break;
 
@@ -102,13 +102,13 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
                 case TestCmdKind.App:
                     if (request.Line.TrimStart(" \t"u8) is [(byte)'{', ..])
                     {
-                        if (_commands is null || !AnswerModel(_commands, request.Line)) Port.RefuseCmd("Not a request: a command is a line, its name and its arguments, panel.focus #9.");
+                        if (_model is null || !AnswerModel(_model.Tree, _model.Gen, request.Line)) Port.RefuseCmd("Not a request: a command is a line, its name and its arguments, panel.focus #9.");
                         break;
                     }
                     var line = Encoding.UTF8.GetString(request.Line);
                     if (Parse.CmdFromString(line, _ops, out var why) is not { } read) { Port.RefuseCmd(why); break; }
                     cmd = read;
-                    _cmdFrom = _commands?.Model.Gen ?? -1;
+                    _cmdFrom = _model?.Gen ?? -1;
                     return true;
             }
         cmd = default!;
@@ -117,7 +117,7 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
 
     // model.get, answered here rather than handed to the app as a command: the tree as text, every subtree under the
     // root with its ids; it changes nothing. False for any other request.
-    private bool AnswerModel(Commands<TCtx> commands, ReadOnlySpan<byte> request)
+    private bool AnswerModel(ModelTree tree, long gen, ReadOnlySpan<byte> request)
     {
         var reader = new Utf8JsonReader(request);
         using var doc = JsonDocument.ParseValue(ref reader);
@@ -126,8 +126,8 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
         _answer.ResetWrittenCount();
         _answerJson.Reset(_answer);
         _answerJson.WriteStartObject();
-        _answerJson.WriteNumber("gen", commands.Model.Gen);
-        _answerJson.WriteString("text", Parse.StringFromModelNode(commands.Model.Root, ids: true));
+        _answerJson.WriteNumber("gen", gen);
+        _answerJson.WriteString("text", Parse.StringFromModelNode(tree.Root, ids: true));
         _answerJson.WriteEndObject();
         _answerJson.Flush();
         Port.ResultCmd(_answer.WrittenSpan);
@@ -174,7 +174,7 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
 
         bool still = !_waitForAnimations || !_runtime.IsAnimating;
         bool answering = settled && _agentSettled && still;
-        if (answering && _cmdFrom >= 0 && _commands is not null)
+        if (answering && _cmdFrom >= 0 && _model is not null)
         {
             // What the command (or the input) did: the generation it was pulled at and the one the model is at now
             // (equal: nothing changed; what did, a client reads, model.get since from), what the commands
@@ -184,14 +184,14 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
             _answerJson.Reset(_answer);
             _answerJson.WriteStartObject();
             _answerJson.WriteNumber("from", _cmdFrom);
-            _answerJson.WriteNumber("gen", _commands.Model.Gen);
-            if (_commands.Outputs.Count > 0) _answerJson.WriteString("output", string.Concat(_commands.Outputs));
-            if (_commands.Refusals.Count > 0) _answerJson.WriteString("error", string.Join("; ", _commands.Refusals));   // why a command did nothing
+            _answerJson.WriteNumber("gen", _model.Gen);
+            if (_model.Outputs.Count > 0) _answerJson.WriteString("output", string.Concat(_model.Outputs));
+            if (_model.Refusals.Count > 0) _answerJson.WriteString("error", string.Join("; ", _model.Refusals));   // why a command did nothing
             _answerJson.WriteEndObject();
             _answerJson.Flush();
             Port.ResultCmd(_answer.WrittenSpan);
-            _commands.Outputs.Clear();
-            _commands.Refusals.Clear();
+            _model.Outputs.Clear();
+            _model.Refusals.Clear();
             _cmdFrom = -1;
         }
         Port.AnswerCmds(answering);
@@ -210,16 +210,16 @@ public static class TestSession
     /// <paramref name="waitForAnimations"/>, an answer also waits until nothing on screen
     /// is moving (<c>runtime.IsAnimating</c>), so a screenshot taken next is of the
     /// layout settled, not of it mid-glide: for scripts that compare screenshots. With
-    /// <paramref name="commands"/>, a client reads its tree with <c>model.get</c> (an outline with ids, as text), and each
+    /// <paramref name="model"/>, a client reads its tree with <c>model.get</c> (an outline with ids, as text), and each
     /// of the app's commands, and each frame of input, answers the generation it was pulled at and the one it left
     /// (<c>{"from":40,"gen":42}</c>).
     /// </summary>
     public static TestSession<TCtx> Open<TCtx>(BibuiRuntime runtime, TestPortOptions options,
         Func<RasterPixels, bool>? screenshots = null, AgentCursor? agent = null, bool waitForAnimations = false,
-        Commands<TCtx>? commands = null) where TCtx : struct
+        Model<TCtx>? model = null) where TCtx : struct
     {
         ArgumentNullException.ThrowIfNull(options);
-        return new(runtime, TestPort.Open(runtime, options), screenshots, agent, waitForAnimations, commands,
+        return new(runtime, TestPort.Open(runtime, options), screenshots, agent, waitForAnimations, model,
             [.. options.Ops ?? [], .. BuiltinCmd.Ops]);
     }
 }

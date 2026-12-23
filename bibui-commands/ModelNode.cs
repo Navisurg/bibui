@@ -2,7 +2,7 @@ using Bibui.Stdlib;
 
 namespace Bibui.Commands;
 
-// The model: a tree of one kind of node. A node is who it is (its id), what it holds (a string, never null: "" for
+// The model's tree: one kind of node. A node is who it is (its id), what it holds (a string, never null: "" for
 // nothing), and where it sits (its links). A node with no children is an atom; structure is children; a name is just a
 // container's string. So:
 //
@@ -14,30 +14,34 @@ namespace Bibui.Commands;
 // the commands that write it give it. Code reads a node by following its links and comparing strings (Child, Children,
 // ChildFor), and writes a node's string directly.
 //
-// The tree has one root, the model's (its string root): every child of it is a subtree of its own. scratch is the one
-// built in, the root's first child, found as any other is (m.Child(m.Root, "scratch")): what is drawn and not kept (UI state), written by drawing every frame, and the one the built-in
-// commands keep out of. Every other child is the app's, made at its setup: its document, its settings, each saved to a
-// file of the app's choosing (Parse on that subtree). The library knows none of their names, and treats them all
-// alike.
+// The tree has one root, the tree's (its string root): every child of it is a subtree of its own. scratch is the one
+// built in, the root's first child, found as any other is (tree.Child(tree.Root, "scratch")): what is drawn and not
+// kept (UI state), written by drawing every frame, and the one the built-in commands keep out of. Every other child is
+// the app's, made at its setup: its document, its settings, each saved to a file of the app's choosing (Parse on that
+// subtree). The library knows none of their names, and treats them all alike.
 //
 // A parent's children are a doubly linked list (bibui-stdlib's Dll: PushBack, PushFront, Remove, on the parent's
 // First and Last); "no node" is null. Ids are the one thing the library keeps for the code that writes the tree: a
-// node comes from the model (ModelNodeFromParent: fresh or off the free list, the caller need not know which, made its
+// node comes from the tree (ModelNodeFromParent: fresh or off the free list, the caller need not know which, made its
 // parent's last child) with an id never given before, and goes back to it (ReleaseModelNode: its id, and its
 // subtree's, find nothing from then on). One id space and one count over the whole tree, scratch's nodes too: a node in
 // scratch may name one elsewhere by its id (an atom #50).
 //
-// Generations (rule S6) are the commands': each command run is one, and the log's entry is stamped with it
-// (Commands.Run). A node keeps none: who wants to know what a command changed reads the tree before it and after.
+// The tree is written two ways: mostly by commands, in Model.Run (the apply is given the model, and the tree is its
+// Tree); and inline by drawing, only what is UI (scratch). ModelTree is all that writing needs, and knows nothing of
+// commands, contexts or generations: code that only reads or writes the tree takes a ModelTree.
+//
+// Generations (rule S6) are the model's: each command run is one, and the log's entry is stamped with it (Model.Run).
+// The tree keeps none, and a node none: who wants to know what a command changed reads the tree before it and after.
 
 /// <summary>
 /// One node. Written on the model's thread, by a command or by drawing (scratch's): its string directly, its links
-/// with bibui-stdlib's Dll on its parent's First and Last (and its Parent beside), its id only by the store
+/// with bibui-stdlib's Dll on its parent's First and Last (and its Parent beside), its id only by the tree
 /// (ModelNodeFromParent, ReleaseModelNode). Read by anyone on that thread. "No node" is null.
 /// </summary>
 public sealed class ModelNode : IDllClassNode<ModelNode>
 {
-    public NodeId Id;                     // given when taken from the model, never again: a stale NodeId finds nothing
+    public NodeId Id;                     // given when taken from the tree, never again: a stale NodeId finds nothing
     public string Value = "";             // what it holds: a container's name, an atom's text; never null
     public ModelNode? Parent, First, Last;          // the tree's: its parent, and its children's list
     public ModelNode? Next { get; set; }            // its siblings' list (Dll); Next also links the free list (Sll)
@@ -45,26 +49,26 @@ public sealed class ModelNode : IDllClassNode<ModelNode>
 }
 
 /// <summary>
-/// The model's state behind one handle, and the tree's functions: its tree, its clock, its ids and its pool. On the
-/// model's thread: its ids and pool written only by its functions below, its clock by the model (Commands.Run). The tree is read by following links and through the functions here, which are the ordinary tree's:
-/// a node by its id, a child by its string, the children of a string, the state kept for another node, an atom's
-/// string; a node in and out. A lookup that finds a node directly under scratch stamps it touched: what nothing looks
-/// up in a frame is let go at its end (PruneScratch).
+/// The tree's data behind one handle, and its functions: its root, its ids, its pool and the scratch nodes touched. On
+/// the model's thread: its ids, pool and touched written only by its functions below. The tree is read by following
+/// links and through the functions here, which are the ordinary tree's: a node by its id, a child by its string, the
+/// children of a string, the state kept for another node, an atom's string; a node in and out. A lookup that finds a
+/// node directly under scratch stamps it touched: what nothing looks up in a frame is let go at its end (PruneScratch).
+/// It only updates the tree: commands, contexts and the generation are the model's (Model).
 /// </summary>
-public sealed class Model
+public sealed class ModelTree
 {
     public readonly ModelNode Root;                              // the tree: its children each a subtree (scratch first, the app's); never released
-    public long Gen;                                             // the app's one generation: one per command run, 0 before any (Commands.Run); readers compare it
     public long NextId = 1;                                      // the id the next node gets
     public ModelNode? FreeFirst;                                 // released nodes, linked through Next
     public readonly Dictionary<NodeId, ModelNode> ById = new();  // a live node's id → the node
     public readonly HashSet<NodeId> Touched = new();             // scratch's top-level nodes looked up or made since the last prune: the rest go at it
 
     /// <summary>
-    /// A model: its root, and under it scratch, built in; nothing else (the app makes its own subtrees under the root at
+    /// A tree: its root, and under it scratch, built in; nothing else (the app makes its own subtrees under the root at
     /// its setup, before any command runs and in the same order every time, so a replay finds the ids it logged).
     /// </summary>
-    public Model()
+    public ModelTree()
     {
         Root = Take("root");
         ModelNodeFromParent(Root, "scratch");
@@ -122,7 +126,7 @@ public sealed class Model
     //- writing: a node in and out, by id
 
     /// <summary>
-    /// A node taken from the model (fresh or off the free list: the caller need not know which), holding
+    /// A node taken from the tree (fresh or off the free list: the caller need not know which), holding
     /// <paramref name="value"/>, given its id, and made <paramref name="parent"/>'s last
     /// child; stamped when that is scratch. A named value is two: the name, then its atom under it. Any other place
     /// (first, after a sibling) is the caller's: Dll on the parent's children, and the node's Parent.
@@ -156,7 +160,7 @@ public sealed class Model
     }
 
     /// <summary>
-    /// <paramref name="node"/> back to the model, everything under it with it: taken out of its parent's children, their
+    /// <paramref name="node"/> back to the tree, everything under it with it: taken out of its parent's children, their
     /// ids find nothing from here on, and the nodes go on the free list. Nothing for null, or the root.
     /// </summary>
     public void ReleaseModelNode(ModelNode? node)

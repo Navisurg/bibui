@@ -23,7 +23,7 @@
 // arguments (what to do). A command declares what it reads, [Context.DependsOn(N.Panel, Role.From)] (a
 // node of a name, a constant of the app's) or [Context.DependsOn<CaseKey>] (a value of a type), and the Context is a field per name
 // or type and role some command declares (Panel, PanelFrom), and View: one struct, the model's stack's
-// (Commands<Context>). Beside it, its functions (Context.Ops): what a command lacks. A context never comes on the wire: the app derives it from its tree. In the table, each command's declared fields (OpInfo.Context), and for one without arguments,
+// (Model<Context>). Beside it, its functions (Context.Ops): what a command lacks. A context never comes on the wire: the app derives it from its tree. In the table, each command's declared fields (OpInfo.Context), and for one without arguments,
 // the command itself (OpInfo.Cmd): what a menu's button pushes, in the context where it is drawn.
 //
 // It warns of a command no `case` or pattern names, which nothing would handle (CMDGEN4),
@@ -188,7 +188,7 @@ code.AppendLine("""
 string ctxType = sets.Count == 0 ? "" : $"global::{(sets[0].Namespace is { } cns ? cns + "." : "")}Context";
 foreach (var (set, ns, commands) in sets)
 {
-    string model = $"global::Bibui.Commands.Commands<{ctxType}>", pushes = $"global::Bibui.Commands.Pushes<{ctxType}>";
+    string model = $"global::Bibui.Commands.Model<{ctxType}>", pushes = $"global::Bibui.Commands.Pushes<{ctxType}>";
     code.AppendLine();
     if (ns is not null) code.AppendLine($"namespace {ns}\n{{");
 
