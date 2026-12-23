@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The flow an agent drives an app by, end to end: bibui-cli's lines over an app's socket,
+       pulled by a headless app's loop, run by its model with the agent's commands and the app's
+       own beside them, a click reaching a button through a real frame, and answered. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>agent-tests</AssemblyName>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../bibui-agent/bibui-agent.csproj" />
+    <ProjectReference Include="../../bibui-socket/bibui-socket.csproj" />
+    <ProjectReference Include="../../bibui-model/bibui-model.csproj" />
+    <ProjectReference Include="../../tools/cmdgen/cmdgen.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <!-- bibui-cli's commands, run in-process as the client. -->
+    <Compile Include="../../tools/bibui-cli/Cli.cs" Link="BibuiCli/Cli.cs" />
+  </ItemGroup>
+  <PropertyGroup>
+    <BibuiCmdGenDll>$(MSBuildThisFileDirectory)../../tools/cmdgen/bin/$(Configuration)/net10.0/cmdgen.dll</BibuiCmdGenDll>
+  </PropertyGroup>
+  <Import Project="../../bibui-model/buildTransitive/Bibui.Models.targets" />
+</Project>
