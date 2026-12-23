@@ -9,8 +9,9 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
-    <!-- The window (GLFW + GL) and Skia drawing into it, as one Bibui.App package. -->
-    <ProjectReference Include="../../bibui-apps/silk-skia-gl/bibui-app-silk-skia-gl.csproj" />
+    <!-- A Wayland window on EGL, drawn by the GL renderer, as one Bibui.App package: the Wayland host relays a drag
+         from another app as it moves (a font dropped on the font box); GLFW reports only the drop, without a place. -->
+    <ProjectReference Include="../../bibui-apps/wayland/bibui-app-wayland.csproj" />
     <!-- The model, its socket, and the agent's commands, opened when BIBUI_SOCKET=1. -->
     <ProjectReference Include="../../bibui-model/bibui-model.csproj" />
     <ProjectReference Include="../../bibui-agent/bibui-agent.csproj" />
