@@ -267,7 +267,7 @@ public sealed class BibUiEvent
     /// <summary>
     /// Translates a key press into a text-edit intent, with the modifier state supplied rather
     /// than read from a keyboard. Every caller has it to hand already — the window pump captures
-    /// it with the event, and a test port (<c>Bibui.Automation</c>) synthesises presses over a socket
+    /// it with the event, and an agent (<c>Bibui.Agent</c>) synthesises presses over a socket
     /// with no keyboard at all — so both produce identical events. Duplicating this switch is
     /// how the two would drift. Ctrl+V is only decided to be a paste, with nothing in it: the
     /// caller that holds the clipboard reads it and fills the paste in (the runtime calls

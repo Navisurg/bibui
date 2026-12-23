@@ -414,5 +414,5 @@ public sealed partial class BibuiRuntime
     /// <see cref="BeginBuild"/>, which resets it, it is the tree that frame laid
     /// out and painted, read as it is: nothing is copied.
     /// </summary>
-    internal UiNode Root => _root;
+    public UiNode Root => _root;
 }
