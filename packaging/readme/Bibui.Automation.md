@@ -72,10 +72,10 @@ void Frame()
   chooses to answer, not its runtime.
 - **An app with a Bibui.Commands model** can open a `TestSession` instead of a
   bare port. It does the per-frame work for the app (events into the frame,
-  screenshots, the agent cursor) and answers four requests from the model
+  screenshots, the agent cursor) and answers three requests from the model
   itself: `model.get` (a node and what is under it, at the current generation
   or a logged one), `model.log` (the commands that made the generations, a line
-  each, to be sent again), `model.schema` (each name, its arguments and its row of commands) and
+  each, to be sent again) and
   `model.text` (the app drawn as text through its lenses). A command's answer
   says what it changed in the model.
 
@@ -97,7 +97,6 @@ the app's commands lines of their own:
 | an app command, a line: `counter.set(10)` | `{"ok":true}`, once it has run; with the app's `result`, if it gives one |
 | `{"$cmd":"model.get","path":"panels/7","depth":2}` | with a `TestSession` and a model: the node at the path and what is under it |
 | `{"$cmd":"model.log","since":12}` | with a model: `text`, the commands that made each generation after `since`, a line each |
-| `{"$cmd":"model.schema"}` | with a model: `text`, each name, its arguments and its row |
 | `{"$cmd":"model.text"}` | with a text view: the app drawn as text, through its lenses |
 
 An event is `{"kind":…}` with what its kind needs: `mouse_move` (`x`, `y`),

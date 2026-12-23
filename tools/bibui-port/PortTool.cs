@@ -20,7 +20,7 @@ public static class PortTool
           list                          the running apps' sockets
           tree [--id <id>] [--depth N]  the UI tree as an outline; --json for the answer's JSON
           find <text>                   nodes whose id or text holds the text
-          get [path] [--depth N] [--describe] [--outline]
+          get [path] [--depth N] [--outline]
                                         the app's model at path, as text: a node a line, its name,
                                         its id (#50) and its value, its children braced under it.
                                         A path is a subtree's name (a child of the model's root:
@@ -29,14 +29,11 @@ public static class PortTool
                                         (<subtree>/page/panel); none, every subtree
                                         (scratch's ids are below 0, #-7). What a command changed: get
                                         the same path before it and after. --outline is the default,
-                                        kept for old scripts. --describe says what each name is, and → the
-                                        commands a menu on it offers
+                                        kept for old scripts
           log [since]                   the commands logged after generation since, a line each, as
                                         cmd sends them: a replay sends them again, in order
           text                          the app as text: its model, and what it has open; for an
                                         app that answers it
-          schema                        what each name in the model is, its arguments, and the commands a
-                                        menu on it offers
           ops                           the app's commands: what each one does, and its arguments in
                                         order; --json for the list
           click <id> [--right|--middle] scroll into view if hidden, then click at the centre
@@ -82,7 +79,7 @@ public static class PortTool
         //- options, anywhere; the rest is the command and its arguments
         string? app = null, id = null;
         int depth = int.MaxValue, repeat = 1;
-        bool json = false, describe = false;
+        bool json = false;
         string button = "left";
         var modifiers = new List<string>();
         var rest = new List<string>();
@@ -96,7 +93,6 @@ public static class PortTool
                 case "--depth": depth = int.TryParse(Value(), out var d) && d >= 0 ? d : -1; break;
                 case "--json": json = true; break;
                 case "--outline": break;   // accepted: the model is answered as an outline always (said in the help)
-                case "--describe": describe = true; break;
                 case "--repeat": repeat = int.TryParse(Value(), out var r) && r > 0 ? r : -1; break;
                 case "--right" or "--middle": button = args[i][2..]; break;
                 case "--ctrl" or "--shift" or "--alt" or "--super": modifiers.Add(args[i][2..]); break;
@@ -123,7 +119,7 @@ public static class PortTool
             }
 
             using var port = new Port(Port.SocketFor(app));
-            return Command(port, command, argv, id, depth, json, describe, button, modifiers, repeat, output, error);
+            return Command(port, command, argv, id, depth, json, button, modifiers, repeat, output, error);
         }
         catch (PortException e) { return Fail(error, e.Message); }
         catch (SocketException e) { return Fail(error, $"The app's socket: {e.Message}"); }
@@ -132,7 +128,7 @@ public static class PortTool
     }
 
     // One command on a connected port: its answer printed, 0; or the reason, 1.
-    private static int Command(Port port, string command, List<string> argv, string? id, int depth, bool json, bool describe,
+    private static int Command(Port port, string command, List<string> argv, string? id, int depth, bool json,
         string button, List<string> modifiers, int repeat, TextWriter output, TextWriter error)
     {
         bool Number(string text, out float value) => float.TryParse(text, CultureInfo.InvariantCulture, out value);
@@ -165,7 +161,6 @@ public static class PortTool
             case "get":
                 var get = new JsonObject { ["$cmd"] = "model.get", ["path"] = argv.Count > 0 ? argv[0] : "" };
                 if (depth != int.MaxValue) get["depth"] = depth;
-                if (describe) get["describe"] = true;
                 var got = port.Ask(get);
                 if (json) { output.WriteLine(got?.ToJsonString(Port.Relaxed)); return 0; }
                 output.WriteLine($"gen {got?["gen"]}");
@@ -173,9 +168,6 @@ public static class PortTool
                 return 0;
             case "text":
                 output.Write(port.Ask("""{"$cmd":"model.text"}""")?["text"]?.GetValue<string>());
-                return 0;
-            case "schema":
-                output.Write(port.Ask("""{"$cmd":"model.schema"}""")?["text"]?.GetValue<string>());
                 return 0;
             case "log":
                 var log = new JsonObject { ["$cmd"] = "model.log" };

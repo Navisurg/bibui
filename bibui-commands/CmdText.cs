@@ -83,18 +83,6 @@ public static class CmdText
             into.Append(": ").AppendLine(LineOf(entry.Cmd, ops));
         }
     }
-
-    /// <summary>The app's names, a line each: its name, its label, what it is, and the commands a menu on it offers.</summary>
-    public static void Schema(StringBuilder into, Model m)
-    {
-        foreach (var meta in m.Meta)
-        {
-            into.Append(meta.Name).Append(" (").Append(meta.Label).Append("): ").Append(meta.Description);
-            if (meta.Params.Length > 0) into.Append(" Its arguments: ").Append(string.Join(", ", meta.Params.Select(p => p.Name))).Append('.');
-            if (meta.Row.Length > 0) into.Append(" → ").Append(string.Join(", ", meta.Row.Select(op => op.Wire)));
-            into.AppendLine();
-        }
-    }
 }
 
 /// <summary>

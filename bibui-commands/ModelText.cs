@@ -15,10 +15,8 @@ namespace Bibui.Commands;
 //
 // A node is its string, then its id (#15), in an outline only: on disk a node is new when it is read, so its id is the
 // store's then. A node whose one child is an atom (a named value) is written on one line with it, after a colon, the
-// atom's id after it in an outline; an atom alone is itself (selected); any other node with children has them in braces,
-// as has a node whose name the metadata says is a container, even with one atom under it (panel { selected }). An
-// outline may say what each name is (--describe: its label, description, and what a menu on it offers), and stop at a
-// depth (… N under it). A line that starts with // is a comment, skipped when read.
+// atom's id after it in an outline; an atom alone is itself (selected); any other node with children has them in braces. An
+// outline may stop at a depth (… N under it). A line that starts with // is a comment, skipped when read.
 //
 // A string is written as it is, or quoted: one that would not read back as written (empty, with whitespace or a control
 // character, a :, {, }, # or ", or that starts with //) is written in quotes, a " as \", a \ as \\, a newline as \n, a
@@ -120,10 +118,10 @@ public static class ModelText
 
     //- the tree: written
 
-    /// <summary>How an outline is written: ids, how deep, and whether each name is described. <c>new Outline()</c> is every default: ids, all of it, nothing described.</summary>
-    public readonly record struct Outline(bool Ids = true, int Depth = int.MaxValue, bool Describe = false)
+    /// <summary>How an outline is written: ids, and how deep. <c>new Outline()</c> is every default: ids, all of it.</summary>
+    public readonly record struct Outline(bool Ids = true, int Depth = int.MaxValue)
     {
-        public Outline() : this(true, int.MaxValue, false) { }
+        public Outline() : this(true, int.MaxValue) { }
     }
 
     /// <summary><paramref name="node"/> and what is under it, as text, into <paramref name="into"/>.</summary>
@@ -133,9 +131,8 @@ public static class ModelText
         into.Append(' ', 2 * level);
         AppendString(into, node.Value);
         if (how.Ids) into.Append(" #").Append(node.Id.Value);
-        var meta = Nodes.MetaOf(m, node);
-        // a named value: its one child an atom, on its line after a colon; not for a name the metadata says is a container
-        bool named = node.First is { First: null, Next: null } && !meta.Container;
+        // a named value: its one child an atom, on its line after a colon
+        bool named = node.First is { First: null, Next: null };
         if (named)
         {
             var atom = node.First!;
@@ -143,7 +140,6 @@ public static class ModelText
             AppendString(into, atom.Value);
             if (how.Ids) into.Append(" #").Append(atom.Id.Value);
         }
-        if (how.Describe && meta != NodeMeta.None) Describe(into, meta);
         if (named || node.First is null)
         {
             into.Append('\n');
@@ -159,14 +155,6 @@ public static class ModelText
         into.Append(" {\n");
         for (var c = node.First; c is not null; c = c.Next) Write(into, m, c, how, level + 1);
         into.Append(' ', 2 * level).Append("}\n");
-    }
-
-    // What a name is, after its line: // its label: its description → the commands a menu on it offers.
-    static void Describe(StringBuilder into, NodeMeta meta)
-    {
-        into.Append("   // ").Append(meta.Label);
-        if (meta.Description.Length > 0) into.Append(": ").Append(meta.Description);
-        foreach (var op in meta.Row) into.Append(" → ").Append(op.Wire);
     }
 
     /// <summary>The children of a node (a subtree of the app's) as saved: no ids.</summary>

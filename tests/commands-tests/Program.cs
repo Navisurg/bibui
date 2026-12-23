@@ -64,11 +64,10 @@ Run("Model: a command that only answers is logged as any is, its output kept unt
 });
 
 
-// The tests' names: what a shelf's nodes are called, and what each is (N.Meta, below);
-// its one subtree, shelf, made under the root as an app makes its own.
+// The tests' names: what a shelf's nodes are called (N, below); its one subtree, shelf, made under the root as an app makes its own.
 static Model Shelf()
 {
-    var t = Nodes.NewModel(N.Meta);
+    var t = Nodes.NewModel();
     New(t, t.Root, N.Shelf);
     return t;
 }
@@ -219,7 +218,7 @@ Run("Tree: a move takes a node and all under it to another parent", () =>
 Run("Tree: one root, its children subtrees: scratch built in, the app's made under it", () =>
 {
     var t = Shelf();
-    Eq("scratch", Kids(Nodes.NewModel(N.Meta).Root), "a new model: the root, scratch alone under it");
+    Eq("scratch", Kids(Nodes.NewModel().Root), "a new model: the root, scratch alone under it");
     Eq("scratch shelf", Kids(t.Root), "the app's after it");
     Eq(t.Root.First, Subtree(t, Nodes.Scratch), "scratch: the root's first child");
 });
@@ -266,16 +265,6 @@ Run("Tree: state kept for another node is found by its string and what its first
     Eq(forA, ChildForOrNew(t, scratch, N.Count, a.Id), "made once");
     Eq(a.Id, CmdArgs.NodeIdFromString(t.ValueOf(forA.First)), "its atom names the node");
     Eq(2, ChildCount(scratch), "one each");
-});
-
-Run("Metadata: a node's by its string; a child named as one of its parent's parameters is described by the parameter", () =>
-{
-    var (t, lists, a, _) = ShelfWithItems();
-    var bitmap = New(t, lists, N.Bitmap);
-    var w = New(t, bitmap, "w", "540");
-    Eq("What it is called.", Nodes.MetaOf(t, Kid(a, N.Name)).Description, "its string's");
-    Eq("Its width.", Nodes.MetaOf(t, w).Description, "a parameter's: its parent name's");
-    Eq(NodeMeta.None, Nodes.MetaOfChild(t, bitmap, "depth"), "a name no parameter has, and the app has none for");
 });
 
 Run("node.set, node.new, node.delete, node.move: built-ins over strings, sent as lines; a set written as given", () =>
@@ -340,9 +329,6 @@ Run("ModelText: an outline, a node a line, ids, a named value on one line with i
     text.Clear();
     ModelText.Write(text, t, lists, new ModelText.Outline(Depth: 0));
     Eq($"lists #{lists.Id.Value} {{ … 3 }}\n", text.ToString(), "past its depth: how many under it");
-    text.Clear();
-    ModelText.Write(text, t, t.Child(a, N.Name), new ModelText.Outline(Describe: true));
-    Eq(true, text.ToString().Contains("// Name: What it is called."), $"described: {text}");
 
     var saved = ModelText.Save(t, Subtree(t, N.Shelf));
     Eq(false, saved.Contains('#'), "saved: no ids");
@@ -433,9 +419,9 @@ Run("node.new, node.delete, node.move, node.set: only in a subtree outside scrat
     Eq((0, "title item item two words"), (model.Refusals.Count, Kids(lists)), "allowed: made (any string), moved");
 });
 
-Run("Text: a tree saved, loaded and saved again reads the same: flags, named values, a container with only a flag (braces, the metadata's), a container holding one, an atom beside parts", () =>
+Run("Text: a tree saved, loaded and saved again reads the same: flags, named values, a node with only a flag (panel: selected), a container holding one, an atom beside parts", () =>
 {
-    var t = Nodes.NewModel([new NodeMeta { Name = "panel", Container = true }]);
+    var t = Nodes.NewModel();
     var shelf = New(t, t.Root, "shelf");
     var panel = New(t, shelf, "panel");
     New(t, panel, "selected");
@@ -450,7 +436,7 @@ Run("Text: a tree saved, loaded and saved again reads the same: flags, named val
     var inner = New(t, holder, "panel");
     New(t, inner, "title", "x");
     var saved = ModelText.Save(t, shelf);
-    Eq(true, saved.Contains("panel {\n  selected\n}") && saved.Contains("holder {\n  panel {\n    title: x\n  }\n}"), saved);
+    Eq(true, saved.Contains("panel: selected\n") && saved.Contains("holder {\n  panel {\n    title: x\n  }\n}"), saved);
     Eq(true, saved.Contains("page {\n  selected\n  title: Cases\n  fmt: RGBA8\n}"), saved);
     Eq(true, saved.Contains($"player_time {{\n  \"#{page.Id.Value}\"\n  start_frame: 338\n}}"), saved);
     var other = New(t, t.Root, "other");
@@ -650,7 +636,7 @@ Run("CmdArgs: a number or a node's id to an argument's string and back, mirrored
 
 Run("Tree: a state struct read from a subtree, updated a few times, written back: the subtree says what the struct says", () =>
 {
-    var t = Nodes.NewModel([]);
+    var t = Nodes.NewModel();
     var theme = t.ModelNodeFromParent(t.Root, "theme");
     Eq("", ModelText.Load(t, theme, """
         background: "#14141aff"
@@ -873,7 +859,7 @@ public abstract partial record TestCmd
 }
 
 
-// The shelf's names, and what each is: written by hand, as an app writes its own.
+// The shelf's names: written by hand, as an app writes its own.
 public static class N
 {
     public const string Shelf = "shelf";
@@ -882,18 +868,6 @@ public static class N
     public const string Title = "title";
     public const string Item = "item";
     public const string Name = "name";
-    public const string Bitmap = "bitmap";
-
-    public static readonly NodeMeta[] Meta =
-    [
-        new() { Name = Shelf, Label = "Shelf", Description = "The tests' logged root: what a shelf holds." },
-        new() { Name = Count, Label = "Count", Description = "A count: the tests' apply's." },
-        new() { Name = Lists, Label = "Lists", Description = "The items, in order, and a title among them." },
-        new() { Name = Title, Label = "Title", Description = "What the list is called." },
-        new() { Name = Item, Label = "Shelf item", Description = "An item.", Row = [TestCmdOps.Of(new TestCmd.Item_Mark())] },
-        new() { Name = Name, Label = "Name", Description = "What it is called." },
-        new() { Name = Bitmap, Label = "Bitmap", Description = "A picture.", Params = [new() { Name = "w", Description = "Its width." }, new() { Name = "h", Description = "Its height." }, new() { Name = "fmt", Description = "Its format." }] },
-    ];
 }
 
 // A layer's own key, as the context test picks one: a shelf's.

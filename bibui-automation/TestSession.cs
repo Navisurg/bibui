@@ -1,5 +1,5 @@
 // A TestPort with what an app does with it every frame, over bibui's public API, and the app's model
-// read by a client: its tree as text (Bibui.Commands' ModelText), its log as command lines and its names as text (CmdText).
+// read by a client: its tree as text (Bibui.Commands' ModelText), its log as command lines (CmdText).
 
 using System.Buffers;
 using System.Text;
@@ -63,7 +63,7 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
     private readonly Utf8JsonWriter _answerJson;
     private long _cmdFrom = -1;                    // the model's generation when the command or events in hand were pulled; -1 with none
     private readonly IReadOnlyList<OpInfo> _ops;    // the app's commands and the library's: what a line is read by
-    private readonly StringBuilder _outline = new(4096);           // model.get's, model.log's and model.schema's text, written here
+    private readonly StringBuilder _outline = new(4096);           // model.get's and model.log's text, written here
     private readonly Func<string>? _text;          // model.text answers it: the app drawn as text
 
     internal TestSession(BibuiRuntime runtime, TestPort port,
@@ -118,7 +118,7 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
         return false;
     }
 
-    // model.get, model.log, model.schema and model.text, answered here rather than handed to the app as commands:
+    // model.get, model.log and model.text, answered here rather than handed to the app as commands:
     // they read the model and change nothing; each answers text. False for any other request.
     private bool AnswerModel(Commands<TCtx> commands, ReadOnlySpan<byte> request)
     {
@@ -126,7 +126,7 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
         using var doc = JsonDocument.ParseValue(ref reader);
         var root = doc.RootElement;
         string? verb = root.TryGetProperty("$cmd", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString() : null;
-        if (verb is not ("model.get" or "model.log" or "model.schema" or "model.text")) return false;
+        if (verb is not ("model.get" or "model.log" or "model.text")) return false;
 
         _answer.ResetWrittenCount();
         _answerJson.Reset(_answer);
@@ -134,12 +134,10 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
         if (verb == "model.get")
         {
             // The tree as text, from a path (a subtree's name, a node's id, then children's names or ids; none: every
-            // subtree under the root),
-            // as deep as asked, each name described if asked.
+            // subtree under the root), as deep as asked.
             string path = root.TryGetProperty("path", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString()! : "";
             int depth = root.TryGetProperty("depth", out var d) && d.TryGetInt32(out var n) ? n : int.MaxValue;
-            bool describe = root.TryGetProperty("describe", out var e) && e.ValueKind == JsonValueKind.True;
-            var how = new ModelText.Outline(Depth: depth, Describe: describe);
+            var how = new ModelText.Outline(Depth: depth);
             _outline.Clear();
             if (path.Length == 0)
                 for (var subtree = commands.Model.Root.First; subtree is not null; subtree = subtree.Next) ModelText.Write(_outline, commands.Model, subtree, how);
@@ -170,7 +168,7 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
             _answerJson.WriteString("text", _outline.ToString());
             _answerJson.WriteEndObject();
         }
-        else if (verb == "model.text")
+        else
         {
             if (_text is null) error = "This app draws no text.";
             else
@@ -179,14 +177,6 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
                 _answerJson.WriteString("text", _text());
                 _answerJson.WriteEndObject();
             }
-        }
-        else
-        {
-            _outline.Clear();
-            CmdText.Schema(_outline, commands.Model);
-            _answerJson.WriteStartObject();
-            _answerJson.WriteString("text", _outline.ToString());
-            _answerJson.WriteEndObject();
         }
         _answerJson.Flush();
         if (error is not null) Port.RefuseCmd(error);
@@ -271,7 +261,7 @@ public static class TestSession
     /// is moving (<c>runtime.IsAnimating</c>), so a screenshot taken next is of the
     /// layout settled, not of it mid-glide: for scripts that compare screenshots. With
     /// <paramref name="model"/>, a client reads its tree with <c>model.get</c> (an outline, as text), its log with
-    /// <c>model.log</c> (a command line each) and its names with <c>model.schema</c>, and each of the app's commands, and each frame of input,
+    /// <c>model.log</c> (a command line each), and each of the app's commands, and each frame of input,
     /// answers the generation it was pulled at and the one it left (<c>{"from":40,"gen":42}</c>). With
     /// <paramref name="text"/>, <c>model.text</c> answers the app drawn as text (the app's drawing as text).
     /// </summary>

@@ -11,8 +11,7 @@ namespace Bibui.Commands;
 //   a named value   a node with one atom child: title, under it nir (written title: nir)
 //   a container     a node with children: panel { … }
 //
-// Nothing else: what a string means is the app's (its metadata, NodeMeta, looked up by a node's string; the types it
-// reads a subtree into), and the shape a tree has is what the commands that write it give it. Code reads a node by
+// Nothing else: what a string means is the app's (the types it reads a subtree into), and the shape a tree has is what the commands that write it give it. Code reads a node by
 // following its links and comparing strings (Child, Children, ChildFor), and writes a node's string directly.
 //
 // The tree has one root, the model's: every child of it is a subtree of its own, a path's first step. scratch is the
@@ -48,8 +47,7 @@ public sealed class ModelNode : IDllClassNode<ModelNode>
 }
 
 /// <summary>
-/// The model's state behind one handle, and the tree's functions: its tree, its clock, its ids and its pool, and the
-/// app's metadata. On the model's thread: its ids and pool written only by its functions below, its clock by the model
+/// The model's state behind one handle, and the tree's functions: its tree, its clock, its ids and its pool. On the model's thread: its ids and pool written only by its functions below, its clock by the model
 /// (Commands.Run). The tree is read by following links and through the functions here, which are the ordinary tree's:
 /// a node by its id, a child by its string, the children of a string, the state kept for another node, an atom's
 /// string; a node in and out. A lookup that finds a node directly under scratch stamps it touched: what nothing looks
@@ -64,8 +62,6 @@ public sealed class Model
     public ModelNode? FreeFirst;                                 // released nodes, linked through Next
     public readonly Dictionary<NodeId, ModelNode> ById = new();  // a live node's id → the node
     public readonly HashSet<NodeId> Touched = new();             // scratch's top-level nodes looked up or made since the last prune: the rest go at it
-    public NodeMeta[] Meta = [];                                 // the app's names, written by hand
-    public readonly Dictionary<string, NodeMeta> MetaByName = new();
 
     //- reading: null in, null out
 
@@ -250,12 +246,10 @@ public static class Nodes
     /// <summary>
     /// A model: its root, and under it scratch, built in; nothing else (the app makes its own subtrees under the root at
     /// its setup, before any command runs and in the same order every time, so a replay finds the ids it logged).
-    /// Knowing the app's names by <paramref name="meta"/>.
     /// </summary>
-    public static Model NewModel(NodeMeta[]? meta = null)
+    public static Model NewModel()
     {
-        var m = new Model { Meta = meta ?? [] };
-        foreach (var each in m.Meta) m.MetaByName[each.Name] = each;
+        var m = new Model();
         m.Root = Take(m, Root, scratch: false);
         var scratch = Take(m, Scratch, scratch: true);   // not ModelNodeFromParent: the root is not scratch, its child is
         Dll.PushBack(ref m.Root.First, ref m.Root.Last, scratch);
@@ -275,22 +269,6 @@ public static class Nodes
 
     /// <summary>Whether <paramref name="node"/> is scratch or under it: scratch is the root's first child.</summary>
     internal static bool InScratch(Model m, ModelNode? node) => SubtreeOf(m, node) is { } subtree && subtree == m.Root.First;
-
-    /// <summary>The metadata of <paramref name="node"/>'s string; <see cref="NodeMeta.None"/> for null, or a string the app has none for.</summary>
-    public static NodeMeta MetaOf(Model m, ModelNode? node) => node is null ? NodeMeta.None : MetaOfChild(m, node.Parent, node.Value);
-
-    /// <summary>
-    /// The metadata of a child of <paramref name="parent"/> named <paramref name="name"/>, there or not: one of the
-    /// parameters its parent's metadata says it has (by its name: bitmap's w) that parameter's; any other its name's,
-    /// the app's; <see cref="NodeMeta.None"/> for a name the app has none for.
-    /// </summary>
-    public static NodeMeta MetaOfChild(Model m, ModelNode? parent, string name)
-    {
-        var parentMeta = parent is null ? null : m.MetaByName.GetValueOrDefault(parent.Value);
-        foreach (var param in parentMeta?.Params ?? [])
-            if (param.Name == name) return param;
-        return m.MetaByName.GetValueOrDefault(name) ?? NodeMeta.None;
-    }
 
     // A node from the free list, or a new one: an id never given before (scratch's from its own count), no links.
     internal static ModelNode Take(Model m, string value, bool scratch)
