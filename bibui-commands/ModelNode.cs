@@ -28,14 +28,15 @@ namespace Bibui.Commands;
 // scratch may name one elsewhere by its id (an atom #50).
 //
 // The tree is written two ways: mostly by commands, in Model.Run (the apply is given the model, and the tree is its
-// Tree); and inline by drawing, only what is UI (scratch). ModelTree is all that writing needs, and knows nothing of
+// Tree); and inline, only what is UI: drawing in scratch, and view state written back at the frame's end (a scroll, a
+// slider while it is held). ModelTree is all that writing needs, and knows nothing of
 // commands, contexts or generations: code that only reads or writes the tree takes a ModelTree.
 //
 // Generations (rule S6) are the model's: each command run is one, and the log's entry is stamped with it (Model.Run).
 // The tree keeps none, and a node none: who wants to know what a command changed reads the tree before it and after.
 
 /// <summary>
-/// One node. Written on the model's thread, by a command or by drawing (scratch's): its string directly, its links
+/// One node. Written on the model's thread, by a command or inline by the UI (scratch, view state): its string directly, its links
 /// with bibui-stdlib's Dll on its parent's First and Last (and its Parent beside), its id only by the tree
 /// (ModelNodeFromParent, ReleaseModelNode). Read by anyone on that thread. "No node" is null.
 /// </summary>
