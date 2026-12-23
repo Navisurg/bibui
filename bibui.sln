@@ -115,6 +115,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "bibui-socket", "bibui-socke
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "agent-tests", "tests\agent-tests\agent-tests.csproj", "{13D756B1-6985-40BC-B092-FDFC128CAA2D}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "themepicker", "samples\themepicker\themepicker.csproj", "{04CA2EDD-FE5C-44B2-AB0E-7EC06BD98E2B}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -653,6 +655,18 @@ Global
 		{13D756B1-6985-40BC-B092-FDFC128CAA2D}.Release|x64.Build.0 = Release|Any CPU
 		{13D756B1-6985-40BC-B092-FDFC128CAA2D}.Release|x86.ActiveCfg = Release|Any CPU
 		{13D756B1-6985-40BC-B092-FDFC128CAA2D}.Release|x86.Build.0 = Release|Any CPU
+		{04CA2EDD-FE5C-44B2-AB0E-7EC06BD98E2B}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{04CA2EDD-FE5C-44B2-AB0E-7EC06BD98E2B}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{04CA2EDD-FE5C-44B2-AB0E-7EC06BD98E2B}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{04CA2EDD-FE5C-44B2-AB0E-7EC06BD98E2B}.Debug|x64.Build.0 = Debug|Any CPU
+		{04CA2EDD-FE5C-44B2-AB0E-7EC06BD98E2B}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{04CA2EDD-FE5C-44B2-AB0E-7EC06BD98E2B}.Debug|x86.Build.0 = Debug|Any CPU
+		{04CA2EDD-FE5C-44B2-AB0E-7EC06BD98E2B}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{04CA2EDD-FE5C-44B2-AB0E-7EC06BD98E2B}.Release|Any CPU.Build.0 = Release|Any CPU
+		{04CA2EDD-FE5C-44B2-AB0E-7EC06BD98E2B}.Release|x64.ActiveCfg = Release|Any CPU
+		{04CA2EDD-FE5C-44B2-AB0E-7EC06BD98E2B}.Release|x64.Build.0 = Release|Any CPU
+		{04CA2EDD-FE5C-44B2-AB0E-7EC06BD98E2B}.Release|x86.ActiveCfg = Release|Any CPU
+		{04CA2EDD-FE5C-44B2-AB0E-7EC06BD98E2B}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -694,5 +708,6 @@ Global
 		{429D9B95-B55B-4B71-8829-9980DCEC88D8} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{4CA813B4-107C-4FB0-995D-286755158916} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{13D756B1-6985-40BC-B092-FDFC128CAA2D} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
+		{04CA2EDD-FE5C-44B2-AB0E-7EC06BD98E2B} = {5D20AA90-6969-D8BD-9DCD-8634F4692FDA}
 	EndGlobalSection
 EndGlobal
