@@ -11,11 +11,12 @@ using Bibui.Socket;
 var model = new Model<Context>(wake: runtime.RequestFrame);
 model.Listen(AgentCmdOps.All, Agent.ApplyFor<Context>(runtime, app.Window.Events));
 model.Listen(AppCmdOps.All, App.Apply);
-using var socket = AppSocket.Open("my-app", runtime.RequestFrame);
+using var socket = AppSocket.Open("my-app", runtime.RequestFrame, model.PushCmdString, model.TryTakeAnswer);
 while (app.WaitForFrame())
 {
-    while (socket.TryPull(out var line)) model.PushCmdString(line, socket.Answer);
+    socket.Pull();
     model.Run();
+    socket.Answer();
     // ... the frame
 }
 ```

@@ -34,17 +34,18 @@ using var app = App.Open(runtime, new("bibui — interactive demo", 720, 1200));
 
 // A socket, off unless asked for (BIBUI_SOCKET=1): a client drives the app through it with
 // the agent's commands, the only ones its model listens to: the demo has none of its own.
-using var socket = Environment.GetEnvironmentVariable("BIBUI_SOCKET") == "1" ? AppSocket.Open("bibui-app", runtime.RequestFrame) : null;
-if (socket is not null) Console.Error.WriteLine($"Socket: {socket.Path}");
 var model = new Model<NoContext>(wake: runtime.RequestFrame);
 model.Listen(AgentCmdOps.All, Agent.ApplyFor<NoContext>(runtime, app.Window.Events));
+using var socket = Environment.GetEnvironmentVariable("BIBUI_SOCKET") == "1"
+    ? AppSocket.Open("bibui-app", runtime.RequestFrame, model.PushCmdString, model.TryTakeAnswer) : null;
+if (socket is not null) Console.Error.WriteLine($"Socket: {socket.Path}");
 
 app.Frame = Frame;
 while (app.WaitForFrame())
 {
-    socket?.PullInto(model.PushCmdString);
+    socket?.Pull();
     model.Run();
-    socket?.AnswerFrom(model.TryTakeAnswer);
+    socket?.Answer();
     Frame();
 }
 

@@ -103,8 +103,6 @@ object renderer = app.Renderer;
 // shows, copied out between Draw and Present, so it holds what the window's renderer drew,
 // textures too. The agent is drawn over the gallery while one is connected, unless
 // BIBUI_AGENT_CURSOR=off.
-using var socket = Environment.GetEnvironmentVariable("BIBUI_SOCKET") == "1" ? AppSocket.Open("component-gallery", runtime.RequestFrame) : null;
-if (socket is not null) Console.Error.WriteLine($"Socket: {socket.Path}");
 var agent = new StrongBox<AgentCursor>(AgentCursor.Start("Agent", UiColor.Hex("#3B82F6")));
 bool drawAgent = Environment.GetEnvironmentVariable("BIBUI_AGENT_CURSOR") != "off";
 var model = new Model<Context>(wake: runtime.RequestFrame);
@@ -124,6 +122,9 @@ model.Listen(GalleryCmdOps.All, (Model<Context> _, Cmd cmd, in Context _, Pushes
     if (shot.Why.Length > 0) push.Refuse(shot.Why);
     shot = (Shot.None, "", "");
 });
+using var socket = Environment.GetEnvironmentVariable("BIBUI_SOCKET") == "1"
+    ? AppSocket.Open("component-gallery", runtime.RequestFrame, model.PushCmdString, model.TryTakeAnswer) : null;
+if (socket is not null) Console.Error.WriteLine($"Socket: {socket.Path}");
 
 // Undo in the fields that edit: 16 blocks of 64 KB, 1 MB of history each.
 // The fields release it when they lose focus; the gallery when it closes.
@@ -132,9 +133,9 @@ foreach (var edit in undoable) (edit.UndoMaxBlocks, edit.UndoBlockSize) = (16, 6
 app.Frame = Frame;
 while (app.WaitForFrame())
 {
-    socket?.PullInto(model.PushCmdString);
+    socket?.Pull();
     model.Run();
-    socket?.AnswerFrom(model.TryTakeAnswer);
+    socket?.Answer();
     Frame();
 }
 foreach (var edit in undoable) TextEditState.ClearUndo(edit);

@@ -148,7 +148,7 @@ sealed class CounterApp : IDisposable
         _model.Tree.AddChildOrWrite(counter, "count", "0");
         _model.Listen(AgentCmdOps.All, Agent.ApplyFor<Context>(_runtime, _events));
         _model.Listen(CounterCmdOps.All, Apply);
-        Socket = AppSocket.Open("counter", _runtime.RequestFrame);
+        Socket = AppSocket.Open("counter", _runtime.RequestFrame, _model.PushCmdString, _model.TryTakeAnswer);
         _loop = new Thread(Loop) { IsBackground = true, Name = "counter app loop" };
         _loop.Start();
     }
@@ -175,9 +175,9 @@ sealed class CounterApp : IDisposable
             if (_runtime.FramesRequested == 0) { Thread.Sleep(1); continue; }
             _runtime.ConsumeFrame();
 
-            Socket.PullInto(_model.PushCmdString);
+            Socket.Pull();
             _model.Run();
-            Socket.AnswerFrom(_model.TryTakeAnswer);
+            Socket.Answer();
 
             _runtime.BeginBuild(window, _events);
             var counter = _model.Tree.Child(_model.Tree.Root, "counter");
