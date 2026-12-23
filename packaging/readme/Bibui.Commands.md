@@ -32,11 +32,11 @@ public abstract partial record AppCmd                 // cmdgen makes it a Cmd
     public sealed record Panel_Close : AppCmd;
 }
 
-static void Apply(ModelStore store, Cmd cmd, in Context ctx, Pushes<Context> push)   // the app's commands; the built-ins are the model's
+static void Apply(Model<Context> model, Cmd cmd, in Context ctx, Pushes<Context> push)   // the app's commands; the built-ins are the model's
 {
     switch (cmd)
     {
-        case AppCmd.Panel_Close: Nodes.Release(store, ctx.Panel); break;
+        case AppCmd.Panel_Close: Nodes.Release(model.Tree, ctx.Panel); break;
     }
 }
 
@@ -49,7 +49,7 @@ using (model.ContextScope(model.GetCtx() with { Panel = panel }))
   (`PanelId`), a record struct whose zero value is no node, so lookups return it instead of null.
   A node's facts are its row, in its kind's table: read with `id.RowFromId(store)` or a getter
   per field, written whole with `Modify`. `[In]` says where a kind may sit in the tree; the tree
-  itself (`ModelStore`, edited through `Nodes`) holds only ids, kinds and links.
+  itself (`ModelTree`, edited through `Nodes`) holds only ids, kinds and links.
 - **Commands.** A command is a record nested in an `abstract partial record` marked
   `[CommandSet]`. Its wire name comes from its type name (`Panel_Close` is `panel.close`), and
   it is sent and logged as one line, its name and its arguments in order, each a simple value or
