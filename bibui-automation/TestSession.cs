@@ -1,5 +1,5 @@
 // A TestPort with what an app does with it every frame, over bibui's public API, and the app's model
-// read by a client: its tree as text (Bibui.Commands' ModelText), its log as command lines (CmdText).
+// read by a client: its tree as text (Bibui.Commands' ModelText), a command as a line (CmdText).
 
 using System.Buffers;
 using System.Text;
@@ -58,20 +58,18 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
     private RectF? _shotRegion;
     private byte[] _shot = [];                     // what it is read into, pinned; kept while the frame's size holds
     private RasterPixels _shotPixels;
-    private readonly Commands<TCtx>? _commands;    // model.get and model.log read it; a command's answer says the generation it made
+    private readonly Commands<TCtx>? _commands;    // model.get reads it; a command's answer says the generation it made
     private readonly ArrayBufferWriter<byte> _answer = new(4096);   // a model.* answer is written here, then handed to the port
     private readonly Utf8JsonWriter _answerJson;
     private long _cmdFrom = -1;                    // the model's generation when the command or events in hand were pulled; -1 with none
     private readonly IReadOnlyList<OpInfo> _ops;    // the app's commands and the library's: what a line is read by
-    private readonly StringBuilder _outline = new(4096);           // model.get's and model.log's text, written here
-    private readonly Func<string>? _text;          // model.text answers it: the app drawn as text
+    private readonly StringBuilder _outline = new(4096);           // model.get's text, written here
 
     internal TestSession(BibuiRuntime runtime, TestPort port,
         Func<RasterPixels, bool>? screenshots, AgentCursor? agent, bool waitForAnimations, Commands<TCtx>? commands,
-        IReadOnlyList<OpInfo> ops, Func<string>? text)
+        IReadOnlyList<OpInfo> ops)
     {
-        (_runtime, Port, _screenshots, _waitForAnimations, _commands) = (runtime, port, screenshots, waitForAnimations, commands);
-        (_ops, _text) = (ops, text);
+        (_runtime, Port, _screenshots, _waitForAnimations, _commands, _ops) = (runtime, port, screenshots, waitForAnimations, commands, ops);
         _answerJson = new Utf8JsonWriter(_answer);
         Agent = agent ?? AgentCursor.Start("Agent", UiColor.Hex("#3B82F6"));
     }
@@ -118,69 +116,24 @@ public sealed class TestSession<TCtx> : IDisposable where TCtx : struct
         return false;
     }
 
-    // model.get, model.log and model.text, answered here rather than handed to the app as commands:
-    // they read the model and change nothing; each answers text. False for any other request.
+    // model.get, answered here rather than handed to the app as a command: the tree as text, every subtree under the
+    // root with its ids; it changes nothing. False for any other request.
     private bool AnswerModel(Commands<TCtx> commands, ReadOnlySpan<byte> request)
     {
         var reader = new Utf8JsonReader(request);
         using var doc = JsonDocument.ParseValue(ref reader);
-        var root = doc.RootElement;
-        string? verb = root.TryGetProperty("$cmd", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString() : null;
-        if (verb is not ("model.get" or "model.log" or "model.text")) return false;
-
+        bool get = doc.RootElement.TryGetProperty("$cmd", out var verb) && verb.ValueKind == JsonValueKind.String && verb.ValueEquals("model.get");
+        if (!get) return false;
+        _outline.Clear();
+        for (var subtree = commands.Model.Root.First; subtree is not null; subtree = subtree.Next) ModelText.Write(_outline, commands.Model, subtree, new ModelText.Outline());
         _answer.ResetWrittenCount();
         _answerJson.Reset(_answer);
-        string? error = null;
-        if (verb == "model.get")
-        {
-            // The tree as text, from a path (a subtree's name, a node's id, then children's names or ids; none: every
-            // subtree under the root), as deep as asked.
-            string path = root.TryGetProperty("path", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString()! : "";
-            int depth = root.TryGetProperty("depth", out var d) && d.TryGetInt32(out var n) ? n : int.MaxValue;
-            var how = new ModelText.Outline(Depth: depth);
-            _outline.Clear();
-            if (path.Length == 0)
-                for (var subtree = commands.Model.Root.First; subtree is not null; subtree = subtree.Next) ModelText.Write(_outline, commands.Model, subtree, how);
-            else if (ModelText.NodeFromPath(commands.Model, path) is { } node) ModelText.Write(_outline, commands.Model, node, how);
-            else
-            {
-                var names = new StringBuilder();
-                for (var subtree = commands.Model.Root.First; subtree is not null; subtree = subtree.Next)
-                    names.Append(names.Length > 0 ? ", " : "").Append(subtree.Value);
-                error = $"No node at '{path}': a path is a subtree under the root ({names}) or a node's id (#50), then children's names or ids.";
-            }
-            if (error is null)
-            {
-                _answerJson.WriteStartObject();
-                _answerJson.WriteNumber("gen", commands.Model.Gen);
-                _answerJson.WriteString("text", _outline.ToString());
-                _answerJson.WriteEndObject();
-            }
-        }
-        else if (verb == "model.log")
-        {
-            // A line per command, as it was sent and can be sent again: gen 41: player.seek 338.
-            long since = root.TryGetProperty("since", out var g) && g.TryGetInt64(out var n) ? n : 0;
-            _outline.Clear();
-            CmdText.Log(_outline, commands, _ops, since);
-            _answerJson.WriteStartObject();
-            _answerJson.WriteNumber("gen", commands.Model.Gen);
-            _answerJson.WriteString("text", _outline.ToString());
-            _answerJson.WriteEndObject();
-        }
-        else
-        {
-            if (_text is null) error = "This app draws no text.";
-            else
-            {
-                _answerJson.WriteStartObject();
-                _answerJson.WriteString("text", _text());
-                _answerJson.WriteEndObject();
-            }
-        }
+        _answerJson.WriteStartObject();
+        _answerJson.WriteNumber("gen", commands.Model.Gen);
+        _answerJson.WriteString("text", _outline.ToString());
+        _answerJson.WriteEndObject();
         _answerJson.Flush();
-        if (error is not null) Port.RefuseCmd(error);
-        else Port.ResultCmd(_answer.WrittenSpan);
+        Port.ResultCmd(_answer.WrittenSpan);
         return true;
     }
 
@@ -260,17 +213,16 @@ public static class TestSession
     /// <paramref name="waitForAnimations"/>, an answer also waits until nothing on screen
     /// is moving (<c>runtime.IsAnimating</c>), so a screenshot taken next is of the
     /// layout settled, not of it mid-glide: for scripts that compare screenshots. With
-    /// <paramref name="model"/>, a client reads its tree with <c>model.get</c> (an outline, as text), its log with
-    /// <c>model.log</c> (a command line each), and each of the app's commands, and each frame of input,
-    /// answers the generation it was pulled at and the one it left (<c>{"from":40,"gen":42}</c>). With
-    /// <paramref name="text"/>, <c>model.text</c> answers the app drawn as text (the app's drawing as text).
+    /// <paramref name="commands"/>, a client reads its tree with <c>model.get</c> (an outline with ids, as text), and each
+    /// of the app's commands, and each frame of input, answers the generation it was pulled at and the one it left
+    /// (<c>{"from":40,"gen":42}</c>).
     /// </summary>
     public static TestSession<TCtx> Open<TCtx>(BibuiRuntime runtime, TestPortOptions options,
         Func<RasterPixels, bool>? screenshots = null, AgentCursor? agent = null, bool waitForAnimations = false,
-        Commands<TCtx>? commands = null, Func<string>? text = null) where TCtx : struct
+        Commands<TCtx>? commands = null) where TCtx : struct
     {
         ArgumentNullException.ThrowIfNull(options);
         return new(runtime, TestPort.Open(runtime, options), screenshots, agent, waitForAnimations, commands,
-            [.. options.Ops ?? [], .. BuiltinCmd.Ops], text);
+            [.. options.Ops ?? [], .. BuiltinCmd.Ops]);
     }
 }

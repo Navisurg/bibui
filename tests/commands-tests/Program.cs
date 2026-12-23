@@ -597,9 +597,7 @@ Run("Context: never on a line: the log writes a command's arguments only; the co
     using (model.ContextScope(model.GetCtx() with { Item = a, ItemFrom = a, ItemTo = b }))
         model.Push(new TestCmd.Item_Swap());
     model.Run();
-    var log = new System.Text.StringBuilder();
-    CmdText.Log(log, model, [.. TestCmdOps.All, .. BuiltinCmd.Ops], 0);
-    Eq($"gen {model.Model.Gen}: item.swap", log.ToString().Trim(), "its name, no context");
+    Eq("item.swap", CmdText.LineOf(model.Log[^1].Cmd, [.. TestCmdOps.All, .. BuiltinCmd.Ops]), "its name, no context");
 
     model.SetContext(new Context { Item = a });
     Eq(a, model.GetCtx().Item, "the bottom of the stack: what a line sent runs in");

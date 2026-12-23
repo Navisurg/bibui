@@ -6,7 +6,7 @@ namespace Bibui.Commands;
 // Commands as text: a command is a name with its arguments, each a string, written as one line, the name then the
 // arguments with a space between: player.seek 338, node.set #18 "two words". A string is written as the text form
 // writes a node's (ModelText.AppendString: bare, or quoted with escapes when it would not read back), so one rule
-// covers both; the log is these lines, and a line of the log can be sent again as it is. Arguments say what; where
+// covers both; the log's commands are these lines, and a line can be sent again as it is. Arguments say what; where
 // (which panel) is the context, which never comes with a line: the app derives it from its tree. What a command is
 // made of comes from its entry (OpInfo.FromArgs, ArgsOf: cmdgen's for an app's, the library's for its own), so nothing
 // here knows a command.
@@ -66,22 +66,6 @@ public static class CmdText
                 return line.ToString();
             }
         return cmd.ToString();
-    }
-
-    /// <summary>
-    /// The logged commands of generations after <paramref name="since"/>, a line each: <c>gen 41: player.seek(338)</c>;
-    /// one a command pushed as it ran says which, <c>gen 42 (by 41): panel.open(…)</c>: a replay sends the others, and
-    /// these follow.
-    /// </summary>
-    public static void Log<TCtx>(StringBuilder into, Commands<TCtx> model, IReadOnlyList<OpInfo> ops, long since) where TCtx : struct
-    {
-        foreach (var entry in model.Log)
-        {
-            if (entry.Gen <= since) continue;
-            into.Append("gen ").Append(entry.Gen);
-            if (entry.CauseGen != 0) into.Append(" (by ").Append(entry.CauseGen).Append(')');
-            into.Append(": ").AppendLine(LineOf(entry.Cmd, ops));
-        }
     }
 }
 

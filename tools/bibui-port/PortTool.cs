@@ -20,20 +20,10 @@ public static class PortTool
           list                          the running apps' sockets
           tree [--id <id>] [--depth N]  the UI tree as an outline; --json for the answer's JSON
           find <text>                   nodes whose id or text holds the text
-          get [path] [--depth N] [--outline]
-                                        the app's model at path, as text: a node a line, its name,
-                                        its id (#50) and its value, its children braced under it.
-                                        A path is a subtree's name (a child of the model's root:
-                                        scratch, or one of the app's: get with no path shows them
-                                        all) or an id (#50), then children's names or ids
-                                        (<subtree>/page/panel); none, every subtree
-                                        (scratch's ids are below 0, #-7). What a command changed: get
-                                        the same path before it and after. --outline is the default,
-                                        kept for old scripts
-          log [since]                   the commands logged after generation since, a line each, as
-                                        cmd sends them: a replay sends them again, in order
-          text                          the app as text: its model, and what it has open; for an
-                                        app that answers it
+          get                           the app's model as text: every subtree under its root, a node a
+                                        line, its string and its id (#50), a named value on one line with
+                                        its atom, its children braced under it. What a command changed: get
+                                        before it and after
           ops                           the app's commands: what each one does, and its arguments in
                                         order; --json for the list
           click <id> [--right|--middle] scroll into view if hidden, then click at the centre
@@ -45,7 +35,7 @@ public static class PortTool
           type <text>                   type into what has the keyboard
           key <key> [--ctrl --shift --alt --super] [--repeat N]
                                         press and release a key (Enter, Tab, Left, A, ...)
-          cmd <line>                    an app command, as the log writes it: its name, then its arguments
+          cmd <line>                    an app command, as a line: its name, then its arguments
                                         in order, each a string, quoted when it holds a space, a :, {, },
                                         # or " ('node.set "#18" 5', 'node.new "#15" title "two words"');
                                         sent as typed, the words given joined by a space, so quote the
@@ -57,15 +47,15 @@ public static class PortTool
         The model is a tree of nodes, each a string and children, under one root, each of its
         children a subtree: scratch, built in (what is drawn and not kept), and the app's, each by
         its name (its document, its settings). A node with one atom under it is written on one line
-        with it: title #16: nir #17. Every command run is in the log.
+        with it: title #16: nir #17.
         A node is named by its id (#50), never given twice, so an id of a gone node resolves to
-        nothing. Ids increase in the order nodes are made. Set a node's string with
+        nothing. Ids increase in the order nodes are made, scratch's too. Set a node's string with
         'node.set "#17" bob'. A command never carries where it acts: the app's context is what is
         selected in its tree, set by a command of its own (panel.focus "#7").
 
         cmd answers the generation it left the model at: "gen 40 → 41" (every command run is one,
-        and logged); "gen 41: no change" when it was refused, with why. What it changed: get the
-        same path before and after. A click,
+        and logged); "gen 41: no change" when it was refused, with why. What it changed: get
+        before and after. A click,
         key, type, drag, scroll or hover that changed the model says so the same way. With
         --json, cmd prints the answer as it came: {"from":40,"gen":41}. A command that answers
         prints what it answered after it.
@@ -92,7 +82,6 @@ public static class PortTool
                 case "--id": id = Value(); break;
                 case "--depth": depth = int.TryParse(Value(), out var d) && d >= 0 ? d : -1; break;
                 case "--json": json = true; break;
-                case "--outline": break;   // accepted: the model is answered as an outline always (said in the help)
                 case "--repeat": repeat = int.TryParse(Value(), out var r) && r > 0 ? r : -1; break;
                 case "--right" or "--middle": button = args[i][2..]; break;
                 case "--ctrl" or "--shift" or "--alt" or "--super": modifiers.Add(args[i][2..]); break;
@@ -159,22 +148,10 @@ public static class PortTool
                 return found.Count > 0 ? 0 : Fail(error, $"Nothing holds '{argv[0]}'.");
 
             case "get":
-                var get = new JsonObject { ["$cmd"] = "model.get", ["path"] = argv.Count > 0 ? argv[0] : "" };
-                if (depth != int.MaxValue) get["depth"] = depth;
-                var got = port.Ask(get);
+                var got = port.Ask("""{"$cmd":"model.get"}""");
                 if (json) { output.WriteLine(got?.ToJsonString(Port.Relaxed)); return 0; }
                 output.WriteLine($"gen {got?["gen"]}");
                 output.Write(got?["text"]?.GetValue<string>());
-                return 0;
-            case "text":
-                output.Write(port.Ask("""{"$cmd":"model.text"}""")?["text"]?.GetValue<string>());
-                return 0;
-            case "log":
-                var log = new JsonObject { ["$cmd"] = "model.log" };
-                if (argv.Count > 0 && long.TryParse(argv[0], out var logSince)) log["since"] = logSince;
-                var logged = port.Ask(log);
-                if (json) { output.WriteLine(logged?.ToJsonString(Port.Relaxed)); return 0; }
-                output.Write(logged?["text"]?.GetValue<string>());
                 return 0;
             case "ops" when json: output.WriteLine(port.Ask("""{"$cmd":"test.ops"}""")?.ToJsonString(Port.Relaxed)); return 0;
             case "ops":
